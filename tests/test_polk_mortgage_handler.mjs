@@ -18,31 +18,19 @@ This Security Instrument secures property which currently has the address of 100
 `
 
 function makeMortgageIndex() {
+  const base = {
+    file_num: INSTRUMENT_NUM,
+    doc_id: 999001,
+    doc_type: 'MTG',
+    rec_date: `${RECORD_DATE}T00:00:00`,
+    book: BOOK,
+    page: PAGE,
+    doc_status: 'V',
+    _total_rows: 2,
+  }
   return [
-    {
-      file_num: INSTRUMENT_NUM,
-      doc_id: 999001,
-      doc_type: 'MTG',
-      rec_date: `${RECORD_DATE}T00:00:00`,
-      book: BOOK,
-      page: PAGE,
-      doc_status: 'V',
-      _total_rows: 2,
-      party_code: 'D',
-      party_name: 'BORROWER SAMPLE',
-    },
-    {
-      file_num: INSTRUMENT_NUM,
-      doc_id: 999001,
-      doc_type: 'MTG',
-      rec_date: `${RECORD_DATE}T00:00:00`,
-      book: BOOK,
-      page: PAGE,
-      doc_status: 'V',
-      _total_rows: 2,
-      party_code: 'R',
-      party_name: 'SAMPLE LENDING CORP',
-    },
+    { ...base, party_code: 'D', party_name: 'BORROWER SAMPLE' },
+    { ...base, party_code: 'R', party_name: 'SAMPLE LENDING CORP' },
   ]
 }
 
@@ -222,9 +210,64 @@ test('rejects conflicting recording stamps, PRINTED dates, and contradictory cro
     { vision: 'P4', livetext: 'P4' },
   ])
   assert.deepEqual(conflictRes.outcome, { kind: 'reject', reason: 'CONFLICTING_PRINCIPAL' })
+
+  // Alternate engine has internally conflicting principals ($250k and $850k)
+  const altInternalConflict = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} Pgs ${PAGE}-0115`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    BODY_PAGE_1 + '\nprincipal sum of $850,000.00',
+  ].join('\n')
+  const altConflictRes = await runPolkMortgage([
+    { vision: livetextLowPrincipal, livetext: altInternalConflict },
+    { vision: 'P2', livetext: 'P2' },
+    { vision: 'P3', livetext: 'P3' },
+    { vision: 'P4', livetext: 'P4' },
+  ])
+  assert.deepEqual(altConflictRes.outcome, { kind: 'reject', reason: 'CONFLICTING_PRINCIPAL' })
+
+  // Non-recording timestamp labels with separators (PRINTED -, PRINTED :, FILED ON) must reject
+  for (const label of ['PRINTED - 02/09/2026 02:34 PM', 'PRINTED : 02/09/2026 02:34 PM', 'FILED ON 02/09/2026 02:34 PM']) {
+    const p1 = [`INSTR # ${INSTRUMENT_NUM}`, `BK ${BOOK} Pgs ${PAGE}-0115`, label, 'POLK COUNTY', BODY_PAGE_1].join('\n')
+    assert.deepEqual(
+      (await runPolkMortgage([{ vision: p1 }, { vision: 'P2' }, { vision: 'P3' }, { vision: 'P4' }])).outcome,
+      { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' },
+    )
+  }
+
+  // Fully readable contradictory stamp in one engine must reject even when another engine matches
+  const conflictingEngineStamp = [
+    'INSTR # 2026999999',
+    'BK 99999 Pgs 500-510',
+    'RECORDED 02/08/2026 09:15:00 AM',
+    'POLK COUNTY',
+    BODY_PAGE_1,
+  ].join('\n')
+  assert.deepEqual(
+    (await runPolkMortgage([
+      { vision: conflictingEngineStamp, livetext: livetextLowPrincipal },
+      { vision: 'P2', livetext: 'P2' },
+      { vision: 'P3', livetext: 'P3' },
+      { vision: 'P4', livetext: 'P4' },
+    ])).outcome,
+    { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' },
+  )
+
+  // Conflicting collateral street numbers across engines must reject
+  const conflictingStreet = livetextLowPrincipal.replace('100 SAMPLE OAK DR', '200 SAMPLE OAK DR')
+  assert.deepEqual(
+    (await runPolkMortgage([
+      { vision: livetextLowPrincipal, livetext: conflictingStreet },
+      { vision: 'P2', livetext: 'P2' },
+      { vision: 'P3', livetext: 'P3' },
+      { vision: 'P4', livetext: 'P4' },
+    ])).outcome,
+    { kind: 'reject', reason: 'INVALID_COLLATERAL_ADDRESS' },
+  )
 })
 
-test('reconciles explicit page range across engines to catch incomplete instruments', async () => {
+test('reconciles explicit page range across and within engines and merges missing alternate terms', async () => {
   const visionNoRange = [
     `INSTR # ${INSTRUMENT_NUM}`,
     `BK ${BOOK} PGS ${PAGE}`,
@@ -244,6 +287,50 @@ test('reconciles explicit page range across engines to catch incomplete instrume
     { vision: 'P2', livetext: 'P2' },
   ])
   assert.deepEqual(res.outcome, { kind: 'reject', reason: 'INCOMPLETE_INSTRUMENT' })
+
+  // Duplicate BK/PGS within same engine where second carries explicit page range on 1-page PDF
+  const dupRangeSinglePage = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} PGS ${PAGE}`,
+    `BK ${BOOK} PGS ${PAGE}-0115`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    BODY_PAGE_1,
+  ].join('\n')
+  assert.deepEqual(
+    (await runPolkMortgage([{ vision: dupRangeSinglePage }])).outcome,
+    { kind: 'reject', reason: 'INCOMPLETE_INSTRUMENT' },
+  )
+
+  // Missing terms on primary engine recovered from alternate engine
+  const sparsePrimary = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} PGS ${PAGE}-0115`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    'Borrower owes Lender the principal sum of $250,000.00 evidenced by promissory note.',
+    'Property Address: 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
+  ].join('\n')
+  const richAlt = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} PGS ${PAGE}-0115`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    'FHA Case No. 093-1234567 PURCHASE MONEY MORTGAGE',
+    'Borrower grants this Mortgage as a first lien on the Property.',
+    BODY_PAGE_1,
+  ].join('\n')
+  const merged = await runPolkMortgage([
+    { vision: sparsePrimary, livetext: richAlt },
+    { vision: 'P2', livetext: 'P2' },
+    { vision: 'P3', livetext: 'P3' },
+    { vision: 'P4', livetext: 'P4' },
+  ])
+  assert.equal(merged.outcome, null)
+  assert.equal(merged.written.loan.note_date, '2026-02-05')
+  assert.equal(merged.written.loan.mortgage_type, 'Fha')
+  assert.equal(merged.written.loan.loan_purpose_type, 'Purchase')
+  assert.equal(merged.written.loan.lien_priority_type, 'FirstLien')
 })
 
 test('still rejects STAMP_INDEX_MISMATCH for mismatched ids, missing county, undated body text, or pre-INSTR 1990s stamps', async () => {

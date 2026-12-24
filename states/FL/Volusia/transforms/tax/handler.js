@@ -87,7 +87,7 @@ function parcel(r) {
 // parsing strict RFC-4180 and recover only malformed individual data fields.
 function rows(text) {
   const result = []
-  const field = /"((?:[^"]|"")*)"(,|\r?\n|$)/y
+  const field = /"((?:[^"]|"")*)"(,(?=")|\r?\n|$)/y
   const unescaped = /"([^\r\n]*?)"(,(?=")|\r?\n|$)/y
   let i = 0,
     row = []

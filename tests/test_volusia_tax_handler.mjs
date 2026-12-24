@@ -18,8 +18,7 @@ const HEADER = [
 ]
 
 function makeRow(overrides = {}) {
-  const base = Object.fromEntries(HEADER.map((k) => [k, '']))
-  Object.assign(base, {
+  return {
     PARID: '1234567',
     TAXYR: '2027',
     ROLL: 'REAL',
@@ -50,8 +49,7 @@ function makeRow(overrides = {}) {
     COTXBL: '200000',
     CITXBL: '200000',
     ...overrides,
-  })
-  return base
+  }
 }
 
 function makeCsv(rowObj, columns = HEADER) {
@@ -176,6 +174,16 @@ test('preserves RFC-4180 decoding on valid fields in the same row as an unescape
   assert.equal(
     written.property.property_legal_description_text,
     'LOT "A" REF "X","Y" S 89D 15" E',
+  )
+})
+
+test('parses VCPA working roll CSV when LEGAL3 contains an unescaped quote followed by comma-space', async () => {
+  const csv = makeCsv(makeRow({ LEGAL3: 'S 89D 15", E 50 FT' }))
+  const { written, outcome } = await runVolusiaTax(csv)
+  assert.equal(outcome, null)
+  assert.equal(
+    written.property.property_legal_description_text,
+    'LOT 5 BLK 1 SAMPLE ESTATESPER OR 1000 PG 200S 89D 15", E 50 FT',
   )
 })
 

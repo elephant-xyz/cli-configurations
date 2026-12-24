@@ -177,7 +177,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       const cells = $(row).children('td');
       if (!cells.length) continue;
       const values = cells.toArray().map(cell => $(cell).text().trim());
-      if (values.length !== 6 || !/^\d+$/.test(values[0])) {
+      if (values.length !== 6 || !/^(?:0|[1-9]\d*)$/.test(values[0])) {
         return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
       }
       // Pinal emits an all-zero placeholder row when no improvement card exists.

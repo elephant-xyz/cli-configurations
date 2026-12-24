@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -93,33 +93,25 @@ with zipfile.ZipFile(in_zip, 'w') as z:
       encoding: 'utf8',
     })
 
-    let stdout = ''
-    let stderr = ''
-    let exitCode = 0
-    try {
-      stdout = execFileSync(
-        'elephant-cli',
-        [
-          'transform',
-          '--offline',
-          '--json',
-          '--embed-captures',
-          '--data-group',
-          dataGroup,
-          '--input-zip',
-          inputZip,
-          '--transform-zip',
-          handlerZip,
-          '--output-zip',
-          outputZip,
-        ],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
-      )
-    } catch (err) {
-      exitCode = err.status ?? 1
-      stdout = err.stdout?.toString() ?? ''
-      stderr = err.stderr?.toString() ?? ''
-    }
+    const { status, stdout = '', stderr = '' } = spawnSync(
+      'elephant-cli',
+      [
+        'transform',
+        '--offline',
+        '--json',
+        '--embed-captures',
+        '--data-group',
+        dataGroup,
+        '--input-zip',
+        inputZip,
+        '--transform-zip',
+        handlerZip,
+        '--output-zip',
+        outputZip,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    const exitCode = status ?? 1
 
     let entities = {}
     if (exitCode === 0) {
@@ -194,8 +186,9 @@ test('Pinal transforms reject conflicting/duplicated building IMP cards and IMP=
     // Primary building sharing IMP with Mobile Home
     '<tr><td>1</td><td>Mobile Home</td><td>2014</td><td>0</td><td>1</td><td>1290</td></tr>' +
       '<tr><td>1</td><td>Single Family Residential</td><td>1986</td><td>146</td><td>1</td><td>1290</td></tr>',
-    // IMP=0 primary building row
+    // IMP=0 and leading-zero IMP=00 primary building rows
     '<tr><td>0</td><td>Single Family Residential</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>',
+    '<tr><td>00</td><td>Single Family Residential</td><td>1998</td><td>140</td><td>1</td><td>1850</td></tr>',
   ]
   for (const rows of badTables) {
     for (const [tr, group] of [['property', 'County'], ['taxes', 'Tax'], ['sales', 'Sales History']]) {
