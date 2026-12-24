@@ -127,7 +127,12 @@ function readSitus($) {
   if (situs.length !== 1 || parts.length !== 2 || !city)
     return { reason: 'INVALID_SITUS_ADDRESS' };
   const tokens = parts[0].replace(/#(?=[A-Z0-9])/g, '# ').split(' ');
-  const number = tokens.shift();
+  // The lexicon accepts a street without a house number for a LandParcel without a building only.
+  const numberless =
+    !$('.property_building, .property_building_summary').length &&
+    $('#cphMain_gvLandData td').length > 0 &&
+    !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(tokens.join(' '));
+  const number = numberless ? null : tokens.shift();
   const marker = /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/;
   const unitAt = tokens.findIndex((t, i) => i > 0 && marker.test(t));
   let unit = unitAt > 0 ? tokens.splice(unitAt).slice(1).join(' ') : null;
@@ -162,7 +167,9 @@ function readSitus($) {
   if (suffix) tokens.pop();
   const street = tokens.join(' ');
   if (
-    !/^[1-9]\d*[A-Z]?(?:-\d+)?$/.test(number) ||
+    !(numberless
+      ? !unit && !/\b[NSEW]\b/.test(street) && (suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(street))
+      : /^[1-9]\d*[A-Z]?(?:-\d+)?$/.test(number)) ||
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
     !/[A-Z]/.test(street) ||
     /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street) ||
