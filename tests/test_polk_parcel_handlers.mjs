@@ -24,7 +24,7 @@ for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
   test('Polk ' + transform + ': only land without a building may lack a house number', async () => {
     for (const [line, name, suffix, post] of [
       ['SAMPLE OAK RD N', 'SAMPLE OAK', 'Rd', 'N'], ['HWY 60 E', 'HWY 60', null, 'E'], ['COUNTY ROAD 540A', 'COUNTY ROAD 540A', null, null],
-      ['5TH ST', '5TH', 'St', null],
+      ['5TH ST', '5TH', 'St', null], ['SAMPLE OAK RD  N', 'SAMPLE OAK', 'Rd', 'N'],
     ]) {
       const { files } = await parcel(transform, { PROP_LOCATION: line + '  FORT MEADE 33841' })
       assert.equal(files?.property.property_type, 'LandParcel', line)
@@ -33,7 +33,7 @@ for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
     }
     for (const [line, value] of [
       ['SAMPLE OAK RD', 5], ['SAMPLE OAK RD', null], ['SAMPLE OAK', 0], ['I 4 W', 0], ['0 SAMPLE OAK RD', 0], ['100-110SAMPLE RD', 0],
-      ['SAMPLE OAK RD LOT 5', 0], ['SAMPLE OAK RD & ELM RD', 0], ['UNKNOWN RD', 0],
+      ['SAMPLE OAK RD LOT 5', 0], ['SAMPLE OAK RD  LOT A', 0], ['SAMPLE OAK RD & ELM RD', 0], ['SAMPLE OAK RD AND ELM RD', 0], ['UNKNOWN RD', 0],
     ]) assert.deepEqual(await parcel(transform, { PROP_LOCATION: line + '  FORT MEADE 33841', TOT_BLD_VAL: value }),
       { kind: 'reject', reason: 'AMBIGUOUS_PROPERTY_ADDRESS' }, line)
     assert.equal((await parcel(transform, { PROP_LOCATION: ' FROSTPROOF 33843' })).reason, 'INCOMPLETE_PROPERTY_ADDRESS')

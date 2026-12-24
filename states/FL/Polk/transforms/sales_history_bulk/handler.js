@@ -16,7 +16,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('PARCEL_IDENTIFIER_MISMATCH')
   if (retained && (Number(retained[2]) & 4)) return skip('ALREADY_PUBLISHED_OR_COMPLETED')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
-  const site = /^(.+?)\s{2,}(.+?)\s+(\d{5}(?:-\d{4})?)$/.exec(row.PROP_LOCATION?.trim())
+  const site = /^(.+?)\s{2,}(\S+(?: \S+)*?)\s+(\d{5}(?:-\d{4})?)$/.exec(row.PROP_LOCATION?.trim())
   if (!site) return reject('INCOMPLETE_PROPERTY_ADDRESS')
   const physical = address(site[1], site[2] + ' FL ' + site[3], row.TOT_BLD_VAL === 0)
   if (!physical) return reject('AMBIGUOUS_PROPERTY_ADDRESS')
@@ -115,7 +115,7 @@ function address(line, cityZip, vacant) {
   if (unit) street = street.slice(0, unit.index)
   // The lexicon accepts a street without a house number for a LandParcel without a building only.
   const numberless = vacant && !unit && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
-  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !(numberless ? /^[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+)? [A-Z\d '&-]+$/).test(street) ||
+  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !(numberless ? /^(?!.* (?:AND|AT) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+)? [A-Z\d '&-]+$/).test(street) ||
       /\b(?:UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street) ||
       /^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city[1])) return null
   const parts = street.split(' ')
