@@ -53,8 +53,8 @@ function situs(card) {
   if (/[#,;/]|\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|UNASSIGNED|TBD)\b/.test(street))
     return { reason: 'AMBIGUOUS_STREET_OR_UNIT' };
   const parts = street.split(' ');
-  if (!/^[1-9]\d*[A-Z]?$/.test(parts[0])) return { reason: 'NO_HOUSE_NUMBER' };
-  address.street_number = parts.shift();
+  const numbered = /^[1-9]\d*[A-Z]?$/.test(parts[0]);
+  if (numbered) address.street_number = parts.shift();
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
   if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
   if (direction.test(parts[parts.length - 1])) address.street_post_directional_text = parts.pop();
@@ -69,6 +69,17 @@ function situs(card) {
   if (!parts.length || parts.some((s) => direction.test(s)) || !/[A-Z]/.test(parts.join(' ')))
     return { reason: 'INVALID_SITUS_STREET' };
   address.street_name = parts.join(' ');
+  // Only land without a unit, listed buildings or building value may have a clear street and no house number.
+  const { 0: [, values], 2: buildings } = card.parcel.sections;
+  if (
+    !numbered &&
+    (unit || values?.[0]?.impmarket !== '$0' ||
+      !Array.isArray(buildings) || !buildings.every((list) => Array.isArray(list) && !list.length) ||
+      !(address.street_suffix_type || /^(?:(?:US|STATE|COUNTY) )?HIGHWAY \d+[A-Z]?$/.test(address.street_name)) ||
+      !/^[A-Z0-9 '-]+$/.test(address.street_name) ||
+      /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|-) )/.test(address.street_name))
+  )
+    return { reason: 'NO_HOUSE_NUMBER' };
   return address;
 }
 
