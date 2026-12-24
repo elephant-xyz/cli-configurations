@@ -9,8 +9,9 @@ const lexiconStreet =
   /^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*\b(?:E|N|S|W)$)/
 // Notes VCPA types instead of a street, and what land without a number may lie on instead.
 const noStreet =
-  /^$|^NO (?:ST|ROAD)| - NO (?:ROAD|NAME)$|\bNOT AVAIL|^VACANT$|^MULTIPLE LOCATIONS$|^ALL (?:SUBDIVISION )?STREETS$|^RIGHT OF WAY$/
+  /^$|^NO (?:ST(?:R?E+T|RESET)?|ROAD|SITUS|PHYSICAL ADDRESS)\b| - NO (?:ROAD|NAME)$|\bNOT AVAIL|^VACANT$|^MULTIPLE LOCATIONS$|^ALL (?:SUBDIVISION )?STREETS$|^RIGHT OF WAY$/
 const waterOrRail = /\bRETENTION AREA$|^LAKE \w+$|\b(?:LAKES?|RIVER|CANAL|RR)$/
+const unitLabel = /^(?:(?:UNIT|UT|APT|STE|SUITE) |# ?)/
 // Returns the address, or the reason why the source does not give one.
 function address(r, propertyType) {
   const [number, pre, street, suffix, unitText, cityText, zip, full] = [
@@ -24,11 +25,11 @@ function address(r, propertyType) {
     'ADDRFULL',
   ].map((k) => clean(r[k]).toUpperCase())
   const no = number === '0' ? '' : number
-  const location = clean(street + ' ' + suffix)
-  if (noStreet.test(location) || (!no && waterOrRail.test(location))) return 'NO_STREET_ADDRESS'
+  if (noStreet.test(clean(street + ' ' + suffix)) || (!no && !suffix && waterOrRail.test(street)))
+    return 'NO_STREET_ADDRESS'
   // (PAPER) marks a platted street that was never built. COUNTY means outside any city.
   const name = street.replace(/ \(PAPER\)$/, '')
-  const unit = unitText.replace(/^(?:(?:UNIT|UT|APT|STE|SUITE) |# ?)/, '')
+  const unit = unitText.replace(unitLabel, '')
   const city = cityText === 'COUNTY' ? '' : cityText
   if (
     clean(r.ADRPRE) ||
@@ -40,7 +41,7 @@ function address(r, propertyType) {
     !lexiconStreet.test(name) ||
     // In VCPA street names TR is always Trail; Terrace is TER.
     (suffix && !/^(?:TR|ALY|FWY)$/.test(suffix) && !suffixes.test(suffix)) ||
-    (city && !/^[A-Z][A-Z .'-]+$/.test(city)) ||
+    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
     (zip && !/^3[2-4]\d{3}(?:-?\d{4})?$/.test(zip)) ||
     (clean(r.STATECODE) && clean(r.STATECODE) !== 'FL') ||
     /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NOT ASSIGNED|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL)\b/.test(
@@ -54,14 +55,12 @@ function address(r, propertyType) {
   // VCPA prints the unit first (5D-110 CYPRESS WOODS CT) and a direction last (US HWY 1 N).
   // Words printed first are not units: AV-100 ..., ETAL-1180 ...
   const line = [number, pre, street, suffix].filter(Boolean).join(' ')
-  const unitFirst = /^[A-Z]$|[1-9]/.test(unit) && full.startsWith(unitText + '-' + line)
+  const isUnit = unit !== unitText || /^[A-Z]$|[1-9]/.test(unit)
+  const unitFirst = isUnit && full.startsWith(unitText + '-' + line)
   const start = unitFirst ? unitText + '-' + line : line
   const rest = full.startsWith(start) ? full.slice(start.length) : null
   const unitLast =
-    unit &&
-    !unitFirst &&
-    (rest === ' ' + unitText ||
-      [' #', ' # ', ' UNIT ', ' APT ', ' STE ', ' '].some((x) => rest === x + unit))
+    unit && !unitFirst && rest?.[0] === ' ' && rest.slice(1).replace(unitLabel, '') === unit
   const post = unitLast ? null : /^ (N|NE|E|SE|S|SW|W|NW)$/.exec(rest)?.[1]
   if (rest !== '' && !unitLast && !post) return 'NO_UNAMBIGUOUS_SITUS'
   return {
