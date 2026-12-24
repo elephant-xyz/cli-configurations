@@ -1,8 +1,8 @@
 const url = 'https://app1.pinal.gov/Search/Parcel-Details.aspx';
 
-// Everything the form prints before its disclaimer when the assessor has no record
-// of the parcel. "Parcel Number" is the unfilled number label.
-const emptyForm = `PARCEL DETAILS Comparable properties Tax Information Parcel Map Viewer
+// Everything the page prints when the assessor has no record of the parcel.
+// "Parcel Number" is the unfilled number label.
+const emptyPage = `Assessor Parcel Search PARCEL DETAILS Comparable properties Tax Information Parcel Map Viewer
   Tax Year Chart Property Address Location Share this parcel Print Details
   PROPERTY INFORMATION Parcel NUMBER Parcel Number S/T/R PROPERTY DESCRIPTION SUBDIVISION
   UNIT BLOCK LOT PHASE CABINET SLIDE OWNER INFORMATION PRIMARY OWNER NAME 2 IN C/O
@@ -12,7 +12,11 @@ const emptyForm = `PARCEL DETAILS Comparable properties Tax Information Parcel M
   reflected in this data. For updated/correct figures, please refer to the Treasurer's
   Office website. Tax Year: There is no Valuation Information available for the selected
   year. IMPROVEMENTS Attached Personal Property EXEMPTIONS WIDOW WIDOWER SENIOR FREEZE
-  NON-PROFIT`.replace(/\s+/g, '');
+  NON-PROFIT DISCLAIMER The data presented on this website is deemed reliable but not
+  guaranteed. This information should be used for informational use only and does not
+  constitute a legal document for the description of these properties. The Pinal County
+  Assessor's Office disclaims any responsibility or liability for any direct or indirect
+  damages resulting from the use of this data.`.replace(/\s+/g, '');
 
 export async function fetch({ input, tools }) {
   // Accept exactly one direct selector, including the CLI parcel envelope.
@@ -27,15 +31,16 @@ export async function fetch({ input, tools }) {
   if (response.status !== 200) throw Error('Pinal Assessor HTTP ' + response.status);
   const $ = tools.cheerio.load(response.text());
   const number = $('[id="lblParcelNum"]');
-  // Any extra text, such as a value or an outage notice, keeps the request failing.
-  const form = $('form#form1').clone();
-  form.find('script, select').remove();
-  const noRecord = form.text().replace(/\s+/g, '').startsWith(emptyForm + 'DISCLAIMER') &&
-    !$('#hlAddressLocation').attr('href') &&
-    $('#hfCopy').attr('value') === url + '?parcel_ID=' + apn &&
-    /^\d{4}$/.test($('#ddlTaxYear').val());
-  if (number.length !== 1 ||
-      (!noRecord && number.text().trim().replace(/-/g, '').toUpperCase() !== apn) ||
+  let answered = number.text().trim().replace(/-/g, '').toUpperCase() === apn;
+  if (number.text() === 'Parcel Number') {
+    // Any other text, such as a value or an outage notice, keeps the request failing.
+    const year = $('#ddlTaxYear').val();
+    $('script, select').remove();
+    answered = $('body').text().replace(/\s+/g, '') === emptyPage && /^\d{4}$/.test(year) &&
+      !$('#hlAddressLocation').attr('href') &&
+      $('#hfCopy').attr('value') === url + '?parcel_ID=' + apn;
+  }
+  if (number.length !== 1 || !answered ||
       $('form#form1').attr('action') !== './Parcel-Details.aspx?parcel_ID=' + apn) {
     throw Error('Missing or mismatched Pinal parcel');
   }

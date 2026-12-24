@@ -240,7 +240,8 @@ test('Pinal transforms still reject malformed gvImps rows and empty-situs parcel
 
 // The page the assessor serves for a parcel it has no record of, without its layout.
 function makeEmptyAssessorHtml() {
-  return `<html><body><form id="form1" action="./Parcel-Details.aspx?parcel_ID=${APN}">
+  return `<html><body><h2>Assessor Parcel Search</h2>
+<form id="form1" action="./Parcel-Details.aspx?parcel_ID=${APN}">
   <div>PARCEL DETAILS</div> Comparable properties Tax Information Parcel Map Viewer Tax Year Chart
   <a id="hlAddressLocation">Property Address Location</a> Share this parcel
   <input id="hfCopy" value="https://app1.pinal.gov/Search/Parcel-Details.aspx?parcel_ID=${APN}" />
@@ -253,7 +254,11 @@ function makeEmptyAssessorHtml() {
   For updated/correct figures, please refer to the Treasurer's Office website. Tax Year:
   <select id="ddlTaxYear"><option selected value="2027">2027</option><option value="2026">2026</option></select>
   <span id="lblValInfoMessage">There is no Valuation Information available for the selected year.</span>
-  IMPROVEMENTS Attached Personal Property EXEMPTIONS WIDOW WIDOWER SENIOR FREEZE NON-PROFIT DISCLAIMER
+  IMPROVEMENTS Attached Personal Property EXEMPTIONS WIDOW WIDOWER SENIOR FREEZE NON-PROFIT
+  DISCLAIMER The data presented on this website is deemed reliable but not guaranteed. This information
+  should be used for informational use only and does not constitute a legal document for the description
+  of these properties. The Pinal County Assessor's Office disclaims any responsibility or liability for
+  any direct or indirect damages resulting from the use of this data.
 </form></body></html>`
 }
 
@@ -297,7 +302,7 @@ test('Pinal fetch still fails on pages that do not prove a missing record', () =
     'owner printed': empty.replace('"lblOwner1">', '"lblOwner1">SAMPLE PROPERTIES LLC'),
     'address link': empty.replace('<a id="hlAddressLocation"', '$& href="https://www.google.com/maps?q=1"'),
     'years not loaded': empty.replace(/<option.*<\/option>/, '<option value="">Unable to load</option>'),
-    'outage notice': empty.replace('<div>PARCEL', '<div>Try again later.</div>$&'),
+    'outage notice': empty.replace('</h2>', '$&<div>Try again later.</div>'),
     'share link of another parcel': empty.replace(`aspx?parcel_ID=${APN}" />`, 'aspx?parcel_ID=101010020" />'),
     'truncated': empty.slice(0, empty.indexOf('IMPROVEMENTS')),
     'error page': '<html><body>Service unavailable</body></html>',
