@@ -12,6 +12,9 @@ sources:
   permits:
     mode: list
     host: ca.dep.state.fl.us
+  permit_release:
+    mode: list
+    host: www.pcpao.gov
 datasets:
   parcels:
     sources: [appraiser]
@@ -22,6 +25,9 @@ datasets:
     sources: [legistar]
   issued_permits:
     sources: [permits]
+  catalog_permits:
+    sources: [permit_release, catalog]
+    assemble: permit_by_number
 transforms:
   property:
     dataset: parcels
@@ -35,12 +41,14 @@ transforms:
     dataset: instruments
   permit:
     dataset: issued_permits
+  catalog_permit:
+    dataset: catalog_permits
 publications:
   County: [property, roll_property]
   Tax: [taxes]
   Sales History: [sales]
   Mortgage: [mortgage]
-  Property Improvement: [permit]
+  Property Improvement: [permit, catalog_permit]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
