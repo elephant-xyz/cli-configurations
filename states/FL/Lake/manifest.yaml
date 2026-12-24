@@ -9,6 +9,9 @@ sources:
   permits:
     mode: list
     host: gis.lakecountyfl.gov
+  atlas_permits:
+    mode: bulk
+    host: ipfs.filebase.io
   gis_pages:
     mode: bulk
     host: services9.arcgis.com
@@ -19,6 +22,9 @@ datasets:
     sources: [clerk]
   issued_permits:
     sources: [permits]
+  archived_permits:
+    sources: [atlas_permits]
+    assemble: atlas_permits
   roll_parcels:
     sources: [gis_pages]
     assemble: roll_by_parcel
@@ -33,6 +39,8 @@ transforms:
     dataset: instruments
   permit:
     dataset: issued_permits
+  atlas_permit:
+    dataset: archived_permits
   roll_property:
     dataset: roll_parcels
 publications:
@@ -40,15 +48,20 @@ publications:
   Tax: [taxes]
   Sales History: [sales]
   Mortgage: [mortgage]
-  Property Improvement: [permit]
+  Property Improvement: [permit, atlas_permit]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
-  Property Improvement: [parcel_identifier, permit_number, permit_issue_date]
+  Property Improvement: [parcel_identifier, permit_number]
 publication_priority:
   County:
     - transform: property
       hosts: [www.lakecopropappr.com]
     - transform: roll_property
       hosts: [services9.arcgis.com]
+  Property Improvement:
+    - transform: permit
+      hosts: [gis.lakecountyfl.gov]
+    - transform: atlas_permit
+      hosts: [ipfs.filebase.io, etrakit.clermontfl.org, c.lakecountyfl.gov]
