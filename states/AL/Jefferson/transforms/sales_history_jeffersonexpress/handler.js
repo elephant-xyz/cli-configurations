@@ -88,6 +88,19 @@ function situs(card) {
     route_number: null,
   }
 }
+// The assessor's lot when it is not simply the first lot printed in the legal description, such as
+// "5-B" or "6&7". The field is short, so a longer list is cut off: "14&" for "LOTS 14 & 15 & 16".
+// Read those from the legal description, up to any earlier plat it resurveys.
+function assessedLot(lot, legal) {
+  if (!/[&-]$/.test(lot)) return lot
+  const number = String.raw`\d+[A-Z]?\b(?![.'"/%]|\s*(?:\d+\s*)?(?:FT|FEET|IN|INCHES|AC|ACS|ACRES)\b)`
+  const joiner = String.raw`\s*(?:,\s*&|&|,|\bAND\b|\bTHRU\b|\bTO\b|-|\s)\s*`
+  const found = new RegExp(String.raw`\bLOTS?\s+(${number}(?:${joiner}${number})*)`, 'g')
+  const lots = [...upper(legal).split(/\bRESUR/)[0].matchAll(found)].map((m) => m[1])
+  const first = /^\d+[A-Z]?/.exec(lot)?.[0]
+  const named = lots.join(' & ').match(/\d+[A-Z]?/g) || []
+  return named.includes(first) ? [...new Set(lots)].join(' & ') : lot.replace(/[&-]+$/, '')
+}
 async function assessment({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (new Set(captures.map((c) => c.name)).size !== captures.length)
@@ -179,9 +192,9 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
     await link('property_has_address', 'property', 'normalized_address')
     const field = (v) => (tidy(v) && !/^0+(\.0+)?$/.test(tidy(v)) ? tidy(v) : null)
     const printedLot = /\bLOTS?\s+([0-9]+[A-Z]?)(?=\s|$)/i.exec(legal)?.[1]
-    if (printedLot && field(current.Lot1) && printedLot !== field(current.Lot1))
-      throw Error('Conflicting lot')
+    const lot1 = field(current.Lot1)
     const lot =
+      (printedLot && lot1 && printedLot !== lot1 && assessedLot(lot1, legal)) ||
       /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(legal)?.[1] ||
       [field(current.Lot1), field(current.Lot2)].filter(Boolean).join(' & ') ||
       null
