@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -236,4 +236,67 @@ test('Pinal transforms still reject malformed gvImps rows and empty-situs parcel
     )
   const emptySitus = runPinalTransform('property', 'County', emptySitusHtml)
   assert.deepEqual(emptySitus.outcome, { kind: 'reject', reason: 'CONFLICTING_PROPERTY_LOCATION' })
+})
+
+// The page the assessor serves for a parcel it has no record of: the printed
+// "Parcel Number" placeholder, empty labels and a filled tax year list.
+function makeEmptyAssessorHtml({ owner = '', years = '<option selected value="2027">2027</option>' } = {}) {
+  return `<html><body><form id="form1" action="./Parcel-Details.aspx?parcel_ID=${APN}">
+  <input id="hfCopy" value="https://app1.pinal.gov/Search/Parcel-Details.aspx?parcel_ID=${APN}" />
+  <span id="lblParcelNum">Parcel Number</span>
+  <span id="lblSTR"></span><span id="lblPropDesc"></span>
+  <span id="lblOwner1">${owner}</span>
+  <span id="lblPropAddress"></span>
+  <select id="ddlTaxYear">${years}</select>
+  <span id="lblValInfoMessage">There is no Valuation Information available for the selected year.</span>
+</form></body></html>`
+}
+
+// Runs the assessor fetch in the CLI with a canned page instead of the network.
+function runPinalFetch(html, apn = APN) {
+  const dir = mkdtempSync(join(tmpdir(), 'pinal-test-'))
+  try {
+    const zip = join(dir, 'workflow.zip')
+    const wrapper = `import { fetch as realFetch } from './real_handler.js'
+export async function fetch({ input, tools }) {
+  const page = { status: 200, text: () => ${JSON.stringify(html)} }
+  let saved
+  await realFetch({ input, tools: { cheerio: tools.cheerio, http: { get: async () => page },
+    capture: { save: async (name, response) => { if (response === page) saved = name } } } })
+  throw Error('OUTCOME:saved:' + saved)
+}`
+    execFileSync('python3', ['-c', `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.write(sys.argv[2], 'real_handler.js')
+    z.writestr('handler.js', sys.stdin.read())
+`, zip, join(REPO, 'states/AZ/Pinal/sources/assessor/prepare/handler.js')], { input: wrapper })
+    const input = join(dir, 'input.json')
+    writeFileSync(input, JSON.stringify({ parcel_id: apn }))
+    const { stdout, stderr } = spawnSync('elephant-cli', ['prepare', 'fetch', '--json',
+      '--prepare-zip', zip, '--input', input, '--output-zip', join(dir, 'out.zip')], { encoding: 'utf8' })
+    return /OUTCOME:saved:[a-z-]+|Missing or mismatched Pinal parcel/.exec(stdout + stderr)?.[0] ?? stdout + stderr
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('Pinal fetch saves the page of a parcel the assessor has no record of', () => {
+  assert.equal(runPinalFetch(makeAssessorHtml('')), 'OUTCOME:saved:parcel-detail')
+  assert.equal(runPinalFetch(makeEmptyAssessorHtml()), 'OUTCOME:saved:parcel-detail')
+})
+
+test('Pinal fetch still fails on pages that do not prove a missing record', () => {
+  const failure = 'Missing or mismatched Pinal parcel'
+  assert.equal(runPinalFetch(makeEmptyAssessorHtml({ owner: 'SAMPLE PROPERTIES LLC' })), failure)
+  assert.equal(runPinalFetch(makeEmptyAssessorHtml({ years: '' })), failure)
+  assert.equal(runPinalFetch(makeEmptyAssessorHtml(), '101010020'), failure)
+  assert.equal(runPinalFetch('<html><body>Service unavailable</body></html>'), failure)
+})
+
+test('Pinal transforms skip a parcel the assessor has no record of', () => {
+  for (const [tr, group] of [['property', 'County'], ['taxes', 'Tax'], ['sales', 'Sales History']]) {
+    const res = runPinalTransform(tr, group, makeEmptyAssessorHtml())
+    assert.deepEqual(res.outcome, { kind: 'skip', reason: 'PARCEL_NOT_FOUND' })
+  }
 })

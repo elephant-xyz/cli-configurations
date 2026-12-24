@@ -25,6 +25,7 @@ const REJECT_REASONS = new Set([
 
 const SKIP_REASONS = new Set([
   'NO_QUALIFYING_SALE',
+  'PARCEL_NOT_FOUND',
 ]);
 
 const EMPTY_VALUE_RE = /^(?:N\/A|Not Given|)$/i;
@@ -162,6 +163,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const number = parcelField.text;
   if (!number) return rejectWith('MISSING_PARCEL_IDENTIFIER');
+  // Prepare keeps this placeholder only from a page without any parcel data.
+  if (number === 'Parcel Number') return skipWith('PARCEL_NOT_FOUND');
   if (!/^(?:\d{8}|\d{3}-\d{2}-\d{3})[A-Z0-9]$/i.test(number)) {
     return rejectWith('INVALID_PARCEL_IDENTIFIER');
   }

@@ -13,7 +13,12 @@ export async function fetch({ input, tools }) {
   if (response.status !== 200) throw Error('Pinal Assessor HTTP ' + response.status);
   const $ = tools.cheerio.load(response.text());
   const number = $('[id="lblParcelNum"]');
-  if (number.length !== 1 || number.text().trim().replace(/-/g, '').toUpperCase() !== apn ||
+  // Map parcels the assessor has no record of come back with the "Parcel Number"
+  // placeholder and every label empty. Keep that page; the transforms skip it.
+  const noRecord = number.text() === 'Parcel Number' && $('#ddlTaxYear option').length > 0 &&
+    !$('#form1 span[id^="lbl"]').not('#lblParcelNum, #lblValInfoMessage').text().trim();
+  if (number.length !== 1 ||
+      (!noRecord && number.text().trim().replace(/-/g, '').toUpperCase() !== apn) ||
       $('form#form1').attr('action') !== './Parcel-Details.aspx?parcel_ID=' + apn) {
     throw Error('Missing or mismatched Pinal parcel');
   }
