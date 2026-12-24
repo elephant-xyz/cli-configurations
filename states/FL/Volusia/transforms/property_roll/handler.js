@@ -3,10 +3,14 @@ const clean = (value) =>
     .replace(/\s+/g, ' ')
     .trim()
 const suffixes =
-  /^(?:ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|TRCE|PASS|XING|WALK|LNDG|GLN|PLZ|ROW|BND|HOLW|PARK|BLF|PLN|BR|KY|HBR|LKS|CSWY|GRV|LK|RTE|VW|RDG|MDWS|ML|GDNS|COR|HTS|SHRS|TRAK|IS|VLG|GTWY|PNE|VIS|EST|BCH|ALY|FWY)$/
-// What VCPA types as the street of land that has none: a note, water or a railroad.
+  /^(?:ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|TRCE|PASS|XING|WALK|LNDG|GLN|PLZ|ROW|BND|HOLW|PARK|BLF|PLN|BR|KY|HBR|LKS|CSWY|GRV|LK|RTE|VW|RDG|MDWS|ML|GDNS|COR|HTS|SHRS|TRAK|IS|VLG|GTWY|PNE|VIS|EST|BCH)$/
+// The lexicon's own rule for street_name: no direction words.
+const lexiconStreet =
+  /^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*\b(?:E|N|S|W)$)/
+// Notes VCPA types instead of a street, and what land without a number may lie on instead.
 const noStreet =
-  /^$|^NO (?:ST|ROAD)| - NO (?:ROAD|NAME)$|\bNOT AVAIL|^VACANT$|^MULTIPLE LOCATIONS$|^ALL (?:SUBDIVISION )?STREETS$|^RIGHT OF WAY$|\bRETENTION AREA$|^LAKE \w+$|\b(?:LAKES?|RIVER|CANAL|RR)$/
+  /^$|^NO (?:ST|ROAD)| - NO (?:ROAD|NAME)$|\bNOT AVAIL|^VACANT$|^MULTIPLE LOCATIONS$|^ALL (?:SUBDIVISION )?STREETS$|^RIGHT OF WAY$/
+const waterOrRail = /\bRETENTION AREA$|^LAKE \w+$|\b(?:LAKES?|RIVER|CANAL|RR)$/
 // Returns the address, or the reason why the source does not give one.
 function address(r, propertyType) {
   const [number, pre, street, suffix, unitText, cityText, zip, full] = [
@@ -20,7 +24,8 @@ function address(r, propertyType) {
     'ADDRFULL',
   ].map((k) => clean(r[k]).toUpperCase())
   const no = number === '0' ? '' : number
-  if (!no && noStreet.test(clean(street + ' ' + suffix))) return 'NO_STREET_ADDRESS'
+  const location = clean(street + ' ' + suffix)
+  if (noStreet.test(location) || (!no && waterOrRail.test(location))) return 'NO_STREET_ADDRESS'
   // (PAPER) marks a platted street that was never built. COUNTY means outside any city.
   const name = street.replace(/ \(PAPER\)$/, '')
   const unit = unitText.replace(/^(?:(?:UNIT|UT|APT|STE|SUITE) |# ?)/, '')
@@ -32,8 +37,9 @@ function address(r, propertyType) {
     (pre && !/^(?:N|NE|E|SE|S|SW|W|NW)$/.test(pre)) ||
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(name) ||
     !/[A-Z]/.test(name) ||
+    !lexiconStreet.test(name) ||
     // In VCPA street names TR is always Trail; Terrace is TER.
-    (suffix && suffix !== 'TR' && !suffixes.test(suffix)) ||
+    (suffix && !/^(?:TR|ALY|FWY)$/.test(suffix) && !suffixes.test(suffix)) ||
     (city && !/^[A-Z][A-Z .'-]+$/.test(city)) ||
     (zip && !/^3[2-4]\d{3}(?:-?\d{4})?$/.test(zip)) ||
     (clean(r.STATECODE) && clean(r.STATECODE) !== 'FL') ||
@@ -41,16 +47,21 @@ function address(r, propertyType) {
       full + ' ' + city,
     ) ||
     (unitText &&
-      (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || !/^[A-Z]$|[1-9]/.test(unit))) ||
+      (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(0+|NA|TBD|NONE|UNKNOWN)$/.test(unit))) ||
     (propertyType === 'Unit' && !unit)
   )
     return 'NO_UNAMBIGUOUS_SITUS'
   // VCPA prints the unit first (5D-110 CYPRESS WOODS CT) and a direction last (US HWY 1 N).
+  // Words printed first are not units: AV-100 ..., ETAL-1180 ...
   const line = [number, pre, street, suffix].filter(Boolean).join(' ')
-  const printed = unit && full.startsWith(unitText + '-') ? full.slice(unitText.length + 1) : full
-  const rest = printed.startsWith(line) ? printed.slice(line.length) : null
+  const unitFirst = /^[A-Z]$|[1-9]/.test(unit) && full.startsWith(unitText + '-' + line)
+  const start = unitFirst ? unitText + '-' + line : line
+  const rest = full.startsWith(start) ? full.slice(start.length) : null
   const unitLast =
-    unit && [' #', ' # ', ' UNIT ', ' APT ', ' STE ', ' '].some((x) => rest === x + unit)
+    unit &&
+    !unitFirst &&
+    (rest === ' ' + unitText ||
+      [' #', ' # ', ' UNIT ', ' APT ', ' STE ', ' '].some((x) => rest === x + unit))
   const post = unitLast ? null : /^ (N|NE|E|SE|S|SW|W|NW)$/.exec(rest)?.[1]
   if (rest !== '' && !unitLast && !post) return 'NO_UNAMBIGUOUS_SITUS'
   return {
@@ -400,9 +411,6 @@ function ownerRecord(name) {
     },
   }
 }
-// The lexicon's own rule for street_name: no direction words.
-const lexiconStreet =
-  /^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*\b(?:E|N|S|W)$)/
 function mailing(r) {
   if (
     clean(r.MAILADDR2) ||

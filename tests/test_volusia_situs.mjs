@@ -66,6 +66,10 @@ const cases = [
   ['unit printed first', { PC: '0400', UNITNO: '5D', ADDRFULL: '5D-100 SAMPLE OAK DR' }, { street_number: '100', unit_identifier: '5D' }],
   ['unit with its label', { PC: '0400', UNITNO: 'UT 17', ADDRFULL: 'UT 17-100 SAMPLE OAK DR' }, { unit_identifier: '17' }],
   ['unit with #', { UNITNO: '#C', ADDRFULL: '#C-100 SAMPLE OAK DR' }, { unit_identifier: 'C' }],
+  ['unit label repeated last', { UNITNO: 'UT 17', ADDRFULL: '100 SAMPLE OAK DR UT 17' }, { unit_identifier: '17' }],
+  ['labelled penthouse', { UNITNO: 'PH', ADDRFULL: '100 SAMPLE OAK DR UNIT PH' }, { unit_identifier: 'PH' }],
+  ['unit first that looks like the trailing direction', { UNITNO: 'S', ADDRFULL: 'S-100 SAMPLE OAK DR S' }, { unit_identifier: 'S', street_post_directional_text: 'S' }],
+  ['unit last that looks like a direction', { UNITNO: 'S', ADDRFULL: '100 SAMPLE OAK DR S' }, { unit_identifier: 'S', street_post_directional_text: null }],
   ['TR is Trail', { ADRSUF: 'TR', ADDRFULL: '100 SAMPLE OAK TR' }, { street_suffix_type: 'Trl' }],
   ['trailing direction', { ADDRFULL: '100 SAMPLE OAK DR S' }, { street_suffix_type: 'Dr', street_post_directional_text: 'S' }],
   ['unit first and trailing direction', { UNITNO: '311', ADRSTR: 'US HWY 1', ADRSUF: '', ADDRFULL: '311-100 US HWY 1 N' }, { street_name: 'US HWY 1', street_suffix_type: null, street_post_directional_text: 'N', unit_identifier: '311' }],
@@ -84,6 +88,8 @@ const cases = [
   ['conflicting full address', { ADDRFULL: '102 SAMPLE OAK DR' }, 'NO_UNAMBIGUOUS_SITUS'],
   ['road without access', { ...land, ADRNO: '', ADRSTR: 'SR 44 (NO ACCESS)', ADRSUF: '', ADDRFULL: 'SR 44 (NO ACCESS)' }, 'NO_UNAMBIGUOUS_SITUS'],
   ['malformed city', { CITYNAME: 'COUNTY SPLIT 022' }, 'NO_UNAMBIGUOUS_SITUS'],
+  ['street name the lexicon refuses', { ADRSTR: 'AVENUE W', ADRSUF: '', ADDRFULL: '100 AVENUE W' }, 'NO_UNAMBIGUOUS_SITUS'],
+  ['a note with a number', { ADRSTR: 'NO STREET', ADRSUF: '', ADDRFULL: '100 NO STREET' }, 'NO_STREET_ADDRESS'],
   ['malformed ZIP', { ZIP1: '99999' }, 'NO_UNAMBIGUOUS_SITUS'],
   ...[
     'NO STREET', 'NO ST', 'NO STEET', 'NO STRESET', 'NO ST S071', 'NO ROAD', '',
@@ -134,6 +140,7 @@ for (const [mail, city, street] of [
   ['12 N W 90TH ST', 'ORLANDO'],
   ['12 SAMPLE PARK E BLVD', 'ORLANDO'],
   ['12 SAMPLE PINE TR', 'ORLANDO'],
+  ['12 SAMPLE PINE ALY', 'ORLANDO'],
   ['12 SAMPLE PINE ST', 'ST. LOUIS'],
 ])
   test(`property_roll: mailing address ${mail}, ${city}`, async () => {
