@@ -1,16 +1,35 @@
 version: 1
 sources:
+  erp: {mode: list, host: ca.dep.state.fl.us}
   appraiser: {mode: direct, host: search.pascopa.com}
+  weekly: {mode: bulk, host: ftp01.pascopa.com}
 datasets:
+  projects: {sources: [erp]}
   parcels: {sources: [appraiser]}
+  weekly_parcels: {sources: [weekly], assemble: by_parcel}
 transforms:
+  erp_permit: {dataset: projects}
   county: {dataset: parcels}
   tax: {dataset: parcels}
   sales_history: {dataset: parcels}
+  weekly_county: {dataset: weekly_parcels}
+  weekly_sales: {dataset: weekly_parcels}
 publications:
-  County: [county]
+  Property Improvement: [erp_permit]
+  County: [county, weekly_county]
   Tax: [tax]
-  Sales History: [sales_history]
+  Sales History: [sales_history, weekly_sales]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
+publication_priority:
+  County:
+    - transform: county
+      hosts: [search.pascopa.com]
+    - transform: weekly_county
+      hosts: [ftp01.pascopa.com]
+  Sales History:
+    - transform: sales_history
+      hosts: [search.pascopa.com]
+    - transform: weekly_sales
+      hosts: [ftp01.pascopa.com]
