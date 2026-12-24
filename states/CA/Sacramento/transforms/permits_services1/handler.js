@@ -47,7 +47,7 @@ function parseAddress(line, city, postal) {
   if (!/^[1-9]\d*[A-Z]?(?: |$)/.test(street)) {
     return { ok: false, reason: 'NO_HOUSE_NUMBER' }
   }
-  if (!/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street)) {
+  if (!/^[1-9]\d*[A-Z]? [A-Z0-9][A-Z0-9 '-]*$/.test(street) || /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street)) {
     return { ok: false, reason: 'INVALID_SITUS_ADDRESS' }
   }
   const tokens = street.split(' ')

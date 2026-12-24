@@ -18,7 +18,7 @@ function address(line, city, postal, unit, vacant) {
   // A leading blank is an empty house number. The lexicon accepts that for land without a building only.
   const numberless = vacant && /^\s/.test(line) && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
   if (!town || !/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town) || !zip || !/^9[56]/.test(zip[1]) ||
-      !(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/).test(street) || invalid.test(street) ||
+      !(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]? [A-Z0-9][A-Z0-9 '-]*$/).test(street) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
       (identifier != null && (/^0+$/.test(identifier) || (noUnit && !/\d|^[A-Z]{1,2}$/.test(identifier)) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
     return { reason: 'INVALID_SITUS_ADDRESS' }
@@ -33,7 +33,7 @@ function address(line, city, postal, unit, vacant) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if ((numberless && !suffix) || !/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
+  if ((numberless && !suffix) || /^(?!(?:US|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
     return { reason: 'AMBIGUOUS_STREET_NAME' }
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,

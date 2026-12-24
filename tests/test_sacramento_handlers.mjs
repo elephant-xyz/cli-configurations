@@ -41,10 +41,12 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     assert.ok(land.links.includes('normalized_address > source_http_request_assessment'))
     assert.equal((await parcel(transform, ' 24TH ST')).files.normalized_address.street_name, '24TH')
     assert.equal((await parcel(transform, ' 100 SAMPLE OAK RD')).files.normalized_address.street_number, '100')
+    assert.equal((await parcel(transform, '100 STATE HWY 99', { unit: '0' })).files.normalized_address.street_name, 'STATE HWY 99')
     for (const [line, options] of [
       [' SAMPLE OAK RD', { structure: 5 }], [' SAMPLE OAK RD', { structure: null }], ['SAMPLE OAK RD', {}],
       [' SAMPLE OAK', {}], [' RD', {}], [' 100-110 SAMPLE OAK RD', {}], [' 100SAMPLE OAK RD', {}], [' UNKNOWN RD', {}],
       [' SAMPLE OAK RD', { year: 2025 }], ['100 SAMPLE OAK RD UNIT 3.5', { unit: '0' }], ['100 SAMPLE MALL 500', { unit: '0' }],
+      ['100 SAMPLE HWY 500', { unit: '0' }], ['100 - 110 SAMPLE MALL', { unit: '0' }],
     ]) assert.equal((await parcel(transform, line, options)).kind, 'reject', line)
   })
 
@@ -97,7 +99,7 @@ for (const [name, permit] of Object.entries({
     }
     for (const line of [
       '100 SAMPLE OAK WAY, APT# 4,5,6', '100 SAMPLE OAK WAY, APT# 101/201', '100 SAMPLE OAK WAY, BLDG#', '100 SAMPLE OAK WAY, BLDG# 14 UNITS',
-      '100 E ST', '100 E ST 8', '100 COUNTY RD 19', '100 AVE 26',
+      '100 E ST', '100 E ST 8', '100 COUNTY RD 19', '100 AVE 26', '100 - 110 SAMPLE MALL, UNIT# 19',
       '100 SAMPLE OAK WAY 95815', '100 SAMPLE OAK WAY 958151234', '100 SAMPLE OAK WAY, APT# 3.5',
     ]) assert.equal((await permit(line)).kind, 'reject', line)
   })
