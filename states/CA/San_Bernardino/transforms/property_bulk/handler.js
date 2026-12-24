@@ -1,9 +1,11 @@
 const text = (value) => String(value ?? '').trim() || null
 
-function address(number, direction, name, suffix, city, zip) {
+function address(number, direction, name, suffix, city, zip, vacant) {
   const street = text(name)?.toUpperCase()
   const town = text(city)?.toUpperCase()
   const type = text(suffix)?.toUpperCase()
+  // One source leaves an unknown ZIP empty, the other prints 00000.
+  const noZip = /^0*$/.test(text(zip) ?? '')
   const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(text(zip))
   const suffixes =
     'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn'.split(
@@ -11,10 +13,17 @@ function address(number, direction, name, suffix, city, zip) {
     )
   const typeCode = suffixes.find((s) => s.toUpperCase() === type)
   const dir = text(direction)?.toUpperCase() ?? null
+  // The lexicon accepts a street without a house number for a LandParcel without a building only.
+  // A unit label, another number, a cut route name, an intersection or a relative place is not a street.
+  const numberless =
+    vacant &&
+    /^0?$/.test(text(number) ?? '') &&
+    typeCode &&
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)
   const missing =
     /^(?:UNKNOWN|UNASSIGNED|NONE|NULL|N\/?A|NOT AVAILABLE|VACANT|NO ADDRESS|UNNAMED|TBD|PRIVATE|ADDRESS NOT ASSIGNED)$|PROTECTED|GOV\.? CODE/
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(text(number) ?? '') ||
+    !(numberless || /^[1-9]\d*[A-Z]?$/.test(text(number) ?? '')) ||
     !street ||
     !/[A-Z0-9]/.test(street) ||
     missing.test(street) ||
@@ -24,12 +33,11 @@ function address(number, direction, name, suffix, city, zip) {
     !town ||
     !/^[A-Z][A-Z '-]*$/.test(town) ||
     missing.test(town) ||
-    !postal ||
-    !/^9[0-6]\d{3}$/.test(postal[1])
+    !((noZip && typeCode) || /^9[0-6]\d{3}$/.test(postal?.[1]))
   )
     return null
   return {
-    street_number: text(number),
+    street_number: numberless ? null : text(number),
     street_pre_directional_text: dir,
     street_name: street,
     street_suffix_type: typeCode ?? null,
@@ -40,7 +48,7 @@ function address(number, direction, name, suffix, city, zip) {
     county_name: 'San Bernardino',
     state_code: 'CA',
     country_code: 'US',
-    postal_code: postal[1],
+    postal_code: noZip ? null : postal[1],
     plus_four_postal_code: postal?.[2] ?? null,
   }
 }
@@ -112,11 +120,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     p.SITUS_TYPE,
     p.SITUS_CITY,
     p.SITUS_ZIP,
+    p.TYPEUSE === '000' && text(p.IMPR_VALUE) === '0',
   )
   if (!situs) return reject('MISSING_OR_AMBIGUOUS_SITUS')
   // The component fields have no separate unit. Reject extra text in the full situs.
   const full = [
-    situs.street_number,
+    situs.street_number ?? '0',
     situs.street_pre_directional_text,
     situs.street_name,
     situs.street_suffix_type,
