@@ -3,7 +3,7 @@ function clean(value) {
 }
 
 const streetTypes = 'ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH'
-const trailingUnit = new RegExp('^(\\d+[A-Z]? .+ (?:' + streetTypes + ')) (\\d+[A-Z]?)$')
+const trailingUnit = new RegExp('^(\\d+[A-Z]? .+ (?:' + streetTypes + ')) (\\d{1,5}[A-Z]?)$')
 const inlineNumber = new RegExp('\\b(?:' + streetTypes + ') \\d')
 
 function parseAddress(line, city, postal) {

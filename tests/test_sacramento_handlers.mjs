@@ -44,7 +44,7 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     for (const [line, options] of [
       [' SAMPLE OAK RD', { structure: 5 }], [' SAMPLE OAK RD', { structure: null }], ['SAMPLE OAK RD', {}],
       [' SAMPLE OAK', {}], [' RD', {}], [' 100-110 SAMPLE OAK RD', {}], [' 100SAMPLE OAK RD', {}], [' UNKNOWN RD', {}],
-      [' SAMPLE OAK RD', { year: 2025 }], ['100 SAMPLE OAK RD UNIT 3.5', { unit: '0' }],
+      [' SAMPLE OAK RD', { year: 2025 }], ['100 SAMPLE OAK RD UNIT 3.5', { unit: '0' }], ['100 SAMPLE MALL 500', { unit: '0' }],
     ]) assert.equal((await parcel(transform, line, options)).kind, 'reject', line)
   })
 
@@ -98,7 +98,7 @@ for (const [name, permit] of Object.entries({
     for (const line of [
       '100 SAMPLE OAK WAY, APT# 4,5,6', '100 SAMPLE OAK WAY, APT# 101/201', '100 SAMPLE OAK WAY, BLDG#', '100 SAMPLE OAK WAY, BLDG# 14 UNITS',
       '100 E ST', '100 E ST 8', '100 COUNTY RD 19', '100 AVE 26',
-      '100 SAMPLE OAK WAY 95815', '100 SAMPLE OAK WAY, APT# 3.5',
+      '100 SAMPLE OAK WAY 95815', '100 SAMPLE OAK WAY 958151234', '100 SAMPLE OAK WAY, APT# 3.5',
     ]) assert.equal((await permit(line)).kind, 'reject', line)
   })
 }
