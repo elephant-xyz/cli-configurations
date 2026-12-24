@@ -60,7 +60,9 @@ function address(row) {
   // 0 is no house number. The lexicon accepts that for a LandParcel without a building only.
   const thru = row.nucleus_situs_thru_nbr
   const numberless = row.situs_address === 0 && !thru && row.asr_impr === 0 && row.total_lvg_area === 0 &&
-    row.unitqty === 0 && suffix && city && !unit
+    row.unitqty === 0 && suffix && city && !unit &&
+    // no placeholder, unit label, other number, cut route name, intersection or relative place
+    !/[^A-Z0-9 '-]|^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/i.test(street)
   if (
     !(numberless || (Number.isInteger(row.situs_address) && row.situs_address > 0)) ||
     !street ||

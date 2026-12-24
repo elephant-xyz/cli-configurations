@@ -22,6 +22,7 @@ for (const transform of ['county', 'sales_history']) {
     for (const fields of [
       { asr_impr: 5 }, { asr_impr: null }, { total_lvg_area: 500 }, { unitqty: 1 }, { unitqty: null }, { situs_suffix: '' },
       { situs_street: '' }, { situs_community: '' }, { situs_suite: '5' }, { nucleus_situs_thru_nbr: 40 }, { situs_address: null },
+      { situs_street: 'UNNAMED DIRT' }, { situs_street: 'SAMPLE & OAK' }, { situs_street: 'LOT 5 SAMPLE' }, { situs_street: 'OFF SAMPLE' }, { situs_street: 'US', situs_suffix: 'HWY' },
     ]) assert.equal((await parcel(transform, { situs_address: 0, ...fields })).reason, 'INVALID_SITUS_ADDRESS', JSON.stringify(fields))
   })
 
