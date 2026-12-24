@@ -11,7 +11,7 @@ function situs(p) {
       !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !/^(?!00000)\d{5}$/.test(p.STR_ZIP) ||
       !/^[1-9]\d*$/.test(p.STR_NUM) || !/^(?:[A-Z]|1\/2)?$/.test(p.STR_NUM_SFX) ||
       !directions.test(p.STR_PFX) || !directions.test(p.STR_SFX_DIR) || (p.STR_SFX && !suffix) ||
-      !/^[A-Z0-9 .'-]+$/.test(p.STR_NAME) || /\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(p.STR_NAME) ||
+      !/^[A-Z0-9 .'-]+$/.test(p.STR_NAME) || /(?<!')\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(p.STR_NAME) ||
       (p.STR_UNIT && !/^[A-Z0-9][A-Z0-9 .-]*$/.test(unit))) return null
   return {
     city_name: p.STR_CITY, county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
@@ -58,8 +58,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const address = situs(p)
   if (!address) return reject('INVALID_PROPERTY_SITUS')
   const parcel_identifier = key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$1 $2 $3 $4 $5 $6')
-  const unit = p.PARCEL_TYPE === 'Condo' && /\bCONDO(?:MINIUM)?\b/i.test(p.PROPERTY_USE)
   const built = amount(p.TOTAL_GROSS_SQFT) > 0
+  // Many condominium villas have their own house number and no unit: publish the building and leave out the estate type.
+  const unit = p.PARCEL_TYPE === 'Condo' && /\bCONDO(?:MINIUM)?\b/i.test(p.PROPERTY_USE) && !(built && !address.unit_identifier)
   const property = {
     parcel_identifier, property_type: unit ? 'Unit' : built ? 'Building' : 'LandParcel',
     property_legal_description_text: p.LEGAL || null

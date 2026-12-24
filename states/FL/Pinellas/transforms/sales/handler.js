@@ -31,13 +31,18 @@ function situs($) {
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
   const suffix = parts.length > 1 && suffixes.find(s => s.toUpperCase() === parts[parts.length - 1])
   if (suffix) parts.pop()
-  if (!number || !parts.length || !/[A-Z]/.test(parts.join(' ')) ||
-      /^(?:UNKNOWN|UNASSIGNED|NONE|VACANT|NO ADDRESS|NO SITE ADDRESS|N A|TBD)$/.test(parts.join(' ')) ||
+  const name = parts.join(' ')
+  // Land without a building may have a clear street and no house number. A boat slip is not land.
+  const numberless = !number && !unit && suffix && $('#tbs').text().trim() === '0' &&
+    !/w\/\s*improvement|\bslip\b/i.test($('#property_use').text()) &&
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|SLIP)(?: |$)|.*(?:\.|- | -))/.test(name)
+  if ((!number && !numberless) || !parts.length || !/[A-Z]/.test(name) ||
+      /^(?:UNKNOWN|UNASSIGNED|NONE|VACANT|NO ADDRESS|NO SITE ADDRESS|N A|TBD)$/.test(name) ||
       (parts.length === 1 && suffixes.some(s => s.toUpperCase() === parts[0]))) return null
   return {
     city_name: city[1], county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
     postal_code: city[2], plus_four_postal_code: city[3] || null,
-    street_number: number, street_name: parts.join(' '), street_suffix_type: suffix || null,
+    street_number: number, street_name: name, street_suffix_type: suffix || null,
     street_pre_directional_text: pre, street_post_directional_text: post,
     unit_identifier: unit || null, route_number: null
   }
@@ -79,7 +84,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const buildings = $('#tbs').text().trim().replace(/,/g, '')
   if (!use || !/^\d+$/.test(buildings)) return reject('INVALID_PROPERTY_DETAILS')
   const built = Number(buildings) > 0
-  const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use)
+  // Many condominium villas have their own house number and no unit: publish the building and leave out the estate type.
+  const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use) && !(built && !address.unit_identifier)
   const property = {
     parcel_identifier,
     property_type: condo ? 'Unit' : built ? 'Building' : 'LandParcel',
@@ -122,11 +128,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
     sales.push(sale)
   }
-  if (!sales.some(sale => sale.purchase_price_amount != null)) return reject('MISSING_SALE_PRICE')
   // The standalone Sales History schema has a single property_has_sales_history link.
   sales.sort((a, b) => a.ownership_transfer_date < b.ownership_transfer_date ? 1 :
     a.ownership_transfer_date > b.ownership_transfer_date ? -1 : 0)
-  const primary = sales.find(sale => sale.purchase_price_amount != null)
+  const primary = sales.find(sale => sale.purchase_price_amount != null) ?? sales[0]
 
   await writeJson('source_http_request', request)
   async function writeEntity(type, name, entity) {
