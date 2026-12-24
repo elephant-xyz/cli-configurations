@@ -17,7 +17,7 @@ for (const transform of ['property', 'sales']) {
   test('Pima ' + transform + ': a zero-padded or multi-lot legal text is no lot conflict', async () => {
     for (const [LEGAL1, subdivision, block] of [
       ['SAMPLE ESTATES LOT 5 BLK 2', 'SAMPLE ESTATES', '2'], ['SAMPLE ESTATES    LOT 0005 BLK 002', 'SAMPLE ESTATES', '002'],
-      ["SAMPLE ESTATES LOT 5 & W30' LOT 4 BLK 2", null, null], ['SAMPLE RESUB OF LOTS 1 2 & 3 LOT 5 BLK 2', 'SAMPLE RESUB OF LOTS 1 2 & 3', '2'],
+      ["SAMPLE ESTATES LOT 5 & W30' LOT 4 BLK 2", null, null], ["SAMPLE ESTATES LOT 5& W30' LOT 4", null, null], ['SAMPLE RESUB OF LOTS 1 2 & 3 LOT 5 BLK 2', 'SAMPLE RESUB OF LOTS 1 2 & 3', '2'],
       ['SAMPLE ESTATES LOT 4 BLK 1 & LOT 005 BLK 2', null, null],
     ]) {
       const { files } = await run(transform, { LEGAL1 })
@@ -25,7 +25,7 @@ for (const transform of ['property', 'sales']) {
     }
     const { files } = await run(transform, { LOT_R: '005', LEGAL1: 'SAMPLE ESTATES LOT 005 BLK 2' })
     assert.deepEqual([files.location.lot, files.location.block], ['005', '2'])
-    for (const LEGAL1 of ['SAMPLE ESTATES LOT 6', 'SAMPLE RESUB OF LOTS 1 2 & 3 LOT 6', 'SAMPLE RESUB OF LOT 5 LOT 6', 'SAMPLE ESTATES LOT 5-A & LOT 4'])
+    for (const LEGAL1 of ['SAMPLE ESTATES LOT 6', 'SAMPLE RESUB OF LOTS 1 2 & 3 LOT 6', 'SAMPLE RESUB OF LOT 5 LOT 6', 'SAMPLE REPLAT OF LOT 5 LOT 6', 'SAMPLE ESTATES LOT 5-A & LOT 4'])
       assert.equal((await run(transform, { LEGAL1 })).reason, 'CONFLICTING_LOTS', LEGAL1)
   })
 }
@@ -41,7 +41,7 @@ test('Pima sales: older deeds are read with a short sequence or without one', as
     assert.equal(files.sales_history.ownership_transfer_date, (fields.RECORDDATE ?? '20200102').replace(/(....)(..)(..)/, '$1-$2-$3'))
   }
   assert.equal((await run('sales', { RECORDDATE: '19930102', SEQ_NUM_D: 92000001 })).reason, 'DEED_YEAR_MISMATCH')
-  for (const fields of [{ SEQ_NUM_D: 12345 }, { SEQ_NUM_D: 0 }, { RECORDDATE: '20920102', SEQ_NUM_D: 92000001 }, { SEQ_NUM_D: null }, { RECORDDATE: '20000102', SEQ_NUM_D: '00000000' }, { RECORDDATE: '19800102', SEQ_NUM_D: 0, DOCKET: '12' }, { RECORDDATE: null, SEQ_NUM_D: 0 }])
+  for (const fields of [{ SEQ_NUM_D: 12345 }, { RECORDDATE: '19920102', SEQ_NUM_D: null }, { RECORDDATE: '19920102', SEQ_NUM_D: 92000000 }, { SEQ_NUM_D: 0 }, { RECORDDATE: '20920102', SEQ_NUM_D: 92000001 }, { SEQ_NUM_D: null }, { RECORDDATE: '20000102', SEQ_NUM_D: '00000000' }, { RECORDDATE: '19800102', SEQ_NUM_D: 0, DOCKET: '12' }, { RECORDDATE: null, SEQ_NUM_D: 0 }])
     assert.equal((await run('sales', fields)).reason, 'INCOMPLETE_DEED', JSON.stringify(fields))
 })
 
