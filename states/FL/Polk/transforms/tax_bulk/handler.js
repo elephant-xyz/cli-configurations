@@ -19,7 +19,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Two blanks separate street and city. With a second gap the border is not known.
   const site = /^(\S+(?: \S+)*)\s{2,}(\S+(?: \S+)*?)\s+(\d{5}(?:-\d{4})?)$/.exec(row.PROP_LOCATION?.trim())
   if (!site) return reject('INCOMPLETE_PROPERTY_ADDRESS')
-  const physical = address(site[1], site[2] + ' FL ' + site[3], row.TOT_BLD_VAL === 0)
+  const physical = address(site[1], site[2] + ' FL ' + site[3], row.TOT_BLD_VAL === 0 && !/\bCONDO/i.test(row.SHORT_DESC + ' ' + row.DOR_USECD))
   if (!physical) return reject('AMBIGUOUS_PROPERTY_ADDRESS')
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||
       (row.DOR_USECD != null && typeof row.DOR_USECD !== 'string')) return reject('INVALID_PARCEL_DETAILS')

@@ -36,6 +36,8 @@ for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
       ['SAMPLE OAK RD LOT 5', 0], ['LOT5 SAMPLE RD', 0], ['N 0 SAMPLE RD', 0], ['N OF LAKE SAMPLE RD', 0], ['OFF SAMPLE RD', 0], ['SAMPLE OAK RD & ELM RD', 0], ['SAMPLE OAK RD AND ELM RD', 0], ['UNKNOWN RD', 0], ['US HWY', 0],
     ]) assert.deepEqual(await parcel(transform, { PROP_LOCATION: line + '  FORT MEADE 33841', TOT_BLD_VAL: value }),
       { kind: 'reject', reason: 'AMBIGUOUS_PROPERTY_ADDRESS' }, line)
+    for (const fields of [{ SHORT_DESC: 'SAMPLE CONDOMINIUM UNIT 12' }, { DOR_USECD: '0400 (Condominium)' }])
+      assert.equal((await parcel(transform, { PROP_LOCATION: 'SAMPLE OAK RD  LAKELAND 33801', ...fields })).reason, 'AMBIGUOUS_PROPERTY_ADDRESS')
     for (const line of [' FROSTPROOF 33843', '100 SAMPLE OAK RD  WINTER  HAVEN 33880', '100 SAMPLE  OAK RD  LAKELAND 33801'])
       assert.equal((await parcel(transform, { PROP_LOCATION: line })).reason, 'INCOMPLETE_PROPERTY_ADDRESS', line)
   })
