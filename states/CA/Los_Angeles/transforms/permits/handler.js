@@ -1,10 +1,12 @@
 function address(street, city, zip) {
   if (typeof street !== 'string' || (city != null && typeof city !== 'string')) return null;
-  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '').split(/\s+/);
+  const line = street.trim().toUpperCase().replace(/[.,]/g, '').replace(/\s+/g, ' ');
+  // "100", "100 1/2", "100-102" and "100-100 1/2" are house numbers as the city prints them.
+  const number = /^\d+[A-Z]?(?: [1-3]\/[2-4])?(?:-\d+[A-Z]?(?: [1-3]\/[2-4])?)?(?= )/.exec(line)?.[0] ?? null;
+  const parts = line.slice(number?.length).trim().split(' ');
   const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
     AVENUE: 'AVE', BOULEVARD: 'BLVD', DRIVE: 'DR', ROAD: 'RD', COURT: 'CT', PLACE: 'PL',
     LANE: 'LN', CIRCLE: 'CIR', TERRACE: 'TER', HIGHWAY: 'HWY', PARKWAY: 'PKWY', TRAIL: 'TRL' };
-  const number = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/.test(parts[0]) ? parts.shift() : null;
   const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE|SUITE|APARTMENT)$|#)/.test(s));
   const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APARTMENT|APT|STE|SUITE|#)\s*/, '') : null;
   if (unitAt >= 0 && !unit) return null;
@@ -95,7 +97,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_PERMIT_DATES');
   // LADBS gives a primary street and ZIP. Planning districts do not establish a postal city.
   const normalized = address(row.primary_address, null, row.zip_code);
-  if (!normalized || !/^[1-9]\d*[A-Z]?$/.test(normalized.street_number || '') ||
+  const [low, high = low] = (normalized?.street_number || '').split('-').map(n => parseInt(n, 10));
+  if (!normalized || !(low > 0 && high >= low) ||
+      // After a range or fraction, text behind the street type ("DR LOT 12") is not a street name.
+      (/[- ]/.test(normalized.street_number) && !normalized.street_suffix_type &&
+        !/^(?:[A-Z]+|AVENUE \d+)$/.test(normalized.street_name)) ||
       !normalized.street_name || !/[A-Z]/.test(normalized.street_name) ||
       /\b(?:UNKNOWN|NONE|NULL|UNASSIGNED|VACANT|NO ADDRESS|TBD)\b|[\/#]/.test(normalized.street_name) ||
       (normalized.unit_identifier && (!/^[A-Z0-9-]+$/.test(normalized.unit_identifier) ||
