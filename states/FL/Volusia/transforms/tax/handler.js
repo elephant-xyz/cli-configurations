@@ -82,7 +82,9 @@ function parcel(r) {
   if (clean(r.SUBDIV)) property.subdivision = clean(r.SUBDIV)
   return property
 }
-// VCPA exports every field quoted. Preserve interior spaces and doubled quotes.
+// VCPA exports every field quoted, sometimes with unescaped interior quotes
+// (e.g. bearings or quoted plat text in LEGAL3). Try strict RFC-4180 first,
+// then fall back to line-wise "," splitting when every row is quote-wrapped.
 function rows(text) {
   const result = []
   const field = /"((?:[^"]|"")*)"(,|\r?\n|$)/y
@@ -91,7 +93,12 @@ function rows(text) {
   while (i < text.length) {
     field.lastIndex = i
     const part = field.exec(text)
-    if (!part) return null
+    if (!part) {
+      const lines = text.replace(/\r?\n$/, '').split(/\r?\n/)
+      if (!lines.length || lines.some((l) => l.length < 2 || !l.startsWith('"') || !l.endsWith('"')))
+        return null
+      return lines.map((l) => l.slice(1, -1).split('","'))
+    }
     i = field.lastIndex
     row.push(part[1].replace(/""/g, '"'))
     if (part[2] !== ',') {

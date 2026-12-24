@@ -143,12 +143,25 @@ function address(line, cityZip) {
 }
 
 // Tie the PDF's recording stamp to the same index instrument before extracting collateral.
+// Top-left Prepared-By/Return-To blocks interleave with the top-right clerk stamp in OCR order.
 function matchesStamp(text, doc, number, recorded) {
-  const header = text.slice(0, 500).replace(/\s+/g, ' ')
-  const stamp = /\bINSTR\s*#\s*(\d+)\s+BK\s*(\d+)\s+PGS?\s*(\d+)\b.{0,45}?(\d\d?)\/(\d\d?)\/(\d{4})\b/i.exec(header)
-  return stamp && stamp[1] === number && +stamp[2] === doc.book && +stamp[3] === doc.page &&
-      [stamp[6], stamp[4].padStart(2,'0'), stamp[5].padStart(2,'0')].join('-') === recorded &&
-      /POLK COUNTY/i.test(header)
+  const header = text.slice(0, 1200).replace(/\s+/g, ' ')
+  const hasInstr = [...header.matchAll(/\bINSTR\s*(?:[#=:•.-]\s*)?(\d+)\b/gi)].some(
+    (m) => m[1] === number,
+  )
+  const hasBookPage = [...header.matchAll(/\bBK\s*(\d+)\s+PGS?\s*(\d+)\b/gi)].some(
+    (m) => +m[1] === doc.book && +m[2] === doc.page,
+  )
+  const hasDate = [
+    ...header.matchAll(
+      /\bRECORDED\s+(\d\d?)\/(\d\d?)\/(\d{4})\b|\b(\d\d?)\/(\d\d?)\/(\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M\b/gi,
+    ),
+  ].some(
+    (m) =>
+      [m[3] || m[6], (m[1] || m[4]).padStart(2, '0'), (m[2] || m[5]).padStart(2, '0')].join('-') ===
+      recorded,
+  )
+  return hasInstr && hasBookPage && hasDate && /\bPOLK COUNTY\b/i.test(header)
 }
 
 function collateral(text, spare) {
@@ -254,8 +267,11 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const pages = ocr(bytes, { engines: true, pages: 4 })
   if (!pages.length || pages.length > 4) return reject('INVALID_INSTRUMENT_PAGES')
   const texts = pages.map(p => p.vision || p.tesseract || p.livetext || '')
-  if (!matchesStamp(texts[0], doc, instrumentNumber, recordDate)) return reject('STAMP_INDEX_MISMATCH')
-  const stamp = /\bPGS?\s*(\d+)\s*[-–]\s*(\d+)\b/i.exec(texts[0].slice(0, 360))
+  const stampText = [pages[0].vision, pages[0].livetext, pages[0].tesseract].find(
+    (t) => t && matchesStamp(t, doc, instrumentNumber, recordDate),
+  )
+  if (!stampText) return reject('STAMP_INDEX_MISMATCH')
+  const stamp = /\bBK\s*\d+\s+PGS?\s*(\d+)\s*[-–]\s*(\d+)\b/i.exec(stampText.slice(0, 1200))
   if (stamp && (Number(stamp[1]) !== doc.page || Math.min(4, Number(stamp[2]) - Number(stamp[1]) + 1) !== pages.length))
     return reject('INCOMPLETE_INSTRUMENT')
   const text = texts.join(' ').replace(/\s+/g, ' ')

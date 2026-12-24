@@ -1,0 +1,223 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const REPO = resolve(import.meta.dirname, '..')
+const APN = '101010010'
+
+function makeAssessorHtml(impRowsHtml, { saleDate = '01/15/2024', saleAmt = '$250,000.00' } = {}) {
+  return `<!DOCTYPE html>
+<html>
+<body>
+<form id="form1" action="./Parcel-Details.aspx?parcel_ID=${APN}">
+  <input id="hfCopy" value="https://app1.pinal.gov/Search/Parcel-Details.aspx?parcel_ID=${APN}" />
+  <span id="lblParcelNum">101-01-0010</span>
+  <span id="lblPropAddress">100 N SAMPLE OAK RD, CASA GRANDE, AZ 85122</span>
+  <a id="hlAddressLocation" href="https://www.google.com/maps?q=100%20N%20SAMPLE%20OAK%20RD%2C%20CASA%20GRANDE%2C%20AZ%2085122">Map</a>
+  <select id="ddlTaxYear"><option selected value="2026">2026</option></select>
+  <table id="gvImps">
+    <tr><th>IMP</th><th>ITEM</th><th>CONST YEAR</th><th>GRND FLR PERIM</th><th>STORIES</th><th>TOTAL SQ. FT.</th></tr>
+    ${impRowsHtml}
+  </table>
+  <span id="lblPropDesc">LOT 1 SAMPLE ESTATES</span>
+  <span id="lblSubdivision">SAMPLE ESTATES</span>
+  <span id="lblSTR">10/06S/06E</span>
+  <span id="lblBlock">1</span>
+  <span id="lblLot">5</span>
+  <span id="lblParcelSize">0.20</span>
+  <span id="lblSizeIndicator">Acres</span>
+  <span id="lblOwner1">SAMPLE PROPERTIES LLC</span>
+  <div id="valInfo">
+    <span id="lblFCV">$240,000</span>
+    <span id="lblAssessedLPV">$21,000</span>
+  </div>
+  <a id="hlTaxAreaCode" href="https://app1.pinal.gov/Search/TaxArea.aspx?taxyear=2026">0401</a>
+  <a id="hlTaxInfo" href="https://treasurer.pinal.gov/ParcelInquiry?parcelnumber=${APN}">Tax Info</a>
+  <div class="row">
+    <span id="lblRecDate">${saleDate}</span>
+    <span id="lblSaleAmt">${saleAmt}</span>
+  </div>
+</form>
+</body>
+</html>`
+}
+
+function runPinalTransform(transformName, dataGroup, html) {
+  const dir = mkdtempSync(join(tmpdir(), 'pinal-test-'))
+  try {
+    const handlerPath = join(REPO, 'states/AZ/Pinal/transforms', transformName, 'handler.js')
+    const handlerZip = join(dir, 'handler.zip')
+    const inputZip = join(dir, 'input.zip')
+    const outputZip = join(dir, 'output.zip')
+
+    // Build handler.zip and input.zip via system python3 zipfile (zero npm deps)
+    const pyScript = `
+import json, sys, zipfile
+h_zip, h_src, in_zip, html_path, apn = sys.argv[1:6]
+wrapper = """import { handler as realHandler } from './real_handler.js';
+export async function handler(ctx) {
+  return realHandler({
+    ...ctx,
+    reject: ctx.reject ?? ((r) => { throw Error('OUTCOME:reject:' + r); }),
+    skip: ctx.skip ?? ((r) => { throw Error('OUTCOME:skip:' + r); }),
+    block: ctx.block ?? ((r) => { throw Error('OUTCOME:block:' + r); }),
+  });
+}
+"""
+with zipfile.ZipFile(h_zip, 'w') as z:
+    z.write(h_src, 'real_handler.js')
+    z.writestr('handler.js', wrapper)
+with open(html_path, 'r', encoding='utf-8') as f:
+    html = f.read()
+captures = {
+    'request_identifier': apn,
+    'captures': [{
+        'name': 'parcel-detail',
+        'path': 'captures/parcel-detail.html',
+        'request': {
+            'method': 'GET',
+            'url': 'https://app1.pinal.gov/Search/Parcel-Details.aspx',
+            'multiValueQueryString': {'parcel_ID': [apn]},
+        },
+    }],
+}
+with zipfile.ZipFile(in_zip, 'w') as z:
+    z.writestr('address.json', '{}')
+    z.writestr('parcel.json', json.dumps({'parcel_identifier': apn}))
+    z.writestr('captures.json', json.dumps(captures))
+    z.writestr('captures/parcel-detail.html', html)
+`
+    const htmlPath = join(dir, 'detail.html')
+    writeFileSync(htmlPath, html, 'utf8')
+    execFileSync('python3', ['-c', pyScript, handlerZip, handlerPath, inputZip, htmlPath, APN])
+
+    let stdout = ''
+    let stderr = ''
+    let exitCode = 0
+    try {
+      stdout = execFileSync(
+        'elephant-cli',
+        [
+          'transform',
+          '--offline',
+          '--json',
+          '--embed-captures',
+          '--data-group',
+          dataGroup,
+          '--input-zip',
+          inputZip,
+          '--transform-zip',
+          handlerZip,
+          '--output-zip',
+          outputZip,
+        ],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      )
+    } catch (err) {
+      exitCode = err.status ?? 1
+      stdout = err.stdout?.toString() ?? ''
+      stderr = err.stderr?.toString() ?? ''
+    }
+
+    let entities = {}
+    if (exitCode === 0) {
+      const readPy = `
+import json, sys, zipfile
+out = {}
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for n in z.namelist():
+        if n.endswith('.json'):
+            out[n] = json.loads(z.read(n).decode('utf-8'))
+print(json.dumps(out))
+`
+      entities = JSON.parse(execFileSync('python3', ['-c', readPy, outputZip], { encoding: 'utf8' }))
+    }
+    let outcome = null
+    const match = /OUTCOME:(reject|skip|block):([A-Z0-9_]+)/.exec(stderr + '\n' + stdout)
+    if (match) outcome = { kind: match[1], reason: match[2] }
+    return { exitCode, stdout, stderr, entities, outcome }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('Pinal property transform accepts assessor zero-placeholder gvImps row as LandParcel', () => {
+  const html = makeAssessorHtml(
+    '<tr><td>0</td><td></td><td>0</td><td>0</td><td>0</td><td>0</td></tr>',
+  )
+  const res = runPinalTransform('property', 'County', html)
+  assert.equal(res.exitCode, 0, `expected success, got exit=${res.exitCode} stdout=${res.stdout} stderr=${res.stderr}`)
+  assert.equal(res.entities['data/property.json'].property_type, 'LandParcel')
+  assert.equal(res.entities['data/property.json'].parcel_identifier, APN)
+})
+
+test('Pinal taxes and sales transforms accept shared IMP numbers and IMP=0 mobile home rows', () => {
+  const html = makeAssessorHtml([
+    '<tr><td>0</td><td>Mobile Home Yard Improvements</td><td>1995</td><td>0</td><td>0</td><td>-1</td></tr>',
+    '<tr><td>1</td><td>Mobile Home</td><td>1995</td><td>0</td><td>1</td><td>1</td></tr>',
+    '<tr><td>1</td><td>Mobile Home Yard Improvements</td><td>2005</td><td>1</td><td>1</td><td>-1</td></tr>',
+  ].join(''))
+
+  const taxRes = runPinalTransform('taxes', 'Tax', html)
+  assert.equal(taxRes.exitCode, 0, `taxes failed: ${taxRes.stderr}`)
+  assert.equal(taxRes.entities['data/tax.json'].tax_year, 2026)
+  assert.equal(taxRes.entities['data/tax.json'].property_market_value_amount, 240000)
+
+  const salesRes = runPinalTransform('sales', 'Sales History', html)
+  assert.equal(salesRes.exitCode, 0, `sales failed: ${salesRes.stderr}`)
+  assert.equal(salesRes.entities['data/sales_history.json'].purchase_price_amount, 250000)
+})
+
+test('Pinal property transform identifies single residential building when sharing IMP with yard/mobile item', () => {
+  const html = makeAssessorHtml([
+    '<tr><td>1</td><td>Single Family Residential</td><td>1998</td><td>140</td><td>1</td><td>1850</td></tr>',
+    '<tr><td>1</td><td>Mobile Home</td><td>1985</td><td>0</td><td>0</td><td>1</td></tr>',
+  ].join(''))
+  const res = runPinalTransform('property', 'County', html)
+  assert.equal(res.exitCode, 0, res.stderr)
+  assert.equal(res.entities['data/property.json'].property_type, 'Building')
+  assert.equal(res.entities['data/property.json'].property_structure_built_year, 1998)
+  assert.equal(res.entities['data/property.json'].property_usage_type, 'Residential')
+  assert.equal(res.entities['data/structure.json'].number_of_stories, 1)
+})
+
+test('Pinal transforms still reject malformed gvImps rows and empty-situs parcels', () => {
+  // Wrong cell count
+  const badCols = runPinalTransform(
+    'property',
+    'County',
+    makeAssessorHtml('<tr><td>1</td><td>Single Family Residential</td><td>2000</td></tr>'),
+  )
+  assert.deepEqual(badCols.outcome, { kind: 'reject', reason: 'AMBIGUOUS_IMPROVEMENT_ROW' })
+
+  // Non-numeric IMP
+  const badImp = runPinalTransform(
+    'taxes',
+    'Tax',
+    makeAssessorHtml('<tr><td>Total</td><td>Single Family Residential</td><td>2000</td><td>0</td><td>1</td><td>1500</td></tr>'),
+  )
+  assert.deepEqual(badImp.outcome, { kind: 'reject', reason: 'AMBIGUOUS_IMPROVEMENT_ROW' })
+
+  // Empty item on non-placeholder row
+  const emptyItem = runPinalTransform(
+    'sales',
+    'Sales History',
+    makeAssessorHtml('<tr><td>1</td><td></td><td>2005</td><td>100</td><td>1</td><td>1200</td></tr>'),
+  )
+  assert.deepEqual(emptyItem.outcome, { kind: 'reject', reason: 'AMBIGUOUS_IMPROVEMENT_ROW' })
+
+  // Legitimate source-data rejection: empty situs with ",  0" map link stays rejected
+  const emptySitusHtml = makeAssessorHtml(
+    '<tr><td>0</td><td></td><td>0</td><td>0</td><td>0</td><td>0</td></tr>',
+  )
+    .replace('100 N SAMPLE OAK RD, CASA GRANDE, AZ 85122', '')
+    .replace(
+      'https://www.google.com/maps?q=100%20N%20SAMPLE%20OAK%20RD%2C%20CASA%20GRANDE%2C%20AZ%2085122',
+      'https://www.google.com/maps?q=%20%20%20%20,%20%200',
+    )
+  const emptySitus = runPinalTransform('property', 'County', emptySitusHtml)
+  assert.deepEqual(emptySitus.outcome, { kind: 'reject', reason: 'CONFLICTING_PROPERTY_LOCATION' })
+})

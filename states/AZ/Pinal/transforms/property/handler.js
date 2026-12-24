@@ -173,15 +173,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     for (const row of table.find('tr').toArray()) {
       const cells = $(row).children('td');
       if (!cells.length) continue;
-      const itemNumber = cells.eq(0).text().trim();
-      if (cells.length !== 6 || !/^[1-9]\d*$/.test(itemNumber) || items.some(item => item.number === itemNumber)) {
+      const values = cells.toArray().map(cell => $(cell).text().trim());
+      if (values.length !== 6 || !/^\d+$/.test(values[0])) {
+        return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
+      }
+      // Pinal emits an all-zero placeholder row when no improvement card exists.
+      if (values[0] === '0' && !values[1] && values.slice(2).every(v => v === '0')) {
+        continue;
+      }
+      if (!values[1]) {
         return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
       }
       items.push({
-        number: itemNumber,
-        item: cells.eq(1).text().trim(),
-        year: cells.eq(2).text().trim(),
-        stories: cells.eq(4).text().trim(),
+        item: values[1],
+        year: values[2],
+        stories: values[4],
       });
     }
   }
