@@ -37,6 +37,7 @@ test('Lake roll_property: only land without a building may lack a house number',
   for (const [line, buildings] of [
     ['SAMPLE OAK RD', 1], ['SAMPLE OAK RD', null], ['SAMPLE OAK', 0], ['', 0], ['0 SAMPLE OAK RD', 0], ['100-110SAMPLE OAK RD', 0],
     ['SAMPLE OAK RD LOT 5', 0], ['SAMPLE N OAK RD', 0], ['UNKNOWN RD', 0], ['RD', 0],
+    ['LOT 5 SAMPLE RD', 0], ['US HWY', 0], ['SAMPLE AVE AND OAK RD', 0],
   ]) assert.equal((await roll({ PHY_ADDR1: line, NO_BULDNG: buildings })).reason, 'INVALID_SITUS_ADDRESS', line)
   assert.equal((await roll({ PHY_ADDR1: '100 SAMPLE OAK RD', NO_BULDNG: 1 })).files.normalized_address.street_number, '100')
 })

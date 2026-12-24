@@ -39,7 +39,8 @@ function situs(a, legal) {
   const suffix = suffixes.find(s => tokens.length > 1 && s.toUpperCase() === tokens.at(-1))
   if (suffix) tokens.pop()
   const street = tokens.join(' ')
-  if ((numberless && (unit || !(suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(street)))) ||
+  // Without a number, a lot or unit label, a cut route name or an intersection is not a street name.
+  if ((numberless && (unit || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)\b|.* (?:AND|AT) )/.test(street) || !(suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(street)))) ||
       !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) || !/[A-Z]/.test(street) ||
       /\b(?:N|S|W|E|NE|NW|SE|SW|UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street))
     return { reason: 'INVALID_SITUS_ADDRESS' }
