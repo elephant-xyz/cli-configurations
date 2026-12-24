@@ -36,7 +36,7 @@ function parseAddress(line, city, postal, unit) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || inlineNumber.test(name))
+  if ((number.includes('/') && !suffix) || !/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || inlineNumber.test(name))
     return { reason: 'AMBIGUOUS_STREET_NAME' }
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
