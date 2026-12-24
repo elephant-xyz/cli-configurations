@@ -1,5 +1,4 @@
 const catalog = 'https://www.pcpao.gov/dal/databasefile/downloadDatabaseFile'
-const tables = { property: ['catalog', 'RP_PROPERTY_INFO'] }
 const directions = /^(?:N|S|E|W|NE|NW|SE|SW)?$/
 const suffixes = 'Ave Dr St Blvd Rd Way Ln Ct Cir Ter Pl Trl Pkwy Loop Is Pt Plz Psge Trce Run Cswy Path Grn Hwy Xing Sq Rdg Row Cv Shl Bnd Pass Lndg Vis Gln Crk Vw Cor Cres Vlg Isle Blf'.split(' ')
 
@@ -29,17 +28,12 @@ function amount(value) {
 
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
-  const data = {}, requests = {}
-  for (const [name, [source, table]] of Object.entries(tables)) {
-    const c = input.captures.captures.find(c => c.name === name)
-    if (c?.request?.url !== catalog || c.request.method !== 'POST' ||
-        c.request.body !== 'hdn_tbl_name=' + table + '&hdn_ftype=csv' || c.request.multiValueQueryString ||
-        c.provenance?.member !== table + '.csv' || c.provenance.source_id !== source)
-      return reject('INVALID_CATALOG_CAPTURE')
-    data[name] = JSON.parse(await readCapture(name))
-    requests[name] = c.request
-  }
-  const { property: p } = data
+  const c = input.captures.captures.find(c => c.name === 'property')
+  if (c?.request?.url !== catalog || c.request.method !== 'POST' ||
+      c.request.body !== 'hdn_tbl_name=RP_PROPERTY_INFO&hdn_ftype=csv' || c.request.multiValueQueryString ||
+      c.provenance?.member !== 'RP_PROPERTY_INFO.csv' || c.provenance.source_id !== 'catalog')
+    return reject('INVALID_CATALOG_CAPTURE')
+  const p = JSON.parse(await readCapture('property'))
   const key = p?.STRAP
   if (typeof key !== 'string' || !/^(?!0+$)\d{6}[A-Z0-9]{12}$/.test(key) ||
       key !== input.captures.request_identifier || key !== input.parcel?.parcel_identifier ||
@@ -78,14 +72,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   async function link(type, from, to) {
     await writeRelationship({ type, name: from + '_to_' + to, from, to })
   }
-  for (const [name, request] of Object.entries(requests)) {
-    await writeJson('source_http_request_' + name, request)
-    const doc = input.capture_documents?.[name]
-    if (doc) await link('source_http_request_has_source_document', 'source_http_request_' + name, doc)
-  }
-  async function entity(type, name, value, source = 'property') {
+  await writeJson('source_http_request', c.request)
+  const doc = input.capture_documents?.property
+  if (doc) await link('source_http_request_has_source_document', 'source_http_request', doc)
+  async function entity(type, name, value) {
     await writeJson(name, value)
-    await link(type + '_has_source_http_request', name, 'source_http_request_' + source)
+    await link(type + '_has_source_http_request', name, 'source_http_request')
   }
   await entity('property', 'property', property)
   await entity('normalized_address', 'normalized_address', address)

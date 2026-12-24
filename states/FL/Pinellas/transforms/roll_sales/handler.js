@@ -34,6 +34,8 @@ function saleDate(sale) {
   if (!iso || !Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString().slice(0, 10) !== iso) return undefined
   return sale.MONTH_REAL === 'Y' && sale.DAY_REAL === 'Y' && iso !== '1899-01-01' ? iso : null
 }
+// Only the known part, so that a filled-in December 31 does not rank before a dated sale of that year.
+const known = sale => sale.SALES_DATE.slice(0, sale.MONTH_REAL !== 'Y' ? 4 : sale.DAY_REAL !== 'Y' ? 7 : 10)
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
   const data = {}, requests = {}
@@ -75,13 +77,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!Array.isArray(rows) || rows.some(r => r.STRAP !== key || r.PARCEL_NUMBER !== p.PARCEL_NUMBER))
     return reject('CONFLICTING_SALE')
   const sales = new Map()
-  for (const row of rows.sort((a, b) => a.SALES_DATE < b.SALES_DATE ? 1 : a.SALES_DATE > b.SALES_DATE ? -1 : a.IMPORTANCE - b.IMPORTANCE)) {
+  for (const row of rows.sort((a, b) => known(a) < known(b) ? 1 : known(a) > known(b) ? -1 : a.IMPORTANCE - b.IMPORTANCE)) {
     const sale = { ownership_transfer_date: saleDate(row) }
     if (sale.ownership_transfer_date === undefined) return reject('INVALID_SALE_DATE')
     const price = amount(row.PRICE)
     if (row.PRICE && price === null) return reject('INVALID_SALE_PRICE')
     // The price of a sale of several parcels is not the price of this one.
-    if (price !== null && row.MULTI_SALES_YN !== 'Y') sale.purchase_price_amount = price
+    if (price !== null && row.MULTI_SALES_YN === 'N') sale.purchase_price_amount = price
     if (sale.ownership_transfer_date || sale.purchase_price_amount) sales.set(JSON.stringify(sale), sale)
   }
   // The Sales History schema has a single property_has_sales_history link.

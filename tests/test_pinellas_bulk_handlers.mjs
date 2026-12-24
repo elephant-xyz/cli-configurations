@@ -152,6 +152,19 @@ test('roll_sales states no placeholder date and no price of several parcels', as
     [{ ownership_transfer_date: null, purchase_price_amount: 30000 }, { ownership_transfer_date: '2010-04-05' }])
 })
 
+test('roll_sales ranks a sale of an unknown day after a dated sale of the same period', async () => {
+  const primary = async rows => (await run(sales, (await split([parcel], csv(salesColumns, rows)))[0])).files.sales_history
+  const year = { ...sale, SALES_DATE: '2015-12-31 00:00:00', MONTH_REAL: 'N', DAY_REAL: 'N', PRICE: '1000' }
+  const dated = { ...sale, SALES_DATE: '2015-11-02 00:00:00', PRICE: '2000', IMPORTANCE: '2' }
+  assert.equal((await primary([year, dated])).purchase_price_amount, 2000)
+  assert.equal((await primary([year, { ...dated, SALES_DATE: '2014-11-02 00:00:00' }])).purchase_price_amount, 1000)
+})
+
+test('roll_sales needs the statement that a price is for one parcel', async () => {
+  const [record] = await split([parcel], csv(salesColumns, [{ ...sale, MULTI_SALES_YN: '' }]))
+  assert.equal((await run(sales, record)).outcome, 'skip NO_PRICED_SALE')
+})
+
 test('roll_sales skips parcels without a priced sale and rejects broken values', async () => {
   const outcome = async rows => (await run(sales, (await split([parcel], csv(salesColumns, rows)))[0])).outcome
   assert.equal(await outcome([{ ...sale, ...other }]), 'skip NO_SALES')
