@@ -2,21 +2,32 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
-function parseAddress(line, city, postal, unit) {
+const streetTypes = 'ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH'
+const trailingUnit = new RegExp('^(\\d+[A-Z]? .+ (?:' + streetTypes + ')) (\\d{1,5}[A-Z]?)$')
+const inlineNumber = new RegExp('\\b(?:' + streetTypes + ') \\d')
+
+function parseAddress(line, city, postal) {
   const town = clean(city)?.toUpperCase()
   const rawPostal = clean(postal)
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(rawPostal ?? '')
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
-  let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
+  let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '').replace(/\s+/g, ' ')
   if (!street) return { ok: false, reason: 'MISSING_SITUS_ADDRESS' }
-  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
-  const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
-  if (secondary && separate && secondary[1] !== separate) {
-    return { ok: false, reason: 'CONFLICTING_UNIT_IDENTIFIERS' }
+  street = street.replace(/, ?LOT# ?[A-Z0-9-]+$/, '') // The lot of a subdivision is not a unit.
+  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)$/.exec(street)
+  let identifier = secondary?.[1] ?? null
+  if (secondary) {
+    street = street.slice(0, secondary.index)
+  } else {
+    const building = /^(.+), ?BLDG# ?([A-Z0-9-]+)$/.exec(street)
+    // "100 OAK ST 12": a number after the street type is the unit, except a ZIP code or "COUNTY RD 12".
+    const trailing = /\b(?:COUNTY|CO|STATE|RURAL) (?:RD|ROAD) /.test(street) ? null : trailingUnit.exec(street)
+    if (building || (trailing && !/^9(?:42|5[678])\d\d$/.test(trailing[2]))) {
+      street = (building ?? trailing)[1]
+      identifier = building ? 'BLDG ' + building[2] : trailing[2]
+    }
   }
-  const identifier = separate ?? secondary?.[1] ?? null
-  if (secondary) street = street.slice(0, secondary.index)
-  for (const extraUnit of street.matchAll(/(?:^|[\s,])(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)(?=$|[\s,])/g)) {
+  for (const extraUnit of street.matchAll(/(?:^|[\s,])(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)(?=$|[\s,])/g)) {
     if (identifier != null && extraUnit[1] !== identifier) {
       return { ok: false, reason: 'CONFLICTING_UNIT_IDENTIFIERS' }
     }
@@ -27,7 +38,7 @@ function parseAddress(line, city, postal, unit) {
   if (rawPostal && !zip) {
     return { ok: false, reason: 'INVALID_POSTAL_CODE' }
   }
-  if (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))) {
+  if (identifier != null && (/^0+$/.test(identifier) || !/^(?:BLDG )?[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))) {
     return { ok: false, reason: 'INVALID_UNIT_IDENTIFIER' }
   }
   if (invalid.test(street)) {
@@ -36,7 +47,7 @@ function parseAddress(line, city, postal, unit) {
   if (!/^[1-9]\d*[A-Z]?(?: |$)/.test(street)) {
     return { ok: false, reason: 'NO_HOUSE_NUMBER' }
   }
-  if (!/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street)) {
+  if (!/^[1-9]\d*[A-Z]? [A-Z0-9][A-Z0-9 '-]*$/.test(street) || /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street)) {
     return { ok: false, reason: 'INVALID_SITUS_ADDRESS' }
   }
   const tokens = street.split(' ')
@@ -53,7 +64,7 @@ function parseAddress(line, city, postal, unit) {
   const trailingNumber = !suffix && /(?:^| )\d+(?:-[A-Z0-9]+|[A-Z])?$/.test(name) &&
     !/^(?:(?:US|STATE|CA|CALIFORNIA)\s+)?(?:HWY|HIGHWAY|SR|US|I|INTERSTATE|RTE|ROUTE)\s+\d+[A-Z]?$/.test(name)
   if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || trailingNumber ||
-      /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name)) {
+      inlineNumber.test(name)) {
     return { ok: false, reason: 'AMBIGUOUS_STREET_NAME' }
   }
   return {
