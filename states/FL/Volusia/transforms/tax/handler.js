@@ -96,16 +96,15 @@ function rows(text) {
     let part = field.exec(text)
     if (part) {
       i = field.lastIndex
-      row.push(part[1].replace(/""/g, '"'))
     } else if (result.length) {
       unescaped.lastIndex = i
       part = unescaped.exec(text)
       if (!part) return null
       i = unescaped.lastIndex
-      row.push(part[1])
     } else {
       return null
     }
+    row.push(part[1].replace(/""/g, '"'))
     if (part[2] !== ',') {
       result.push(row)
       row = []

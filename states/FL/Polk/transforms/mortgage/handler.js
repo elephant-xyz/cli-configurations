@@ -72,8 +72,11 @@ function possibleDates(record2) {
     note = null;
     term = null;
   }
-  if ((note && end && end <= note) || (term !== null && term > 600)) {
+  if (note && end && end <= note) {
     end = null;
+    term = null;
+  }
+  if (term !== null && (term <= 0 || term > 600)) {
     term = null;
   }
   return { note, end, term };
@@ -150,24 +153,25 @@ function inspectStamp(text, doc, number, recorded) {
     /\bINSTR\s*(?:[#=:•.-]\s*)?(\d+)\b[\s\S]{0,180}?\bBK\s*(\d+)\s+PGS?\s*(\d+)(?:\s*[-–]\s*(\d+))?\b[\s\S]{0,180}?(?:\bRECORDED\s*[:#-]?\s*(\d\d?)\/(\d\d?)\/(\d{4})\b|\b(\d\d?)\/(\d\d?)\/(\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M\b)/i.exec(
       header,
     )
-  if (!stamp) return { kind: 'unreadable' }
+  if (!stamp) return 'unreadable'
   if (stamp[8]) {
     const matchEnd = stamp.index + stamp[0].length
     const lineStart = header.lastIndexOf('\n', matchEnd - 1) + 1
-    if (
-      /\b(?:PRINTED|FILED|DATED|CREATED|FAXED|SENT|RECEIVED|SIGNED|EXECUTED)\b/i.test(
-        header.slice(lineStart, matchEnd),
-      )
-    )
-      return { kind: 'unreadable' }
+    const lineEnd = header.indexOf('\n', matchEnd)
+    const fullLine = header.slice(lineStart, lineEnd === -1 ? header.length : lineEnd)
+    if (/\b(?:PRINTED|FILED|DATED|CREATED|FAXED|SENT|RECEIVED|SIGNED|EXECUTED)\b/i.test(fullLine))
+      return 'unreadable'
   }
   const tail = header.slice(stamp.index, stamp.index + stamp[0].length + 220)
-  if (!/\bPOLK COUNTY\b/i.test(tail)) return { kind: 'unreadable' }
+  if (!/\bPOLK COUNTY\b/i.test(tail)) return 'unreadable'
   const [mo, dy, yr] = stamp[5] ? [stamp[5], stamp[6], stamp[7]] : [stamp[8], stamp[9], stamp[10]]
   const date = [yr, mo.padStart(2, '0'), dy.padStart(2, '0')].join('-')
   const instrs = [...header.matchAll(/\bINSTR\s*(?:[#=:•.-]\s*)?(\d+)\b/gi)]
   const bks = [...header.matchAll(/\bBK\s*(\d+)\s+PGS?\s*(\d+)(?:\s*[-–]\s*(\d+))?\b/gi)]
-  const recDates = [...header.matchAll(/\bRECORDED\s*[:#-]?\s*(\d\d?)\/(\d\d?)\/(\d{4})\b/gi)]
+  const stampWindow = header.slice(stamp.index, stamp.index + stamp[0].length + 80)
+  const recDates = [
+    ...stampWindow.matchAll(/(?<!\b(?:mortgage|deed|instrument)\s+)\bRECORDED\s*[:#-]?\s*(\d\d?)\/(\d\d?)\/(\d{4})\b/gi),
+  ]
   if (
     stamp[1] !== number ||
     +stamp[2] !== doc.book ||
@@ -177,14 +181,11 @@ function inspectStamp(text, doc, number, recorded) {
     bks.some((m) => +m[1] !== doc.book || +m[2] !== doc.page) ||
     recDates.some((m) => [m[3], m[1].padStart(2, '0'), m[2].padStart(2, '0')].join('-') !== recorded)
   )
-    return { kind: 'conflict' }
-  return {
-    kind: 'match',
-    ranges: bks.filter((m) => m[3]).map((m) => ({ start: +m[2], end: +m[3] })),
-  }
+    return 'conflict'
+  return 'match'
 }
 
-function collateral(text, spare) {
+function parseCollateral(text) {
   const found = new Map()
   let failed = false
   const label = /(?:\bwhich (?:currently )?has the (?:street )?address of|commonly known and having an address of:|Polk County, Florida\.\s*a\/k\/a:|\bProperty Address\s*[:#]|\baddress is commonly known as)\s*(\d.{4,155}?\b(?:FL|Florida)[, ]+\d{5}(?:-\d{4})?)(?!\d)/gi
@@ -197,13 +198,9 @@ function collateral(text, spare) {
     if (site) found.set(JSON.stringify(site), { site, printed })
     else failed = true
   }
-  // Resolve an unreadable address only with an independent, consistent OCR reading.
-  if (failed) {
-    const other = spare && collateral(spare)
-    if (!other || [...found.keys()].some(key => key !== JSON.stringify(other.site))) return null
-    return other
-  }
-  return found.size === 1 ? [...found.values()][0] : null
+  if (found.size > 1) return { kind: 'conflict' }
+  if (failed) return { kind: 'unreadable', found }
+  return found.size === 1 ? { kind: 'ok', ...[...found.values()][0] } : { kind: 'none' }
 }
 
 function parcelNumber(text) {
@@ -290,32 +287,32 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const stampChecks = engineNames
     .filter((e) => pages[0][e])
     .map((e) => [e, inspectStamp(pages[0][e], doc, instrumentNumber, recordDate)])
-  if (stampChecks.some(([, r]) => r.kind === 'conflict')) return reject('STAMP_INDEX_MISMATCH')
-  const matched = stampChecks.filter(([, r]) => r.kind === 'match')
+  if (stampChecks.some(([, r]) => r === 'conflict')) return reject('STAMP_INDEX_MISMATCH')
+  const matched = stampChecks.filter(([, r]) => r === 'match')
   if (!matched.length) return reject('STAMP_INDEX_MISMATCH')
-  if (
-    matched.some(([, r]) =>
-      r.ranges.some(
-        (g) => g.start !== doc.page || g.end < g.start || Math.min(4, g.end - g.start + 1) !== pages.length,
-      ),
-    )
-  )
-    return reject('INCOMPLETE_INSTRUMENT')
   const presentEngines = engineNames.filter((e) => pages.some((p) => p[e]))
+  for (const e of presentEngines) {
+    const h = (pages[0][e] || '').slice(0, 1200)
+    for (const m of h.matchAll(/\bBK\s*(\d+)\s+PGS?\s*(\d+)\s*[-–]\s*(\d+)\b/gi)) {
+      if (+m[1] !== doc.book) continue
+      if (+m[2] !== doc.page || +m[3] < +m[2] || Math.min(4, +m[3] - +m[2] + 1) !== pages.length)
+        return reject('INCOMPLETE_INSTRUMENT')
+    }
+  }
   const engineText = Object.fromEntries(
     presentEngines.map((e) => [e, pages.map((p) => p[e] || '').join(' ').replace(/\s+/g, ' ')]),
   )
-  const primaryEngine = matched[0][0]
-  const spareEngine = presentEngines.find((e) => e !== primaryEngine)
-  const property = collateral(engineText[primaryEngine], spareEngine ? engineText[spareEngine] : '')
-  if (!property) return reject('INVALID_COLLATERAL_ADDRESS')
-  for (const e of presentEngines) {
-    if (e === primaryEngine) continue
-    const altProp = collateral(engineText[e])
-    if (altProp && JSON.stringify(altProp.site) !== JSON.stringify(property.site))
-      return reject('INVALID_COLLATERAL_ADDRESS')
-  }
-  const { site, printed } = property
+  const addrChecks = presentEngines.map((e) => parseCollateral(engineText[e]))
+  if (addrChecks.some((r) => r.kind === 'conflict')) return reject('INVALID_COLLATERAL_ADDRESS')
+  const validAddrs = addrChecks.filter((r) => r.kind === 'ok')
+  if (!validAddrs.length) return reject('INVALID_COLLATERAL_ADDRESS')
+  const primaryKey = JSON.stringify(validAddrs[0].site)
+  if (
+    validAddrs.some((r) => JSON.stringify(r.site) !== primaryKey) ||
+    addrChecks.some((r) => r.kind === 'unreadable' && [...r.found.keys()].some((k) => k !== primaryKey))
+  )
+    return reject('INVALID_COLLATERAL_ADDRESS')
+  const { site, printed } = validAddrs[0]
   const parcels = new Set()
   for (const e of presentEngines) {
     const p = parcelNumber(engineText[e])
@@ -324,9 +321,15 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   }
   if (parcels.size > 1) return reject('MULTIPLE_COLLATERAL_PARCELS')
   const parcel = [...parcels][0] || ''
+  if (
+    presentEngines.some((e) =>
+      /Home Equity Line of Credit|maximum principal balance|credit limit/i.test(engineText[e]),
+    )
+  )
+    return reject('MISSING_PRINCIPAL')
   const allTerms = presentEngines.map((e) => terms(engineText[e], rows))
   if (allTerms.some((t) => !t)) return reject('CONFLICTING_PRINCIPAL')
-  const fields = { ...allTerms[presentEngines.indexOf(primaryEngine)] }
+  const fields = { ...allTerms[presentEngines.indexOf(matched[0][0])] }
   const conflicted = new Set()
   for (const alt of allTerms) {
     for (const [k, v] of Object.entries(alt)) {

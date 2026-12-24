@@ -200,6 +200,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const BUILDING_RE = /^(Single Family Residential|Apartment|Duplex|Commercial Building)$/i;
   const MOBILE_IMP0_RE = /^(Mobile Home|Mobile Home Yard Improvements)$/i;
+  const MOBILE_UNIT_RE = /^(Mobile Home|Park Model|Travel Trailer|Mobile Office)$/i;
+  const MOBILE_YARD_RE = /^Mobile Home Yard Improvements$/i;
   const items = [];
   const tableField = readField('gvImps');
   if (!tableField.ok) return rejectWith(tableField.reason);
@@ -226,7 +228,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
       }
       const existing = itemsByImp.get(values[0]) || [];
-      if (existing.length && (BUILDING_RE.test(values[1]) || existing.some(item => BUILDING_RE.test(item)))) {
+      // Only allow a complementary mobile-dwelling + yard-improvements pair to share an IMP card.
+      const complementary =
+        existing.length === 1 &&
+        ((MOBILE_UNIT_RE.test(existing[0]) && MOBILE_YARD_RE.test(values[1])) ||
+          (MOBILE_YARD_RE.test(existing[0]) && MOBILE_UNIT_RE.test(values[1])));
+      if (existing.length && !complementary) {
         return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
       }
       existing.push(values[1]);
@@ -234,7 +241,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       items.push({
         item: values[1],
         year: values[2],
-        stories: values[4],
       });
     }
   }

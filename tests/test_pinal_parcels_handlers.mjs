@@ -189,6 +189,12 @@ test('Pinal transforms reject conflicting/duplicated building IMP cards and IMP=
     // IMP=0 and leading-zero IMP=00 primary building rows
     '<tr><td>0</td><td>Single Family Residential</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>',
     '<tr><td>00</td><td>Single Family Residential</td><td>1998</td><td>140</td><td>1</td><td>1850</td></tr>',
+    // Two Mobile Home rows sharing an IMP with conflicting years
+    '<tr><td>1</td><td>Mobile Home</td><td>1973</td><td>0</td><td>1</td><td>1</td></tr>' +
+      '<tr><td>1</td><td>Mobile Home</td><td>1980</td><td>0</td><td>1</td><td>1</td></tr>',
+    // Two unrecognized non-building cards sharing an IMP
+    '<tr><td>1</td><td>Storage Warehouse</td><td>1990</td><td>0</td><td>1</td><td>800</td></tr>' +
+      '<tr><td>1</td><td>Storage Warehouse</td><td>2005</td><td>0</td><td>1</td><td>900</td></tr>',
   ]
   for (const rows of badTables) {
     for (const [tr, group] of [['property', 'County'], ['taxes', 'Tax'], ['sales', 'Sales History']]) {

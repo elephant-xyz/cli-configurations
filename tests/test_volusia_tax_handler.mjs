@@ -187,6 +187,16 @@ test('parses VCPA working roll CSV when LEGAL3 contains an unescaped quote follo
   )
 })
 
+test('decodes mixed escaped and unescaped quotes within a single data field', async () => {
+  const csv = makeCsv(makeRow({ LEGAL3: 'LOT ""A"" S 89D 15" E' }))
+  const { written, outcome } = await runVolusiaTax(csv)
+  assert.equal(outcome, null)
+  assert.equal(
+    written.property.property_legal_description_text,
+    'LOT 5 BLK 1 SAMPLE ESTATESPER OR 1000 PG 200LOT "A" S 89D 15" E',
+  )
+})
+
 test('still blocks UNEXPECTED_ROLL_COLUMNS when an optional header contains an unescaped quote', async () => {
   const badCols = HEADER.map((c) => (c === 'LEGAL1' ? 'LE"GAL1' : c))
   const row = makeRow()
