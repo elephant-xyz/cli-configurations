@@ -139,7 +139,7 @@ function address(row) {
   // "0 OAK ST" is land without a house number. The lexicon accepts that for a LandParcel only.
   const numberless = number === '0' && row.numofbuildings === 0 && row.dorDesc?.trim() &&
     /^(?:VacantLand|LandParcel)$/.test(propertyType(row))
-  if (!(numberless || /^[1-9]\d*[A-Z]?$/.test(number)) || !zip || !city || !/^[A-Z][A-Z '-]+$/.test(city) ||
+  if (!(numberless || /^[1-9]\d*[A-Z]?$/.test(number)) || !zip || !city || !/^[A-Z][A-Z '-]+$/.test(city) || city === 'OSCEOLA COUNTY' ||
       /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|TBD|NONE|NULL|UNADDRESSED)\b/.test(street + ' ' + city)) {
     return null
   }
