@@ -25,7 +25,7 @@ for (const transform of ['county', 'tax', 'sales_history']) {
       assert.equal(files.normalized_address.street_name, 'SAMPLE OAK')
     }
     for (const fields of [
-      { numofbuildings: 1 }, { numofbuildings: null }, { dorDesc: 'TIMESHARE' }, { dorDesc: 'CONDOMINIUM' },
+      { numofbuildings: 1 }, { numofbuildings: null }, { dorDesc: null }, { dorDesc: 'TIMESHARE' }, { dorDesc: 'CONDOMINIUM' },
       { SitusStreet: '0' }, { SitusStreet: '0 SAMPLE OAK' }, { SitusStreet: '0 SAMPLE OAK RD UNIT 5' },
       { SitusStreet: 'SAMPLE OAK RD' }, { SitusStreet: '0 UNKNOWN RD' },
     ]) assert.deepEqual(await parcel(transform, fields), { kind: 'reject', reason: 'INVALID_SITUS' }, JSON.stringify(fields))
