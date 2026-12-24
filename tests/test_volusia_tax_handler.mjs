@@ -62,7 +62,6 @@ function makeCsv(rowObj, columns = HEADER) {
 
 async function runVolusiaTax(csvText, parcelId = '123400000010') {
   const written = {}
-  const relationships = []
   let outcome = null
   await handler({
     input: {
@@ -89,9 +88,7 @@ async function runVolusiaTax(csvText, parcelId = '123400000010') {
     writeJson: async (key, data) => {
       written[key] = data
     },
-    writeRelationship: async (rel) => {
-      relationships.push(rel)
-    },
+    writeRelationship: async () => {},
     skip: (reason) => {
       outcome = { kind: 'skip', reason }
     },
@@ -102,7 +99,7 @@ async function runVolusiaTax(csvText, parcelId = '123400000010') {
       outcome = { kind: 'block', reason }
     },
   })
-  return { written, relationships, outcome }
+  return { written, outcome }
 }
 
 test('parses VCPA working roll CSV when LEGAL3 contains unescaped interior double quotes', async () => {
@@ -164,4 +161,28 @@ test('rejects AMBIGUOUS_ROLL_MATCH if a literal quote-comma-quote shifts column 
   const csv = makeCsv(makeRow({ LEGAL3: 'PART "A","B" END' }))
   const { outcome } = await runVolusiaTax(csv)
   assert.deepEqual(outcome, { kind: 'reject', reason: 'AMBIGUOUS_ROLL_MATCH' })
+})
+
+test('preserves RFC-4180 decoding on valid fields in the same row as an unescaped quote field', async () => {
+  const csv = makeCsv(
+    makeRow({
+      LEGAL1: 'LOT ""A"" ',
+      LEGAL2: 'REF ""X"",""Y"" ',
+      LEGAL3: 'S 89D 15" E',
+    }),
+  )
+  const { written, outcome } = await runVolusiaTax(csv)
+  assert.equal(outcome, null)
+  assert.equal(
+    written.property.property_legal_description_text,
+    'LOT "A" REF "X","Y" S 89D 15" E',
+  )
+})
+
+test('still blocks UNEXPECTED_ROLL_COLUMNS when an optional header contains an unescaped quote', async () => {
+  const badCols = HEADER.map((c) => (c === 'LEGAL1' ? 'LE"GAL1' : c))
+  const row = makeRow()
+  row['LE"GAL1'] = row.LEGAL1
+  const { outcome } = await runVolusiaTax(makeCsv(row, badCols))
+  assert.deepEqual(outcome, { kind: 'block', reason: 'UNEXPECTED_ROLL_COLUMNS' })
 })

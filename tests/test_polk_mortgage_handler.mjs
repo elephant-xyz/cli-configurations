@@ -48,7 +48,6 @@ function makeMortgageIndex() {
 
 async function runPolkMortgage(ocrPages, indexRows = makeMortgageIndex()) {
   const written = {}
-  const relationships = []
   let outcome = null
   await handler({
     input: {
@@ -82,14 +81,12 @@ async function runPolkMortgage(ocrPages, indexRows = makeMortgageIndex()) {
     writeJson: async (key, data) => {
       written[key] = data
     },
-    writeRelationship: async (rel) => {
-      relationships.push(rel)
-    },
+    writeRelationship: async () => {},
     reject: (reason) => {
       outcome = { kind: 'reject', reason }
     },
   })
-  return { written, relationships, outcome }
+  return { written, outcome }
 }
 
 test('matches Polk recording stamp when two-column OCR interleaves Prepared-By lines between stamp lines', async () => {
@@ -100,7 +97,7 @@ test('matches Polk recording stamp when two-column OCR interleaves Prepared-By l
     'Sample Title Company LLC',
     'RECORDED 02/09/2026 02:34:56 PM',
     '100 Main Street Suite 200',
-    'Lakeland FL 33801 STACY M. BUTTERFIELD,',
+    'Lakeland FL 33801 SAMPLE CLERK,',
     'CLERK OF COURT POLK COUNTY',
     'After Recording Return To:',
     'Sample Mortgage Servicer',
@@ -123,41 +120,43 @@ test('matches Polk recording stamp when two-column OCR interleaves Prepared-By l
   assert.equal(written.normalized_address.city_name, 'LAKELAND')
 })
 
-test('falls back to livetext/tesseract OCR engine when vision misreads the Polk recording stamp', async () => {
+test('falls back to livetext or tesseract OCR engine when vision misreads the Polk recording stamp', async () => {
   const garbledVision = [
     `INSTR # ${INSTRUMENT_NUM}`,
     `WW ${BOOK} PGS ${PAGE}-0115 PG(s) 16`,
     'RECORDED 02/09/2026 02:34:56 PM',
-    'STACY M. BUTTERFIELD, CLERK OF COURT POLK COUNTY',
+    'SAMPLE CLERK, CLERK OF COURT POLK COUNTY',
     BODY_PAGE_1,
   ].join('\n')
-  const cleanLivetext = [
+  const cleanStamp = [
     `INSTR = ${INSTRUMENT_NUM}`,
     `BK ${BOOK} Pgs ${PAGE}-0115 PG(s) 16`,
     '02/09/2026 02:34:56 PM',
-    'STACY M. BUTTERFIELD, CLERK OF COURT POLK COUNTY',
+    'SAMPLE CLERK, CLERK OF COURT POLK COUNTY',
     BODY_PAGE_1,
   ].join('\n')
 
-  const pages = [
-    { vision: garbledVision, livetext: cleanLivetext },
-    { vision: 'Page 2', livetext: 'Page 2' },
-    { vision: 'Page 3', livetext: 'Page 3' },
-    { vision: 'Page 4', livetext: 'Page 4' },
-  ]
-  const { written, outcome } = await runPolkMortgage(pages)
-  assert.equal(outcome, null)
-  assert.equal(written.loan.loan_identifier, `12105:${INSTRUMENT_NUM}`)
+  for (const engine of ['livetext', 'tesseract']) {
+    const pages = [
+      { vision: garbledVision, [engine]: cleanStamp },
+      { vision: 'Page 2', [engine]: 'Page 2' },
+      { vision: 'Page 3', [engine]: 'Page 3' },
+      { vision: 'Page 4', [engine]: 'Page 4' },
+    ]
+    const { written, outcome } = await runPolkMortgage(pages)
+    assert.equal(outcome, null)
+    assert.equal(written.loan.loan_identifier, `12105:${INSTRUMENT_NUM}`)
+  }
 })
 
-test('matches Polk stamp preceded by a long Return-To header pushing POLK COUNTY past 500 chars', async () => {
+test('matches Polk stamp with punctuation after RECORDED or preceded by a long Return-To header', async () => {
   const longHeader = 'Return To: Sample Title & Escrow Services LLC, Attn: Post-Closing Department, '.repeat(7)
   const page1 = [
     longHeader,
     `INSTR # ${INSTRUMENT_NUM}`,
     `BK ${BOOK} Pgs ${PAGE}-0115 PG(s) 16`,
-    'RECORDED 02/09/2026 09:15:00 AM',
-    'STACY M. BUTTERFIELD, CLERK OF COURT POLK COUNTY',
+    'RECORDED: 02/09/2026',
+    'SAMPLE CLERK, CLERK OF COURT POLK COUNTY',
     BODY_PAGE_1,
   ].join('\n')
   const pages = [
@@ -172,34 +171,92 @@ test('matches Polk stamp preceded by a long Return-To header pushing POLK COUNTY
   assert.equal(written.deed.page, String(PAGE))
 })
 
+test('rejects conflicting recording stamps, PRINTED dates, and contradictory cross-engine principals', async () => {
+  // Wrong stamp followed by matching prior-document reference
+  const wrongThenRef = [
+    'INSTR # 2026999999',
+    'BK 99999 Pgs 500-510',
+    'RECORDED 02/08/2026 09:15:00 AM',
+    'POLK COUNTY',
+    `Prior ref INSTR # ${INSTRUMENT_NUM} BK ${BOOK} Pgs ${PAGE} RECORDED 02/09/2026`,
+    BODY_PAGE_1,
+  ].join('\n')
+  assert.deepEqual(
+    (await runPolkMortgage([{ vision: wrongThenRef }, { vision: 'P2' }, { vision: 'P3' }, { vision: 'P4' }])).outcome,
+    { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' },
+  )
+
+  // Conflicting RECORDED date alongside matching PRINTED timestamp
+  const recordedVsPrinted = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} Pgs ${PAGE}-0115`,
+    'RECORDED 02/08/2026 9:15 AM',
+    'PRINTED 02/09/2026 12:00 PM',
+    'POLK COUNTY',
+    BODY_PAGE_1,
+  ].join('\n')
+  assert.deepEqual(
+    (await runPolkMortgage([{ vision: recordedVsPrinted }, { vision: 'P2' }, { vision: 'P3' }, { vision: 'P4' }])).outcome,
+    { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' },
+  )
+
+  // Contradictory principal between vision (unreadable stamp) and livetext (verified stamp)
+  const visionHighPrincipal = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `WW ${BOOK} PGS ${PAGE}-0115`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    BODY_PAGE_1.replaceAll('$250,000.00', '$850,000.00'),
+  ].join('\n')
+  const livetextLowPrincipal = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} Pgs ${PAGE}-0115`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    BODY_PAGE_1,
+  ].join('\n')
+  const conflictRes = await runPolkMortgage([
+    { vision: visionHighPrincipal, livetext: livetextLowPrincipal },
+    { vision: 'P2', livetext: 'P2' },
+    { vision: 'P3', livetext: 'P3' },
+    { vision: 'P4', livetext: 'P4' },
+  ])
+  assert.deepEqual(conflictRes.outcome, { kind: 'reject', reason: 'CONFLICTING_PRINCIPAL' })
+})
+
+test('reconciles explicit page range across engines to catch incomplete instruments', async () => {
+  const visionNoRange = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} PGS ${PAGE}`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    BODY_PAGE_1,
+  ].join('\n')
+  const livetextWithRange = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} PGS ${PAGE}-0115`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    BODY_PAGE_1,
+  ].join('\n')
+  const res = await runPolkMortgage([
+    { vision: visionNoRange, livetext: livetextWithRange },
+    { vision: 'P2', livetext: 'P2' },
+  ])
+  assert.deepEqual(res.outcome, { kind: 'reject', reason: 'INCOMPLETE_INSTRUMENT' })
+})
+
 test('still rejects STAMP_INDEX_MISMATCH for mismatched ids, missing county, undated body text, or pre-INSTR 1990s stamps', async () => {
   const cases = [
-    // Wrong instrument number
     `INSTR # 2026999999\nBK ${BOOK} Pgs ${PAGE}-0115\nRECORDED 02/09/2026 02:34:56 PM\nPOLK COUNTY\n${BODY_PAGE_1}`,
-    // Wrong book/page
     `INSTR # ${INSTRUMENT_NUM}\nBK 99999 Pgs ${PAGE}-0115\nRECORDED 02/09/2026 02:34:56 PM\nPOLK COUNTY\n${BODY_PAGE_1}`,
-    // Missing POLK COUNTY
     `INSTR # ${INSTRUMENT_NUM}\nBK ${BOOK} Pgs ${PAGE}-0115\nRECORDED 02/09/2026 02:34:56 PM\nOTHER COUNTY\n${BODY_PAGE_1}`,
-    // Date without RECORDED or timestamp (e.g. random form date)
     `INSTR # ${INSTRUMENT_NUM}\nBK ${BOOK} Pgs ${PAGE}-0115\n02/09/2026\nPOLK COUNTY\n${BODY_PAGE_1}`,
-    // Legacy 1991-1995 microfilm stamp without INSTR #
-    `POLK OFF. REC.\n${BOOK} ${PAGE}\nE.D. "BUD" DIXON, CLERK OF COURT\n02/09/95\n${BODY_PAGE_1}`,
+    `POLK OFF. REC.\n${BOOK} ${PAGE}\nLEGACY CLERK, CLERK OF COURT\n02/09/95\n${BODY_PAGE_1}`,
   ]
   for (const page1 of cases) {
     const pages = [{ vision: page1 }, { vision: 'Page 2' }, { vision: 'Page 3' }, { vision: 'Page 4' }]
     const { outcome } = await runPolkMortgage(pages)
     assert.deepEqual(outcome, { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' })
   }
-
-  // Truncated PDF still rejects INCOMPLETE_INSTRUMENT even when stamp is past 360 chars
-  const truncated = [
-    'Return To: Sample Title LLC '.repeat(16),
-    `INSTR # ${INSTRUMENT_NUM}`,
-    `BK ${BOOK} Pgs ${PAGE}-0115 PG(s) 16`,
-    'RECORDED 02/09/2026 02:34:56 PM',
-    'POLK COUNTY',
-    BODY_PAGE_1,
-  ].join('\n')
-  const truncRes = await runPolkMortgage([{ vision: truncated }, { vision: 'Page 2' }])
-  assert.deepEqual(truncRes.outcome, { kind: 'reject', reason: 'INCOMPLETE_INSTRUMENT' })
 })

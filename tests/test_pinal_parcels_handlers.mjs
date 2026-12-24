@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -53,10 +53,9 @@ function runPinalTransform(transformName, dataGroup, html) {
     const inputZip = join(dir, 'input.zip')
     const outputZip = join(dir, 'output.zip')
 
-    // Build handler.zip and input.zip via system python3 zipfile (zero npm deps)
     const pyScript = `
 import json, sys, zipfile
-h_zip, h_src, in_zip, html_path, apn = sys.argv[1:6]
+h_zip, h_src, in_zip, apn = sys.argv[1:5]
 wrapper = """import { handler as realHandler } from './real_handler.js';
 export async function handler(ctx) {
   return realHandler({
@@ -70,8 +69,7 @@ export async function handler(ctx) {
 with zipfile.ZipFile(h_zip, 'w') as z:
     z.write(h_src, 'real_handler.js')
     z.writestr('handler.js', wrapper)
-with open(html_path, 'r', encoding='utf-8') as f:
-    html = f.read()
+html = sys.stdin.read()
 captures = {
     'request_identifier': apn,
     'captures': [{
@@ -90,9 +88,10 @@ with zipfile.ZipFile(in_zip, 'w') as z:
     z.writestr('captures.json', json.dumps(captures))
     z.writestr('captures/parcel-detail.html', html)
 `
-    const htmlPath = join(dir, 'detail.html')
-    writeFileSync(htmlPath, html, 'utf8')
-    execFileSync('python3', ['-c', pyScript, handlerZip, handlerPath, inputZip, htmlPath, APN])
+    execFileSync('python3', ['-c', pyScript, handlerZip, handlerPath, inputZip, APN], {
+      input: html,
+      encoding: 'utf8',
+    })
 
     let stdout = ''
     let stderr = ''
@@ -149,12 +148,12 @@ test('Pinal property transform accepts assessor zero-placeholder gvImps row as L
     '<tr><td>0</td><td></td><td>0</td><td>0</td><td>0</td><td>0</td></tr>',
   )
   const res = runPinalTransform('property', 'County', html)
-  assert.equal(res.exitCode, 0, `expected success, got exit=${res.exitCode} stdout=${res.stdout} stderr=${res.stderr}`)
+  assert.equal(res.exitCode, 0, `expected success, got exit=${res.exitCode} stderr=${res.stderr}`)
   assert.equal(res.entities['data/property.json'].property_type, 'LandParcel')
   assert.equal(res.entities['data/property.json'].parcel_identifier, APN)
 })
 
-test('Pinal taxes and sales transforms accept shared IMP numbers and IMP=0 mobile home rows', () => {
+test('Pinal taxes and sales transforms accept shared IMP mobile-home/yard rows and IMP=0 mobile rows', () => {
   const html = makeAssessorHtml([
     '<tr><td>0</td><td>Mobile Home Yard Improvements</td><td>1995</td><td>0</td><td>0</td><td>-1</td></tr>',
     '<tr><td>1</td><td>Mobile Home</td><td>1995</td><td>0</td><td>1</td><td>1</td></tr>',
@@ -171,10 +170,10 @@ test('Pinal taxes and sales transforms accept shared IMP numbers and IMP=0 mobil
   assert.equal(salesRes.entities['data/sales_history.json'].purchase_price_amount, 250000)
 })
 
-test('Pinal property transform identifies single residential building when sharing IMP with yard/mobile item', () => {
+test('Pinal property transform identifies a unique residential building alongside distinct yard IMP', () => {
   const html = makeAssessorHtml([
     '<tr><td>1</td><td>Single Family Residential</td><td>1998</td><td>140</td><td>1</td><td>1850</td></tr>',
-    '<tr><td>1</td><td>Mobile Home</td><td>1985</td><td>0</td><td>0</td><td>1</td></tr>',
+    '<tr><td>2</td><td>Mobile Home Yard Improvements</td><td>2000</td><td>0</td><td>0</td><td>-1</td></tr>',
   ].join(''))
   const res = runPinalTransform('property', 'County', html)
   assert.equal(res.exitCode, 0, res.stderr)
@@ -184,8 +183,29 @@ test('Pinal property transform identifies single residential building when shari
   assert.equal(res.entities['data/structure.json'].number_of_stories, 1)
 })
 
+test('Pinal transforms reject conflicting/duplicated building IMP cards and IMP=0 building rows', () => {
+  const badTables = [
+    // Two residential rows with conflicting years on the same IMP
+    '<tr><td>1</td><td>Single Family Residential</td><td>1986</td><td>140</td><td>1</td><td>1500</td></tr>' +
+      '<tr><td>1</td><td>Single Family Residential</td><td>2001</td><td>140</td><td>1</td><td>1500</td></tr>',
+    // Identical duplicated residential row on the same IMP
+    '<tr><td>1</td><td>Single Family Residential</td><td>1998</td><td>140</td><td>1</td><td>1850</td></tr>' +
+      '<tr><td>1</td><td>Single Family Residential</td><td>1998</td><td>140</td><td>1</td><td>1850</td></tr>',
+    // Primary building sharing IMP with Mobile Home
+    '<tr><td>1</td><td>Mobile Home</td><td>2014</td><td>0</td><td>1</td><td>1290</td></tr>' +
+      '<tr><td>1</td><td>Single Family Residential</td><td>1986</td><td>146</td><td>1</td><td>1290</td></tr>',
+    // IMP=0 primary building row
+    '<tr><td>0</td><td>Single Family Residential</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>',
+  ]
+  for (const rows of badTables) {
+    for (const [tr, group] of [['property', 'County'], ['taxes', 'Tax'], ['sales', 'Sales History']]) {
+      const res = runPinalTransform(tr, group, makeAssessorHtml(rows))
+      assert.deepEqual(res.outcome, { kind: 'reject', reason: 'AMBIGUOUS_IMPROVEMENT_ROW' })
+    }
+  }
+})
+
 test('Pinal transforms still reject malformed gvImps rows and empty-situs parcels', () => {
-  // Wrong cell count
   const badCols = runPinalTransform(
     'property',
     'County',
@@ -193,7 +213,6 @@ test('Pinal transforms still reject malformed gvImps rows and empty-situs parcel
   )
   assert.deepEqual(badCols.outcome, { kind: 'reject', reason: 'AMBIGUOUS_IMPROVEMENT_ROW' })
 
-  // Non-numeric IMP
   const badImp = runPinalTransform(
     'taxes',
     'Tax',
@@ -201,7 +220,6 @@ test('Pinal transforms still reject malformed gvImps rows and empty-situs parcel
   )
   assert.deepEqual(badImp.outcome, { kind: 'reject', reason: 'AMBIGUOUS_IMPROVEMENT_ROW' })
 
-  // Empty item on non-placeholder row
   const emptyItem = runPinalTransform(
     'sales',
     'Sales History',
@@ -209,7 +227,6 @@ test('Pinal transforms still reject malformed gvImps rows and empty-situs parcel
   )
   assert.deepEqual(emptyItem.outcome, { kind: 'reject', reason: 'AMBIGUOUS_IMPROVEMENT_ROW' })
 
-  // Legitimate source-data rejection: empty situs with ",  0" map link stays rejected
   const emptySitusHtml = makeAssessorHtml(
     '<tr><td>0</td><td></td><td>0</td><td>0</td><td>0</td><td>0</td></tr>',
   )

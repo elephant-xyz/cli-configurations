@@ -143,25 +143,30 @@ function address(line, cityZip) {
 }
 
 // Tie the PDF's recording stamp to the same index instrument before extracting collateral.
-// Top-left Prepared-By/Return-To blocks interleave with the top-right clerk stamp in OCR order.
-function matchesStamp(text, doc, number, recorded) {
+// Match one coherent stamp in order while allowing short interleaved Prepared-By/Return-To lines.
+function matchStamp(text, doc, number, recorded) {
   const header = text.slice(0, 1200).replace(/\s+/g, ' ')
-  const hasInstr = [...header.matchAll(/\bINSTR\s*(?:[#=:•.-]\s*)?(\d+)\b/gi)].some(
-    (m) => m[1] === number,
+  const instrs = [...header.matchAll(/\bINSTR\s*(?:[#=:•.-]\s*)?(\d+)\b/gi)]
+  if (!instrs.length || instrs.some((m) => m[1] !== number)) return null
+  const bks = [...header.matchAll(/\bBK\s*(\d+)\s+PGS?\s*(\d+)(?:\s*[-–]\s*(\d+))?\b/gi)]
+  if (!bks.length || bks.some((m) => +m[1] !== doc.book || +m[2] !== doc.page)) return null
+  const stamp =
+    /\bINSTR\s*(?:[#=:•.-]\s*)?(\d+)\b.{0,180}?\bBK\s*(\d+)\s+PGS?\s*(\d+)(?:\s*[-–]\s*(\d+))?\b.{0,180}?(?:\bRECORDED\s*[:#-]?\s*(\d\d?)\/(\d\d?)\/(\d{4})\b|(?<!\b(?:PRINTED|FILED|DATED)\s+)(?<!\b(?:PRINTED|FILED|DATED):\s*)\b(\d\d?)\/(\d\d?)\/(\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M\b)/i.exec(
+      header,
+    )
+  if (!stamp) return null
+  const [mo, dy, yr] = stamp[5] ? [stamp[5], stamp[6], stamp[7]] : [stamp[8], stamp[9], stamp[10]]
+  if ([yr, mo.padStart(2, '0'), dy.padStart(2, '0')].join('-') !== recorded) return null
+  const recDates = [...header.matchAll(/\bRECORDED\s*[:#-]?\s*(\d\d?)\/(\d\d?)\/(\d{4})\b/gi)]
+  if (
+    recDates.some(
+      (m) => [m[3], m[1].padStart(2, '0'), m[2].padStart(2, '0')].join('-') !== recorded,
+    )
   )
-  const hasBookPage = [...header.matchAll(/\bBK\s*(\d+)\s+PGS?\s*(\d+)\b/gi)].some(
-    (m) => +m[1] === doc.book && +m[2] === doc.page,
-  )
-  const hasDate = [
-    ...header.matchAll(
-      /\bRECORDED\s+(\d\d?)\/(\d\d?)\/(\d{4})\b|\b(\d\d?)\/(\d\d?)\/(\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M\b/gi,
-    ),
-  ].some(
-    (m) =>
-      [m[3] || m[6], (m[1] || m[4]).padStart(2, '0'), (m[2] || m[5]).padStart(2, '0')].join('-') ===
-      recorded,
-  )
-  return hasInstr && hasBookPage && hasDate && /\bPOLK COUNTY\b/i.test(header)
+    return null
+  const tail = header.slice(stamp.index, stamp.index + stamp[0].length + 220)
+  if (!/\bPOLK COUNTY\b/i.test(tail)) return null
+  return { start: +stamp[3], end: stamp[4] ? +stamp[4] : null }
 }
 
 function collateral(text, spare) {
@@ -266,16 +271,28 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const bytes = readCaptureBytes('document')
   const pages = ocr(bytes, { engines: true, pages: 4 })
   if (!pages.length || pages.length > 4) return reject('INVALID_INSTRUMENT_PAGES')
-  const texts = pages.map(p => p.vision || p.tesseract || p.livetext || '')
-  const stampText = [pages[0].vision, pages[0].livetext, pages[0].tesseract].find(
-    (t) => t && matchesStamp(t, doc, instrumentNumber, recordDate),
+  const engineNames = ['vision', 'livetext', 'tesseract']
+  const stamps = engineNames
+    .map((e) => pages[0][e] && [e, matchStamp(pages[0][e], doc, instrumentNumber, recordDate)])
+    .filter((entry) => entry?.[1])
+  if (!stamps.length) return reject('STAMP_INDEX_MISMATCH')
+  if (
+    stamps.some(
+      ([, s]) =>
+        s.end !== null &&
+        (s.start !== doc.page || s.end < s.start || Math.min(4, s.end - s.start + 1) !== pages.length),
+    )
   )
-  if (!stampText) return reject('STAMP_INDEX_MISMATCH')
-  const stamp = /\bBK\s*\d+\s+PGS?\s*(\d+)\s*[-–]\s*(\d+)\b/i.exec(stampText.slice(0, 1200))
-  if (stamp && (Number(stamp[1]) !== doc.page || Math.min(4, Number(stamp[2]) - Number(stamp[1]) + 1) !== pages.length))
     return reject('INCOMPLETE_INSTRUMENT')
-  const text = texts.join(' ').replace(/\s+/g, ' ')
-  const spare = pages.map(p => p.livetext || p.tesseract || p.vision || '').join(' ').replace(/\s+/g, ' ')
+  const primaryEngine = stamps[0][0]
+  const spareEngine = engineNames.find((e) => e !== primaryEngine && pages.some((p) => p[e]))
+  const text = pages
+    .map((p) => p[primaryEngine] || p.vision || p.tesseract || p.livetext || '')
+    .join(' ')
+    .replace(/\s+/g, ' ')
+  const spare = spareEngine
+    ? pages.map((p) => p[spareEngine] || '').join(' ').replace(/\s+/g, ' ')
+    : ''
   const property = collateral(text, spare)
   if (!property) return reject('INVALID_COLLATERAL_ADDRESS')
   const { site, printed } = property
@@ -284,6 +301,12 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const fields = terms(text, rows)
   if (!fields) return reject('CONFLICTING_PRINCIPAL')
   if (!fields.loan_amount) return reject('MISSING_PRINCIPAL')
+  for (const e of engineNames) {
+    if (e === primaryEngine || !pages.some((p) => p[e])) continue
+    const alt = terms(pages.map((p) => p[e] || '').join(' ').replace(/\s+/g, ' '), rows)
+    if (alt?.loan_amount && alt.loan_amount !== fields.loan_amount)
+      return reject('CONFLICTING_PRINCIPAL')
+  }
   if (fields.note_date > recordDate || (fields.end_date && fields.note_date && fields.end_date <= fields.note_date))
     return reject('CONTRADICTORY_NOTE_DATES')
   const loan = toLoan({ ...fields, property_address: printed, instrumentNumber, recordDate }, '12105')

@@ -82,25 +82,30 @@ function parcel(r) {
   if (clean(r.SUBDIV)) property.subdivision = clean(r.SUBDIV)
   return property
 }
-// VCPA exports every field quoted, sometimes with unescaped interior quotes
-// (e.g. bearings or quoted plat text in LEGAL3). Try strict RFC-4180 first,
-// then fall back to line-wise "," splitting when every row is quote-wrapped.
+// VCPA exports every field quoted, occasionally with unescaped interior quotes
+// in data fields (e.g. bearings or quoted plat text in LEGAL3). Keep header
+// parsing strict RFC-4180 and recover only malformed individual data fields.
 function rows(text) {
   const result = []
   const field = /"((?:[^"]|"")*)"(,|\r?\n|$)/y
+  const unescaped = /"([^\r\n]*?)"(,(?=")|\r?\n|$)/y
   let i = 0,
     row = []
   while (i < text.length) {
     field.lastIndex = i
-    const part = field.exec(text)
-    if (!part) {
-      const lines = text.replace(/\r?\n$/, '').split(/\r?\n/)
-      if (!lines.length || lines.some((l) => l.length < 2 || !l.startsWith('"') || !l.endsWith('"')))
-        return null
-      return lines.map((l) => l.slice(1, -1).split('","'))
+    let part = field.exec(text)
+    if (part) {
+      i = field.lastIndex
+      row.push(part[1].replace(/""/g, '"'))
+    } else if (result.length) {
+      unescaped.lastIndex = i
+      part = unescaped.exec(text)
+      if (!part) return null
+      i = unescaped.lastIndex
+      row.push(part[1])
+    } else {
+      return null
     }
-    i = field.lastIndex
-    row.push(part[1].replace(/""/g, '"'))
     if (part[2] !== ',') {
       result.push(row)
       row = []
