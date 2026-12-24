@@ -44,11 +44,22 @@ const tidy = (value) =>
     .replace(/\s+/g, ' ')
     .trim()
 const upper = (value) => tidy(value).toUpperCase()
-const parcelKey = (value) => tidy(value).replace(/[ .-]/g, '')
+const parcelKey = (value) => tidy(value).replace(/[ .|-]/g, '')
 function street(value) {
   const tokens = upper(value).replace(/\./g, '').split(' ')
   const street_number = tokens.shift()
   const direction = /^(N|S|E|W|NE|SE|NW|SW)$/
+  const spelled = {
+    NORTH: 'N',
+    SOUTH: 'S',
+    EAST: 'E',
+    WEST: 'W',
+    NORTHEAST: 'NE',
+    NORTHWEST: 'NW',
+    SOUTHEAST: 'SE',
+    SOUTHWEST: 'SW',
+  }
+  if (tokens.length > 2 && spelled[tokens.at(-1)]) tokens.push(spelled[tokens.pop()])
   const post = direction.test(tokens.at(-1)) ? tokens.pop() : null
   const pre = direction.test(tokens[0]) && tokens.length > 2 ? tokens.shift() : null
   const names = {
@@ -65,6 +76,7 @@ function street(value) {
     TRAIL: 'TRL',
     HIGHWAY: 'HWY',
     TERRACE: 'TER',
+    WY: 'WAY',
   }
   let suffix = names[tokens.at(-1)] || tokens.at(-1)
   if (
@@ -138,16 +150,18 @@ function amount(value) {
 function terms(text, detail) {
   if (
     !/\bDoc: MTG\b/i.test(text) ||
-    !/\bMORTGAGE\b.{0,240}\bDEFINITIONS\b/.test(text) ||
+    !/\bMORTGAGE\b.{0,240}\bDEFINITIONS\b|\bMortgage Definitions\b/.test(text) ||
     !/TRANSFER OF RIGHTS IN THE PROPERTY|BORROWER IRREVOCABLY GRANTS/.test(text) ||
     /credit limit|line of credit|maximum principal|mortgage modification|amendment to mortgage|open.end mortgage|revolving credit|reverse mortgage/i.test(
       text,
     )
   )
     throw Error('Expected an original closed-end mortgage')
+  // Forms before 07/2021 say "Borrower owes Lender"; the current one says that each Borrower
+  // "who signed the Note to pay Lender". A page footer may fall inside the current clause.
   const clause = one(
     text,
-    /promissory note signed by Borrower and dated ([a-z]+ \d{1,2}, \d{4})\..{0,55}?Borrower owes Lender ([a-z -]+?) AND (NO|\d{1,2})\/[^$]{1,160}?\$\s*([\d,]+(?:\s*\.\s*\d\d)?)(?=\s|\)|）).{0,190}?plus interest\..{0,170}?debt in full not later than ([a-z]+ \d{1,2}, \d{4})/gi,
+    /promissory note (?:signed by Borrower and )?dated ([a-z]+ \d{1,2}, \d{4})\b.{0,900}?(?:Borrower owes Lender|signed the Note to pay Lender)[\s*.]+([a-z -]+?) AND (NO|\d{1,2})\/[^$]{1,160}?\$\s*([\d,]+(?:\s*\.\s*\d\d)?)(?=\s|\)|）).{0,190}?plus interest\b.{0,400}?debt in full not later than ([a-z]+ \d{1,2}, \d{4})/gi,
     'Note and principal',
   )
   const principal = amount(clause[4]),
@@ -159,7 +173,7 @@ function terms(text, detail) {
     principal !== written ||
     note_date > detail.date ||
     end_date <= note_date ||
-    (text.match(/Borrower owes Lender/gi) || []).length !== 1
+    (text.match(/Borrower owes Lender|signed the Note to pay Lender/gi) || []).length !== 1
   )
     throw Error('Conflicting note evidence')
   for (const p of text.matchAll(/principal (?:sum|amount) of\s*\$([\d,.]*\d)/gi))
@@ -169,10 +183,16 @@ function terms(text, detail) {
     throw Error('Conflicting recorder consideration')
   const name = one(
     text,
-    /"Lender" is (.{2,135}?)(?:\. Lender *is |, (?:an? )?[A-Za-z]+ limited liability company)/gi,
+    /"Lender'?" is (.{2,135}?)(?:[.,]* Lender *is |, (?:an? )?[A-Za-z]+ limited liability company)/gi,
     'lender',
   )[1]
-  const alias = (s) => compact(s.replace(/COMPANY,? LIMITED PARTNERSHIP/i, 'CO LTD'))
+  const alias = (s) => compact(
+      s
+        .replace(/COMPANY,? LIMITED PARTNERSHIP/i, 'CO LTD')
+        .replace(/,? ISAOA\b.*$/i, '')
+        .replace(/\bCORPORATION\b/i, 'CORP')
+        .replace(/\bCREDIT UNION\b/i, 'CU'),
+    )
   // The index sometimes puts the trade name on the line following DBA.
   const grantees = detail.values('Grantee')
   if (
@@ -210,7 +230,7 @@ function terms(text, detail) {
   }
 }
 function person(grantor) {
-  const names = upper(grantor).split(' '),
+  const names = upper(grantor).replace(/ AKA$/, '').split(' '),
     last = names.shift()
   if (!names.length || names.length > 2 || ![...names, last].every((n) => /^[A-Z'-]+$/.test(n)))
     throw Error('Borrower name disagrees with recording')
@@ -232,71 +252,106 @@ function person(grantor) {
     ],
   }
 }
-// The names in a clause such as "JOHN A DOE AND JANE DOE, HUSBAND AND WIFE".
+// The people in a clause such as "JOHN A DOE AND JANE DOE AKA JANE ROE, HUSBAND AND WIFE, currently
+// residing at ...". Each person is a list of names: the first is their own, the rest are aliases.
 function borrowerNames(named) {
-  const status =
-    /^(?:(?:AN?|HIS|HER|BOTH|AS|EACH|TO|OTHER|NOT|NEVER|SINGLE|UNMARRIED|MARRIED|MAN|WOMAN|MEN|WOMEN|PERSONS?|INDIVIDUALS?|COUPLE|HUSBAND|WIFE|SPOUSES?|JOINT|TENANTS|WITH|RIGHTS?|OF|SURVIVORSHIP)\b\s*)+/
-  return upper(named)
-    .replace(/[.*]/g, '')
-    .split(/,|&|\bAND\b/)
-    .map((part) => compact(tidy(part).replace(status, '')))
-    .filter(Boolean)
+  const words =
+    '(?:(?:AN?|HIS|HER|BOTH|EACH) )?(?:NOT MARRIED|NEVER MARRIED|SINGLE|UNMARRIED|MARRIED|HUSBAND|WIFE|SPOUSES?|MAN|WOMAN|PERSONS?|INDIVIDUALS?|COUPLE)'
+  const lead = new RegExp('^(?:' + words + '(?: |$))+')
+  const trail = new RegExp('(?:(?:^| )' + words + ')+$')
+  return tidy(
+    upper(named)
+      .replace(/[,;]?\s*(?:CURRENTLY )?RESIDING\b.*$/, '')
+      .replace(
+        /[,;]?\s*(?:FOR AND DURING|(?:AS )?(?:JOINT TENANTS|TENANTS IN COMMON|TENANTS BY)|WITH (?:FULL )?RIGHTS? OF)\b.*$/,
+        '',
+      )
+      .replace(/[,;]?\s*\b(?:AKA|A\/K\/A|FKA|F\/K\/A|NKA|N\/K\/A|ALSO KNOWN AS)\b,?\s*/g, ' AKA ')
+      .replace(/[.*]/g, ''),
+  )
+    .split(/[,;&]|\bAND\b/)
+    .map((part) =>
+      tidy(part)
+        .replace(lead, '')
+        .replace(trail, '')
+        .split(' AKA ')
+        .map(compact)
+        .filter(Boolean),
+    )
+    .filter((names) => names.length)
 }
 function borrowers(text, d) {
   const named = one(
     text,
-    /"Borrower" is (.{2,140}?)\s*Borrower is the mortgagor under this Security Instrument/gi,
+    /"Borrower" is (.{2,420}?)\s*(?:currently residing\b|Borrower is the mortgagor\b)/gi,
     'borrower clause',
   )[1]
   const grantors = [...new Set(d.values('Grantor'))]
   if (!grantors.length) throw Error('Ambiguous borrower')
-  if (grantors.length > 1 || /\band\b|&/i.test(named)) {
+  const legal = tidy(named.split(',')[0]).replace(/[.* ]+$/, '')
+  if (!/\bLLC$/i.test(legal)) {
     // Every written borrower must be a recorded grantor, and every grantor a written borrower.
+    // A grantor recorded under an alias is the same person, not another borrower.
     const people = grantors.map(person)
     const written = borrowerNames(named)
-    if (
-      new Set(written).size !== people.length ||
-      new Set(people.map((p) => p.key)).size !== people.length ||
-      !people.every((p) => written.includes(p.key))
+    const matches = written.map((names) =>
+      names.map((name) => people.find((p) => p.key === name)).filter(Boolean),
     )
-      throw Error('Ambiguous borrower')
-    return people.map((p) => p.party)
+    if (
+      !written.length ||
+      matches.some((found) => !found.length) ||
+      new Set(written.map(([name]) => name)).size !== written.length ||
+      !people.every((p) => written.filter((names) => names.includes(p.key)).length === 1)
+    )
+      throw Error('Borrower names disagree with recording')
+    return matches.map(([p]) => p.party)
   }
   const [grantor] = grantors
-  const legal = tidy(named.split(',')[0]).replace(/[.* ]+$/, '')
-  if (/\bLLC$/i.test(legal)) {
-    if (
-      !/limited liability company/i.test(named) ||
-      compact(legal) !== compact(grantor) ||
-      d.values('Grantee').some((g) => compact(g) === compact(legal))
-    )
-      throw Error('Ambiguous company role')
-    return [['company', { name: legal, sunbiz_document_number: null }]]
+  if (
+    grantors.length > 1 ||
+    !/limited liability company/i.test(named) ||
+    compact(legal) !== compact(grantor) ||
+    d.values('Grantee').some((g) => compact(g) === compact(legal))
+  )
+    throw Error('Ambiguous company role')
+  return [['company', { name: legal, sunbiz_document_number: null }]]
+}
+// The form prints [Street], [City] and [Zip Code] under or beside the blanks. Scans read them in
+// any order and with either bracket, as in "2939 Glen Gate Dr, Helena (Street [City) Alabama 35022".
+function propertyAddress(value) {
+  const line = tidy(
+    value
+      .replace(/[[(]\s*(?:Street|City|Zip Codel?)\b\s*[\])]?|\b(?:Street|City|Zip Code)\s*[\])]/gi, ' , ')
+      .replace(/\bStreet\s*(?=,\s*(?:Alabama|AL)\b)/i, ' , ')
+      .replace(/[_•]/g, ' '),
+  )
+  const [, place, zip, plus] =
+    /^(.+?)[\s,]+(?:Alabama|AL)[\s,.]+(\d{5})(?:-(\d{4}))?(?=\D|$)/i.exec(line) || []
+  if (!place) return null
+  const parts = place.split(',').map(tidy).filter(Boolean)
+  // "2725 ALTADENA LAKE DR BIRMINGHAM" has no comma before the city.
+  if (parts.length === 1) {
+    const joined =
+      /^(\d.*? (?:AVE|AVENUE|CIR|CIRCLE|CT|COURT|DR|DRIVE|ST|STREET|LN|LANE|RD|ROAD|BLVD|PL|PLACE|PKWY|TRL|TRAIL|TER|WAY|CV)(?: [NSEW]{1,2})?) ([A-Z][A-Z '-]+)$/i.exec(
+        parts[0],
+      )
+    if (joined) parts.splice(0, 1, joined[1], joined[2])
   }
-  const { key, party } = person(grantor)
-  if (key !== compact(legal)) throw Error('Borrower name disagrees with recording')
-  return [party]
+  if (parts.length !== 2 || !/^[A-Z][A-Z '-]+$/i.test(parts[1])) return null
+  return { line: parts[0], city: parts[1], zip, plus }
 }
 function collateral(text) {
-  const matches = [
+  const found = [
     ...text.matchAll(
-      /(?:which currently has the address of |(?:Street|Property) Address:\s*)([^,]{2,100}?)(?:,|\s*\[Street\])\s*([A-Za-z '-]+?)\s*,\s*(Alabama|AL) (\d{5})(?:-(\d{4}))?\b/gi,
+      /(?:has the address of|(?:Street|Property) Address)\s*:?\s+(\d.{8,160}?\b(?:Alabama|AL)[\s,.]+(?:[[(]?(?:Street|City|Zip Codel?)[\])]?\s*)*\d{5}(?:-\d{4})?)(?!\d)/gi,
     ),
-  ]
-  const labels =
-    text.match(/which currently has the address of |(?:Street|Property) Address:\s*/gi) || []
-  if (!matches.length || matches.length !== labels.length)
-    throw Error('Missing or incomplete collateral address')
-  const written = matches.map((m) =>
-    tidy(
-      m[0]
-        .replace(/^.*?(?:address of |address:\s*)/i, '')
-        .replace(/\[Street\]/i, '')
-        .replace(/\s+,/g, ','),
-    ),
+  ].map((m) => propertyAddress(m[1]))
+  if (!found.length || found.includes(null)) throw Error('Missing or incomplete collateral address')
+  const written = found.map((a) =>
+    [a.line, a.city, 'Alabama ' + a.zip + (a.plus ? '-' + a.plus : '')].join(', '),
   )
   if (new Set(written.map(upper)).size !== 1) throw Error('Conflicting collateral addresses')
-  const [, line, city, , zip, plus] = matches[0]
+  const [{ line, city, zip, plus }] = found
   const address = {
     ...street(line),
     unit_identifier: null,
@@ -309,13 +364,14 @@ function collateral(text) {
     plus_four_postal_code: plus || null,
   }
   if (
-    !address.street_suffix_type ||
+    // Birmingham and Bessemer have lettered avenues, such as "1029 Avenue G", with no suffix.
+    (!address.street_suffix_type && !/^AVENUE [A-Z]$/.test(address.street_name)) ||
     /^(UNKNOWN|N A|NONE|UNASSIGNED|NULL|TBD|NA)$/.test(address.city_name) ||
     /^(00000|99999)$/.test(zip)
   )
     throw Error('Unresolved property address')
   const ids = [
-    ...text.matchAll(/\b(?:A\.?P\.?N\.?|PIN|Parcel ID(?: Number)?)\s*#?\s*:\s*([0-9 .-]+\d)/gi),
+    ...text.matchAll(/\b(?:A\.?P\.?N\.?|PIN|Parcel ID(?: Number)?)\s*#?\s*:\s*([0-9 .|-]+\d)/gi),
   ].map((m) => parcelKey(m[1]))
   if (new Set(ids).size > 1 || ids.some((v) => !/^\d{16}$/.test(v)))
     throw Error('Conflicting mortgage parcel')
