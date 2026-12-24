@@ -17,7 +17,7 @@ function address(number, direction, name, suffix, city, zip, vacant) {
   // cut route name, intersection or relative place.
   const clear =
     typeCode &&
-    !/[^A-Z0-9 '-]|^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)
+    !/[^A-Z0-9 '-]|^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)
   // The lexicon accepts a missing house number for a LandParcel without a building only.
   const numberless = vacant && clear && /^0?$/.test(text(number) ?? '')
   const missing =
