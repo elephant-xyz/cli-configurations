@@ -62,7 +62,7 @@ export async function assemble({ sources, params, tools, emit }) {
           continue
         }
         if (name === 'RP_PROPERTY_INFO' && row[22] !== row[23]) throw Error('Ambiguous YEAR_BUILT columns')
-        store.put(key, { name, line, row: Object.fromEntries(cells.map(([column, i]) => [column, row[i]])) })
+        store.put(row[0], { name, line, row: Object.fromEntries(cells.map(([column, i]) => [column, row[i]])) })
       }
       if (!count) throw Error('Empty Pinellas table ' + name)
       stats[name] = count
