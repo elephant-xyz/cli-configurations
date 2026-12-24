@@ -28,7 +28,7 @@ for (const transform of ['county', 'tax', 'sales_history']) {
       { numofbuildings: 1 }, { numofbuildings: null }, { dorDesc: null }, { situsCity: 'OSCEOLA COUNTY' }, { dorDesc: 'TIMESHARE' }, { dorDesc: 'CONDOMINIUM' },
       { SitusStreet: '0' }, { SitusStreet: '0 SAMPLE OAK' }, { SitusStreet: '0 SAMPLE OAK RD UNIT 5' },
       { SitusStreet: 'SAMPLE OAK RD' }, { SitusStreet: '0 UNKNOWN RD' },
-      { SitusStreet: '0 US HWY' }, { SitusStreet: '0 LOT 5 SAMPLE RD' }, { SitusStreet: '0 SAMPLE AND OAK RD' },
+      { SitusStreet: '0 US HWY' }, { SitusStreet: '0 LOT5 SAMPLE RD' }, { SitusStreet: '0 N 0 SAMPLE RD' }, { SitusStreet: '0 SAMPLE AND OAK RD' },
     ]) assert.deepEqual(await parcel(transform, fields), { kind: 'reject', reason: 'INVALID_SITUS' }, JSON.stringify(fields))
   })
 
