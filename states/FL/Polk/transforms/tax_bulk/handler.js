@@ -16,7 +16,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('PARCEL_IDENTIFIER_MISMATCH')
   if (retained && (Number(retained[2]) & 2)) return skip('ALREADY_PUBLISHED_OR_COMPLETED')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
-  const site = /^(.+?)\s{2,}(\S+(?: \S+)*?)\s+(\d{5}(?:-\d{4})?)$/.exec(row.PROP_LOCATION?.trim())
+  // Two blanks separate street and city. With a second gap the border is not known.
+  const site = /^(\S+(?: \S+)*)\s{2,}(\S+(?: \S+)*?)\s+(\d{5}(?:-\d{4})?)$/.exec(row.PROP_LOCATION?.trim())
   if (!site) return reject('INCOMPLETE_PROPERTY_ADDRESS')
   const physical = address(site[1], site[2] + ' FL ' + site[3], row.TOT_BLD_VAL === 0)
   if (!physical) return reject('AMBIGUOUS_PROPERTY_ADDRESS')
@@ -98,7 +99,7 @@ function address(line, cityZip, vacant) {
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
   const pre = parts.length > 1 && directions[parts[0]] ? directions[parts.shift()] : null
   const name = parts.join(' ')
-  const road = suffix && !/^(?:US|STATE|COUNTY)$/.test(name) || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(name)
+  const road = suffix && !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b))/.test(name) || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(name)
   if (!(numberless ? road : parseInt(number,10)) || !/[A-Z]/.test(name) || /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
       /\b(?:RD|ST|LN|DR|AVE|CT|BLVD|ROAD|DRIVE|STREET) \d+[A-Z]?$/.test(name) && !/^(?:STATE|COUNTY|US) /.test(name))
     return null
