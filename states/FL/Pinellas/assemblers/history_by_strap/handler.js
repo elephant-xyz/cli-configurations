@@ -14,14 +14,9 @@ const localId = key => key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$3-$2-$1
 
 // All fields are quoted. Reject new dialects and multiline rows, rather than joining shifted cells.
 function parse(text, width) {
-  if (!text.startsWith('"') || !text.endsWith('"')) throw Error('Expected a quoted catalog row')
-  const fields = text.slice(1, -1).split('","')
-  if (fields.length !== width) throw Error('Unexpected Pinellas column count')
-  const row = fields.map(s => {
-    if (!s.includes('"')) return s.trim()
-    if (s.replace(/""/g, '').includes('"')) throw Error('Unescaped quote in catalog row')
-    return s.replace(/""/g, '"').trim()
-  })
+  const cells = text.match(/"(?:[^"]|"")*"/g) || []
+  if (cells.length !== width || cells.join() !== text) throw Error('Expected a quoted catalog row of ' + width + ' columns')
+  const row = cells.map(s => s.slice(1, -1).replace(/""/g, '"').trim())
   if (!isKey(row[0]) || localId(row[0]) !== row[1]) throw Error('Conflicting Pinellas parcel identifiers')
   return row
 }

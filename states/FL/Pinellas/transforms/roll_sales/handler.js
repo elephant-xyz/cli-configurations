@@ -27,15 +27,16 @@ function amount(value) {
   return /^\d+(?:\.\d+)?$/.test(value) && Number(value) < Number.MAX_SAFE_INTEGER ? Number(value) : null
 }
 
+const undated = sale => sale.SALES_DATE.startsWith('1899-01-01')
 // The appraiser gives the last day of the month or year when it does not know the day or the month,
 // and January 1, 1899 when it knows no date.
 function saleDate(sale) {
   const iso = sale.SALES_DATE.match(/^((?:18|19|20)\d{2}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}$/)?.[1]
   if (!iso || !Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString().slice(0, 10) !== iso) return undefined
-  return sale.MONTH_REAL === 'Y' && sale.DAY_REAL === 'Y' && iso !== '1899-01-01' ? iso : null
+  return sale.MONTH_REAL === 'Y' && sale.DAY_REAL === 'Y' && !undated(sale) ? iso : null
 }
 // Only the known part, so that a filled-in December 31 does not rank before a dated sale of that year.
-const known = sale => sale.SALES_DATE.slice(0, sale.MONTH_REAL !== 'Y' ? 4 : sale.DAY_REAL !== 'Y' ? 7 : 10)
+const known = sale => sale.SALES_DATE.slice(0, undated(sale) ? 0 : sale.MONTH_REAL !== 'Y' ? 4 : sale.DAY_REAL !== 'Y' ? 7 : 10)
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
   const data = {}, requests = {}

@@ -103,6 +103,11 @@ test('history_by_strap gives no partial sales history for a row broken over seve
   await assert.rejects(split([parcel], [...lines, ...Array(101).fill('"' + strap + '","new layout"')]), /Changed/)
 })
 
+test('history_by_strap reads quotes and commas inside a field', async () => {
+  const [record] = await split([{ ...parcel, LEGAL: 'LOTS ""A"",""B""' }], csv(salesColumns, [sale]))
+  assert.equal(record.captures[0].json.LEGAL, 'LOTS "A","B"')
+})
+
 test('history_by_strap refuses changed columns', async () => {
   await assert.rejects(split([parcel], ['"STRAP","PRICE"']), /schema/)
 })
@@ -158,6 +163,7 @@ test('roll_sales ranks a sale of an unknown day after a dated sale of the same p
   const dated = { ...sale, SALES_DATE: '2015-11-02 00:00:00', PRICE: '2000', IMPORTANCE: '2' }
   assert.equal((await primary([year, dated])).purchase_price_amount, 2000)
   assert.equal((await primary([year, { ...dated, SALES_DATE: '2014-11-02 00:00:00' }])).purchase_price_amount, 1000)
+  assert.equal((await primary([{ ...year, SALES_DATE: '1899-01-01 00:00:00', MONTH_REAL: 'Y', DAY_REAL: 'Y' }, { ...dated, SALES_DATE: '1898-06-01 00:00:00' }])).purchase_price_amount, 2000)
 })
 
 test('roll_sales needs the statement that a price is for one parcel', async () => {
