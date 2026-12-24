@@ -2,6 +2,8 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
+const trailingUnit = /^(\d+[A-Z]? .+ (?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH)) (\d+[A-Z]?)$/
+
 function parseAddress(line, city, postal, unit) {
   const town = clean(city)?.toUpperCase()
   const rawPostal = clean(postal)
@@ -9,14 +11,24 @@ function parseAddress(line, city, postal, unit) {
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
   if (!street) return { ok: false, reason: 'MISSING_SITUS_ADDRESS' }
-  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
+  street = street.replace(/, ?LOT# ?[A-Z0-9-]+$/, '') // The lot of a subdivision is not a unit.
+  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)$/.exec(street)
   const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
   if (secondary && separate && secondary[1] !== separate) {
     return { ok: false, reason: 'CONFLICTING_UNIT_IDENTIFIERS' }
   }
-  const identifier = separate ?? secondary?.[1] ?? null
+  let identifier = separate ?? secondary?.[1] ?? null
   if (secondary) street = street.slice(0, secondary.index)
-  for (const extraUnit of street.matchAll(/(?:^|[\s,])(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)(?=$|[\s,])/g)) {
+  if (identifier == null) {
+    const building = /^(.+), ?BLDG# ?([A-Z0-9-]+)$/.exec(street)
+    // "100 OAK ST 12": a number after the street type is the unit, except in "COUNTY RD 12".
+    const trailing = /\b(?:COUNTY|CO|STATE|RURAL) (?:RD|ROAD) /.test(street) ? null : trailingUnit.exec(street)
+    if (building ?? trailing) {
+      street = (building ?? trailing)[1]
+      identifier = building ? 'BLDG ' + building[2] : trailing[2]
+    }
+  }
+  for (const extraUnit of street.matchAll(/(?:^|[\s,])(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)(?=$|[\s,])/g)) {
     if (identifier != null && extraUnit[1] !== identifier) {
       return { ok: false, reason: 'CONFLICTING_UNIT_IDENTIFIERS' }
     }
@@ -27,7 +39,7 @@ function parseAddress(line, city, postal, unit) {
   if (rawPostal && !zip) {
     return { ok: false, reason: 'INVALID_POSTAL_CODE' }
   }
-  if (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))) {
+  if (identifier != null && (/^0+$/.test(identifier) || !/^(?:BLDG )?[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))) {
     return { ok: false, reason: 'INVALID_UNIT_IDENTIFIER' }
   }
   if (invalid.test(street)) {
