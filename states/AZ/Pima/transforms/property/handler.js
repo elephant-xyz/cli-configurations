@@ -9,10 +9,12 @@ function plat(legal, lot) {
   const parts = /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
     legal?.trim().replace(/\s+SQ\d{11}$/, ''),
   )
-  if (!parts || !lot || unpadded(parts[2]) === unpadded(lot)) return parts
+  if (!parts || !lot || parts[2] === lot) return parts
+  if (unpadded(parts[2]) === unpadded(lot)) return /\bLOTS?\b/i.test(parts[1]) ? null : parts
   // "SAMPLE LOT 5 & W30' LOT 4" names the assessor's lot first and then another one: split nothing.
-  const first = [...parts[1].matchAll(/\bLOTS?\s+(\d+[A-Z]?)\b/gi)].map((match) => unpadded(match[1]))
-  return first.includes(unpadded(lot)) ? null : parts
+  // The lots of a resubdivision are those of the older plat.
+  const first = [...parts[1].matchAll(/\bLOT\s+(\d+[A-Z]?)(?=\s|$)/gi)].map((match) => unpadded(match[1]))
+  return !/\bRESUB/i.test(parts[1]) && first.includes(unpadded(lot)) ? null : parts
 }
 
 function property(row) {
