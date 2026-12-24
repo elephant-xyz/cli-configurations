@@ -69,6 +69,6 @@ test('San Diego permits: reads fractions and trailing units', async () => {
     assert.equal(files.normalized_address.unit_identifier, unit)
     assert.equal(files.normalized_address.street_name, 'SAMPLE OAK')
   }
-  for (const line of ['100 E ST', '100 E ST 5', '100 SAMPLE OAK E WAY', '100 SAMPLE OAK DR 2ND DU', '100 SAMPLE OAK DR 92083', '100 1/2 SAMPLE OAK PL 92083', '100 COUNTY RD 12', 'NO ADDRESS'])
+  for (const line of ['100 E ST', '100 E ST 5', '100 SAMPLE OAK E WAY', '100 SAMPLE OAK DR 2ND DU', '100 SAMPLE OAK DR 92083', '100 SAMPLE OAK DR 920831234', '100 1/2 SAMPLE OAK PL 92083', '100 COUNTY RD 12', 'NO ADDRESS'])
     assert.equal((await permit(line)).kind, 'reject', line)
 })
