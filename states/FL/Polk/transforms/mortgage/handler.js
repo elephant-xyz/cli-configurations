@@ -63,28 +63,12 @@ function riderTicked(flat, name) {
   return mark === 'absent' ? null : mark;
 }
 var list = (v) => (Array.isArray(v) && v.length ? v : null);
-function possibleDates(record2) {
-  let note = record2.note_date ?? null;
-  let end = record2.end_date ?? null;
-  let term = record2.term_months ?? null;
-  const recorded = /^\d{4}-\d{2}-\d{2}/.exec(record2.recordDate ?? '')?.[0];
-  if (note && recorded && Date.parse(note) - Date.parse(recorded) > 0) {
-    note = null;
-    term = null;
-  }
-  if ((note && end && end <= note) || (term !== null && term > 600)) {
-    end = null;
-    term = null;
-  }
-  return { note, end, term };
-}
 function toLoan(record2, fips) {
   const names = list(record2.borrower_names);
-  const dates = possibleDates(record2);
   return {
     borrower_count: names ? names.length : null,
     condominium_rider_indicator: record2.condominium_rider ?? null,
-    end_date: dates.end,
+    end_date: record2.end_date ?? null,
     interest_rate_type: record2.interest_rate_type ?? null,
     lender_name: record2.lender_name ?? null,
     lien_priority_type: record2.lien_priority ?? null,
@@ -93,11 +77,11 @@ function toLoan(record2, fips) {
     // not stated separately on a recorded instrument
     loan_identifier: `${fips}:${record2.instrumentNumber}`,
     loan_purpose_type: record2.loan_purpose ?? null,
-    loan_term_months: dates.term,
+    loan_term_months: record2.term_months ?? null,
     mers_mortgage_identification_number: record2.mers_min ?? null,
     mortgage_type: record2.mortgage_type ?? null,
     note_amount: record2.note_amount ?? null,
-    note_date: dates.note,
+    note_date: record2.note_date ?? null,
     note_rate_percent: null,
     // a recorded instrument does not state the note rate
     occupancy: record2.occupancy ?? null,
@@ -143,15 +127,50 @@ function address(line, cityZip) {
 }
 
 // Tie the PDF's recording stamp to the same index instrument before extracting collateral.
-function matchesStamp(text, doc, number, recorded) {
-  const header = text.slice(0, 500).replace(/\s+/g, ' ')
-  const stamp = /\bINSTR\s*#\s*(\d+)\s+BK\s*(\d+)\s+PGS?\s*(\d+)\b.{0,45}?(\d\d?)\/(\d\d?)\/(\d{4})\b/i.exec(header)
-  return stamp && stamp[1] === number && +stamp[2] === doc.book && +stamp[3] === doc.page &&
-      [stamp[6], stamp[4].padStart(2,'0'), stamp[5].padStart(2,'0')].join('-') === recorded &&
-      /POLK COUNTY/i.test(header)
+// Match one coherent stamp in order while allowing short interleaved Prepared-By/Return-To lines.
+function inspectStamp(text, doc, number, recorded) {
+  const header = text.slice(0, 1200).replace(/[ \t]+/g, ' ')
+  const stamp =
+    /\bINSTR\s*(?:[#=:•.-]\s*)?(\d+)\b[\s\S]{0,180}?(?<!\bin\s+)\bBK\s*(\d+)\s+PGS?\s*(\d+)(?:\s*[-–]\s*(\d+))?\b[\s\S]{0,180}?(?:(?<!\b(?:mortgage|deed|instrument)\s+)\bRECORDED\s*[:#-]?\s*(\d\d?)\/(\d\d?)\/(\d{4})\b|\b(\d\d?)\/(\d\d?)\/(\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M\b)/i.exec(
+      header,
+    )
+  if (!stamp) return 'unreadable'
+  if (stamp[8]) {
+    const matchEnd = stamp.index + stamp[0].length
+    const lineStart = header.lastIndexOf('\n', matchEnd - 1) + 1
+    const lineEnd = header.indexOf('\n', matchEnd)
+    const fullLine = header.slice(lineStart, lineEnd === -1 ? header.length : lineEnd)
+    if (
+      /\b(?:PRINTED|FILED|DATED|CREATED|FAXED|SENT|RECEIVED|SIGNED|EXECUTED|PRIOR|MORTGAGE|DEED|INSTRUMENT)\b/i.test(
+        fullLine,
+      )
+    )
+      return 'unreadable'
+  }
+  const [mo, dy, yr] = stamp[5] ? [stamp[5], stamp[6], stamp[7]] : [stamp[8], stamp[9], stamp[10]]
+  const date = [yr, mo.padStart(2, '0'), dy.padStart(2, '0')].join('-')
+  const stampScope = header.slice(0, stamp.index + stamp[0].length + 120)
+  const instrs = [...stampScope.matchAll(/\bINSTR\s*(?:[#=:•.-]\s*)?(\d+)\b/gi)]
+  const bks = [...stampScope.matchAll(/(?<!\bin\s+)\bBK\s*(\d+)\s+PGS?\s*(\d+)(?:\s*[-–]\s*(\d+))?\b/gi)]
+  const stampWindow = header.slice(stamp.index, stamp.index + stamp[0].length + 80)
+  const recDates = [
+    ...stampWindow.matchAll(/(?<!\b(?:mortgage|deed|instrument)\s+)\bRECORDED\s*[:#-]?\s*(\d\d?)\/(\d\d?)\/(\d{4})\b/gi),
+  ]
+  if (
+    stamp[1] !== number ||
+    +stamp[2] !== doc.book ||
+    +stamp[3] !== doc.page ||
+    date !== recorded ||
+    instrs.some((m) => m[1] !== number) ||
+    bks.some((m) => +m[1] !== doc.book || +m[2] !== doc.page) ||
+    recDates.some((m) => [m[3], m[1].padStart(2, '0'), m[2].padStart(2, '0')].join('-') !== recorded)
+  )
+    return 'conflict'
+  const tail = header.slice(stamp.index, stamp.index + stamp[0].length + 220)
+  return /\bPOLK COUNTY\b/i.test(tail) ? 'match' : 'unreadable'
 }
 
-function collateral(text, spare) {
+function parseCollateral(text) {
   const found = new Map()
   let failed = false
   const label = /(?:\bwhich (?:currently )?has the (?:street )?address of|commonly known and having an address of:|Polk County, Florida\.\s*a\/k\/a:|\bProperty Address\s*[:#]|\baddress is commonly known as)\s*(\d.{4,155}?\b(?:FL|Florida)[, ]+\d{5}(?:-\d{4})?)(?!\d)/gi
@@ -164,13 +183,9 @@ function collateral(text, spare) {
     if (site) found.set(JSON.stringify(site), { site, printed })
     else failed = true
   }
-  // Resolve an unreadable address only with an independent, consistent OCR reading.
-  if (failed) {
-    const other = spare && collateral(spare)
-    if (!other || [...found.keys()].some(key => key !== JSON.stringify(other.site))) return null
-    return other
-  }
-  return found.size === 1 ? [...found.values()][0] : null
+  if (found.size > 1) return { kind: 'conflict' }
+  if (failed) return { kind: 'unreadable', found }
+  return found.size === 1 ? { kind: 'ok', ...[...found.values()][0] } : { kind: 'none' }
 }
 
 function parcelNumber(text) {
@@ -193,16 +208,14 @@ function terms(text, rows) {
   const end = new RegExp('(?:pay (?:the |this )?debt in full (?:by )?(?:no |not )?later than|must be paid in full not later than|maturity date (?:is|of)|matures on)\\s+' + DATE,'i').exec(text)
   if (end) fields.end_date = parseDate(end[1])
   const term = /(?:Final Payment Date,?|term of (?:the |this )?(?:note|loan) (?:is|of)) (\d{2,3}) (years|months)\b/i.exec(text)
-  if (term) fields.term_months = +term[1] * (/years/i.test(term[2]) ? 12 : 1)
-  // A revolving credit limit does not establish a draw or a note amount.
-  if (!/Home Equity Line of Credit|maximum principal balance|credit limit/i.test(text)) {
-    const figures = [...text.matchAll(/(?:principal (?:sum|amount) of|promissory note dated.{0,90}?in the amount of|Dollars\s*\(U\.S\.)\s*\$\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?![\d,.]\d)/gi)];
-    const amounts = new Set(figures.map(m => Number(m[1].replace(/,/g, '') + (m[2] || ''))))
-    if (amounts.size > 1) return null
-    if (amounts.size === 1 && /promissory note/i.test(text)) {
-      const [principal] = amounts
-      if (Number.isFinite(principal) && principal > 0) fields.note_amount = fields.loan_amount = principal
-    }
+  const months = term ? +term[1] * (/years/i.test(term[2]) ? 12 : 1) : 0
+  if (months > 0 && months <= 600) fields.term_months = months
+  const figures = [...text.matchAll(/(?:principal (?:sum|amount) of|promissory note dated.{0,90}?in the amount of|Dollars\s*\(U\.S\.)\s*\$\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?![\d,.]\d)/gi)];
+  const amounts = new Set(figures.map(m => Number(m[1].replace(/,/g, '') + (m[2] || ''))))
+  if (amounts.size > 1) return null
+  if (amounts.size === 1) {
+    const [principal] = amounts
+    if (Number.isFinite(principal) && principal > 0) fields.note_amount = fields.loan_amount = principal
   }
   const min = /\bMIN\s*[:#]?\s*(\d(?:[ -]?\d){17})(?!\d)/i.exec(text)?.[1].replace(/[ -]/g,'')
   if (min && luhn(min)) fields.mers_min = min
@@ -253,21 +266,74 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const bytes = readCaptureBytes('document')
   const pages = ocr(bytes, { engines: true, pages: 4 })
   if (!pages.length || pages.length > 4) return reject('INVALID_INSTRUMENT_PAGES')
-  const texts = pages.map(p => p.vision || p.tesseract || p.livetext || '')
-  if (!matchesStamp(texts[0], doc, instrumentNumber, recordDate)) return reject('STAMP_INDEX_MISMATCH')
-  const stamp = /\bPGS?\s*(\d+)\s*[-–]\s*(\d+)\b/i.exec(texts[0].slice(0, 360))
-  if (stamp && (Number(stamp[1]) !== doc.page || Math.min(4, Number(stamp[2]) - Number(stamp[1]) + 1) !== pages.length))
-    return reject('INCOMPLETE_INSTRUMENT')
-  const text = texts.join(' ').replace(/\s+/g, ' ')
-  const spare = pages.map(p => p.livetext || p.tesseract || p.vision || '').join(' ').replace(/\s+/g, ' ')
-  const property = collateral(text, spare)
-  if (!property) return reject('INVALID_COLLATERAL_ADDRESS')
-  const { site, printed } = property
-  const parcel = parcelNumber(text)
-  if (parcel === null) return reject('MULTIPLE_COLLATERAL_PARCELS')
-  const fields = terms(text, rows)
-  if (!fields) return reject('CONFLICTING_PRINCIPAL')
-  if (!fields.loan_amount) return reject('MISSING_PRINCIPAL')
+  const engineNames = ['vision', 'livetext', 'tesseract']
+  const stampChecks = engineNames
+    .filter((e) => pages[0][e])
+    .map((e) => inspectStamp(pages[0][e], doc, instrumentNumber, recordDate))
+  if (stampChecks.includes('conflict') || !stampChecks.includes('match'))
+    return reject('STAMP_INDEX_MISMATCH')
+  const presentEngines = engineNames.filter((e) => pages.some((p) => p[e]))
+  for (const e of presentEngines) {
+    const h = (pages[0][e] || '').slice(0, 1200)
+    for (const m of h.matchAll(/\bBK\s*(\d+)\s+PGS?\s*(\d+)\s*[-–]\s*(\d+)\b/gi)) {
+      if (+m[1] !== doc.book) continue
+      const linePrefix = h.slice(h.lastIndexOf('\n', m.index) + 1, m.index)
+      if (/\b(?:prior|reference|ref|mortgage|deed|recorded|in)\b/i.test(linePrefix)) continue
+      if (+m[2] !== doc.page || +m[3] < +m[2] || Math.min(4, +m[3] - +m[2] + 1) !== pages.length)
+        return reject('INCOMPLETE_INSTRUMENT')
+    }
+  }
+  const combinedText = pages
+    .map((p) => p.vision || p.livetext || p.tesseract || '\x00')
+    .join(' ')
+    .replace(/[ \t\r\n]+/g, ' ')
+  const engineTexts = presentEngines.map((e) =>
+    pages.map((p) => p[e] || '\x00').join(' ').replace(/[ \t\r\n]+/g, ' '),
+  )
+  const allTexts = [combinedText, ...engineTexts]
+  const addrChecks = allTexts.map((t) => parseCollateral(t))
+  if (addrChecks.some((r) => r.kind === 'conflict')) return reject('INVALID_COLLATERAL_ADDRESS')
+  const validAddrs = addrChecks.filter((r) => r.kind === 'ok')
+  if (!validAddrs.length) return reject('INVALID_COLLATERAL_ADDRESS')
+  const primaryKey = JSON.stringify(validAddrs[0].site)
+  if (
+    validAddrs.some((r) => JSON.stringify(r.site) !== primaryKey) ||
+    addrChecks.some((r) => r.kind === 'unreadable' && [...r.found.keys()].some((k) => k !== primaryKey))
+  )
+    return reject('INVALID_COLLATERAL_ADDRESS')
+  const { site, printed } = validAddrs[0]
+  const parcels = new Set()
+  for (const t of allTexts) {
+    const p = parcelNumber(t)
+    if (p === null) return reject('MULTIPLE_COLLATERAL_PARCELS')
+    if (p) parcels.add(p)
+  }
+  if (parcels.size > 1) return reject('MULTIPLE_COLLATERAL_PARCELS')
+  const parcel = [...parcels][0] || ''
+  // A revolving credit limit does not establish a draw or a note amount.
+  if (
+    allTexts.some((t) =>
+      /Home Equity Line of Credit|maximum principal balance|credit limit/i.test(t),
+    )
+  )
+    return reject('MISSING_PRINCIPAL')
+  const allTerms = allTexts.map((t) => terms(t, rows))
+  if (allTerms.some((t) => !t)) return reject('CONFLICTING_PRINCIPAL')
+  const fields = {}
+  for (const alt of allTerms) {
+    for (const [k, v] of Object.entries(alt)) {
+      if (v == null || fields[k] === null) continue
+      if (fields[k] === undefined) {
+        fields[k] = v
+      } else if (JSON.stringify(fields[k]) !== JSON.stringify(v)) {
+        if (k === 'loan_amount' || k === 'note_amount') return reject('CONFLICTING_PRINCIPAL')
+        if (k === 'note_date' || k === 'end_date') return reject('CONTRADICTORY_NOTE_DATES')
+        fields[k] = null
+      }
+    }
+  }
+  if (!fields.loan_amount || !allTexts.some((t) => /promissory note/i.test(t)))
+    return reject('MISSING_PRINCIPAL')
   if (fields.note_date > recordDate || (fields.end_date && fields.note_date && fields.end_date <= fields.note_date))
     return reject('CONTRADICTORY_NOTE_DATES')
   const loan = toLoan({ ...fields, property_address: printed, instrumentNumber, recordDate }, '12105')

@@ -164,6 +164,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const yearTextValid = selected.length === 1 && /^[1-9]\d{3}$/.test(year);
   const assessmentYear = yearTextValid && selectedValue === year ? Number(year) : null;
 
+  const BUILDING_RE = /^(Single Family Residential|Apartment|Duplex|Commercial Building)$/i;
+  const MOBILE_IMP0_RE = /^(Mobile Home|Mobile Home Yard Improvements)$/i;
+  const MOBILE_UNIT_RE = /^(Mobile Home|Park Model|Travel Trailer|Mobile Office)$/i;
+  const MOBILE_YARD_RE = /^Mobile Home Yard Improvements$/i;
   const items = [];
   const tableField = readField('gvImps');
   if (!tableField.ok) return rejectWith(tableField.reason);
@@ -174,18 +178,35 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (headers.join('|') !== 'IMP|ITEM|CONST YEAR|GRND FLR PERIM|STORIES|TOTAL SQ. FT.') {
       return rejectWith('UNEXPECTED_IMPROVEMENTS_TABLE');
     }
+    const itemsByImp = new Map();
     for (const row of table.find('tr').toArray()) {
       const cells = $(row).children('td');
       if (!cells.length) continue;
-      const itemNumber = cells.eq(0).text().trim();
-      if (cells.length !== 6 || !/^[1-9]\d*$/.test(itemNumber) || items.some(item => item.number === itemNumber)) {
+      const values = cells.toArray().map(cell => $(cell).text().trim());
+      if (values.length !== 6 || !/^(?:0|[1-9]\d*)$/.test(values[0])) {
         return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
       }
+      // Pinal emits an all-zero placeholder row when no improvement card exists.
+      if (values[0] === '0' && !values[1] && values.slice(2).every(v => v === '0')) {
+        continue;
+      }
+      if (!values[1] || (values[0] === '0' && !MOBILE_IMP0_RE.test(values[1]))) {
+        return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
+      }
+      const existing = itemsByImp.get(values[0]) || [];
+      // Only allow a complementary mobile-dwelling + yard-improvements pair to share an IMP card.
+      const complementary =
+        existing.length === 1 &&
+        ((MOBILE_UNIT_RE.test(existing[0]) && MOBILE_YARD_RE.test(values[1])) ||
+          (MOBILE_YARD_RE.test(existing[0]) && MOBILE_UNIT_RE.test(values[1])));
+      if (existing.length && !complementary) {
+        return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
+      }
+      existing.push(values[1]);
+      itemsByImp.set(values[0], existing);
       items.push({
-        number: itemNumber,
-        item: cells.eq(1).text().trim(),
-        year: cells.eq(2).text().trim(),
-        stories: cells.eq(4).text().trim(),
+        item: values[1],
+        year: values[2],
       });
     }
   }
@@ -195,7 +216,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const subdivisionField = readField('lblSubdivision');
   if (!subdivisionField.ok) return rejectWith(subdivisionField.reason);
 
-  const buildings = items.filter(({ item }) => /^(Single Family Residential|Apartment|Duplex|Commercial Building)$/i.test(item));
+  const buildings = items.filter(({ item }) => BUILDING_RE.test(item));
   // The parcel is independently identified even when the inventory doesn't
   // identify one particular building. Never treat a yard item as a house.
   const building = buildings.length === 1 ? buildings[0] : null;

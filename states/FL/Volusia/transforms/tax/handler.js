@@ -82,8 +82,11 @@ function parcel(r) {
   if (clean(r.SUBDIV)) property.subdivision = clean(r.SUBDIV)
   return property
 }
-// VCPA exports every field quoted. Preserve interior spaces and doubled quotes.
-function rows(text) {
+// VCPA exports every field quoted, occasionally with unescaped interior quotes
+// in data fields (e.g. bearings or quoted plat text in LEGAL3). Try strict
+// RFC-4180 first; otherwise keep header strict and recover data rows only when
+// per-field and "," boundaries agree (rejecting ambiguous merge+split rows).
+function strictRows(text) {
   const result = []
   const field = /"((?:[^"]|"")*)"(,|\r?\n|$)/y
   let i = 0,
@@ -100,6 +103,45 @@ function rows(text) {
     }
   }
   return row.length ? null : result
+}
+function rows(text) {
+  const parsed = strictRows(text)
+  if (parsed) return parsed
+  const lines = text.replace(/\r?\n$/, '').split(/\r?\n/)
+  const header = lines.length ? strictRows(lines[0]) : null
+  if (header?.length !== 1) return null
+  const field = /"((?:[^"]|"")*)"(,(?=")|\r?\n|$)/y
+  const unescaped = /"([^\r\n]*?)"(,(?=")|\r?\n|$)/y
+  const strictCols = new Set([
+    'PARID', 'ALT_ID', 'ROLL', 'TAXYR', 'PC', 'BLDGCOUNT', 'LIVUNIT', 'ADRNO',
+    'ADRDIR', 'ADRSUF', 'CITYNAME', 'STATECODE', 'ZIP1', 'LANDJUST', 'IMPRJUST',
+    'TOTJUST', 'STXBL', 'NSTXBL', 'COTXBL', 'CITXBL',
+  ])
+  const result = [header[0]]
+  for (const line of lines.slice(1)) {
+    if (line.length < 2 || !line.startsWith('"') || !line.endsWith('"')) return null
+    const byDelim = line.slice(1, -1).split('","').map((v) => v.replace(/""/g, '"'))
+    const byField = []
+    let i = 0
+    while (i < line.length) {
+      field.lastIndex = i
+      let part = field.exec(line)
+      if (part) {
+        i = field.lastIndex
+      } else {
+        if (strictCols.has(header[0][byField.length])) return null
+        unescaped.lastIndex = i
+        part = unescaped.exec(line)
+        if (!part || /",[^ ]/.test(part[1])) return null
+        i = unescaped.lastIndex
+      }
+      byField.push(part[1].replace(/""/g, '"'))
+    }
+    result.push(
+      byField.length === byDelim.length && byField.every((v, k) => v === byDelim[k]) ? byField : [],
+    )
+  }
+  return result
 }
 export async function handler({
   input,
