@@ -2,6 +2,10 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
+const streetTypes = 'ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|PLZ|MALL|WALK|PATH'
+const trailingUnit = new RegExp('^(\\d+[A-Z]? .+ (?:' + streetTypes + ')) (\\d+[A-Z]?|ADU)$')
+const inlineNumber = new RegExp('\\b(?:' + streetTypes + ') \\d')
+
 function parseAddress(line, city, postal, unit) {
   const town = clean(city)?.toUpperCase()
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
@@ -14,7 +18,7 @@ function parseAddress(line, city, postal, unit) {
   if (secondary) street = street.slice(0, secondary.index)
   // "100 OAK ST 12", "100 1/2 OAK ST ADU": what follows the street type is the unit, except a ZIP code.
   const trailing = identifier == null && !/\b(?:COUNTY|CO|STATE|RURAL) (?:RD|ROAD) /.test(street) &&
-    /^(\d+[A-Z]? .+ (?:ST|AVE|RD|BLVD|WAY|DR|PL|CT|LN|CIR|PKWY|TER|LOOP|TRL)) (\d+[A-Z]?|ADU)$/.exec(street)
+    trailingUnit.exec(street)
   if (trailing && !/^9[12]\d{3}$/.test(trailing[2])) [, street, identifier] = trailing
   if ((town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) || (clean(postal) && !zip) ||
       !/^[1-9]\d*(?:[A-Z]| [1-3]\/[24])? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
@@ -32,7 +36,7 @@ function parseAddress(line, city, postal, unit) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || inlineNumber.test(name))
     return { reason: 'AMBIGUOUS_STREET_NAME' }
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,

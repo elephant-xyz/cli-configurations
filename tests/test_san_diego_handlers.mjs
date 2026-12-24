@@ -20,7 +20,7 @@ for (const transform of ['county', 'sales_history']) {
     assert.equal(files.normalized_address.street_number, null)
     assert.equal(files.property.property_type, 'LandParcel')
     for (const fields of [
-      { asr_impr: 5 }, { asr_impr: null }, { total_lvg_area: 500 }, { unitqty: 1 }, { situs_suffix: '' },
+      { asr_impr: 5 }, { asr_impr: null }, { total_lvg_area: 500 }, { unitqty: 1 }, { unitqty: null }, { situs_suffix: '' },
       { situs_street: '' }, { situs_community: '' }, { situs_suite: '5' }, { nucleus_situs_thru_nbr: 40 }, { situs_address: null },
     ]) assert.equal((await parcel(transform, { situs_address: 0, ...fields })).reason, 'INVALID_SITUS_ADDRESS', JSON.stringify(fields))
   })
@@ -62,13 +62,13 @@ test('San Diego permits: reads fractions and trailing units', async () => {
       street_address, city: 'VISTA', zip_code: '92083' }],
   } }, { captures: { request_identifier: id } })
   for (const [line, number, unit] of [
-    ['100 SAMPLE OAK DR 42', '100', '42'], ['100 1/2 SAMPLE OAK DR ADU', '100 1/2', 'ADU'], ['100 1/2 SAMPLE OAK DR', '100 1/2', null],
+    ['100 SAMPLE OAK DR 42', '100', '42'], ['100 1/2 SAMPLE OAK ROAD 6', '100 1/2', '6'], ['100 1/2 SAMPLE OAK DR ADU', '100 1/2', 'ADU'], ['100 1/2 SAMPLE OAK DR', '100 1/2', null],
   ]) {
     const { files } = await permit(line)
     assert.equal(files?.normalized_address.street_number, number, line)
     assert.equal(files.normalized_address.unit_identifier, unit)
     assert.equal(files.normalized_address.street_name, 'SAMPLE OAK')
   }
-  for (const line of ['100 E ST', '100 E ST 5', '100 SAMPLE OAK E WAY', '100 SAMPLE OAK DR 2ND DU', '100 SAMPLE OAK DR 92083', '100 COUNTY RD 12', 'NO ADDRESS'])
+  for (const line of ['100 E ST', '100 E ST 5', '100 SAMPLE OAK E WAY', '100 SAMPLE OAK DR 2ND DU', '100 SAMPLE OAK DR 92083', '100 1/2 SAMPLE OAK PL 92083', '100 COUNTY RD 12', 'NO ADDRESS'])
     assert.equal((await permit(line)).kind, 'reject', line)
 })
