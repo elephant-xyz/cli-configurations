@@ -132,7 +132,7 @@ function address(line, cityZip, vacant) {
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
   const pre = parts.length > 1 && directions[parts[0]] ? directions[parts.shift()] : null
   const name = parts.join(' ')
-  const road = suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(name)
+  const road = suffix && !/^(?:US|STATE|COUNTY)$/.test(name) || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(name)
   if (!(numberless ? road : parseInt(number,10)) || !/[A-Z]/.test(name) || /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
       /\b(?:RD|ST|LN|DR|AVE|CT|BLVD|ROAD|DRIVE|STREET) \d+[A-Z]?$/.test(name) && !/^(?:STATE|COUNTY|US) /.test(name))
     return null
