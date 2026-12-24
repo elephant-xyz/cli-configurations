@@ -209,14 +209,60 @@ function terms(text, detail) {
     interest_rate_type: checked('Adjustable Rate') ? 'Adjustable' : null,
   }
 }
-function borrower(text, d) {
+function person(grantor) {
+  const names = upper(grantor).split(' '),
+    last = names.shift()
+  if (!names.length || names.length > 2 || ![...names, last].every((n) => /^[A-Z'-]+$/.test(n)))
+    throw Error('Borrower name disagrees with recording')
+  const title = (s) => s.toLowerCase().replace(/(^|[-'])[a-z]/g, (c) => c.toUpperCase())
+  return {
+    key: compact([...names, last].join(' ')),
+    party: [
+      'person',
+      {
+        birth_date: null,
+        first_name: title(names[0]),
+        last_name: title(last),
+        middle_name: names[1] ? title(names[1]) : null,
+        prefix_name: null,
+        suffix_name: null,
+        us_citizenship_status: null,
+        veteran_status: null,
+      },
+    ],
+  }
+}
+// The names in a clause such as "JOHN A DOE AND JANE DOE, HUSBAND AND WIFE".
+function borrowerNames(named) {
+  const status =
+    /^(?:(?:AN?|HIS|HER|BOTH|AS|EACH|TO|OTHER|NOT|NEVER|SINGLE|UNMARRIED|MARRIED|MAN|WOMAN|MEN|WOMEN|PERSONS?|INDIVIDUALS?|COUPLE|HUSBAND|WIFE|SPOUSES?|JOINT|TENANTS|WITH|RIGHTS?|OF|SURVIVORSHIP)\b\s*)+/
+  return upper(named)
+    .replace(/[.*]/g, '')
+    .split(/,|&|\bAND\b/)
+    .map((part) => compact(tidy(part).replace(status, '')))
+    .filter(Boolean)
+}
+function borrowers(text, d) {
   const named = one(
     text,
     /"Borrower" is (.{2,140}?)\s*Borrower is the mortgagor under this Security Instrument/gi,
-    'sole borrower',
+    'borrower clause',
   )[1]
-  const [grantor, ...others] = d.values('Grantor')
-  if (!grantor || others.length || /\band\b|&/i.test(named)) throw Error('Ambiguous borrower')
+  const grantors = [...new Set(d.values('Grantor'))]
+  if (!grantors.length) throw Error('Ambiguous borrower')
+  if (grantors.length > 1 || /\band\b|&/i.test(named)) {
+    // Every written borrower must be a recorded grantor, and every grantor a written borrower.
+    const people = grantors.map(person)
+    const written = borrowerNames(named)
+    if (
+      new Set(written).size !== people.length ||
+      new Set(people.map((p) => p.key)).size !== people.length ||
+      !people.every((p) => written.includes(p.key))
+    )
+      throw Error('Ambiguous borrower')
+    return people.map((p) => p.party)
+  }
+  const [grantor] = grantors
   const legal = tidy(named.split(',')[0]).replace(/[.* ]+$/, '')
   if (/\bLLC$/i.test(legal)) {
     if (
@@ -225,31 +271,11 @@ function borrower(text, d) {
       d.values('Grantee').some((g) => compact(g) === compact(legal))
     )
       throw Error('Ambiguous company role')
-    return ['company', { name: legal, sunbiz_document_number: null }]
+    return [['company', { name: legal, sunbiz_document_number: null }]]
   }
-  const names = upper(grantor).split(' '),
-    last = names.shift()
-  if (
-    !names.length ||
-    names.length > 2 ||
-    ![...names, last].every((n) => /^[A-Z'-]+$/.test(n)) ||
-    compact([...names, last].join(' ')) !== compact(legal)
-  )
-    throw Error('Borrower name disagrees with recording')
-  const title = (s) => s.toLowerCase().replace(/(^|[-'])[a-z]/g, (c) => c.toUpperCase())
-  return [
-    'person',
-    {
-      birth_date: null,
-      first_name: title(names[0]),
-      last_name: title(last),
-      middle_name: names[1] ? title(names[1]) : null,
-      prefix_name: null,
-      suffix_name: null,
-      us_citizenship_status: null,
-      veteran_status: null,
-    },
-  ]
+  const { key, party } = person(grantor)
+  if (key !== compact(legal)) throw Error('Borrower name disagrees with recording')
+  return [party]
 }
 function collateral(text) {
   const matches = [
@@ -374,8 +400,11 @@ export async function handler({
     planned_unit_development_rider_indicator: null,
   }
   const { address, written, parcel } = collateral(text)
-  const [role, party] = borrower(text, d)
-  Object.assign(loan, terms(text, d), { borrower_count: 1, property_address_as_written: written })
+  const parties = borrowers(text, d)
+  Object.assign(loan, terms(text, d), {
+    borrower_count: parties.length,
+    property_address_as_written: written,
+  })
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const source = (name) => 'source_http_request_' + name.replace(/-/g, '_')
@@ -388,19 +417,22 @@ export async function handler({
         input.capture_documents[name],
       )
   }
-  async function emit(type, fields, includeIndex = true) {
-    await writeJson(type, fields)
+  async function emit(type, fields, includeIndex = true, key = type) {
+    await writeJson(key, fields)
     for (const { name } of caps)
       if (name !== 'record' || includeIndex)
-        await link(type + '_has_source_http_request', type, source(name))
+        await link(type + '_has_source_http_request', key, source(name))
   }
   await emit('loan', loan)
   await emit('normalized_address', address, false)
   await emit('deed', { deed_type: 'Mortgage', instrument_number: d.instrument })
-  await emit(role, party)
   await link('loan_has_address', 'loan', 'normalized_address')
   await link('loan_has_deed', 'loan', 'deed')
-  await link(role + '_has_loan', role, 'loan')
+  for (const [i, [role, party]] of parties.entries()) {
+    const key = parties.length > 1 ? role + '_' + (i + 1) : role
+    await emit(role, party, true, key)
+    await link(role + '_has_loan', key, 'loan')
+  }
   if (parcel) {
     await emit('parcel', { parcel_identifier: parcel }, false)
     await link('parcel_has_loan', 'parcel', 'loan')
