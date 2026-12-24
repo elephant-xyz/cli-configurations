@@ -5,7 +5,7 @@ import { runHandler } from './run_handler.mjs'
 const APN = '00100200300000'
 const base = 'https://assessorparcelviewer.saccounty.gov/GISWebService/api/gisapps/parcels/'
 
-function parcel(transform, line, { unit = null, structure = 0 } = {}) {
+function parcel(transform, line, { unit = null, structure = 0, year = 2026 } = {}) {
   return runHandler('CA/Sacramento/transforms/' + transform, {
     parcel: {
       request: { method: 'GET', url: base + 'public/' + APN },
@@ -17,7 +17,7 @@ function parcel(transform, line, { unit = null, structure = 0 } = {}) {
     },
     assessment: {
       request: { method: 'GET', url: base + APN + '/assessmentvaluescurrentyear' },
-      body: { ParcelNumber: APN, RollYear: 2026, Total: 100, Land: 100, Structure: structure, Fixtures: 0, PersonalProperty: 0 },
+      body: { ParcelNumber: APN, RollYear: year, Total: 100, Land: 100, Structure: structure, Fixtures: 0, PersonalProperty: 0 },
     },
   })
 }
@@ -29,6 +29,8 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     assert.equal(plain.files.normalized_address.unit_identifier, null)
     const condo = await parcel(transform, '100 SAMPLE OAK WAY   UNIT 82', { unit: '0' })
     assert.equal(condo.files.normalized_address.unit_identifier, '82')
+    const named = await parcel(transform, '100 SAMPLE OAK WAY', { unit: 'PH-A' })
+    assert.equal(named.files.normalized_address.unit_identifier, 'PH-A')
   })
 
   test('Sacramento ' + transform + ': only land without a building may lack a house number', async () => {
@@ -36,9 +38,12 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     assert.equal(land.files.property.property_type, 'LandParcel')
     assert.equal(land.files.normalized_address.street_number, null)
     assert.equal(land.files.normalized_address.street_name, 'SAMPLE OAK')
+    assert.equal((await parcel(transform, ' 24TH ST')).files.normalized_address.street_name, '24TH')
+    assert.equal((await parcel(transform, ' 100 SAMPLE OAK RD')).files.normalized_address.street_number, '100')
     for (const [line, options] of [
       [' SAMPLE OAK RD', { structure: 5 }], [' SAMPLE OAK RD', { structure: null }], ['SAMPLE OAK RD', {}],
-      [' SAMPLE OAK', {}], [' RD', {}], [' 100 SAMPLE OAK RD', {}], [' UNKNOWN RD', {}],
+      [' SAMPLE OAK', {}], [' RD', {}], [' 100-110 SAMPLE OAK RD', {}], [' 100SAMPLE OAK RD', {}], [' UNKNOWN RD', {}],
+      [' SAMPLE OAK RD', { year: 2025 }],
     ]) assert.equal((await parcel(transform, line, options)).kind, 'reject', line)
   })
 
@@ -92,6 +97,7 @@ for (const [name, permit] of Object.entries({
     for (const line of [
       '100 SAMPLE OAK WAY, APT# 4,5,6', '100 SAMPLE OAK WAY, APT# 101/201', '100 SAMPLE OAK WAY, BLDG#', '100 SAMPLE OAK WAY, BLDG# 14 UNITS',
       '100 E ST', '100 E ST 8', '100 COUNTY RD 19', '100 AVE 26',
+      '100 SAMPLE OAK WAY 95814', '100 SAMPLE OAK WAY, APT# 3.5',
     ]) assert.equal((await permit(line)).kind, 'reject', line)
   })
 }

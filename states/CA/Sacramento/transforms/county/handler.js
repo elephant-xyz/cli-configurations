@@ -10,16 +10,17 @@ function address(line, city, postal, unit, vacant) {
   let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
   const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
   // The roll prints 0 in Unit for "no unit".
-  const separate = /^0+$/.test(clean(unit)) ? null : clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
+  const noUnit = /^0+$/.test(clean(unit))
+  const separate = noUnit ? null : clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
   if (secondary && separate && secondary[1] !== separate) return { reason: 'CONFLICTING_UNIT' }
   const identifier = separate ?? secondary?.[1] ?? null
   if (secondary) street = street.slice(0, secondary.index)
   // A leading blank is an empty house number. The lexicon accepts that for land without a building only.
-  const numberless = vacant && /^\s/.test(line)
+  const numberless = vacant && /^\s/.test(line) && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
   if (!town || !/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town) || !zip || !/^9[56]/.test(zip[1]) ||
-      !(numberless ? /^(?!\d+[A-Z]? )[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/).test(street) || invalid.test(street) ||
+      !(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/).test(street) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
-      (identifier != null && (/^0+$/.test(identifier) || !/\d|^[A-Z]{1,2}$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
+      (identifier != null && (/^0+$/.test(identifier) || (noUnit && !/\d|^[A-Z]{1,2}$/.test(identifier)) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
     return { reason: 'INVALID_SITUS_ADDRESS' }
   const tokens = street.split(' ')
   const number = numberless ? null : tokens.shift()
@@ -93,7 +94,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcel = JSON.parse(await readCapture('parcel'))
   const id = parcel?.APN
   const roll = JSON.parse(await readCapture('assessment'))
-  const site = situs(parcel, expectedId, roll?.ParcelNumber === id && roll.Structure === 0)
+  const site = situs(parcel, expectedId, roll?.ParcelNumber === id && roll.Structure === 0 &&
+    (parcel.LastRollYear == null || String(roll.RollYear) === String(parcel.LastRollYear)))
   if (site.reason) return reject(site.reason)
   if (parcel.GISType !== 'Parcels') return reject('INVALID_PARCEL_TYPE')
   const location = { block: clean(parcel.Block), lot: clean(parcel.Lot), township: null, range: null, section: null }
