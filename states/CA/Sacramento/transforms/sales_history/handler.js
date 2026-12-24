@@ -33,7 +33,7 @@ function address(line, city, postal, unit, vacant) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if ((numberless && (!suffix || /^(?:(?:US|STATE|COUNTY)$|LOT\b|.* (?:AND|AT) )/.test(name))) || /^(?!(?:US|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
+  if ((numberless && (!suffix || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|.* (?:AND|AT) )/.test(name))) || /^(?!(?:US|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
     return { reason: 'AMBIGUOUS_STREET_NAME' }
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
