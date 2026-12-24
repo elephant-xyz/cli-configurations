@@ -32,7 +32,7 @@ function address(street, city, zip) {
   };
 }
 
-// A range or fraction must go up, stand alone before the street, and be followed by one plain street:
+// A range or fraction must go up and be followed by one plain street, without a list:
 // "100-102,104", "100 1/2 - 102", "X AVE & Y ST" and "X DR LOT 12" are not one address.
 function clearRange({ street_number: number, street_name: name, street_suffix_type: suffix }, line) {
   const [low, high = low] = number.split('-').map(n => {
@@ -40,8 +40,8 @@ function clearRange({ street_number: number, street_name: name, street_suffix_ty
     const [top, bottom] = (fraction ?? '0/1').split('/');
     return parseInt(whole, 10) + top / bottom;
   });
-  return high >= low && line.trim().toUpperCase().replace(/\s+/g, ' ').startsWith(number + ' ') &&
-    (suffix ? /^(?!.* (?:AND|AT) )[A-Z0-9 ']+$/ : /^(?:[A-Z]+|AVENUE \d+)$/).test(name);
+  return high >= low && !/,|\d\./.test(line) &&
+    (suffix ? /^(?!(?:.* )?(?:AND|AT) )[A-Z0-9 ']+$/ : /^(?:[A-Z]+|AVENUE \d+)$/).test(name);
 }
 
 function category(row) {
