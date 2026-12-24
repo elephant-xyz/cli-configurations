@@ -1,0 +1,114 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { assemble } from '../states/FL/Polk/assemblers/permit_rows/handler.js'
+import { handler } from '../states/FL/Polk/transforms/permit_file/handler.js'
+
+const PERMIT = 'PARCEL_ID ID AGENCY_NAME PERMIT_NUM STATUS STATUS_DSCR DSCR PERMIT_TYPE ISSUE_DT FINAL_DT YR EST_VAL CO_DT SITE_NUM SITE_PFX SITE_STR SITE_TP SITE_APT'.split(' ')
+const SITE = 'PARCEL_ID LN_NUM BLD_NUM STR STR_PFX STR_NUM STR_NUM_SFX STR_SFX STR_SFX_DIR STR_UNIT ZIP CITY'.split(' ')
+const NONE = '1899-12-30 00:00:00'
+const parcel = '222601000000011000'
+const csv = (columns, rows) => [columns, ...rows.map(r => columns.map(c => r[c] ?? ''))]
+  .map(r => '"' + r.join('","') + '"').join('\r\n') + '\r\n'
+const permit = extra => ({
+  PARCEL_ID: parcel, ID: '1', AGENCY_NAME: 'POLK COUNTY', PERMIT_NUM: 'BR-2020-4556', STATUS_DSCR: 'Complete',
+  DSCR: 'NEW SFR', PERMIT_TYPE: 'RES NEW', ISSUE_DT: '2020-06-11 00:00:00', FINAL_DT: NONE, CO_DT: NONE,
+  SITE_NUM: '100', SITE_PFX: '  ', SITE_STR: 'SAMPLE OAK ', SITE_TP: 'DR  ', ...extra })
+const site = extra => ({ PARCEL_ID: parcel, STR: 'SAMPLE OAK', STR_NUM: '100', STR_SFX: 'DR', ZIP: '33849-1234', CITY: 'KATHLEEN', ...extra })
+
+// The CLI calls the assembler, then the transform once for every emitted record.
+async function run(permits, sites = [site()]) {
+  const files = { permit: csv(PERMIT, permits), site: csv(SITE, sites) }
+  const captures = Object.keys(files).map(name => ({ name, request: { method: 'GET',
+    url: 'https://www.polkflpa.gov/FTPPage/downloader.ashx',
+    multiValueQueryString: { filename: ['ftp_' + name + '.zip'], dir: ['\\AppraisalData\\'] } } }))
+  const tools = {
+    openLines: ({ capture }) => files[capture.name].split('\n').slice(0, -1).map((text, i) => ({ line: i + 1, text: text.replace(/\r$/, '') })),
+    createSpillStore: () => { const rows = []; return { bucketCount: 1, put: (key, value) => rows.push(JSON.parse(JSON.stringify({ key, value }))), readBucket: () => rows, close() {} } },
+  }
+  const records = []
+  await assemble({ sources: { permit_file: [{ captures }] }, params: {}, tools, emit: async r => { records.push(r) } })
+  const results = []
+  for (const record of records) {
+    assert.equal(record.captures.length, 1)
+    const [capture] = record.captures
+    assert.match(capture.name, /^[a-z0-9][a-z0-9_-]{0,127}$/)
+    const out = { capture: capture.name, key: record.record_key, links: [] }
+    await handler({
+      input: {
+        captures: { request_identifier: record.record_key, captures: [{ name: capture.name, request: capture.provenance.from.request }] },
+        capture_documents: { [capture.name]: 'document' },
+      },
+      readCapture: async () => JSON.stringify(capture.json),
+      writeJson: async (name, value) => { out[name] = value },
+      writeRelationship: async ({ type, from, to }) => { out.links.push([type, from, to].join(' ')) },
+      reject: reason => { out.rejected = reason },
+    })
+    results.push(out)
+  }
+  return results
+}
+
+test('a permit keeps its number, date, parcel and the site address of its parcel', async () => {
+  const [r] = await run([permit()])
+  assert.equal(r.property_improvement.permit_number, 'BR-2020-4556')
+  assert.equal(r.property_improvement.permit_issue_date, '2020-06-11')
+  assert.equal(r.property_improvement.improvement_type, 'ResidentialConstruction')
+  assert.equal(r.property_improvement.improvement_status, 'Permitted')
+  assert.equal(r.parcel.parcel_identifier, parcel)
+  assert.deepEqual([r.normalized_address.street_number, r.normalized_address.street_name, r.normalized_address.street_suffix_type, r.normalized_address.city_name, r.normalized_address.postal_code],
+    ['100', 'SAMPLE OAK', 'Dr', 'KATHLEEN', '33849'])
+  assert.ok(r.links.includes('normalized_address_has_source_http_request normalized_address site_request'))
+})
+
+test('one permit number on two lines gives two records, never one identity', async () => {
+  const records = await run([permit(), permit({ ID: '2' }), permit({ PARCEL_ID: '222601000000021030', AGENCY_NAME: 'BARTOW' })])
+  assert.equal(new Set(records.map(r => r.capture)).size, 3)
+})
+
+test('a Lakeland number shares its identity with the city list only when it is unique', async () => {
+  const lakeland = extra => permit({ AGENCY_NAME: 'LAKELAND', ...extra })
+  const names = (await run([lakeland({ PERMIT_NUM: 'BLD15-00001' }), lakeland({ ID: '2', PERMIT_NUM: 'BLD15-00002' }),
+    lakeland({ ID: '3', PERMIT_NUM: 'BLD15-00002' }), permit({ ID: '4', PERMIT_NUM: 'BLD15-00001' })])).map(r => r.capture)
+  assert.deepEqual(names, ['permit', ...[2, 3, 4].map(i => 'permit-' + parcel + '-' + i)])
+})
+
+test("the appraiser's own work, void lines and lines without a number are no permits", async () => {
+  const kept = await run([
+    permit({ PERMIT_NUM: '2020-FC' }), permit({ ID: '2', STATUS_DSCR: 'Void' }), permit({ ID: '3', PERMIT_NUM: '' }),
+    permit({ ID: '4', PERMIT_TYPE: 'SPLITS' }), permit({ ID: '5', PERMIT_TYPE: 'RES INSP', AGENCY_NAME: '' }),
+    permit({ ID: '6', PERMIT_TYPE: 'COM INSP', PERMIT_NUM: '2011-1' }),
+    permit({ ID: '7', PERMIT_TYPE: 'COM INSP', PERMIT_NUM: '58997-1-1' }), permit({ ID: '8', AGENCY_NAME: '' })])
+  assert.deepEqual(kept.map(r => r.key.slice(-1)), ['7', '8'])
+})
+
+test('unescaped quotes and a line feed in a description do not shift a line', async () => {
+  const records = await run([permit({ PERMIT_TYPE: 'RES ADDN', DSCR: 'REBUILD SEAWALL 18",WATER\nWARD "OLD"' }), permit({ ID: '2' })])
+  assert.deepEqual(records.map(r => r.property_improvement.improvement_type), ['DockAndShore', 'ResidentialConstruction'])
+})
+
+test('the address comes from the permit when its number is not on the parcel, and never from a guess', async () => {
+  const place = async (extra, sites) => {
+    const [{ normalized_address: a, rejected }] = await run([permit(extra)], sites)
+    return rejected ?? [a.street_number, a.street_name, a.street_suffix_type, a.city_name]
+  }
+  const none = { SITE_NUM: '', SITE_STR: '', SITE_TP: '' }
+  assert.deepEqual(await place({ SITE_NUM: '7', SITE_TP: 'LP' }), ['7', 'SAMPLE OAK', 'Loop', null])
+  assert.deepEqual(await place({ ...none, SITE_STR: '9 N PINE AVE' }), ['9', 'PINE', 'Ave', null])
+  assert.deepEqual(await place({ ...none, SITE_NUM: '342', SITE_STR: 'C', SITE_TP: 'ST' }), ['342', 'C', 'St', null])
+  assert.deepEqual(await place({ ...none, SITE_NUM: '5', SITE_STR: "ANGELA'S", SITE_TP: 'AVE' }), ['5', 'ANGELAS', 'Ave', null])
+  assert.equal(await place({ ...none, SITE_NUM: '5', SITE_STR: 'AVENUE E' }), 'NO_PERMIT_ADDRESS')
+  assert.deepEqual(await place(none), ['100', 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
+  assert.deepEqual(await place(none, [site(), site({ STR_NUM: '102' })]), [null, 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
+  assert.equal(await place(none, [site(), site({ STR: 'OTHER' })]), 'NO_PERMIT_ADDRESS')
+})
+
+test('1899, future and contradicting dates are not published', async () => {
+  const [r] = await run([permit({ ISSUE_DT: '2020-06-11 00:00:00', FINAL_DT: '2019-01-01 00:00:00', CO_DT: '2021-10-12 00:00:00' })])
+  assert.equal(r.property_improvement.final_inspection_date, null)
+  assert.equal(r.property_improvement.completion_date, '2021-10-12')
+  assert.equal(r.property_improvement.improvement_status, 'Completed')
+  const [s] = await run([permit({ ISSUE_DT: NONE })])
+  assert.deepEqual([s.property_improvement.permit_issue_date, s.property_improvement.improvement_status], [null, null])
+  const [t] = await run([permit({ ISSUE_DT: '2091-01-01 00:00:00' })])
+  assert.equal(t.property_improvement.permit_issue_date, null)
+})
