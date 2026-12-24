@@ -67,17 +67,17 @@ function situs(card) {
     parts.pop();
   }
   if (!parts.length || parts.some((s) => direction.test(s)) || !/[A-Z]/.test(parts.join(' ')))
-    return { reason: 'INVALID_SITUS_STREET' };
+    return { reason: numbered ? 'INVALID_SITUS_STREET' : 'NO_HOUSE_NUMBER' };
   address.street_name = parts.join(' ');
   // Only land without a unit, listed buildings or building value may have a clear street and no house number.
   const { 0: [, values], 2: buildings } = card.parcel.sections;
   if (
     !numbered &&
-    (unit || values?.[0]?.impmarket !== '$0' ||
+    (unit || values?.length !== 1 || values[0].id !== card.id || values[0].impmarket !== '$0' ||
       !Array.isArray(buildings) || !buildings.every((list) => Array.isArray(list) && !list.length) ||
-      !(address.street_suffix_type || /^(?:(?:US|STATE|COUNTY) )?HIGHWAY \d+[A-Z]?$/.test(address.street_name)) ||
+      !(address.street_suffix_type || /^(?:(?:US|STATE|COUNTY) )?(?:HIGHWAY|HWY) \d+[A-Z]?$/.test(address.street_name)) ||
       !/^[A-Z0-9 '-]+$/.test(address.street_name) ||
-      /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|-) )/.test(address.street_name))
+      /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|-)(?: |$))/.test(address.street_name))
   )
     return { reason: 'NO_HOUSE_NUMBER' };
   return address;
