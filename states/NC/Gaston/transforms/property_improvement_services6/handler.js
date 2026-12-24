@@ -32,16 +32,19 @@ const suffixes = {
   POINT: 'Pt',
   EXTENSION: 'Ext',
   COVE: 'Cv',
+  LANDING: 'Lndg',
+  VALLEY: 'Vly',
 }
 // Gaston writes some directions before the house number, such as
-// "EAST 523 ROBINSON STREET" for 523 E Robinson St.
+// "EAST 523 ROBINSON STREET" for 523 E Robinson St. The street name may be a
+// numbered one: "NORTH 1128 14TH STREET" is 1128 N 14th St.
 const directions = {
   N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
   NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W',
   NORTHEAST: 'NE', NORTHWEST: 'NW', SOUTHEAST: 'SE', SOUTHWEST: 'SW',
 }
 function leadingDirection(line) {
-  const m = /^([A-Z]+) (\d+[A-Z]?) ([A-Z].*)$/.exec(line)
+  const m = /^([A-Z]+) (\d+[A-Z]?) ((?:[A-Z]|\d+(?:ST|ND|RD|TH) ).*)$/.exec(line)
   if (!m || !directions[m[1]] || directions[m[3].split(' ')[0]]) return line
   return m[2] + ' ' + directions[m[1]] + ' ' + m[3]
 }
