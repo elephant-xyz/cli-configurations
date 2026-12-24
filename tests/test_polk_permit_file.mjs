@@ -72,13 +72,15 @@ test('a Lakeland number shares its identity with the city list only when it is u
   assert.deepEqual(names, ['permit', ...[2, 3, 4].map(i => 'permit-' + parcel + '-' + i)])
 })
 
-test("the appraiser's own work, void lines and lines without a number are no permits", async () => {
-  const kept = await run([
-    permit({ PERMIT_NUM: '2020-FC' }), permit({ ID: '2', STATUS_DSCR: 'Void' }), permit({ ID: '3', PERMIT_NUM: '' }),
-    permit({ ID: '4', PERMIT_TYPE: 'SPLITS' }), permit({ ID: '5', PERMIT_TYPE: 'RES INSP', AGENCY_NAME: '' }),
-    permit({ ID: '6', PERMIT_TYPE: 'COM INSP', PERMIT_NUM: '2011-1' }),
-    permit({ ID: '7', PERMIT_TYPE: 'COM INSP', PERMIT_NUM: '58997-1-1' }), permit({ ID: '8', AGENCY_NAME: '' })])
-  assert.deepEqual(kept.map(r => r.key.slice(-1)), ['7', '8'])
+test('a permit is a line with an agency number, not the work the appraiser logs for himself', async () => {
+  const kept = async rows => (await run(rows.map((row, i) => permit({ ID: String(i + 1), ...row })))).map(r => r.property_improvement.permit_number)
+  const inspection = PERMIT_NUM => ({ PERMIT_TYPE: 'RES INSP', AGENCY_NAME: '', PERMIT_NUM })
+  assert.deepEqual(await kept([{ PERMIT_NUM: '2020-FC' }, { STATUS_DSCR: 'Void' }, { PERMIT_NUM: '' }, { PERMIT_NUM: 'NONE' },
+    { PERMIT_NUM: '2011 RECHECK' }, { PERMIT_NUM: 'RINS-1282020' }, { PERMIT_NUM: 'SPLITS 2025', PERMIT_TYPE: 'SPLITS' },
+    { PERMIT_NUM: 'AGPM-9122022', PERMIT_TYPE: 'AG LND' }, ...['2011-1', '2011', '2017-FWO', '2001-1 (CS)', 'TRIM 2002'].map(inspection),
+    { PERMIT_NUM: '2005-1' }]), ['2005-1'])
+  const numbers = ['243211', '191805', '58997-1-1', '2012-3-1', '2003-125', 'L 51527-1-1', 'BP-05-00887', 'HC 1083', '65-2-1', '2007-00000008']
+  assert.deepEqual(await kept(numbers.map(inspection)), numbers)
 })
 
 test('unescaped quotes and a line feed in a description do not shift a line', async () => {
@@ -100,6 +102,38 @@ test('the address comes from the permit when its number is not on the parcel, an
   assert.deepEqual(await place(none), ['100', 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
   assert.deepEqual(await place(none, [site(), site({ STR_NUM: '102' })]), [null, 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
   assert.equal(await place(none, [site(), site({ STR: 'OTHER' })]), 'NO_PERMIT_ADDRESS')
+  // The first digits of the parcel number stand in the column of the house number.
+  assert.deepEqual(await place({ SITE_NUM: '222601000', SITE_STR: '100', SITE_TP: '' }), ['100', 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
+  assert.equal(await place({ SITE_NUM: '222601000', SITE_STR: '100', SITE_TP: '' }, []), 'NO_PERMIT_ADDRESS')
+  assert.deepEqual(await place({ SITE_PFX: 'N' }, [site({ STR_PFX: 'S' })]), ['100', 'SAMPLE OAK', 'Dr', null])
+})
+
+test('the unit is the one of the permit', async () => {
+  const unit = async (SITE_APT, units, extra) => {
+    const [{ normalized_address: a }] = await run([permit({ SITE_APT, ...extra })], units.map(STR_UNIT => site({ STR_UNIT })))
+    return [a.unit_identifier, a.street_suffix_type, a.city_name]
+  }
+  assert.deepEqual(await unit('#12', ['12', '17']), ['12', 'Dr', 'KATHLEEN'])
+  assert.deepEqual(await unit('#12', ['17']), ['12', 'Dr', null])
+  assert.deepEqual(await unit('#12', ['']), ['12', 'Dr', 'KATHLEEN'])
+  assert.deepEqual(await unit('', ['12', '17']), [null, 'Dr', 'KATHLEEN'])
+  assert.deepEqual(await unit('33881', ['']), [null, 'Dr', 'KATHLEEN'])
+  assert.deepEqual(await unit('BLVD', [], { SITE_TP: '' }), [null, 'Blvd', null])
+})
+
+test('the description outranks the appraisal category when it names other work', async () => {
+  const work = async (PERMIT_TYPE, DSCR) => {
+    const [{ property_improvement: p }] = await run([permit({ PERMIT_TYPE, DSCR })])
+    return [p.improvement_type, p.improvement_action].join()
+  }
+  assert.equal(await work('RES NEW', 'DEMO SFR'), 'Demolition,Remove')
+  assert.equal(await work('RES NEW', 'DEMOLISH OLD STORE AND BUILD NEW ONE'), 'ResidentialConstruction,New')
+  assert.equal(await work('RES NEW', 'NEW SFR WITH POOL'), 'ResidentialConstruction,New')
+  assert.equal(await work('RES NEW', 'POOL'), 'PoolSpaInstallation,New')
+  assert.equal(await work('RES ADDN', 'POOL ENCLOSURE'), 'ScreenEnclosure,Addition')
+  assert.equal(await work('RES ADDN', 'KITCHEN REMODEL'), ',Alteration')
+  assert.equal(await work('RES ADDN', 'RESIDENTIAL ADDITION/REMODEL'), 'BuildingAddition,Addition')
+  assert.equal(await work('RES ADDN', ''), 'BuildingAddition,Addition')
 })
 
 test('1899, future and contradicting dates are not published', async () => {
@@ -107,6 +141,8 @@ test('1899, future and contradicting dates are not published', async () => {
   assert.equal(r.property_improvement.final_inspection_date, null)
   assert.equal(r.property_improvement.completion_date, '2021-10-12')
   assert.equal(r.property_improvement.improvement_status, 'Completed')
+  const [u] = await run([permit({ CO_DT: '2021-10-12 14:25:00.000000000' })])
+  assert.equal(u.property_improvement.completion_date, '2021-10-12')
   const [s] = await run([permit({ ISSUE_DT: NONE })])
   assert.deepEqual([s.property_improvement.permit_issue_date, s.property_improvement.improvement_status], [null, null])
   const [t] = await run([permit({ ISSUE_DT: '2091-01-01 00:00:00' })])

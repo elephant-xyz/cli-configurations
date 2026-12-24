@@ -5,19 +5,21 @@ const isFile = (request, name) => request?.method === 'GET' && request.url === u
 
 // The file holds 1899-12-30 for no date, and some years that were mistyped.
 function day(value) {
-  const iso = /^((?:19[2-9]|20\d)\d-\d\d-\d\d) 00:00:00$/.exec(value)?.[1]
+  const iso = /^((?:19[2-9]|20\d)\d-\d\d-\d\d) \d\d:\d\d:\d\d(?:\.\d+)?$/.exec(value)?.[1]
   return iso && iso <= new Date().toISOString().slice(0, 10) ? iso : null
 }
 
-// What the description says about additions, inspections and mobile homes. A new building stays one, whatever else it lists.
+// What the description says about the work. For a line typed NEW it must say so first: a new house may list its pool.
 const work = [
-  [/^(?:TOTAL |FULL |INT(?:ERIOR)? )?DEMO/, 'Demolition', 'Remove'],
+  [/^DEMO(?!.*\b(?:NEW|BUILD|REPLACE|INSTALL)\b)/, 'Demolition', 'Remove'],
   [/\bRE-?ROOF/, 'Roofing', 'Replacement'],
   [/\bSOLAR\b/, 'Solar'],
-  [/\bSCREEN (?:ROOM|ENCL|PORCH)/, 'ScreenEnclosure'],
+  [/\b(?:SCREEN|SCRN|POOL) (?:ROOM|RM|ENCL|PORCH|CAGE)/, 'ScreenEnclosure'],
   [/\bPOOL\b/, 'PoolSpaInstallation'],
   [/(?<!LOADING )\bDOCK\b|\bSEA ?WALL\b|\bBOAT ?HOUSE\b/, 'DockAndShore'],
   [/\bFENCE\b/, 'Fencing'],
+  [/\bADDITION/, 'BuildingAddition', 'Addition'],
+  [/\bREMODEL/, null, 'Alteration'],
 ]
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
@@ -28,10 +30,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (row?.PARCEL_ID + '-' + row?.ID !== key || !['permit', 'permit-' + key].includes(capture.name) ||
       !/^(?!0+$)\d{18}$/.test(row.PARCEL_ID) || !row.PERMIT_NUM || !isFile(siteRequest, 'site'))
     return reject('INVALID_PERMIT_RECORD')
-  const place = site?.STR ? siteAddress(site) : ownAddress(row)
+  const place = site?.STR ? siteAddress(site, row) : ownAddress(row)
   if (!place) return reject('NO_PERMIT_ADDRESS')
   const type = row.PERMIT_TYPE.toUpperCase()
-  const [, improvement, act] = !/ NEW$/.test(type) && work.find(([words]) => words.test(row.DSCR.toUpperCase())) || []
+  const text = row.DSCR.toUpperCase().replace(/^(?:(?:NEW|RES|INSTALL|TOTAL|FULL|INT(?:ERIOR)?|IN-?GROUND) )+/, '')
+  const said = work.find(([words]) => / NEW$/.test(type) ? text.search(words) === 0 : words.test(text))
   const issued = day(row.ISSUE_DT)
   // Only the certificate of occupancy and the final inspection say that the work is done. STATUS is the appraiser's.
   const after = value => { const date = day(value); return date && !(date < issued) ? date : null }
@@ -42,9 +45,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     permit_issue_date: issued,
     final_inspection_date: inspected,
     completion_date: completed,
-    improvement_type: improvement ?? { 'RES NEW': 'ResidentialConstruction', 'COM NEW': 'CommercialConstruction',
+    improvement_type: said ? said[1] : { 'RES NEW': 'ResidentialConstruction', 'COM NEW': 'CommercialConstruction',
       'RES ADDN': 'BuildingAddition', 'COM ADDN': 'BuildingAddition', 'DE MH': 'MobileHomeRV' }[type] ?? null,
-    improvement_action: act ?? (/ NEW$/.test(type) ? 'New' : / ADDN$/.test(type) ? 'Addition' : null),
+    improvement_action: said?.[2] ?? (/ NEW$/.test(type) ? 'New' : / ADDN$/.test(type) ? 'Addition' : null),
     improvement_status: completed || inspected ? 'Completed' : issued ? 'Permitted' : null,
     contractor_type: null,
   })
@@ -75,15 +78,22 @@ for (const code of Object.values(suffixes)) suffixes[code.toUpperCase()] = code
 const shorter = { AV: 'AVE', BL: 'BLVD', BLV: 'BLVD', LP: 'LOOP', TR: 'TRL', TERR: 'TER', WY: 'WAY' }
 const isDirection = word => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(word)
 
-function siteAddress({ STR_NUM, STR_NUM_SFX, STR_PFX, STR, STR_SFX, STR_SFX_DIR, STR_UNIT, CITY, ZIP }) {
+const unitOf = text => text.toUpperCase().replace(/^(?:#|APT|UNIT|STE\.?|LOT)\s*#?/, '').trim()
+// The permit's column also holds ZIP codes and the end of the street.
+const ownUnit = ({ SITE_APT }) => /^(?!33\d{3}$).*\d|^[^NESW]$/.test(unitOf(SITE_APT)) ? unitOf(SITE_APT) : null
+
+function siteAddress({ STR_NUM, STR_NUM_SFX, STR_PFX, STR, STR_SFX, STR_SFX_DIR, STR_UNIT, CITY, ZIP }, permit) {
   return address(Number(STR_NUM) ? [STR_NUM, STR_NUM_SFX].filter(Boolean).join(' ') : null,
-    [STR_PFX, STR, STR_SFX, STR_SFX_DIR], STR_UNIT, CITY, ZIP)
+    [STR_PFX, STR, STR_SFX, STR_SFX_DIR], unitOf(STR_UNIT) || ownUnit(permit), CITY, ZIP)
 }
 
-function ownAddress({ SITE_NUM, SITE_PFX, SITE_STR, SITE_TP, SITE_APT }) {
+function ownAddress(permit) {
+  const { SITE_NUM, SITE_PFX, SITE_STR, SITE_TP, SITE_APT } = permit
   const line = Number(SITE_NUM) ? null : /^([1-9]\d*) (.+)$/.exec(SITE_STR)
-  const number = line ? line[1] : /^[1-9]\d*[A-Z]?(?:[- ]\d+(?:\/\d+)?)?$/i.exec(SITE_NUM)?.[0]
-  return number ? address(number, [SITE_PFX, line ? line[2] : SITE_STR, shorter[SITE_TP] ?? SITE_TP], SITE_APT) : null
+  const number = line ? line[1] : /^[1-9]\d{0,5}[A-Z]?(?:[- ]\d+(?:\/\d+)?)?$/i.exec(SITE_NUM)?.[0]
+  const end = [SITE_TP, SITE_APT.toUpperCase()].map(word => shorter[word] ?? word)
+  if (!suffixes[end[1]] && !isDirection(end[1])) end.pop()
+  return number ? address(number, [SITE_PFX, line ? line[2] : SITE_STR, ...end], ownUnit(permit)) : null
 }
 
 // Same parts as the County group, so that a shared address gets one CID.
@@ -102,6 +112,6 @@ function address(number, street, unit, city, zip) {
     city_name: city?.toUpperCase() || null, postal_code: /^\d{5}/.exec(zip)?.[0] ?? null, plus_four_postal_code: null,
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
     street_name: name, street_suffix_type: suffix,
-    unit_identifier: unit?.toUpperCase().replace(/^(?:#|APT|UNIT|STE|LOT)\s*#?/, '').trim() || inline?.[1] || null, route_number: null,
+    unit_identifier: unit ?? inline?.[1] ?? null, route_number: null,
   }
 }

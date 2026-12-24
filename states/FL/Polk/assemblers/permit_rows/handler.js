@@ -32,25 +32,34 @@ function* rows(tools, captures, name) {
   if (open || !header) throw Error('Incomplete ' + member)
 }
 
-// The appraiser logs his own work in the same file: field checks (FC), splits, land, exemption and agricultural reviews.
-// Those are no permits. An inspection or mobile home line counts when an agency gave it a permit number of its own.
-function isPermit({ PERMIT_TYPE, PERMIT_NUM, AGENCY_NAME, STATUS_DSCR }) {
+// The appraiser logs his own work in the same file under the year, a date, FC (field check) or a word. Permits have the
+// agency's number, also on lines typed as inspections. A line typed NEW or ADDN counts with a year and month too.
+function isPermit({ PERMIT_TYPE, PERMIT_NUM, STATUS_DSCR }) {
   const number = PERMIT_NUM.toUpperCase()
-  if (!number || STATUS_DSCR === 'Void' || number.includes('FC')) return false
-  if (/^(RES|COM|TPP) (NEW|ADDN)$/i.test(PERMIT_TYPE)) return true
-  return /^((RES|COM|TPP) INSP|DE MH)$/i.test(PERMIT_TYPE) && AGENCY_NAME && !/PROPERTY APPRAISER/.test(AGENCY_NAME) &&
-    /\d/.test(number) && !/^(19|20)\d\d(\s*-\s*\d{1,2})?$/.test(number)
+  if (STATUS_DSCR === 'Void' || !/\d/.test(number) ||
+      /FC|CHE?C?K|REVIEW|SPLIT|^(?:[RCL]INS|AGRI|AGPM|AGLI|AGCP|EXINV)/.test(number)) return false
+  return / (?:NEW|ADDN)$/i.test(PERMIT_TYPE) || (/\d.*\d/.test(number) &&
+    !/^(?:199|20\d)\d(?!\d|[\s-]+(?!0000\d$)\d{3}|-\d+-\d)|^(?:RES|COM|TRIM|LAND|IMG|AG) /.test(number))
 }
 
-// What the parcel's site lines for this permit agree on. A number that is not on the parcel gives no site.
+const isLakeland = row => row.AGENCY_NAME === 'LAKELAND' && /^BLD\d\d-\d+$/.test(row.PERMIT_NUM)
+const unitOf = text => text.toUpperCase().replace(/^(?:#|APT|UNIT|STE\.?|LOT)\s*#?/, '').trim()
+
+// What the parcel's site lines for this permit agree on. A number, unit or direction that is not on the parcel gives no site.
 function siteOf(permit, sites) {
-  const number = Number(permit.SITE_NUM) ? permit.SITE_NUM : /^([1-9]\d*) /.exec(permit.SITE_STR)?.[1]
-  let found = number ? sites.filter(({ row }) => row.STR_NUM === number) : sites
-  if (permit.SITE_APT && found.some(({ row }) => row.STR_UNIT === permit.SITE_APT))
-    found = found.filter(({ row }) => row.STR_UNIT === permit.SITE_APT)
+  const number = /^\d{7,}$/.test(permit.SITE_NUM) ? null // starts the parcel number, no house number
+    : Number(permit.SITE_NUM) ? permit.SITE_NUM : /^([1-9]\d*) /.exec(permit.SITE_STR)?.[1]
+  const way = /^(?:[NS][EW]?|[EW])$/.test(permit.SITE_PFX) && permit.SITE_PFX
+  const unit = /^(?!33\d{3}$).*\d|^[^NESW]$/.test(unitOf(permit.SITE_APT)) && unitOf(permit.SITE_APT)
+  let found = sites.filter(row => (!number || row.STR_NUM === number) &&
+    (!way || !(row.STR_PFX || row.STR_SFX_DIR) || [row.STR_PFX, row.STR_SFX_DIR].includes(way)))
+  if (unit) {
+    const same = found.filter(row => unitOf(row.STR_UNIT) === unit)
+    found = same.length ? same : found.filter(row => !row.STR_UNIT)
+  }
   if (!found.length) return null
-  const site = { ...found[0].row }
-  for (const { row } of found) for (const column in site) if (row[column] !== site[column]) site[column] = ''
+  const site = { ...found[0] }
+  for (const row of found) for (const column in site) if (row[column] !== site[column]) site[column] = ''
   return site
 }
 
@@ -74,11 +83,11 @@ export async function assemble({ sources, params, tools, emit }) {
       if (!/^\d+$/.test(row.ID) || seen.has(key)) throw Error('Repeated permit line ' + line)
       seen.add(key)
       if (!isPermit(row)) { stats.not_a_permit++; continue }
-      if (row.AGENCY_NAME === 'LAKELAND') lakeland.set(row.PERMIT_NUM, (lakeland.get(row.PERMIT_NUM) ?? 0) + 1)
+      if (isLakeland(row)) lakeland.set(row.PERMIT_NUM, (lakeland.get(row.PERMIT_NUM) ?? 0) + 1)
       if (!ids || ids.includes(row.PARCEL_ID)) store.put(row.PARCEL_ID, { line, permit: row })
     }
-    for (const { line, row } of rows(tools, captures, 'site'))
-      if (!ids || ids.includes(row.PARCEL_ID)) store.put(row.PARCEL_ID, { line, row })
+    for (const { row } of rows(tools, captures, 'site'))
+      if (!ids || ids.includes(row.PARCEL_ID)) store.put(row.PARCEL_ID, row)
     for (let bucket = 0; bucket < store.bucketCount; bucket++) {
       const sites = new Map()
       const permits = []
@@ -91,8 +100,7 @@ export async function assemble({ sources, params, tools, emit }) {
         const key = permit.PARCEL_ID + '-' + permit.ID
         // The city's own list, source `permits`, calls its evidence `permit`. The same name for the same permit
         // makes the publication keep one of the two. See publication_identities.
-        const shared = permit.AGENCY_NAME === 'LAKELAND' && /^BLD\d\d-\d+$/.test(permit.PERMIT_NUM) &&
-          lakeland.get(permit.PERMIT_NUM) === 1
+        const shared = isLakeland(permit) && lakeland.get(permit.PERMIT_NUM) === 1
         await emit({
           record_key: key,
           parcel: { parcel_identifier: permit.PARCEL_ID },
