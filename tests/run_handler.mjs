@@ -2,6 +2,7 @@
 export async function runHandler(path, captures, input = {}) {
   const { handler } = await import(new URL('../states/' + path + '/handler.js', import.meta.url))
   const files = {}
+  const links = []
   const outcome = kind => reason => ({ kind, reason })
   const list = Object.entries(captures)
   const result = await handler({
@@ -15,8 +16,8 @@ export async function runHandler(path, captures, input = {}) {
       return typeof body === 'string' ? body : JSON.stringify(body)
     },
     writeJson: async (name, data) => { files[name] = data },
-    writeRelationship: async () => {},
+    writeRelationship: async ({ from, to }) => { links.push(from + ' > ' + to) },
     skip: outcome('skip'), reject: outcome('reject'), block: outcome('block'),
   })
-  return result ?? { kind: 'completed', files }
+  return result ?? { kind: 'completed', files, links }
 }

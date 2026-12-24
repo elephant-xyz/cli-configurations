@@ -16,12 +16,13 @@ function parseAddress(line, city, postal) {
   street = street.replace(/, ?LOT# ?[A-Z0-9-]+$/, '') // The lot of a subdivision is not a unit.
   const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)$/.exec(street)
   let identifier = secondary?.[1] ?? null
-  if (secondary) street = street.slice(0, secondary.index)
-  if (identifier == null) {
+  if (secondary) {
+    street = street.slice(0, secondary.index)
+  } else {
     const building = /^(.+), ?BLDG# ?([A-Z0-9-]+)$/.exec(street)
-    // "100 OAK ST 12": a number after the street type is the unit, except in "COUNTY RD 12".
+    // "100 OAK ST 12": a number after the street type is the unit, except a ZIP code or "COUNTY RD 12".
     const trailing = /\b(?:COUNTY|CO|STATE|RURAL) (?:RD|ROAD) /.test(street) ? null : trailingUnit.exec(street)
-    if (building || (trailing && trailing[2] !== zip?.[1])) {
+    if (building || (trailing && !/^9(?:42|5[678])\d\d$/.test(trailing[2]))) {
       street = (building ?? trailing)[1]
       identifier = building ? 'BLDG ' + building[2] : trailing[2]
     }

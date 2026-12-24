@@ -7,7 +7,7 @@ function address(line, city, postal, unit, vacant) {
   const town = clean(city)?.toUpperCase()
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
-  let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
+  let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '').replace(/\s+/g, ' ')
   const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
   // The roll prints 0 in Unit for "no unit".
   const noUnit = /^0+$/.test(clean(unit))
@@ -95,7 +95,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const id = parcel?.APN
   const roll = JSON.parse(await readCapture('assessment'))
   const site = situs(parcel, expectedId, roll?.ParcelNumber === id && roll.Structure === 0 &&
-    (parcel.LastRollYear == null || String(roll.RollYear) === String(parcel.LastRollYear)))
+    /^\d{4}$/.test(roll.RollYear) && String(roll.RollYear) === String(parcel.LastRollYear))
   if (site.reason) return reject(site.reason)
   if (parcel.GISType !== 'Parcels') return reject('INVALID_PARCEL_TYPE')
   const location = { block: clean(parcel.Block), lot: clean(parcel.Lot), township: null, range: null, section: null }
@@ -179,4 +179,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     propertyEntities.push('tax', 'tax_jurisdiction')
   }
   await source('parcel', propertyEntities)
+  if (site.street_number === null) await source('assessment', ['normalized_address'])
 }
