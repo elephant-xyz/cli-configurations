@@ -87,9 +87,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (price !== null && row.MULTI_SALES_YN === 'N') sale.purchase_price_amount = price
     if (sale.ownership_transfer_date || sale.purchase_price_amount) sales.set(JSON.stringify(sale), sale)
   }
+  if (!sales.size) return skip('NO_SALES')
   // The Sales History schema has a single property_has_sales_history link.
-  const primary = [...sales.values()].find(sale => sale.purchase_price_amount !== undefined)
-  if (!primary) return skip('NO_PRICED_SALE')
+  const primary = [...sales.values()].find(sale => sale.purchase_price_amount !== undefined) || [...sales.values()][0]
 
   async function link(type, from, to) {
     await writeRelationship({ type, name: from + '_to_' + to, from, to })

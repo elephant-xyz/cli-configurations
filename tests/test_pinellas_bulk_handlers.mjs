@@ -168,13 +168,13 @@ test('roll_sales ranks a sale of an unknown day after a dated sale of the same p
 
 test('roll_sales needs the statement that a price is for one parcel', async () => {
   const [record] = await split([parcel], csv(salesColumns, [{ ...sale, MULTI_SALES_YN: '' }]))
-  assert.equal((await run(sales, record)).outcome, 'skip NO_PRICED_SALE')
+  assert.deepEqual((await run(sales, record)).files.sales_history, { ownership_transfer_date: '2020-05-06' })
 })
 
-test('roll_sales skips parcels without a priced sale and rejects broken values', async () => {
+test('roll_sales skips parcels without a sale and rejects broken values', async () => {
   const outcome = async rows => (await run(sales, (await split([parcel], csv(salesColumns, rows)))[0])).outcome
   assert.equal(await outcome([{ ...sale, ...other }]), 'skip NO_SALES')
-  assert.equal(await outcome([{ ...sale, PRICE: '' }]), 'skip NO_PRICED_SALE')
+  assert.equal(await outcome([{ ...sale, SALES_DATE: '1899-01-01 00:00:00', PRICE: '' }]), 'skip NO_SALES')
   assert.equal(await outcome([{ ...sale, SALES_DATE: '2020-02-30 00:00:00' }]), 'reject INVALID_SALE_DATE')
   assert.equal(await outcome([{ ...sale, PRICE: '1,000' }]), 'reject INVALID_SALE_PRICE')
   assert.equal((await run(sales, (await split([{ ...parcel, SITE_ADDRESS: '9 OTHER ST' }], csv(salesColumns, [sale])))[0])).outcome, 'reject INVALID_PROPERTY_SITUS')
