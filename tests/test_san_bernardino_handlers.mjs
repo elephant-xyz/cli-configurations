@@ -30,8 +30,8 @@ const report = transform => ({ number = 100, name = 'SAMPLE OAK', type = 'RD', z
         f_STREET_QUAL: unit, f_CITY: 'BARSTOW', f_ZIP_CODE: zip === '00000' ? '' : zip, p_LEGL_LOT: '1',
         p_USE_CODE: use === '000' ? '0000 | VACANT' : '0510 | SFR',
       }],
-      // The newest roll year decides, not the first row.
-      rollValueHistoryList: [year('2020', '5'), year('2026', value)],
+      // A building in any roll year is no proof of vacant land.
+      rollValueHistoryList: [year('2020', '0'), year('2026', value)],
       parcelHistoryList: [{ ph_ParcelNumber: apn, ph_EventGroup: 'TOT', ph_TableData: 'TRANSFER - SAMPLE', ph_EventDate: '01-02-2020' }],
     },
   } })
@@ -45,7 +45,7 @@ for (const [group, run] of [['property_bulk', bulk], ['sales', report('sales')],
     assert.deepEqual([land?.street_number, land?.street_name, land?.street_suffix_type], [null, 'SAMPLE OAK', 'Rd'])
     for (const fields of [
       { value: '5' }, { use: '510' }, { name: null, type: null }, { type: null }, { name: 'LOT 5 SAMPLE' }, { name: 'US', type: 'HWY' },
-      { name: 'SAMPLE AND OAK' }, { name: 'OFF SAMPLE' }, { name: '12 SAMPLE' }, { name: 'UNKNOWN' },
+      { name: 'SAMPLE AND OAK' }, { name: 'SAMPLE ST & OAK' }, { name: 'OFF SAMPLE' }, { name: '12 SAMPLE' }, { name: 'UNKNOWN' },
     ]) assert.equal((await run({ number: 0, ...fields })).reason, 'MISSING_OR_AMBIGUOUS_SITUS', JSON.stringify(fields))
   })
 
@@ -53,7 +53,7 @@ for (const [group, run] of [['property_bulk', bulk], ['sales', report('sales')],
     const home = await address({ zip: '00000', use: '510', value: '5' })
     assert.deepEqual([home?.street_number, home?.postal_code], ['100', null])
     assert.equal((await address({})).postal_code, '92311')
-    for (const fields of [{ zip: '10001' }, { zip: '9231' }, { zip: '00000', type: null }])
+    for (const fields of [{ zip: '10001' }, { zip: '9231' }, { zip: '00000', type: null }, { zip: '00000', name: 'US', type: 'HWY' }])
       assert.equal((await run(fields)).reason, 'MISSING_OR_AMBIGUOUS_SITUS', JSON.stringify(fields))
   })
 }

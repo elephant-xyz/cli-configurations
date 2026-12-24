@@ -5,7 +5,7 @@ function address(number, direction, name, suffix, city, zip, vacant) {
   const town = text(city)?.toUpperCase()
   const type = text(suffix)?.toUpperCase()
   // One source leaves an unknown ZIP empty, the other prints 00000.
-  const noZip = /^0*$/.test(text(zip) ?? '')
+  const noZip = /^(?:0{5})?$/.test(text(zip) ?? '')
   const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(text(zip))
   const suffixes =
     'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn'.split(
@@ -13,13 +13,13 @@ function address(number, direction, name, suffix, city, zip, vacant) {
     )
   const typeCode = suffixes.find((s) => s.toUpperCase() === type)
   const dir = text(direction)?.toUpperCase() ?? null
-  // The lexicon accepts a street without a house number for a LandParcel without a building only.
-  // A unit label, another number, a cut route name, an intersection or a relative place is not a street.
-  const numberless =
-    vacant &&
-    /^0?$/.test(text(number) ?? '') &&
+  // An address without a number or ZIP needs a clear street: no unit label, other number,
+  // cut route name, intersection or relative place.
+  const clear =
     typeCode &&
-    !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)
+    !/[&/]|^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)
+  // The lexicon accepts a missing house number for a LandParcel without a building only.
+  const numberless = vacant && clear && /^0?$/.test(text(number) ?? '')
   const missing =
     /^(?:UNKNOWN|UNASSIGNED|NONE|NULL|N\/?A|NOT AVAILABLE|VACANT|NO ADDRESS|UNNAMED|TBD|PRIVATE|ADDRESS NOT ASSIGNED)$|PROTECTED|GOV\.? CODE/
   if (
@@ -33,7 +33,7 @@ function address(number, direction, name, suffix, city, zip, vacant) {
     !town ||
     !/^[A-Z][A-Z '-]*$/.test(town) ||
     missing.test(town) ||
-    !((noZip && typeCode) || /^9[0-6]\d{3}$/.test(postal?.[1]))
+    !((noZip && clear) || /^9[0-6]\d{3}$/.test(postal?.[1]))
   )
     return null
   return {
