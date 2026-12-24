@@ -128,6 +128,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const fraction = clean(p.PropFraction)
   const street = clean(p.PropHouse + ' ' + p.PropStreet)
   const numbered = clean(p.PropHouse + ' ' + fraction + ' ' + p.PropStreet)
+  // PropSuite is the unit in the situs address. UnitID is a separate parcel-layer
+  // identifier (e.g. 9 for 2901 LAWRENCE CT #101), so it is not address evidence.
   const suite = clean(p.PropSuite)
   const full = clean(p.PropAddr)
   if (
@@ -135,7 +137,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     !p.PropHouse ||
     !p.PropStreet ||
     (fraction && !/^(?:[A-Z]|1\/[24]|3\/4)$/.test(fraction)) ||
-    (clean(p.UnitID) && clean(p.UnitID) !== clean(p.PropSuite)) ||
     (suite
       ? full !== numbered + ' #' + suite && full !== numbered + ' ' + suite
       : full !== numbered)
