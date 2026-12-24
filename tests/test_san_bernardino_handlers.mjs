@@ -45,7 +45,7 @@ for (const [group, run] of [['property_bulk', bulk], ['sales', report('sales')],
     assert.deepEqual([land?.street_number, land?.street_name, land?.street_suffix_type], [null, 'SAMPLE OAK', 'Rd'])
     for (const fields of [
       { value: '5' }, { use: '510' }, { name: null, type: null }, { type: null }, { name: 'LOT 5 SAMPLE' }, { name: 'US', type: 'HWY' },
-      { name: 'SAMPLE AND OAK' }, { name: 'SAMPLE ST & OAK' }, { name: 'OFF SAMPLE' }, { name: '12 SAMPLE' }, { name: 'UNKNOWN' },
+      { name: 'SAMPLE AND OAK' }, { name: 'SAMPLE ST & OAK' }, { name: 'SAMPLE ST @ OAK' }, { name: 'OFF SAMPLE' }, { name: '12 SAMPLE' }, { name: 'UNKNOWN' },
     ]) assert.equal((await run({ number: 0, ...fields })).reason, 'MISSING_OR_AMBIGUOUS_SITUS', JSON.stringify(fields))
   })
 
