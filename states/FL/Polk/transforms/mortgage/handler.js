@@ -63,31 +63,12 @@ function riderTicked(flat, name) {
   return mark === 'absent' ? null : mark;
 }
 var list = (v) => (Array.isArray(v) && v.length ? v : null);
-function possibleDates(record2) {
-  let note = record2.note_date ?? null;
-  let end = record2.end_date ?? null;
-  let term = record2.term_months ?? null;
-  const recorded = /^\d{4}-\d{2}-\d{2}/.exec(record2.recordDate ?? '')?.[0];
-  if (note && recorded && Date.parse(note) - Date.parse(recorded) > 0) {
-    note = null;
-    term = null;
-  }
-  if (note && end && end <= note) {
-    end = null;
-    term = null;
-  }
-  if (term !== null && (term <= 0 || term > 600)) {
-    term = null;
-  }
-  return { note, end, term };
-}
 function toLoan(record2, fips) {
   const names = list(record2.borrower_names);
-  const dates = possibleDates(record2);
   return {
     borrower_count: names ? names.length : null,
     condominium_rider_indicator: record2.condominium_rider ?? null,
-    end_date: dates.end,
+    end_date: record2.end_date ?? null,
     interest_rate_type: record2.interest_rate_type ?? null,
     lender_name: record2.lender_name ?? null,
     lien_priority_type: record2.lien_priority ?? null,
@@ -96,11 +77,11 @@ function toLoan(record2, fips) {
     // not stated separately on a recorded instrument
     loan_identifier: `${fips}:${record2.instrumentNumber}`,
     loan_purpose_type: record2.loan_purpose ?? null,
-    loan_term_months: dates.term,
+    loan_term_months: record2.term_months ?? null,
     mers_mortgage_identification_number: record2.mers_min ?? null,
     mortgage_type: record2.mortgage_type ?? null,
     note_amount: record2.note_amount ?? null,
-    note_date: dates.note,
+    note_date: record2.note_date ?? null,
     note_rate_percent: null,
     // a recorded instrument does not state the note rate
     occupancy: record2.occupancy ?? null,
@@ -159,11 +140,13 @@ function inspectStamp(text, doc, number, recorded) {
     const lineStart = header.lastIndexOf('\n', matchEnd - 1) + 1
     const lineEnd = header.indexOf('\n', matchEnd)
     const fullLine = header.slice(lineStart, lineEnd === -1 ? header.length : lineEnd)
-    if (/\b(?:PRINTED|FILED|DATED|CREATED|FAXED|SENT|RECEIVED|SIGNED|EXECUTED)\b/i.test(fullLine))
+    if (
+      /\b(?:PRINTED|FILED|DATED|CREATED|FAXED|SENT|RECEIVED|SIGNED|EXECUTED|PRIOR|MORTGAGE|DEED|INSTRUMENT)\b/i.test(
+        fullLine,
+      )
+    )
       return 'unreadable'
   }
-  const tail = header.slice(stamp.index, stamp.index + stamp[0].length + 220)
-  if (!/\bPOLK COUNTY\b/i.test(tail)) return 'unreadable'
   const [mo, dy, yr] = stamp[5] ? [stamp[5], stamp[6], stamp[7]] : [stamp[8], stamp[9], stamp[10]]
   const date = [yr, mo.padStart(2, '0'), dy.padStart(2, '0')].join('-')
   const stampScope = header.slice(0, stamp.index + stamp[0].length + 120)
@@ -183,7 +166,8 @@ function inspectStamp(text, doc, number, recorded) {
     recDates.some((m) => [m[3], m[1].padStart(2, '0'), m[2].padStart(2, '0')].join('-') !== recorded)
   )
     return 'conflict'
-  return 'match'
+  const tail = header.slice(stamp.index, stamp.index + stamp[0].length + 220)
+  return /\bPOLK COUNTY\b/i.test(tail) ? 'match' : 'unreadable'
 }
 
 function parseCollateral(text) {
@@ -291,21 +275,23 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const presentEngines = engineNames.filter((e) => pages.some((p) => p[e]))
   for (const e of presentEngines) {
     const h = (pages[0][e] || '').slice(0, 1200)
-    for (const m of h.matchAll(/(?<!\bin\s+)\bBK\s*(\d+)\s+PGS?\s*(\d+)\s*[-–]\s*(\d+)\b/gi)) {
+    for (const m of h.matchAll(/\bBK\s*(\d+)\s+PGS?\s*(\d+)\s*[-–]\s*(\d+)\b/gi)) {
       if (+m[1] !== doc.book) continue
+      const linePrefix = h.slice(h.lastIndexOf('\n', m.index) + 1, m.index)
+      if (/\b(?:prior|reference|ref|mortgage|deed|recorded|in)\b/i.test(linePrefix)) continue
       if (+m[2] !== doc.page || +m[3] < +m[2] || Math.min(4, +m[3] - +m[2] + 1) !== pages.length)
         return reject('INCOMPLETE_INSTRUMENT')
     }
   }
   const combinedText = pages
-    .map((p) => p.vision || p.livetext || p.tesseract || '')
+    .map((p) => p.vision || p.livetext || p.tesseract || '\x00')
     .join(' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[ \t\r\n]+/g, ' ')
   const engineTexts = presentEngines.map((e) =>
-    pages.map((p) => p[e] || '').join(' ').replace(/\s+/g, ' '),
+    pages.map((p) => p[e] || '\x00').join(' ').replace(/[ \t\r\n]+/g, ' '),
   )
   const allTexts = [combinedText, ...engineTexts]
-  const addrChecks = engineTexts.map((t) => parseCollateral(t))
+  const addrChecks = allTexts.map((t) => parseCollateral(t))
   if (addrChecks.some((r) => r.kind === 'conflict')) return reject('INVALID_COLLATERAL_ADDRESS')
   const validAddrs = addrChecks.filter((r) => r.kind === 'ok')
   if (!validAddrs.length) return reject('INVALID_COLLATERAL_ADDRESS')
@@ -317,7 +303,7 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
     return reject('INVALID_COLLATERAL_ADDRESS')
   const { site, printed } = validAddrs[0]
   const parcels = new Set()
-  for (const t of engineTexts) {
+  for (const t of allTexts) {
     const p = parcelNumber(t)
     if (p === null) return reject('MULTIPLE_COLLATERAL_PARCELS')
     if (p) parcels.add(p)
@@ -334,17 +320,15 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const allTerms = allTexts.map((t) => terms(t, rows))
   if (allTerms.some((t) => !t)) return reject('CONFLICTING_PRINCIPAL')
   const fields = {}
-  const conflicted = new Set()
   for (const alt of allTerms) {
     for (const [k, v] of Object.entries(alt)) {
-      if (v == null || conflicted.has(k)) continue
-      if (fields[k] == null) {
+      if (v == null || fields[k] === null) continue
+      if (fields[k] === undefined) {
         fields[k] = v
       } else if (JSON.stringify(fields[k]) !== JSON.stringify(v)) {
         if (k === 'loan_amount' || k === 'note_amount') return reject('CONFLICTING_PRINCIPAL')
         if (k === 'note_date' || k === 'end_date') return reject('CONTRADICTORY_NOTE_DATES')
         fields[k] = null
-        conflicted.add(k)
       }
     }
   }

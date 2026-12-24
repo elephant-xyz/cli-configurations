@@ -269,12 +269,12 @@ test('rejects conflicting recording stamps, PRINTED dates, and contradictory cro
     )
   }
 
-  // Fully readable contradictory stamp in one engine must reject even when another engine matches
+  // Fully readable contradictory stamp in one engine must reject even when POLK COUNTY is garbled
   const conflictingEngineStamp = [
     'INSTR # 2026999999',
     'BK 99999 Pgs 500-510',
     'RECORDED 02/08/2026 09:15:00 AM',
-    'POLK COUNTY',
+    'P0LK COUNTY',
     BODY_PAGE_1,
   ].join('\n')
   assert.deepEqual(
@@ -285,6 +285,36 @@ test('rejects conflicting recording stamps, PRINTED dates, and contradictory cro
       { vision: 'P4', livetext: 'P4' },
     ])).outcome,
     { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' },
+  )
+
+  // Nonadjacent pages with missing page 2 on one engine must not fabricate a principal across the gap
+  const gapHeader = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} Pgs ${PAGE}-0115`,
+    'RECORDED 02/09/2026 02:34:56 PM',
+    'POLK COUNTY',
+    'Property Address: 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
+    'Evidenced by promissory note. The principal sum of',
+  ].join('\n')
+  assert.deepEqual(
+    (await runPolkMortgage([
+      { vision: gapHeader },
+      { livetext: 'Intervening page 2 text separating clauses.' },
+      { vision: '$250.00 in late fees.' },
+      { vision: 'P4' },
+    ])).outcome,
+    { kind: 'reject', reason: 'MISSING_PRINCIPAL' },
+  )
+
+  // Conflicting collateral split across complementary pages must reject
+  assert.deepEqual(
+    (await runPolkMortgage([
+      { vision: `${livetextLowPrincipal}\nProperty Address:` },
+      { livetext: '200 SAMPLE OAK DR, LAKELAND, FL 33801.' },
+      { vision: 'P3' },
+      { vision: 'P4' },
+    ])).outcome,
+    { kind: 'reject', reason: 'INVALID_COLLATERAL_ADDRESS' },
   )
 
   // Conflicting collateral street numbers (cross-engine or two distinct addresses in alternate engine) must reject
@@ -333,18 +363,18 @@ test('reconciles explicit page range across and within engines and merges missin
   )
 
   // Body prose referencing a prior mortgage recorded on another date + book/page must not reject valid stamp
-  const withPriorRec = `${livetextWithRange}\nPrior mortgage recorded 03/09/2025 in BK 9000 PG 1.`
+  const withPriorRec = `${livetextWithRange}\nPrior mortgage recorded 03/09/2025 in BK 9000 PG 1.\nPrior reference: BK ${BOOK} PGS 80-90.`
   assert.equal(
     (await runPolkMortgage([{ vision: withPriorRec }, { vision: 'P2' }, { vision: 'P3' }, { vision: 'P4' }])).outcome,
     null,
   )
 
-  // Body prose "Prior mortgage recorded <date>" cannot satisfy a stamp that lacks a recording date
+  // Body prose "Prior mortgage recorded <date> <time>" cannot satisfy a stamp that lacks a recording date
   const proseDateOnly = [
     `INSTR # ${INSTRUMENT_NUM}`,
     `BK ${BOOK} PGS ${PAGE}-0115`,
     'POLK COUNTY',
-    'Prior mortgage recorded 02/09/2026 in Book 9000 Page 1.',
+    'Prior mortgage recorded 02/09/2026 02:34 PM in Book 9000 Page 1.',
     BODY_PAGE_1,
   ].join('\n')
   assert.deepEqual(

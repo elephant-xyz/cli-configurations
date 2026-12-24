@@ -199,6 +199,19 @@ test('rejects ambiguous merge-and-split quote boundaries instead of corrupting l
   assert.deepEqual(outcome, { kind: 'reject', reason: 'AMBIGUOUS_ROLL_MATCH' })
 })
 
+test('rejects missing opening quote in numeric column even when paired with split quote-comma-quote', async () => {
+  const csv = makeCsv(
+    makeRow({
+      LEGAL3: 'PART "A","B" END',
+      MISCCOUNT: '1',
+      STXBL: '225000',
+      NSTXBL: '12345',
+    }),
+  ).replace('"225000","12345"', '"225000",12345"')
+  const { outcome } = await runVolusiaTax(csv)
+  assert.notEqual(outcome, null)
+})
+
 test('parses VCPA working roll CSV when LEGAL3 contains an unescaped quote followed by comma-space', async () => {
   const csv = makeCsv(makeRow({ LEGAL3: 'S 89D 15", E 50 FT' }))
   const { written, outcome } = await runVolusiaTax(csv)
