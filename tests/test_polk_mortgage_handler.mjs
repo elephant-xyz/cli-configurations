@@ -221,7 +221,20 @@ test('rejects conflicting recording stamps, PRINTED dates, and contradictory cro
   ])
   assert.deepEqual(altConflictRes.outcome, { kind: 'reject', reason: 'CONFLICTING_PRINCIPAL' })
 
-  // Revolving credit-limit exclusion applies across all engines
+  // Conflicting principal where one engine has garbled "pr0missory note" must still reject
+  const garbledNotePrincipal = livetextLowPrincipal.replace('promissory note', 'pr0missory note')
+  const highPrincipal = livetextLowPrincipal.replaceAll('$250,000.00', '$850,000.00')
+  assert.deepEqual(
+    (await runPolkMortgage([
+      { vision: garbledNotePrincipal, livetext: highPrincipal },
+      { vision: 'P2', livetext: 'P2' },
+      { vision: 'P3', livetext: 'P3' },
+      { vision: 'P4', livetext: 'P4' },
+    ])).outcome,
+    { kind: 'reject', reason: 'CONFLICTING_PRINCIPAL' },
+  )
+
+  // Revolving credit-limit exclusion applies across engines and across split pages
   const helocVision = `${livetextLowPrincipal}\nHome Equity Line of Credit`
   assert.deepEqual(
     (await runPolkMortgage([
@@ -229,6 +242,15 @@ test('rejects conflicting recording stamps, PRINTED dates, and contradictory cro
       { vision: 'P2', livetext: 'P2' },
       { vision: 'P3', livetext: 'P3' },
       { vision: 'P4', livetext: 'P4' },
+    ])).outcome,
+    { kind: 'reject', reason: 'MISSING_PRINCIPAL' },
+  )
+  assert.deepEqual(
+    (await runPolkMortgage([
+      { vision: `${livetextLowPrincipal}\nHome Equity Line of` },
+      { livetext: 'Credit agreement continuation' },
+      { vision: 'P3' },
+      { vision: 'P4' },
     ])).outcome,
     { kind: 'reject', reason: 'MISSING_PRINCIPAL' },
   )
@@ -310,11 +332,24 @@ test('reconciles explicit page range across and within engines and merges missin
     { kind: 'reject', reason: 'INCOMPLETE_INSTRUMENT' },
   )
 
-  // Body prose referencing a prior mortgage recorded on another date must not reject valid stamp
-  const withPriorRec = `${livetextWithRange}\nPrior mortgage recorded 03/09/2025 in Book 9000 Page 1.`
+  // Body prose referencing a prior mortgage recorded on another date + book/page must not reject valid stamp
+  const withPriorRec = `${livetextWithRange}\nPrior mortgage recorded 03/09/2025 in BK 9000 PG 1.`
   assert.equal(
     (await runPolkMortgage([{ vision: withPriorRec }, { vision: 'P2' }, { vision: 'P3' }, { vision: 'P4' }])).outcome,
     null,
+  )
+
+  // Body prose "Prior mortgage recorded <date>" cannot satisfy a stamp that lacks a recording date
+  const proseDateOnly = [
+    `INSTR # ${INSTRUMENT_NUM}`,
+    `BK ${BOOK} PGS ${PAGE}-0115`,
+    'POLK COUNTY',
+    'Prior mortgage recorded 02/09/2026 in Book 9000 Page 1.',
+    BODY_PAGE_1,
+  ].join('\n')
+  assert.deepEqual(
+    (await runPolkMortgage([{ vision: proseDateOnly }, { vision: 'P2' }, { vision: 'P3' }, { vision: 'P4' }])).outcome,
+    { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' },
   )
 
   // Matching vision stamp on page 1 + collateral available only in tesseract on page 2 succeeds
@@ -334,15 +369,18 @@ test('reconciles explicit page range across and within engines and merges missin
   assert.equal(tessCollateral.outcome, null)
   assert.equal(tessCollateral.written.normalized_address.street_number, '100')
 
-  // Missing terms on primary engine recovered from alternate engine; invalid 999-month term does not wipe end_date
-  const sparsePrimary = [
-    `INSTR # ${INSTRUMENT_NUM}`,
-    `BK ${BOOK} PGS ${PAGE}-0115`,
-    'RECORDED 02/09/2026 02:34:56 PM',
-    'POLK COUNTY',
-    'Borrower owes Lender the principal sum of $250,000.00 evidenced by promissory note.',
-    'Property Address: 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
-  ].join('\n')
+  // Principal on page 1 (vision) + promissory note wording on page 2 (livetext only) succeeds
+  const splitPrincipalNote = await runPolkMortgage([
+    { vision: stampOnlyP1.replace('evidenced by promissory note.', '') + '\nProperty Address: 100 SAMPLE OAK DR, LAKELAND, FL 33801.' },
+    { livetext: 'Evidenced by Borrower promissory note.' },
+    { vision: 'P3' },
+    { vision: 'P4' },
+  ])
+  assert.equal(splitPrincipalNote.outcome, null)
+  assert.equal(splitPrincipalNote.written.loan.loan_amount, 250000)
+
+  // Missing terms recovered from alternate engine; invalid 999-month term does not wipe valid 360-month term or end_date
+  const sparsePrimary = `${stampOnlyP1}\nThe term of the loan is 360 months.\nProperty Address: 100 SAMPLE OAK DR, LAKELAND, FL 33801.`
   const richAlt = [
     `INSTR # ${INSTRUMENT_NUM}`,
     `BK ${BOOK} PGS ${PAGE}-0115`,
@@ -362,7 +400,7 @@ test('reconciles explicit page range across and within engines and merges missin
   assert.equal(merged.outcome, null)
   assert.equal(merged.written.loan.note_date, '2026-02-05')
   assert.equal(merged.written.loan.end_date, '2056-03-01')
-  assert.equal(merged.written.loan.loan_term_months, null)
+  assert.equal(merged.written.loan.loan_term_months, 360)
   assert.equal(merged.written.loan.mortgage_type, 'Fha')
   assert.equal(merged.written.loan.loan_purpose_type, 'Purchase')
   assert.equal(merged.written.loan.lien_priority_type, 'FirstLien')

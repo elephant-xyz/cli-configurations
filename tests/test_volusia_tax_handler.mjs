@@ -165,7 +165,7 @@ test('preserves RFC-4180 decoding on valid fields in the same row as an unescape
   const csv = makeCsv(
     makeRow({
       LEGAL1: 'LOT ""A"" ',
-      LEGAL2: 'REF ""X"",""Y"" ',
+      LEGAL2: 'PER OR 1000 PG 200 ',
       LEGAL3: 'S 89D 15" E',
     }),
   )
@@ -173,8 +173,30 @@ test('preserves RFC-4180 decoding on valid fields in the same row as an unescape
   assert.equal(outcome, null)
   assert.equal(
     written.property.property_legal_description_text,
-    'LOT "A" REF "X","Y" S 89D 15" E',
+    'LOT "A" PER OR 1000 PG 200 S 89D 15" E',
   )
+})
+
+test('preserves RFC-4180 escaped quote-comma-quote when the CSV is valid RFC-4180', async () => {
+  const csv = makeCsv(makeRow({ LEGAL2: 'REF ""X"",""Y"" ' }))
+  const { written, outcome } = await runVolusiaTax(csv)
+  assert.equal(outcome, null)
+  assert.equal(
+    written.property.property_legal_description_text,
+    'LOT 5 BLK 1 SAMPLE ESTATESREF "X","Y" CONT 100 FT',
+  )
+})
+
+test('rejects ambiguous merge-and-split quote boundaries instead of corrupting legal fields', async () => {
+  const csv = makeCsv(
+    makeRow({
+      LEGAL1: 'S 15"',
+      LEGAL2: '"E',
+      LEGAL3: 'PART "A","B" END',
+    }),
+  )
+  const { outcome } = await runVolusiaTax(csv)
+  assert.deepEqual(outcome, { kind: 'reject', reason: 'AMBIGUOUS_ROLL_MATCH' })
 })
 
 test('parses VCPA working roll CSV when LEGAL3 contains an unescaped quote followed by comma-space', async () => {

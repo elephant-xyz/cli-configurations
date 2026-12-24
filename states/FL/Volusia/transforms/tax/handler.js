@@ -83,27 +83,19 @@ function parcel(r) {
   return property
 }
 // VCPA exports every field quoted, occasionally with unescaped interior quotes
-// in data fields (e.g. bearings or quoted plat text in LEGAL3). Keep header
-// parsing strict RFC-4180 and recover only malformed individual data fields.
-function rows(text) {
+// in data fields (e.g. bearings or quoted plat text in LEGAL3). Try strict
+// RFC-4180 first; otherwise keep header strict and recover data rows only when
+// per-field and "," boundaries agree (rejecting ambiguous merge+split rows).
+function strictRows(text) {
   const result = []
-  const field = /"((?:[^"]|"")*)"(,(?=")|\r?\n|$)/y
-  const unescaped = /"([^\r\n]*?)"(,(?=")|\r?\n|$)/y
+  const field = /"((?:[^"]|"")*)"(,|\r?\n|$)/y
   let i = 0,
     row = []
   while (i < text.length) {
     field.lastIndex = i
-    let part = field.exec(text)
-    if (part) {
-      i = field.lastIndex
-    } else if (result.length) {
-      unescaped.lastIndex = i
-      part = unescaped.exec(text)
-      if (!part) return null
-      i = unescaped.lastIndex
-    } else {
-      return null
-    }
+    const part = field.exec(text)
+    if (!part) return null
+    i = field.lastIndex
     row.push(part[1].replace(/""/g, '"'))
     if (part[2] !== ',') {
       result.push(row)
@@ -111,6 +103,39 @@ function rows(text) {
     }
   }
   return row.length ? null : result
+}
+function rows(text) {
+  const parsed = strictRows(text)
+  if (parsed) return parsed
+  const lines = text.replace(/\r?\n$/, '').split(/\r?\n/)
+  const header = lines.length ? strictRows(lines[0]) : null
+  if (header?.length !== 1) return null
+  const field = /"((?:[^"]|"")*)"(,(?=")|\r?\n|$)/y
+  const unescaped = /"([^\r\n]*?)"(,(?=")|\r?\n|$)/y
+  const result = [header[0]]
+  for (const line of lines.slice(1)) {
+    if (line.length < 2 || !line.startsWith('"') || !line.endsWith('"')) return null
+    const byDelim = line.slice(1, -1).split('","').map((v) => v.replace(/""/g, '"'))
+    const byField = []
+    let i = 0
+    while (i < line.length) {
+      field.lastIndex = i
+      let part = field.exec(line)
+      if (part) {
+        i = field.lastIndex
+      } else {
+        unescaped.lastIndex = i
+        part = unescaped.exec(line)
+        if (!part) return null
+        i = unescaped.lastIndex
+      }
+      byField.push(part[1].replace(/""/g, '"'))
+    }
+    result.push(
+      byField.length === byDelim.length && byField.every((v, k) => v === byDelim[k]) ? byField : [],
+    )
+  }
+  return result
 }
 export async function handler({
   input,
