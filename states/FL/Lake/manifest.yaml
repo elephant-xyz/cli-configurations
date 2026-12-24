@@ -61,7 +61,7 @@ publication_priority:
     - transform: roll_property
       hosts: [services9.arcgis.com]
   Property Improvement:
-    - transform: permit
-      hosts: [gis.lakecountyfl.gov]
     - transform: atlas_permit
       hosts: [ipfs.filebase.io, etrakit.clermontfl.org, c.lakecountyfl.gov]
+    - transform: permit
+      hosts: [gis.lakecountyfl.gov]
