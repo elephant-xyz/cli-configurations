@@ -1,8 +1,14 @@
+function lotOf(row) {
+  return row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
+}
+
 // Restrict the split to a full platted description with a single lot.
-function plat(legal) {
-  return /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
+function plat(legal, lot) {
+  const parts = /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+0*(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+0*([A-Z0-9]+))?$/i.exec(
     legal?.trim().replace(/\s+SQ\d{11}$/, ''),
   )
+  // "SAMPLE LOT 5 & W30' LOT 4" names several lots. If the last one is not the assessor's lot, split nothing.
+  return lot && parts?.[2] !== lot && /\bLOTS?\b/i.test(parts?.[1]) ? null : parts
 }
 
 function property(row) {
@@ -15,7 +21,7 @@ function property(row) {
   const description = legal || null
   return {
     parcel_identifier: row.PARCEL,
-    subdivision: plat(description)?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
+    subdivision: plat(description, lotOf(row))?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
     zoning: row.CURZONE_OL?.trim() || null,
     property_legal_description_text: description,
     // Regional Parcels describes the parcel itself and does not establish a building type.
@@ -43,8 +49,8 @@ function parcelAddress(row) {
 
 function location(row, legal) {
   const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
-  const subdivision = plat(legal)
-  const lot = row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
+  const lot = lotOf(row)
+  const subdivision = plat(legal, lot)
   if (lot && subdivision && lot !== subdivision[2]) return { reason: 'CONFLICTING_LOTS' }
   if (!Number.isFinite(row.LAT) || !Number.isFinite(row.LON)) return { reason: 'MISSING_PARCEL_CENTROID' }
   return {

@@ -1,8 +1,14 @@
+function lotOf(row) {
+  return row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
+}
+
 // Restrict the split to a full platted description with a single lot.
-function plat(legal) {
-  return /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
+function plat(legal, lot) {
+  const parts = /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+0*(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+0*([A-Z0-9]+))?$/i.exec(
     legal?.trim().replace(/\s+SQ\d{11}$/, ''),
   )
+  // "SAMPLE LOT 5 & W30' LOT 4" names several lots. If the last one is not the assessor's lot, split nothing.
+  return lot && parts?.[2] !== lot && /\bLOTS?\b/i.test(parts?.[1]) ? null : parts
 }
 
 function property(row) {
@@ -15,7 +21,7 @@ function property(row) {
   const description = legal || null
   return {
     parcel_identifier: row.PARCEL,
-    subdivision: plat(description)?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
+    subdivision: plat(description, lotOf(row))?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
     zoning: row.CURZONE_OL?.trim() || null,
     property_legal_description_text: description,
     // Regional Parcels describes the parcel itself and does not establish a building type.
@@ -43,8 +49,8 @@ function parcelAddress(row) {
 
 function location(row, legal) {
   const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
-  const subdivision = plat(legal)
-  const lot = row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
+  const lot = lotOf(row)
+  const subdivision = plat(legal, lot)
   if (lot && subdivision && lot !== subdivision[2]) return { reason: 'CONFLICTING_LOTS' }
   if (!Number.isFinite(row.LAT) || !Number.isFinite(row.LON)) return { reason: 'MISSING_PARCEL_CENTROID' }
   return {
@@ -155,14 +161,17 @@ function transfer(row) {
   const sequence = row.SEQ_NUM_D
   if (sequence != null && typeof sequence !== 'string' && !Number.isSafeInteger(sequence))
     return { reason: 'INVALID_DEED_SEQUENCE' }
-  if (/^\d{11}$/.test(String(sequence))) {
+  // Older deeds have a two-digit year and six digits, later ones a four-digit year and seven.
+  if (/^(?:\d{8}|\d{11})$/.test(String(sequence))) {
     // Legacy sequences do not consistently encode a calendar day of year.
-    if (!String(sequence).startsWith(raw.slice(0, 4)))
+    if (!String(sequence).startsWith(String(sequence).length === 8 ? raw.slice(2, 4) : raw.slice(0, 4)))
       return { reason: 'DEED_YEAR_MISMATCH' }
-    return { day, reference: 'sequence ' + sequence }
+    return { day, reference: ', sequence ' + sequence }
   }
   if (/^[1-9]\d*$/.test(docket) && Number.isSafeInteger(row.PAGE) && row.PAGE > 0)
-    return { day, reference: 'docket ' + docket + ', page ' + row.PAGE }
+    return { day, reference: ', docket ' + docket + ', page ' + row.PAGE }
+  // The feed leaves the reference of many older deeds empty (sequence 0). The recording date is still the deed's.
+  if (!Number(sequence) && !docket && !row.PAGE) return { day, reference: '' }
   return null
 }
 
@@ -238,7 +247,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('normalized_address', address)
   await writeJson('location', site)
   await writeJson('file', {
-    name: 'Pima County Assessor ownership record, ' + reference,
+    name: 'Pima County Assessor ownership record' + reference,
     original_url:
       'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer/12/query?where=PARCEL%3D%27' +
       id +
