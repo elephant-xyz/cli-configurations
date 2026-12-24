@@ -238,17 +238,22 @@ test('Pinal transforms still reject malformed gvImps rows and empty-situs parcel
   assert.deepEqual(emptySitus.outcome, { kind: 'reject', reason: 'CONFLICTING_PROPERTY_LOCATION' })
 })
 
-// The page the assessor serves for a parcel it has no record of: the printed
-// "Parcel Number" placeholder, empty labels and a filled tax year list.
+// The page the assessor serves for a parcel it has no record of, without its layout.
 function makeEmptyAssessorHtml() {
   return `<html><body><form id="form1" action="./Parcel-Details.aspx?parcel_ID=${APN}">
+  <div>PARCEL DETAILS</div> Comparable properties Tax Information Parcel Map Viewer Tax Year Chart
+  <a id="hlAddressLocation">Property Address Location</a> Share this parcel
   <input id="hfCopy" value="https://app1.pinal.gov/Search/Parcel-Details.aspx?parcel_ID=${APN}" />
-  <span id="lblParcelNum">Parcel Number</span>
-  <span id="lblSTR"></span><span id="lblPropDesc"></span>
-  <span id="lblOwner1"></span>
-  <span id="lblPropAddress"></span>
-  <select id="ddlTaxYear"><option selected value="2027">2027</option></select>
+  Print Details PROPERTY INFORMATION Parcel NUMBER <span id="lblParcelNum">Parcel Number</span>
+  S/T/R <span id="lblSTR"></span> PROPERTY DESCRIPTION SUBDIVISION UNIT BLOCK LOT PHASE CABINET SLIDE
+  OWNER INFORMATION PRIMARY OWNER <span id="lblOwner1"></span> NAME 2 IN C/O TAX BILL MAILING ADDRESS
+  PROPERTY ADDRESS(LOCATION) <span id="lblPropAddress"></span> PARCEL ALERT LIST DATE OF RECORDING
+  SALE AMOUNT DOCUMENT(S) VALUATION INFORMATION Previous year valuations are subject to change as
+  prescribed in the Arizona Revised Statutes. All changes in value may not be reflected in this data.
+  For updated/correct figures, please refer to the Treasurer's Office website. Tax Year:
+  <select id="ddlTaxYear"><option selected value="2027">2027</option><option value="2026">2026</option></select>
   <span id="lblValInfoMessage">There is no Valuation Information available for the selected year.</span>
+  IMPROVEMENTS Attached Personal Property EXEMPTIONS WIDOW WIDOWER SENIOR FREEZE NON-PROFIT DISCLAIMER
 </form></body></html>`
 }
 
@@ -290,11 +295,11 @@ test('Pinal fetch still fails on pages that do not prove a missing record', () =
   const empty = makeEmptyAssessorHtml()
   const pages = {
     'owner printed': empty.replace('"lblOwner1">', '"lblOwner1">SAMPLE PROPERTIES LLC'),
-    'no tax years': empty.replace(/<option.*<\/option>/, ''),
-    'other message': empty.replace(/There is no Valuation[^<]*/, 'Service temporarily unavailable.'),
-    'improvements table': empty.replace('</form>', '<table id="gvImps"></table></form>'),
+    'address link': empty.replace('<a id="hlAddressLocation"', '$& href="https://www.google.com/maps?q=1"'),
+    'years not loaded': empty.replace(/<option.*<\/option>/, '<option value="">Unable to load</option>'),
+    'outage notice': empty.replace('<div>PARCEL', '<div>Try again later.</div>$&'),
     'share link of another parcel': empty.replace(`aspx?parcel_ID=${APN}" />`, 'aspx?parcel_ID=101010020" />'),
-    'truncated': empty.replace('</form></body></html>', ''),
+    'truncated': empty.slice(0, empty.indexOf('IMPROVEMENTS')),
     'error page': '<html><body>Service unavailable</body></html>',
   }
   for (const [name, page] of Object.entries(pages)) {
