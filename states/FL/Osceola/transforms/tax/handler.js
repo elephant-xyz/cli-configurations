@@ -162,7 +162,7 @@ function address(row) {
   if (suffix) parts.pop()
   const pre = parts.length > 1 && dir(parts[0]) ? dir(parts.shift()) : null
   const name = parts.join(' ')
-  if ((numberless && (!suffix || unit)) || !/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s)) ||
+  if ((numberless && (!suffix || unit || /^(?:(?:US|STATE|COUNTY)$|LOT\b|.* (?:AND|AT) )/.test(name))) || !/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s)) ||
       /^(?:NA|N A|NO ADDRESS|NOT ASSIGNED|VACANT|UNNAMED)$/.test(name) ||
       (!suffix && parts.length > 1 && suffixOf(parts.at(-2)) && !/^(?:HWY|HIGHWAY|ROUTE|RTE|ROAD|RD)$/.test(parts.at(-2)))) {
     return null
