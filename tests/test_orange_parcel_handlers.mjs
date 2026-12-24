@@ -6,14 +6,14 @@ const ID = '282201123400050'
 const NO_SALES = '<tr><td colspan="8"> There are no sales for the selected parcel </td></tr>'
 const SALE = '<tr class="DataRow"><td>01/02/2020</td><td>$100,000</td><td>20200000001</td><td>/</td><td>Warranty Deed</td></tr>'
 const value = text => '<tr class="ValueRow"><td class="OperatorCell">+</td>' + (text ? '<td class="ValueCell"><span>' + text + '</span></td>' : '') + '</tr>'
-const page = ({ situs, use = '0001 - Vacant Residential', sales = SALE, buildings = ['$0', '$0'], land = ['$75,000', '$70,000'], built = '' }) => `
+const page = ({ situs, market = ['$75,000', '$70,000'], use = '0001 - Vacant Residential', sales = SALE, buildings = ['$0', '$0'], land = ['$75,000', '$70,000'], built = '' }) => `
 <h1>Property Record - 01-22-28-1234-00-050</h1>
 <fieldset><legend>Physical Address</legend>${situs}<br>Orlando, FL 32801</fieldset>
 <span id="PropertyUse">${use}</span><span id="PropertyDescription">SAMPLE ESTATES 1/2 LOT 5</span>
 <table class="BenefitsGrid"><tr class="HeaderRow"><th>Tax Year Values</th>
 ${['Land', 'Building(s)', 'Market Value', 'Assessed Value'].map(name => '<th class="ValueColumnHeader">' + name + '</th>').join('')}</tr>
 <tr><td><table>${[2026, 2025].map(year => '<tr class="MetaRow"><td class="MetaDescription">' + year + '</td><td><img title="Certified Tax Roll"></td></tr>').join('')}</table></td>
-${[land, buildings, ['$75,000', '$70,000'], ['$75,000', '$70,000']].map(column => '<td class="DataCell"><table>' + column.map(value).join('') + '</table></td>').join('')}</tr></table>
+${[land, buildings, market, ['$75,000', '$70,000']].map(column => '<td class="DataCell"><table>' + column.map(value).join('') + '</table></td>').join('')}</tr></table>
 ${built && '<table class="PrintableGrid"><tr><td class="HeaderColumn">Actual Year Built</td><td>' + built + '</td></tr></table>'}
 <table id="SalesGrid"><tr class="HeaderRow"><th>Sale Date</th><th>Sale Amount</th><th>Instrument #</th><th>Book/Page</th><th>Deed Code</th></tr>${sales}</table>`
 const run = (transform, group, fields) => runCli('FL/Orange/transforms/' + transform, group, { 'property-card': {
@@ -31,7 +31,8 @@ for (const [transform, group] of [['property', 'County'], ['sales', 'Sales Histo
       assert.deepEqual([found.street_number, found.street_name, found.street_suffix_type, type], [number, name, suffix, 'LandParcel'], situs)
     }
     for (const fields of [
-      { situs: 'Sample Oak Dr', buildings: ['$90,000', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['', '$0'] }, { situs: 'Sample Oak Dr', built: '1990' },
+      { situs: 'Sample Oak Dr', buildings: ['$90,000', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['$0', '$90,000'] },
+      { situs: 'Sample Oak Dr', use: '0200 - Mobile Home' }, { situs: 'Unassigned Address Rd' }, { situs: 'Sample Dr - Elm St' }, { situs: 'Sample Oak Dr', built: '1990' },
       { situs: 'Sample Oak Dr', use: '3901 - Hotel Condo' }, { situs: 'Sample Oak Dr Unit 5' }, { situs: 'Via Sample' }, { situs: '0 Sample Oak Dr' },
       { situs: 'Unnamed Dr' }, { situs: 'Sample Oak Dr & Elm St' }, { situs: 'Sample Oak And Elm St' },
     ]) assert.equal(address(fields), 'INVALID_STREET_OR_UNIT', JSON.stringify(fields))
@@ -42,7 +43,8 @@ test('Orange: a parcel that was never sold has no sales', () => {
   const { files } = run('property', 'County', fields)
   assert.equal(Object.keys(files).some(name => name.startsWith('sales_history')), false)
   assert.deepEqual(run('sales', 'Sales History', fields), { kind: 'skip', reason: 'NO_SALES' })
-  assert.equal(run('sales', 'Sales History', { ...fields, sales: '<tr><td>Sales are not available</td></tr>' }).reason, 'UNRECOGNIZED_SALE_ROWS')
+  for (const sales of ['<tr><td>Sales are not available</td></tr>', NO_SALES + SALE.replace(' class="DataRow"', '')])
+    assert.equal(run('sales', 'Sales History', { ...fields, sales }).reason, 'UNRECOGNIZED_SALE_ROWS')
 })
 
 test('Orange: a year without separate land and building values keeps its other values', () => {
@@ -50,6 +52,7 @@ test('Orange: a year without separate land and building values keeps its other v
     const { files } = run(transform, group, { situs: '100 Sample Oak Dr', land: ['$75,000', ''], buildings: ['$0', ''] })
     assert.deepEqual([files.tax_2026.property_land_amount, files.tax_2026.property_building_amount], [75000, 0])
     assert.deepEqual([files.tax_2025.property_market_value_amount, files.tax_2025.property_land_amount, files.tax_2025.property_building_amount], [70000, undefined, null])
-    assert.equal(run(transform, group, { situs: '100 Sample Oak Dr', land: ['$75,000'] }).reason, 'MISALIGNED_TAX_VALUES')
+    for (const fields of [{ land: ['$75,000'] }, { market: ['', '$70,000'] }])
+      assert.equal(run(transform, group, { situs: '100 Sample Oak Dr', ...fields }).reason, 'MISALIGNED_TAX_VALUES')
   }
 })

@@ -33,7 +33,7 @@ function propertyCard($) {
     return { reason: 'MISSING_CONDOMINIUM_UNIT' };
   return { id, situs, street: lines[0].toUpperCase() };
 }
-// The newest roll values the buildings at exactly $0 and the card describes no building.
+// The newest roll values the buildings at exactly $0, no other year has a value and the card describes no building.
 function isBareLand($) {
   const grid = $('table.BenefitsGrid').filter(
     (_, el) => $(el).find('th').first().text().trim() === 'Tax Year Values',
@@ -42,13 +42,19 @@ function isBareLand($) {
     .find('th.ValueColumnHeader')
     .toArray()
     .findIndex((th) => $(th).text().trim() === 'Building(s)');
-  const newest = grid.find('td.DataCell').eq(column).find('tr.ValueRow').first();
+  const values = grid
+    .find('td.DataCell')
+    .eq(column)
+    .find('tr.ValueRow')
+    .toArray()
+    .map((row) => $(row).find('td.ValueCell').text().trim());
   return (
     grid.length === 1 &&
     column >= 0 &&
-    newest.find('td.ValueCell').text().trim() === '$0' &&
+    values[0] === '$0' &&
+    values.every((value) => !value || value === '$0') &&
     !$('td.HeaderColumn').length &&
-    !/condo/i.test($('#PropertyUse').text())
+    !/condo|mobile home|manufactured home/i.test($('#PropertyUse').text())
   );
 }
 function address(line, city, zip = null, plus = null, bareLand = false) {
@@ -79,7 +85,7 @@ function address(line, city, zip = null, plus = null, bareLand = false) {
     unit < 0 &&
     suffix &&
     /^[A-Z0-9 '-]+$/.test(parts.join(' ')) &&
-    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|-) )/.test(
       parts.join(' '),
     );
   if (
@@ -126,16 +132,22 @@ function taxRoll($) {
     return { reason: 'AMBIGUOUS_TAX_TABLE' };
   const values = Object.create(null);
   for (const [i, th] of grid.find('th.ValueColumnHeader').toArray().entries()) {
-    const column = grid.find('td.DataCell').eq(i);
-    if (
-      $(th).text().trim() in values ||
-      column.find('tr.ValueRow').length !== grid.find('tr.MetaRow').length
-    )
-      return { reason: 'MISALIGNED_TAX_VALUES' };
-    values[$(th).text().trim()] = column
+    const name = $(th).text().trim();
+    const cells = grid
+      .find('td.DataCell')
+      .eq(i)
       .find('tr.ValueRow')
       .toArray()
-      .map((row) => money($(row).find('td.ValueCell').text()));
+      .map((row) => $(row).find('td.ValueCell'));
+    // Some years have a market and an assessed value but a blank row for land, buildings and features.
+    const required = /^(?:Market|Assessed) Value$/.test(name);
+    if (
+      name in values ||
+      cells.length !== grid.find('tr.MetaRow').length ||
+      cells.some((cell) => cell.length !== 1 && (required || cell.length))
+    )
+      return { reason: 'MISALIGNED_TAX_VALUES' };
+    values[name] = cells.map((cell) => money(cell.text()));
   }
   const taxYears = grid.find('tr.MetaRow');
   if (!taxYears.length || !values['Market Value'] || !values['Assessed Value'])

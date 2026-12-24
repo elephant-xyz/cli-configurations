@@ -33,7 +33,7 @@ function propertyCard($) {
     return { reason: 'MISSING_CONDOMINIUM_UNIT' };
   return { id, situs, street: lines[0].toUpperCase() };
 }
-// The newest roll values the buildings at exactly $0 and the card describes no building.
+// The newest roll values the buildings at exactly $0, no other year has a value and the card describes no building.
 function isBareLand($) {
   const grid = $('table.BenefitsGrid').filter(
     (_, el) => $(el).find('th').first().text().trim() === 'Tax Year Values',
@@ -42,13 +42,19 @@ function isBareLand($) {
     .find('th.ValueColumnHeader')
     .toArray()
     .findIndex((th) => $(th).text().trim() === 'Building(s)');
-  const newest = grid.find('td.DataCell').eq(column).find('tr.ValueRow').first();
+  const values = grid
+    .find('td.DataCell')
+    .eq(column)
+    .find('tr.ValueRow')
+    .toArray()
+    .map((row) => $(row).find('td.ValueCell').text().trim());
   return (
     grid.length === 1 &&
     column >= 0 &&
-    newest.find('td.ValueCell').text().trim() === '$0' &&
+    values[0] === '$0' &&
+    values.every((value) => !value || value === '$0') &&
     !$('td.HeaderColumn').length &&
-    !/condo/i.test($('#PropertyUse').text())
+    !/condo|mobile home|manufactured home/i.test($('#PropertyUse').text())
   );
 }
 function address(line, city, zip = null, plus = null, bareLand = false) {
@@ -79,7 +85,7 @@ function address(line, city, zip = null, plus = null, bareLand = false) {
     unit < 0 &&
     suffix &&
     /^[A-Z0-9 '-]+$/.test(parts.join(' ')) &&
-    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|-) )/.test(
       parts.join(' '),
     );
   if (
@@ -137,7 +143,8 @@ function sales($) {
     return { reason: 'INVALID_SALES_TABLE' };
   const seen = new Set();
   const records = [];
-  let empty = /^There are no sales\b/i.test(grid.find('td').first().text().trim());
+  const rows = grid.find('tr:not(.HeaderRow)');
+  let empty = rows.length === 1 && /^There are no sales for the selected parcel$/i.test(rows.text().trim());
   for (const row of grid.find('tr.DataRow,tr.alt').toArray()) {
     const cells = $(row).children('td');
     if (cells.length === 1 && /^no (?:sales|records)\b/i.test(cells.text().trim())) {
