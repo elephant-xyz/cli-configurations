@@ -116,7 +116,7 @@ function address(line, cityZip, vacant) {
   if (unit) street = street.slice(0, unit.index)
   // The lexicon accepts a street without a house number for a LandParcel without a building only.
   const numberless = vacant && !unit && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
-  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !(numberless ? /^(?!.* (?:AND|AT) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+)? [A-Z\d '&-]+$/).test(street) ||
+  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !(numberless ? /^(?!(?:.* )?(?:AND|AT|OFF?|NEAR) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+)? [A-Z\d '&-]+$/).test(street) ||
       /\b(?:UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street) ||
       /^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city[1])) return null
   const parts = street.split(' ')
