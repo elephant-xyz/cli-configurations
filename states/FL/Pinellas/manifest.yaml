@@ -6,6 +6,9 @@ sources:
   catalog:
     mode: bulk
     host: www.pcpao.gov
+  sales_catalog:
+    mode: bulk
+    host: www.pcpao.gov
   legistar:
     mode: list
     host: pinellas.legistar.com
@@ -21,6 +24,9 @@ datasets:
   catalog_parcels:
     sources: [catalog]
     assemble: catalog_by_strap
+  history_parcels:
+    sources: [catalog, sales_catalog]
+    assemble: history_by_strap
   instruments:
     sources: [legistar]
   issued_permits:
@@ -35,8 +41,12 @@ transforms:
     dataset: catalog_parcels
   taxes:
     dataset: parcels
+  roll_taxes:
+    dataset: history_parcels
   sales:
     dataset: parcels
+  roll_sales:
+    dataset: history_parcels
   mortgage:
     dataset: instruments
   permit:
@@ -45,12 +55,13 @@ transforms:
     dataset: catalog_permits
 publications:
   County: [property, roll_property]
-  Tax: [taxes]
-  Sales History: [sales]
+  Tax: [taxes, roll_taxes]
+  Sales History: [sales, roll_sales]
   Mortgage: [mortgage]
   Property Improvement: [permit, catalog_permit]
 publication_identities:
   County: [parcel_identifier]
+  Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
 publication_priority:
@@ -59,5 +70,19 @@ publication_priority:
       hosts: [www.pcpao.gov]
       path: /property-details
     - transform: roll_property
+      hosts: [www.pcpao.gov]
+      path: /dal/databasefile/downloadDatabaseFile
+  Tax:
+    - transform: taxes
+      hosts: [www.pcpao.gov]
+      path: /property-details
+    - transform: roll_taxes
+      hosts: [www.pcpao.gov]
+      path: /dal/databasefile/downloadDatabaseFile
+  Sales History:
+    - transform: sales
+      hosts: [www.pcpao.gov]
+      path: /property-details
+    - transform: roll_sales
       hosts: [www.pcpao.gov]
       path: /dal/databasefile/downloadDatabaseFile

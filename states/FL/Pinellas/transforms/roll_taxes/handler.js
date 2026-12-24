@@ -1,0 +1,108 @@
+const catalog = 'https://www.pcpao.gov/dal/databasefile/downloadDatabaseFile'
+const tables = { property: ['catalog', 'RP_PROPERTY_INFO'] }
+const directions = /^(?:N|S|E|W|NE|NW|SE|SW)?$/
+const suffixes = 'Ave Dr St Blvd Rd Way Ln Ct Cir Ter Pl Trl Pkwy Loop Is Pt Plz Psge Trce Run Cswy Path Grn Hwy Xing Sq Rdg Row Cv Shl Bnd Pass Lndg Vis Gln Crk Vw Cor Cres Vlg Isle Blf'.split(' ')
+
+function situs(p) {
+  const street = [p.STR_NUM,p.STR_NUM_SFX,p.STR_PFX,p.STR_NAME,p.STR_SFX,p.STR_SFX_DIR,p.STR_UNIT].filter(Boolean).join(' ')
+  const suffix = suffixes.find(s => s.toUpperCase() === p.STR_SFX)
+  const unit = p.STR_UNIT?.replace(/^#\s*/, '')
+  if (p.SITE_ADDRESS !== street || p.SITE_CITYZIP !== p.STR_CITY + ', FL ' + p.STR_ZIP ||
+      !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !/^(?!00000)\d{5}$/.test(p.STR_ZIP) ||
+      !/^[1-9]\d*$/.test(p.STR_NUM) || !/^(?:[A-Z]|1\/2)?$/.test(p.STR_NUM_SFX) ||
+      !directions.test(p.STR_PFX) || !directions.test(p.STR_SFX_DIR) || (p.STR_SFX && !suffix) ||
+      !/^[A-Z0-9 .'-]+$/.test(p.STR_NAME) || /\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(p.STR_NAME) ||
+      (p.STR_UNIT && !/^[A-Z0-9][A-Z0-9 .-]*$/.test(unit))) return null
+  return {
+    city_name: p.STR_CITY, county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
+    postal_code: p.STR_ZIP, plus_four_postal_code: null,
+    street_number: [p.STR_NUM, p.STR_NUM_SFX].filter(Boolean).join(' '),
+    street_name: p.STR_NAME, street_suffix_type: suffix || null,
+    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: p.STR_SFX_DIR || null,
+    unit_identifier: unit || null, route_number: null
+  }
+}
+
+function amount(value) {
+  return /^\d+(?:\.\d+)?$/.test(value) && Number(value) < Number.MAX_SAFE_INTEGER ? Number(value) : null
+}
+
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+  const data = {}, requests = {}
+  for (const [name, [source, table]] of Object.entries(tables)) {
+    const c = input.captures.captures.find(c => c.name === name)
+    if (c?.request?.url !== catalog || c.request.method !== 'POST' ||
+        c.request.body !== 'hdn_tbl_name=' + table + '&hdn_ftype=csv' || c.request.multiValueQueryString ||
+        c.provenance?.member !== table + '.csv' || c.provenance.source_id !== source)
+      return reject('INVALID_CATALOG_CAPTURE')
+    data[name] = JSON.parse(await readCapture(name))
+    requests[name] = c.request
+  }
+  const { property: p } = data
+  const key = p?.STRAP
+  if (typeof key !== 'string' || !/^(?!0+$)\d{6}[A-Z0-9]{12}$/.test(key) ||
+      key !== input.captures.request_identifier || key !== input.parcel?.parcel_identifier ||
+      p.PARCEL_NUMBER !== key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$3-$2-$1-$4-$5-$6') ||
+      p.VISIBLE_YN !== 'Y' || p.STATUS !== '' || !['Residential','Condo','Commercial','Both'].includes(p.PARCEL_TYPE))
+    return reject('INVALID_PARCEL_IDENTITY')
+  const address = situs(p)
+  if (!address) return reject('INVALID_PROPERTY_SITUS')
+  const parcel_identifier = key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$1 $2 $3 $4 $5 $6')
+  const unit = p.PARCEL_TYPE === 'Condo' && /\bCONDO(?:MINIUM)?\b/i.test(p.PROPERTY_USE)
+  // The lexicon needs a unit in the address of a condominium. Common elements have none.
+  if (unit && !address.unit_identifier) return reject('MISSING_CONDO_UNIT')
+  const built = amount(p.TOTAL_GROSS_SQFT) > 0
+  const property = {
+    parcel_identifier, property_type: unit ? 'Unit' : built ? 'Building' : 'LandParcel',
+    property_legal_description_text: p.LEGAL || null
+  }
+  if (unit) property.ownership_estate_type = 'Condominium'
+  if (['Commercial','Residential'].includes(p.PARCEL_TYPE)) property.property_usage_type = p.PARCEL_TYPE
+  if (built) property.build_status = 'Improved'
+  if (/^[1-9]\d*$/.test(p.TOTAL_LIVING_UNITS)) property.number_of_units = Number(p.TOTAL_LIVING_UNITS)
+  if (/^(18|19|20)\d{2}$/.test(p.YEAR_BUILT)) property.property_structure_built_year = Number(p.YEAR_BUILT)
+  if (p.SUBDIVISION && !/^NONE$/i.test(p.SUBDIVISION)) property.subdivision = p.SUBDIVISION
+
+  if (!/^(?:19|20)\d{2}$/.test(p.ROLL_YEAR) || amount(p.CNTY_ASD_VALUE) === null || amount(p.CNTY_TAXABLE_VALUE) === null)
+    return reject('INVALID_ASSESSMENT')
+  const tax = {
+    tax_year: Number(p.ROLL_YEAR), property_assessed_value_amount: amount(p.CNTY_ASD_VALUE),
+    property_market_value_amount: amount(p.CNTY_JST_VALUE), property_land_amount: amount(p.JUST_LAND),
+    property_building_amount: amount(p.JUST_BUILDING), property_taxable_value_amount: amount(p.CNTY_TAXABLE_VALUE),
+    county_taxable_value_amount: amount(p.CNTY_TAXABLE_VALUE), school_taxable_value_amount: amount(p.SCHL_TAXABLE_VALUE),
+    city_taxable_value_amount: amount(p.MUNI_TAXABLE_VALUE), millage_rate: amount(p.MILLAGE_RATE),
+    monthly_tax_amount: null, period_start_date: null, period_end_date: null
+  }
+
+  async function link(type, from, to) {
+    await writeRelationship({ type, name: from + '_to_' + to, from, to })
+  }
+  for (const [name, request] of Object.entries(requests)) {
+    await writeJson('source_http_request_' + name, request)
+    const doc = input.capture_documents?.[name]
+    if (doc) await link('source_http_request_has_source_document', 'source_http_request_' + name, doc)
+  }
+  async function entity(type, name, value, source = 'property') {
+    await writeJson(name, value)
+    await link(type + '_has_source_http_request', name, 'source_http_request_' + source)
+  }
+  await entity('property', 'property', property)
+  await entity('normalized_address', 'normalized_address', address)
+  await link('property_has_address', 'property', 'normalized_address')
+  const [range,township,section] = parcel_identifier.split(' ')
+  const location = { range: range + 'E', township: township + 'S', section, block: null }
+  const lat = Number(p.LATITUDE), lon = Number(p.LONGITUDE)
+  if (lat > 27 && lat < 29 && lon > -84 && lon < -82) {
+    location.latitude = lat
+    location.longitude = lon
+  }
+  await entity('location', 'location', location)
+  await link('property_has_location', 'property', 'location')
+  await entity('file', 'file', { name: 'Pinellas County Property Appraiser RP_PROPERTY_INFO', original_url: catalog })
+  await link('property_has_file', 'property', 'file')
+  const name = 'tax_' + p.ROLL_YEAR
+  await entity('tax', name, tax)
+  await link('property_has_tax', 'property', name)
+  await link('tax_has_file', name, 'file')
+}
