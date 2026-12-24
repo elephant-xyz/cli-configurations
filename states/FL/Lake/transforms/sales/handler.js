@@ -71,7 +71,7 @@ function readSitus($) {
   // Without a number, a unit label, another number, a placeholder, a cut route name, an intersection or a relative place is not a street name.
   if (
     !(numberless
-      ? !unit && !/^(?:(?:US|STATE|COUNTY|UNNAMED|PRIVATE)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street) && !/\bCONDO/.test(legal) && !/\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(street) && (suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(street))
+      ? !unit && !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street) && !/\bCONDO/.test(legal) && !/\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(street) && (suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(street))
       : /^[1-9]\d*[A-Z]?(?:-\d+)?$/.test(number)) ||
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
     !/[A-Z]/.test(street) ||
