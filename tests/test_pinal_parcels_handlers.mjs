@@ -240,14 +240,14 @@ test('Pinal transforms still reject malformed gvImps rows and empty-situs parcel
 
 // The page the assessor serves for a parcel it has no record of: the printed
 // "Parcel Number" placeholder, empty labels and a filled tax year list.
-function makeEmptyAssessorHtml({ owner = '', years = '<option selected value="2027">2027</option>' } = {}) {
+function makeEmptyAssessorHtml() {
   return `<html><body><form id="form1" action="./Parcel-Details.aspx?parcel_ID=${APN}">
   <input id="hfCopy" value="https://app1.pinal.gov/Search/Parcel-Details.aspx?parcel_ID=${APN}" />
   <span id="lblParcelNum">Parcel Number</span>
   <span id="lblSTR"></span><span id="lblPropDesc"></span>
-  <span id="lblOwner1">${owner}</span>
+  <span id="lblOwner1"></span>
   <span id="lblPropAddress"></span>
-  <select id="ddlTaxYear">${years}</select>
+  <select id="ddlTaxYear"><option selected value="2027">2027</option></select>
   <span id="lblValInfoMessage">There is no Valuation Information available for the selected year.</span>
 </form></body></html>`
 }
@@ -287,11 +287,21 @@ test('Pinal fetch saves the page of a parcel the assessor has no record of', () 
 })
 
 test('Pinal fetch still fails on pages that do not prove a missing record', () => {
-  const failure = 'Missing or mismatched Pinal parcel'
-  assert.equal(runPinalFetch(makeEmptyAssessorHtml({ owner: 'SAMPLE PROPERTIES LLC' })), failure)
-  assert.equal(runPinalFetch(makeEmptyAssessorHtml({ years: '' })), failure)
-  assert.equal(runPinalFetch(makeEmptyAssessorHtml(), '101010020'), failure)
-  assert.equal(runPinalFetch('<html><body>Service unavailable</body></html>'), failure)
+  const empty = makeEmptyAssessorHtml()
+  const pages = {
+    'owner printed': empty.replace('"lblOwner1">', '"lblOwner1">SAMPLE PROPERTIES LLC'),
+    'no tax years': empty.replace(/<option.*<\/option>/, ''),
+    'other message': empty.replace(/There is no Valuation[^<]*/, 'Service temporarily unavailable.'),
+    'improvements table': empty.replace('</form>', '<table id="gvImps"></table></form>'),
+    'share link of another parcel': empty.replace(`aspx?parcel_ID=${APN}" />`, 'aspx?parcel_ID=101010020" />'),
+    'truncated': empty.replace('</form></body></html>', ''),
+    'error page': '<html><body>Service unavailable</body></html>',
+  }
+  for (const [name, page] of Object.entries(pages)) {
+    assert.notEqual(page, empty, name)
+    assert.equal(runPinalFetch(page), 'Missing or mismatched Pinal parcel', name)
+  }
+  assert.equal(runPinalFetch(empty, '101010020'), 'Missing or mismatched Pinal parcel')
 })
 
 test('Pinal transforms skip a parcel the assessor has no record of', () => {
