@@ -2,13 +2,17 @@ function lotOf(row) {
   return row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
 }
 
+const unpadded = (lot) => lot.replace(/^0+(?=\d)/, '')
+
 // Restrict the split to a full platted description with a single lot.
 function plat(legal, lot) {
-  const parts = /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+0*(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+0*([A-Z0-9]+))?$/i.exec(
+  const parts = /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
     legal?.trim().replace(/\s+SQ\d{11}$/, ''),
   )
-  // "SAMPLE LOT 5 & W30' LOT 4" names several lots. If the last one is not the assessor's lot, split nothing.
-  return lot && parts?.[2] !== lot && /\bLOTS?\b/i.test(parts?.[1]) ? null : parts
+  if (!parts || !lot || unpadded(parts[2]) === unpadded(lot)) return parts
+  // "SAMPLE LOT 5 & W30' LOT 4" names the assessor's lot first and then another one: split nothing.
+  const first = [...parts[1].matchAll(/\bLOTS?\s+(\d+[A-Z]?)\b/gi)].map((match) => unpadded(match[1]))
+  return first.includes(unpadded(lot)) ? null : parts
 }
 
 function property(row) {
@@ -51,7 +55,7 @@ function location(row, legal) {
   const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
   const lot = lotOf(row)
   const subdivision = plat(legal, lot)
-  if (lot && subdivision && lot !== subdivision[2]) return { reason: 'CONFLICTING_LOTS' }
+  if (lot && subdivision && unpadded(lot) !== unpadded(subdivision[2])) return { reason: 'CONFLICTING_LOTS' }
   if (!Number.isFinite(row.LAT) || !Number.isFinite(row.LON)) return { reason: 'MISSING_PARCEL_CENTROID' }
   return {
     latitude: row.LAT,
@@ -161,17 +165,20 @@ function transfer(row) {
   const sequence = row.SEQ_NUM_D
   if (sequence != null && typeof sequence !== 'string' && !Number.isSafeInteger(sequence))
     return { reason: 'INVALID_DEED_SEQUENCE' }
-  // Older deeds have a two-digit year and six digits, later ones a four-digit year and seven.
-  if (/^(?:\d{8}|\d{11})$/.test(String(sequence))) {
+  if (/^\d{11}$/.test(String(sequence))) {
     // Legacy sequences do not consistently encode a calendar day of year.
-    if (!String(sequence).startsWith(String(sequence).length === 8 ? raw.slice(2, 4) : raw.slice(0, 4)))
-      return { reason: 'DEED_YEAR_MISMATCH' }
+    if (!String(sequence).startsWith(raw.slice(0, 4))) return { reason: 'DEED_YEAR_MISMATCH' }
     return { day, reference: ', sequence ' + sequence }
   }
   if (/^[1-9]\d*$/.test(docket) && Number.isSafeInteger(row.PAGE) && row.PAGE > 0)
     return { day, reference: ', docket ' + docket + ', page ' + row.PAGE }
+  // Older deeds have a two-digit year and six digits.
+  if (/^\d{2}(?!0{6})\d{6}$/.test(String(sequence))) {
+    if (!String(sequence).startsWith(raw.slice(2, 4))) return { reason: 'DEED_YEAR_MISMATCH' }
+    return { day, reference: ', sequence ' + sequence }
+  }
   // The feed leaves the reference of many older deeds empty (sequence 0). The recording date is still the deed's.
-  if (!Number(sequence) && !docket && !row.PAGE) return { day, reference: '' }
+  if (String(sequence) === '0' && !docket && !row.PAGE) return { day, reference: '' }
   return null
 }
 
