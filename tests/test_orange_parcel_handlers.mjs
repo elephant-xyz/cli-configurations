@@ -32,7 +32,8 @@ for (const [transform, group] of [['property', 'County'], ['sales', 'Sales Histo
     }
     for (const fields of [
       { situs: 'Sample Oak Dr', buildings: ['$90,000', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['$0', '$90,000'] },
-      { situs: 'Sample Oak Dr', use: '0200 - Mobile Home' }, { situs: 'Unassigned Address Rd' }, { situs: 'Sample Dr - Elm St' }, { situs: 'Sample Oak Dr', built: '1990' },
+      { situs: 'Sample Oak Dr', use: '0200 - Mobile Home' }, { situs: 'Unassigned Address Rd' }, { situs: 'Sample Dr - Elm St' }, { situs: 'Sample Dr- Elm St' },
+      { situs: 'Sample Oak Dr', use: '0200 - Mobile&nbsp;Home' }, { situs: 'Public Right Of Way' }, { situs: 'Sample Oak Dr', built: '1990' },
       { situs: 'Sample Oak Dr', use: '3901 - Hotel Condo' }, { situs: 'Sample Oak Dr Unit 5' }, { situs: 'Via Sample' }, { situs: '0 Sample Oak Dr' },
       { situs: 'Unnamed Dr' }, { situs: 'Sample Oak Dr & Elm St' }, { situs: 'Sample Oak And Elm St' },
     ]) assert.equal(address(fields), 'INVALID_STREET_OR_UNIT', JSON.stringify(fields))
@@ -52,6 +53,8 @@ test('Orange: a year without separate land and building values keeps its other v
     const { files } = run(transform, group, { situs: '100 Sample Oak Dr', land: ['$75,000', ''], buildings: ['$0', ''] })
     assert.deepEqual([files.tax_2026.property_land_amount, files.tax_2026.property_building_amount], [75000, 0])
     assert.deepEqual([files.tax_2025.property_market_value_amount, files.tax_2025.property_land_amount, files.tax_2025.property_building_amount], [70000, undefined, null])
+    const next = run(transform, group, { situs: '100 Sample Oak Dr', land: ['', '$60,000'], buildings: ['', '$10,000'] }).files
+    assert.deepEqual([next.tax_2026.property_building_amount, next.tax_2025.property_land_amount, next.tax_2025.property_building_amount], [null, 60000, 10000])
     for (const fields of [{ land: ['$75,000'] }, { market: ['', '$70,000'] }])
       assert.equal(run(transform, group, { situs: '100 Sample Oak Dr', ...fields }).reason, 'MISALIGNED_TAX_VALUES')
   }

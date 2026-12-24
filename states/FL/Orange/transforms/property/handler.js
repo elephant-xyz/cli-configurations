@@ -51,10 +51,11 @@ function isBareLand($) {
   return (
     grid.length === 1 &&
     column >= 0 &&
+    values.length === grid.find('tr.MetaRow').length &&
     values[0] === '$0' &&
     values.every((value) => !value || value === '$0') &&
     !$('td.HeaderColumn').length &&
-    !/condo|mobile home|manufactured home/i.test($('#PropertyUse').text())
+    !/condo|(?:mobile|manufactured)\s+home/i.test($('#PropertyUse').text())
   );
 }
 function address(line, city, zip = null, plus = null, bareLand = false) {
@@ -85,7 +86,7 @@ function address(line, city, zip = null, plus = null, bareLand = false) {
     unit < 0 &&
     suffix &&
     /^[A-Z0-9 '-]+$/.test(parts.join(' ')) &&
-    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|-) )/.test(
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR)(?: |$)|.*(?:- | -))/.test(
       parts.join(' '),
     );
   if (
