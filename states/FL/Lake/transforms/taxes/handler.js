@@ -32,7 +32,7 @@ function readSitus($) {
   // The lexicon accepts a street without a house number for a LandParcel without a building only.
   const numberless =
     !$('.property_building, .property_building_summary').length &&
-    $('#cphMain_gvLandData tr').toArray().some((row) => $(row).children('td').length === 9) &&
+    $('#cphMain_gvLandData tr').toArray().some((row) => $(row).children('td').length === 9 && $(row).children('td').eq(1).text().trim()) &&
     !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(tokens.join(' '));
   const number = numberless ? null : tokens.shift();
   const marker = /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/;
@@ -68,10 +68,10 @@ function readSitus($) {
   const suffix = suffixes.find((s) => tokens.length > 1 && s.toUpperCase() === tokens.at(-1));
   if (suffix) tokens.pop();
   const street = tokens.join(' ');
-  // Without a number, a lot or unit label, a cut route name or an intersection is not a street name.
+  // Without a number, a unit label, another number, a cut route name or an intersection is not a street name.
   if (
     !(numberless
-      ? !unit && !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)\b|.* (?:AND|AT) )/.test(street) && !/\b[NSEW]\b/.test(street) && (suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(street))
+      ? !unit && !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|.* (?:AND|AT) )/.test(street) && !condo && !/\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(street) && (suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(street))
       : /^[1-9]\d*[A-Z]?(?:-\d+)?$/.test(number)) ||
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
     !/[A-Z]/.test(street) ||
