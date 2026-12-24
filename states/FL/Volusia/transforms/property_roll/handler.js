@@ -3,9 +3,13 @@ const clean = (value) =>
     .replace(/\s+/g, ' ')
     .trim()
 const suffixes =
-  /^(?:ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|TRCE|PASS|XING|WALK|LNDG|GLN|PLZ|ROW|BND|HOLW|PARK|BLF|PLN|BR|KY|HBR|LKS|CSWY|GRV|LK|RTE|VW|RDG|MDWS|ML|GDNS|COR|HTS|SHRS|TRAK|IS|VLG|GTWY|PNE|VIS|EST|BCH)$/
-function address(r) {
-  const [no, pre, name, suffix, unit, city, zip, full] = [
+  /^(?:ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|TRCE|PASS|XING|WALK|LNDG|GLN|PLZ|ROW|BND|HOLW|PARK|BLF|PLN|BR|KY|HBR|LKS|CSWY|GRV|LK|RTE|VW|RDG|MDWS|ML|GDNS|COR|HTS|SHRS|TRAK|IS|VLG|GTWY|PNE|VIS|EST|BCH|ALY|FWY)$/
+// What VCPA types as the street of land that has none: a note, water or a railroad.
+const noStreet =
+  /^$|^NO (?:ST|ROAD)| - NO (?:ROAD|NAME)$|\bNOT AVAIL|^VACANT$|^MULTIPLE LOCATIONS$|^ALL (?:SUBDIVISION )?STREETS$|^RIGHT OF WAY$|\bRETENTION AREA$|^LAKE \w+$|\b(?:LAKES?|RIVER|CANAL|RR)$/
+// Returns the address, or the reason why the source does not give one.
+function address(r, propertyType) {
+  const [number, pre, street, suffix, unitText, cityText, zip, full] = [
     'ADRNO',
     'ADRDIR',
     'ADRSTR',
@@ -15,38 +19,49 @@ function address(r) {
     'ZIP1',
     'ADDRFULL',
   ].map((k) => clean(r[k]).toUpperCase())
+  const no = number === '0' ? '' : number
+  if (!no && noStreet.test(clean(street + ' ' + suffix))) return 'NO_STREET_ADDRESS'
+  // (PAPER) marks a platted street that was never built. COUNTY means outside any city.
+  const name = street.replace(/ \(PAPER\)$/, '')
+  const unit = unitText.replace(/^(?:(?:UNIT|UT|APT|STE|SUITE) |# ?)/, '')
+  const city = cityText === 'COUNTY' ? '' : cityText
   if (
     clean(r.ADRPRE) ||
-    !/^[1-9]\d*[A-Z]?$/.test(no) ||
+    // The lexicon lets only land have no street number.
+    !(no ? /^[1-9]\d*[A-Z]?$/.test(no) : propertyType === 'LandParcel' && !unit) ||
     (pre && !/^(?:N|NE|E|SE|S|SW|W|NW)$/.test(pre)) ||
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(name) ||
     !/[A-Z]/.test(name) ||
-    (suffix && !suffixes.test(suffix)) ||
-    !/^[A-Z][A-Z .'-]+$/.test(city) ||
-    !/^3[2-4]\d{3}(?:-?\d{4})?$/.test(zip) ||
+    // In VCPA street names TR is always Trail; Terrace is TER.
+    (suffix && suffix !== 'TR' && !suffixes.test(suffix)) ||
+    (city && !/^[A-Z][A-Z .'-]+$/.test(city)) ||
+    (zip && !/^3[2-4]\d{3}(?:-?\d{4})?$/.test(zip)) ||
     (clean(r.STATECODE) && clean(r.STATECODE) !== 'FL') ||
     /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NOT ASSIGNED|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL)\b/.test(
       full + ' ' + city,
     ) ||
-    (unit &&
-      (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(0+|NA|TBD|NONE|UNKNOWN)$/.test(unit))) ||
-    (/^0[45]/.test(r.PC) && !unit)
+    (unitText &&
+      (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || !/^[A-Z]$|[1-9]/.test(unit))) ||
+    (propertyType === 'Unit' && !unit)
   )
-    return null
-  const line = [no, pre, name, suffix].filter(Boolean).join(' ')
-  if (
-    full !== line &&
-    !(unit && [' #', ' # ', ' UNIT ', ' APT ', ' STE ', ' '].some((x) => full === line + x + unit))
-  )
-    return null
+    return 'NO_UNAMBIGUOUS_SITUS'
+  // VCPA prints the unit first (5D-110 CYPRESS WOODS CT) and a direction last (US HWY 1 N).
+  const line = [number, pre, street, suffix].filter(Boolean).join(' ')
+  const printed = unit && full.startsWith(unitText + '-') ? full.slice(unitText.length + 1) : full
+  const rest = printed.startsWith(line) ? printed.slice(line.length) : null
+  const unitLast =
+    unit && [' #', ' # ', ' UNIT ', ' APT ', ' STE ', ' '].some((x) => rest === x + unit)
+  const post = unitLast ? null : /^ (N|NE|E|SE|S|SW|W|NW)$/.exec(rest)?.[1]
+  if (rest !== '' && !unitLast && !post) return 'NO_UNAMBIGUOUS_SITUS'
   return {
-    street_number: no,
+    street_number: no || null,
     street_name: name,
     street_pre_directional_text: pre || null,
-    street_post_directional_text: null,
-    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    city_name: city,
-    postal_code: zip.slice(0, 5),
+    street_post_directional_text: post || null,
+    street_suffix_type:
+      suffix === 'TR' ? 'Trl' : suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    city_name: city || null,
+    postal_code: zip.slice(0, 5) || null,
     plus_four_postal_code: zip.length > 5 ? zip.slice(-4) : null,
     state_code: 'FL',
     county_name: 'Volusia',
@@ -195,9 +210,10 @@ export async function handler({
   )
     return reject('PARCEL_SELECTOR_MISMATCH')
   if (!/^\d+$/.test(clean(r.BLDGCOUNT))) return reject('MISSING_BUILDING_COUNT')
-  const site = address(r)
-  if (!site) return skip('NO_UNAMBIGUOUS_SITUS')
   const property = parcel(r)
+  const site = address(r, property.property_type)
+  // Rejected, not skipped: the node deletes a skipped parcel's input.
+  if (typeof site === 'string') return reject(site)
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
   await writeJson('source_http_request', request)
@@ -247,12 +263,13 @@ export async function handler({
     ...(property.subdivision && { subdivision: 'SUBDIV' }),
   })
   trace('normalized_address', {
-    street_number: 'ADRNO',
+    ...(site.street_number && { street_number: 'ADRNO' }),
     street_pre_directional_text: 'ADRDIR',
     street_name: 'ADRSTR',
     street_suffix_type: 'ADRSUF',
     unit_identifier: 'UNITNO',
-    city_name: 'CITYNAME',
+    ...(site.street_post_directional_text && { street_post_directional_text: 'ADDRFULL' }),
+    ...(site.city_name && { city_name: 'CITYNAME' }),
     postal_code: 'ZIP1',
     ...(site.plus_four_postal_code && { plus_four_postal_code: 'ZIP1' }),
   })
@@ -383,6 +400,9 @@ function ownerRecord(name) {
     },
   }
 }
+// The lexicon's own rule for street_name: no direction words.
+const lexiconStreet =
+  /^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*\b(?:E|N|S|W)$)/
 function mailing(r) {
   if (
     clean(r.MAILADDR2) ||
@@ -399,9 +419,10 @@ function mailing(r) {
   if (
     !parts ||
     !suffixes.test(parts[4]) ||
+    !lexiconStreet.test(parts[3]) ||
     !zip ||
     zip[1] === '00000' ||
-    !/^([A-Z][A-Z .'-]+)$/.test(city) ||
+    !/^([A-Z][A-Z '-]+)$/.test(city) ||
     !/^([A-Z]{2})$/.test(state)
   )
     return null
