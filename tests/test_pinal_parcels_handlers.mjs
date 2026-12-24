@@ -303,6 +303,7 @@ test('Pinal fetch still fails on pages that do not prove a missing record', () =
     'address link': empty.replace('<a id="hlAddressLocation"', '$& href="https://www.google.com/maps?q=1"'),
     'years not loaded': empty.replace(/<option.*<\/option>/, '<option value="">Unable to load</option>'),
     'outage notice': empty.replace('</h2>', '$&<div>Try again later.</div>'),
+    'error script': empty.replace('</form>', '<script>alert(1)</script>$&'),
     'share link of another parcel': empty.replace(`aspx?parcel_ID=${APN}" />`, 'aspx?parcel_ID=101010020" />'),
     'truncated': empty.slice(0, empty.indexOf('IMPROVEMENTS')),
     'error page': '<html><body>Service unavailable</body></html>',

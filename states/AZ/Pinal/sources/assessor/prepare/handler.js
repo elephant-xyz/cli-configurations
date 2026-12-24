@@ -33,9 +33,9 @@ export async function fetch({ input, tools }) {
   const number = $('[id="lblParcelNum"]');
   let answered = number.text().trim().replace(/-/g, '').toUpperCase() === apn;
   if (number.text() === 'Parcel Number') {
-    // Any other text, such as a value or an outage notice, keeps the request failing.
+    // Any other text, such as a value, an outage notice or an inline script, keeps the request failing.
     const year = $('#ddlTaxYear').val();
-    $('script, select').remove();
+    $('select').remove();
     answered = $('body').text().replace(/\s+/g, '') === emptyPage && /^\d{4}$/.test(year) &&
       !$('#hlAddressLocation').attr('href') &&
       $('#hfCopy').attr('value') === url + '?parcel_ID=' + apn;
