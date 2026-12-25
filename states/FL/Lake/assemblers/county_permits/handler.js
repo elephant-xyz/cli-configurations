@@ -39,7 +39,7 @@ export async function assemble({ sources, params, tools, emit }) {
         throw Error('Unreadable permit in ' + capture.name + ' line ' + line)
       // The next file has the permits of January 1 too. The first file has all years up to its own.
       if (permit.APPL_DATE.split(/[/ ]/)[2] > year) continue
-      if (/^\W*(?:(?:SAMPLE|PERMIT|THIS|IS|JUST|A|ANOTHER)\W+)*(?:TEST|DUMMY)\b/i.test(permit.JOB_DESC)) {
+      if (/\bSAMPLE\b|^\W*(?:(?:PERMIT|THIS|IS|JUST|A|ANOTHER)\W+)*(?:TEST(?:ING)?|DUMMY)\b|OF ANY STRUCTURE +TEST|\(TEST/i.test(permit.JOB_DESC)) {
         tests++
         continue
       }

@@ -58,12 +58,14 @@ function site(text) {
   const words = street.replace(/\([^)]*\)/g, ' ').replace(/([A-Z]{3}) S (?=[A-Z])/g, '$1S ').trim().split(/ +/)
   const both = !suffixOf(words.at(-1)) && suffixOf(unit)
   if (both) words.push(unit)
+  const [, id] = /^(?:(?:UNIT|APT|STE|SUITE|LOT|BLDG|BLD|TRACT)\b)?[ #]*([A-Z]{0,2}-?\d+(?:-?[A-Z])?|[A-Z])$/.exec(both ? '' : unit) ?? []
+  // The street may repeat the unit, as in US HIGHWAY 27 LOT 153    153.
+  const again = words.findIndex((word, i) => i && id && words[i + 1] === id && /^(?:LOT|UNIT|STE|SUITE|APT)$/.test(word))
+  if (again > 0) words.splice(again, 2)
   const post = words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null
   const suffix = words.length > 1 ? suffixOf(words.at(-1)) : null
   if (suffix) words.pop()
-  const [, id] = /^(?:(?:UNIT|APT|STE|SUITE|LOT|BLDG|BLD|TRACT)\b)?[ #]*([A-Z]{0,2}-?\d+(?:-?[A-Z])?|[A-Z])$/.exec(both ? '' : unit) ?? []
-  // The street may repeat the unit, as in US HIGHWAY 27 LOT 153    153.
-  const name = words.join(' ').replace(/ (?:LOT|UNIT|STE|SUITE|APT) (\S+)$/, (all, same) => same === id ? '' : all)
+  const name = words.join(' ')
   const good = /^[A-Z0-9][A-Z0-9 &\/-]*$/.test(name) && (/[A-Z]/.test(name) || suffix === 'Hwy') &&
     // The first three are the lexicon's own rule.
     !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|^SEE\b|CONFIDENTIAL|RIGHT OF WAY|PO BOX|\b(?:UNKNOWN|UNASSIGNED|VACANT|COMMON AREA|NO ADDRESS|TBD)\b/.test(name)
