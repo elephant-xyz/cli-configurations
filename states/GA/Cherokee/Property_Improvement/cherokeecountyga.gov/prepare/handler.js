@@ -94,11 +94,17 @@ function detail(html, load) {
   if (!html.includes('end subapplications') || /Fatal error/i.test(html.split('end subapplications')[0]))
     throw Error('Incomplete permit');
   const $ = load(html);
+  // Index label nodes once. Read only requested values and preserve duplicates for conflict checks.
+  const labels = new Map();
+  for (const e of $('.container span.label').toArray()) {
+    const key = clean($(e).text());
+    if (!labels.has(key)) labels.set(key, []);
+    labels.get(key).push(e);
+  }
   function values(label) {
-    return $('.container span.label')
-      .filter((_, e) => clean($(e).text()) === label)
-      .toArray()
-      .map((e) => clean($(e).parent().clone().find('span.label').remove().end().text()));
+    return (labels.get(label) ?? []).map((e) =>
+      clean($(e).parent().clone().find('span.label').remove().end().text()),
+    );
   }
   function one(k) {
     const v = values(k);
@@ -178,12 +184,9 @@ export async function list({ from, to, params, tools }) {
           [cards.length, $('form[name=prform]').length, r.text().length, $('title').text()],
       );
     for (const [index, card] of cards.entries()) {
-      const number = clean($(card).find('#app a').text());
-      const onclick = $(card).find('#app a').attr('onclick');
+      const fields = $(card).find('span.label');
       function field(name) {
-        const section = $(card)
-          .find('span.label')
-          .filter((_, e) => clean($(e).text()) === name);
+        const section = fields.filter((_, e) => clean($(e).text()) === name);
         if (section.length !== 1) throw Error('Missing report field ' + name);
         return clean(section.parent().text().slice(name.length));
       }
@@ -192,16 +195,18 @@ export async function list({ from, to, params, tools }) {
       if (!last && Date.parse(date) - Date.parse(from) > 29 * 86400000)
         throw Error('Request outside recent 30-day report');
       // Adjacent pages overlap at row 51. Reject a shifting report.
-      const signature = clean($(card).text());
       if (start && index === 0) {
-        if (signature !== boundary) throw Error('Permit report changed during paging');
+        if (clean($(card).text()) !== boundary) throw Error('Permit report changed during paging');
         continue;
       }
-      boundary = signature;
+      if (index === cards.length - 1) boundary = clean($(card).text());
       last = date;
       if (date < from || date > to || field('Status') !== 'Issued') continue;
       const kind = field('Type').replace(/\s*\([A-Z]+\)$/, '');
       if (!Object.hasOwn(types, kind)) continue;
+      const link = $(card).find('#app a');
+      const number = clean(link.text());
+      const onclick = link.attr('onclick');
       if (!validNumber(number) || onclick !== "details('" + number + "')" || seen.has(number))
         throw Error('Conflicting permit number');
       seen.add(number);
