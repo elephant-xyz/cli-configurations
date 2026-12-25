@@ -2,13 +2,18 @@ const text = (value) => String(value ?? '').trim() || null
 
 function address(number, direction, name, suffix, city, zip, vacant) {
   const street = text(name)?.toUpperCase()
-  const town = text(city)?.toUpperCase()
-  const type = text(suffix)?.toUpperCase()
+  // The county files write Twentynine Palms with a number and cut "SILVER LAKES (HELENDALE)" short.
+  const town = text(city)
+    ?.toUpperCase()
+    .replace(/^29 PALMS$/, 'TWENTYNINE PALMS')
+    .replace(/^SILVER LAKES \(HELEND(?:ALE\)?)?$/, 'SILVER LAKES')
+  // TR is Trail: the county file writes most of these streets with TRL as well, none but one with TER.
+  const type = text(suffix)?.toUpperCase().replace(/^TR$/, 'TRL')
   // One source leaves an unknown ZIP empty, the other prints 00000.
   const noZip = /^(?:0{5})?$/.test(text(zip) ?? '')
   const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(text(zip))
   const suffixes =
-    'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn'.split(
+    'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn Rte'.split(
       ' ',
     )
   const typeCode = suffixes.find((s) => s.toUpperCase() === type)
@@ -30,6 +35,7 @@ function address(number, direction, name, suffix, city, zip, vacant) {
     /#|\b(?:APT|UNIT|SUITE|STE|E|N|NE|NW|S|SE|SW|W)\b/.test(street) ||
     (dir && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(dir)) ||
     (type && !typeCode) ||
+    (typeCode === 'Rte' && /^(?:US|STATE|COUNTY)$/.test(street)) ||
     !town ||
     !/^[A-Z][A-Z '-]*$/.test(town) ||
     missing.test(town) ||

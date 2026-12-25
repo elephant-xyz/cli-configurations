@@ -9,10 +9,31 @@ const columns = (
   'MAILINTLPROBADR assignedto'
 ).split(' ');
 
+// The transfers dataset joins the complete sales table of each schedule.
+// Source keys are opaque, so match the schedule in the original request.
+function salesById(inputs) {
+  const base = 'https://api.spatialest.com/v1/co/elpaso/sales-history/';
+  const byId = new Map();
+  for (const input of inputs) {
+    const [capture] = input.captures;
+    const request = capture?.request;
+    const id = request?.url?.slice(base.length);
+    if (input.captures.length !== 1 || capture.name !== 'sales' || request.method !== 'GET' ||
+        request.url !== base + id || !/^\d{10}$/.test(id) ||
+        (input.request_identifier != null && input.request_identifier !== id) ||
+        (input.parcel != null && input.parcel.parcel_identifier !== id))
+      throw Error('Unexpected El Paso sales request');
+    if (byId.has(id)) throw Error('Duplicate El Paso schedule');
+    byId.set(id, capture);
+  }
+  return byId;
+}
+
 export async function assemble({ sources, params, tools, emit }) {
+  const sales = sources.sales && salesById(sources.sales);
   const capture = sources.epc_roll?.[0]?.captures?.[0];
   const date = capture?.request?.url?.match(/^https:\/\/epc-assets\.elpasoco\.com\/wp-content\/uploads\/sites\/4\/Data\/EPC-Parcel-Data-(\d{8})\.zip$/)?.[1];
-  if (Object.keys(sources).length !== 1 || !date || capture.name !== 'epc' || capture.request.method !== 'GET' ||
+  if (Object.keys(sources).length !== (sales ? 2 : 1) || !date || capture.name !== 'epc' || capture.request.method !== 'GET' ||
       sources.epc_roll.length !== 1 || sources.epc_roll[0].captures.length !== 1)
     throw Error('Expected one dated El Paso assessor roll');
   const member = 'EPC Parcel Data.txt';
@@ -27,7 +48,7 @@ export async function assemble({ sources, params, tools, emit }) {
   const wanted = ids ? new Set(ids) : null;
   const seen = new Set();
   let pending = null;
-  let rows = 0, short = 0, records = 0;
+  let rows = 0, short = 0, unmatched = 0, records = 0;
 
   async function consume() {
     const fields = pending.text.split('\t');
@@ -42,6 +63,8 @@ export async function assemble({ sources, params, tools, emit }) {
     if (!/^\d{10}$/.test(id) || seen.has(id)) throw Error('Invalid or repeated EPC schedule');
     seen.add(id);
     if (wanted && !wanted.has(id)) return;
+    const history = sales?.get(id);
+    if (sales && !history) { unmatched++; return; }
     // Forward only parcel and assessment columns. The last-sale summary
     // cannot replace the separate complete table, and no owner data is needed.
     const json = {};
@@ -50,6 +73,7 @@ export async function assemble({ sources, params, tools, emit }) {
       name: 'roll', type: 'json', json,
       provenance: { from: capture, member, row: rows, line: pending.line },
     }];
+    if (history) captures.push({ from: history, name: 'sales' });
     await emit({ record_key: id, parcel: { parcel_identifier: id }, captures });
     records++;
   }
@@ -68,5 +92,5 @@ export async function assemble({ sources, params, tools, emit }) {
   if (pending) await consume();
   if (!records || (wanted && records !== wanted.size))
     throw Error('Missing or unmatched EPC schedules');
-  console.log(JSON.stringify({ rows, records, short_schedules: short }));
+  console.log(JSON.stringify({ rows, records, short_schedules: short, ...(sales && { sales: sales.size, without_sales: unmatched }) }));
 }

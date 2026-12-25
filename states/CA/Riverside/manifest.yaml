@@ -9,6 +9,9 @@ sources:
   open_parcels:
     mode: bulk
     host: hub.arcgis.com
+  hcd:
+    mode: bulk
+    host: data.ca.gov
 datasets:
   assessments:
     sources: [rivcoview]
@@ -17,6 +20,9 @@ datasets:
   parcel_files:
     sources: [open_parcels]
     assemble: by_apn
+  housing_permits:
+    sources: [hcd]
+    assemble: housing_permits
 transforms:
   property:
     dataset: assessments
@@ -28,11 +34,13 @@ transforms:
     dataset: assessments
   permits:
     dataset: permits
+  housing_permits:
+    dataset: housing_permits
 publications:
   County: [property, property_open]
   Tax: [taxes]
   Sales History: [sales]
-  Property Improvement: [permits]
+  Property Improvement: [permits, housing_permits]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]

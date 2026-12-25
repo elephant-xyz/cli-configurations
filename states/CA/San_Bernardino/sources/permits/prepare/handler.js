@@ -12,7 +12,7 @@ function date(value) {
 function valid(row) {
   return typeof row?.request_identifier === 'string' && /^[1-9]\d*$/.test(row.request_identifier) &&
     Number.isSafeInteger(Number(row.request_identifier)) && date(row.issued) &&
-    typeof row.tracking_id === 'string' && /^[A-Za-z0-9-]+$/.test(row.tracking_id)
+    typeof row.tracking_id === 'string' && /^(?:Â\xa0)?[A-Za-z0-9-]+$/.test(row.tracking_id)
 }
 
 async function query(tools, where, options) {
