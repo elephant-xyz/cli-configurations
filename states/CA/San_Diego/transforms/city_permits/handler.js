@@ -6,18 +6,19 @@ const suffixes = { ST: 'St', AV: 'Ave', DR: 'Dr', RD: 'Rd', CT: 'Ct', WY: 'Way',
   AVE: 'Ave', AVENUE: 'Ave', BLVD: 'Blvd', COURT: 'Ct', DRIVE: 'Dr', LANE: 'Ln', PLACE: 'Pl', ROAD: 'Rd', STREET: 'St' }
 const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
 
-// Several units ("8-PLEX", "101-320", "FLRS 1 AND 2") or a remark.
-const notOneUnit = /^\d+ \d+$|\d[ .]*-[ .]*[A-Z]?\d|^[A-Z]-[A-Z]$|THRU|PLEX|UNITS|\b(?:TO|AND|ALL|SEE|VOID|CANCEL|NO [A-Z]+|TPP?\d*|HOA|FLRS|FLS|STES|BLDGS)\b/
-// A second number, a remark such as "TP" (temporary power) or a unit inside the street.
-const notOnlyStreet = /^(?:\d+[A-Z]?|TPP?\d*|HOA|PED|EV\d*|TMP|SPK|HM|MON) |\b(?:SUITE|STE|UNIT|APT|BLDG|FLOOR)\b/
+// Several units ("101-320", "A - H", "8-PLEX") or a remark ("TP" is temporary power) are not one unit.
+const notOneUnit = /^\d+ \d+$|\d[ .]*-[ .]*[A-Z]?\d|(?<![A-Z])(?:[A-Z] ?- ?[A-Z]$|(?:TO|NO|TPP?|HM|EV)(?![A-Z]))/
+const unitWords = /^(?:BLDG|BLD|BLG|BDG|FLR|FLOOR|LEVEL|LVL|LOT|ROOM|SPACE|LOBBY|BASEMENT)$/
+const notOnlyStreet = /^(?:\d+[A-Z]?|HOA|PED|EV\d*|TMP|SPK|HM|MON) |\b(?:TPP?\d*|SUITE|STE|UNIT|APT|BLDG|FLOOR|SPACE)\b| \d+(?!\d|ST|ND|RD|TH)/
 
 // "904 05TH AV Unit #7 [Pending]" or "904 05th Av, Unit 7, San Diego, CA 92101".
 function parseAddress(text) {
   const line = text.toUpperCase().replace(/\s*\[PENDING\]\s*$/, '').replace(/\s+/g, ' ').trim()
   const [, site, city, zip, plus4] = /^(.*?)(?:, ([A-Z ]+?) ?, CA)?(?:,? (9[12]\d{3})(?:-(\d{4}))?)?$/.exec(line)
-  const [, street, printed] = /^(.*?)(?:,? UNIT\b(.*)|, ((?:(?:SUITE|STE|APT|BLDG|FLOOR)\b|#).*))?$/.exec(site).flatMap((part) => part ?? [])
+  const [, street, first, second] = /^(.*?)(?:,? UNIT\b(.*)|, ((?:(?:SUITE|STE|APT|BLDG|FLOOR)\b|#).*))?$/.exec(site)
+  const printed = first ?? second
   const unit = printed?.replace(/^(?:(?:STE|SUITE|UNIT|APT)(?=\b|\d)|[#. -])+|[ .]+$/g, '').replace(/^BLDG\b[ .#]*/, 'BLDG ')
-  if (printed !== undefined && (notOneUnit.test(unit) || !/^[A-Z0-9]+(?:[ .-]+[A-Z0-9]+)*$/.test(unit)))
+  if (printed !== undefined && (notOneUnit.test(unit) || unit.match(/[A-Z]{3,}/g)?.some((word) => !unitWords.test(word)) || !/^[A-Z0-9]+(?:[ .-]+[A-Z0-9]+)*$/.test(unit)))
     return null
   const [, number, rest] = /^([1-9]\d{0,4}[A-Z]?(?: [1-9]\/[1-9])?) ([A-Z0-9 '-]+)$/.exec(street) ?? []
   if (!number || notOnlyStreet.test(rest)) return null

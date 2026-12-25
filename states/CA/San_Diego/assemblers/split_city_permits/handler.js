@@ -50,11 +50,12 @@ export async function assemble({ sources, tools, emit }) {
     else if (known?.facts !== facts) permits.set(id, null)
   }
   // The city entered some permits of its former system again: 2346625 is also PMT-2346625.
+  // Both entries must agree on the issue date, the house number and the parcel.
+  const same = (entry) => entry && JSON.parse(entry.facts).filter((_, i) => [4, 6, 7].includes(i)).map((value) => value.trim().split(' ')[0]).join()
   for (const [id, permit] of permits) {
     const former = id.replace('PMT-', '')
     if (former === id || !permits.has(former)) continue
-    const issued = (entry) => entry && JSON.parse(entry.facts)[4]
-    if (!permit || issued(permit) !== issued(permits.get(former))) permits.set(id, null)
+    if (!permit || same(permit) !== same(permits.get(former))) permits.set(id, null)
     permits.delete(former)
   }
   const stats = { records: 0, ambiguous: 0 }
