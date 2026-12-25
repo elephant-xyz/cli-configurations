@@ -40,3 +40,4 @@ publication_identities:
   Mortgage: [loan_identifier]
   Property Improvement: [permit_number, permit_issue_date]
   County: [parcel_identifier]
+  Tax: [parcel_identifier, tax_year]

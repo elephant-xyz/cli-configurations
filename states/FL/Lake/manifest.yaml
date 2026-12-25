@@ -51,6 +51,7 @@ publications:
   Property Improvement: [permit, atlas_permit]
 publication_identities:
   County: [parcel_identifier]
+  Tax: [parcel_identifier, tax_year]
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
   Property Improvement: [parcel_identifier, permit_number]
