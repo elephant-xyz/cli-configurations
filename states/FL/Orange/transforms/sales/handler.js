@@ -23,7 +23,7 @@ function propertyCard($) {
   const city = lines[1]?.match(/^([A-Z][A-Z .'-]*),\s*FL\s+(\d{5})(?:-(\d{4}))?$/i);
   if (lines.length !== 2 || !city || city[2] === '00000')
     return { reason: 'INCOMPLETE_PHYSICAL_ADDRESS' };
-  const situs = address(lines[0], city[1], city[2], city[3], isBareLand($));
+  const situs = address(lines[0], city[1], city[2], city[3], $);
   if (situs.reason) return situs;
   if (
     /\b(?:condo|condominium)\b/i.test($('#PropertyUse').text()) &&
@@ -58,7 +58,7 @@ function isBareLand($) {
     !/condo|(?:mobile|manufactured)\s+home/i.test($('#PropertyUse').text())
   );
 }
-function address(line, city, zip = null, plus = null, bareLand = false) {
+function address(line, city, zip = null, plus = null, $ = null) {
   const parts = line.trim().toUpperCase().split(/\s+/);
   const num = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null;
   const unit = parts.findIndex((s) => /^(?:#|APT$|UNIT$|STE$|SUITE$)/.test(s));
@@ -81,12 +81,13 @@ function address(line, city, zip = null, plus = null, bareLand = false) {
   if (suffix) parts.pop();
   // Land without a building may have a street and no house number.
   const numberless =
-    bareLand &&
     !num &&
     unit < 0 &&
     suffix &&
-    /^[A-Z0-9 '-]+$/.test(parts.join(' ')) &&
-    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR)(?: |$)|.*(?:- | -))/.test(
+    $ &&
+    isBareLand($) &&
+    /^[A-Z0-9 ']+$/.test(parts.join(' ')) &&
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|COR|CORNER)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|TO|OFF?|NEAR)(?: |$))/.test(
       parts.join(' '),
     );
   if (

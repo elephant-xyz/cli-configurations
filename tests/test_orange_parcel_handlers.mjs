@@ -31,8 +31,8 @@ for (const [transform, group] of [['property', 'County'], ['sales', 'Sales Histo
       assert.deepEqual([found.street_number, found.street_name, found.street_suffix_type, type], [number, name, suffix, 'LandParcel'], situs)
     }
     for (const fields of [
-      { situs: 'Sample Oak Dr', buildings: ['$90,000', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['$0', '$90,000'] },
-      { situs: 'Sample Oak Dr', use: '0200 - Mobile Home' }, { situs: 'Unassigned Address Rd' }, { situs: 'Sample Dr - Elm St' }, { situs: 'Sample Dr- Elm St' },
+      { situs: 'Sample Oak Dr', buildings: ['$90,000', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['', '$0'] }, { situs: 'Sample Oak Dr', buildings: ['$0'] }, { situs: 'Sample Oak Dr', buildings: ['$0', '$90,000'] },
+      { situs: 'Sample Oak Dr', use: '0200 - Mobile Home' }, { situs: 'Unassigned Address Rd' }, { situs: 'Sample Dr - Elm St' }, { situs: 'Sample Dr-Elm St' }, { situs: 'NW Cor Elm St' }, { situs: 'Sample Dr To Elm St' }, { situs: 'Public ROW' },
       { situs: 'Sample Oak Dr', use: '0200 - Mobile&nbsp;Home' }, { situs: 'Public Right Of Way' }, { situs: 'Sample Oak Dr', built: '1990' },
       { situs: 'Sample Oak Dr', use: '3901 - Hotel Condo' }, { situs: 'Sample Oak Dr Unit 5' }, { situs: 'Via Sample' }, { situs: '0 Sample Oak Dr' },
       { situs: 'Unnamed Dr' }, { situs: 'Sample Oak Dr & Elm St' }, { situs: 'Sample Oak And Elm St' },
