@@ -12,8 +12,9 @@ function day(value) {
 // What the description says about the work. For a line typed NEW it must say so first: a new house may list its pool.
 const work = [
   [/^DEMO(?!.*\b(?:NEW|BUILD|REPLACE|INSTALL)\b)/, 'Demolition', 'Remove'],
-  [/\bRE-?ROOF/, 'Roofing', 'Replacement'],
-  [/\bSOLAR\b/, 'Solar'],
+  [/\bRE[ -]?ROOF|\bROOF REPLACEMENT|\bREPLACE(?: EXISTING)? ROOF/, 'Roofing', 'Replacement'],
+  [/\bSOLAR\b|\bPHOTO[- ]?VOLTAIC/, 'Solar'],
+  [/\b(?:A\/?C|HVAC)\b.*\bCHANGE[- ]?OUT/, 'MechanicalHVAC', 'Replacement'],
   [/\b(?:SCREEN|SCRN|POOL) (?:ROOM|RM|ENCL|PORCH|CAGE)/, 'ScreenEnclosure'],
   [/\bPOOL\b/, 'PoolSpaInstallation'],
   [/(?<!LOADING )\bDOCK\b|\bSEA ?WALL\b|\bBOAT ?HOUSE\b/, 'DockAndShore'],
@@ -26,11 +27,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const { captures, request_identifier: key } = input.captures
   const [capture] = captures
   if (captures.length !== 1 || !isFile(capture.request, 'permit')) return reject('INVALID_PERMIT_REQUEST')
-  const { permit: row, site, site_request: siteRequest } = JSON.parse(await readCapture(capture.name))
+  const { permit: row, unit, site, site_request: siteRequest } = JSON.parse(await readCapture(capture.name))
   if (row?.PARCEL_ID + '-' + row?.ID !== key || !['permit', 'permit-' + key].includes(capture.name) ||
       !/^(?!0+$)\d{18}$/.test(row.PARCEL_ID) || !row.PERMIT_NUM || !isFile(siteRequest, 'site'))
     return reject('INVALID_PERMIT_RECORD')
-  const place = site?.STR ? siteAddress(site, row) : ownAddress(row)
+  const place = site?.STR ? siteAddress(site, unit) : ownAddress(row, unit)
   if (!place) return reject('NO_PERMIT_ADDRESS')
   const type = row.PERMIT_TYPE.toUpperCase()
   const text = row.DSCR.toUpperCase().replace(/^(?:(?:NEW|RES|INSTALL|TOTAL|FULL|INT(?:ERIOR)?|IN-?GROUND) )+/, '')
@@ -79,21 +80,18 @@ const shorter = { AV: 'AVE', BL: 'BLVD', BLV: 'BLVD', LP: 'LOOP', TR: 'TRL', TER
 const isDirection = word => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(word)
 
 const unitOf = text => text.toUpperCase().replace(/^(?:#|APT|UNIT|STE\.?|LOT)\s*#?/, '').trim()
-// The permit's column also holds ZIP codes and the end of the street.
-const ownUnit = ({ SITE_APT }) => /^(?!33\d{3}$).*\d|^[^NESW]$/.test(unitOf(SITE_APT)) ? unitOf(SITE_APT) : null
 
-function siteAddress({ STR_NUM, STR_NUM_SFX, STR_PFX, STR, STR_SFX, STR_SFX_DIR, STR_UNIT, CITY, ZIP }, permit) {
+function siteAddress({ STR_NUM, STR_NUM_SFX, STR_PFX, STR, STR_SFX, STR_SFX_DIR, STR_UNIT, CITY, ZIP }, unit) {
   return address(Number(STR_NUM) ? [STR_NUM, STR_NUM_SFX].filter(Boolean).join(' ') : null,
-    [STR_PFX, STR, STR_SFX, STR_SFX_DIR], unitOf(STR_UNIT) || ownUnit(permit), CITY, ZIP)
+    [STR_PFX, STR, STR_SFX, STR_SFX_DIR], unitOf(STR_UNIT) || unit, CITY, ZIP)
 }
 
-function ownAddress(permit) {
-  const { SITE_NUM, SITE_PFX, SITE_STR, SITE_TP, SITE_APT } = permit
+function ownAddress({ SITE_NUM, SITE_PFX, SITE_STR, SITE_TP, SITE_APT }, unit) {
   const line = Number(SITE_NUM) ? null : /^([1-9]\d*) (.+)$/.exec(SITE_STR)
   const number = line ? line[1] : /^[1-9]\d{0,5}[A-Z]?(?:[- ]\d+(?:\/\d+)?)?$/i.exec(SITE_NUM)?.[0]
   const end = [SITE_TP, SITE_APT.toUpperCase()].map(word => shorter[word] ?? word)
   if (!suffixes[end[1]] && !isDirection(end[1])) end.pop()
-  return number ? address(number, [SITE_PFX, line ? line[2] : SITE_STR, ...end], ownUnit(permit)) : null
+  return number ? address(number, [SITE_PFX, line ? line[2] : SITE_STR, ...end], unit) : null
 }
 
 // Same parts as the County group, so that a shared address gets one CID.

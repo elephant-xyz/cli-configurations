@@ -68,8 +68,8 @@ test('one permit number on two lines gives two records, never one identity', asy
 test('a Lakeland number shares its identity with the city list only when it is unique', async () => {
   const lakeland = extra => permit({ AGENCY_NAME: 'LAKELAND', ...extra })
   const names = (await run([lakeland({ PERMIT_NUM: 'BLD15-00001' }), lakeland({ ID: '2', PERMIT_NUM: 'BLD15-00002' }),
-    lakeland({ ID: '3', PERMIT_NUM: 'BLD15-00002' }), permit({ ID: '4', PERMIT_NUM: 'BLD15-00001' })])).map(r => r.capture)
-  assert.deepEqual(names, ['permit', ...[2, 3, 4].map(i => 'permit-' + parcel + '-' + i)])
+    lakeland({ ID: '3', PERMIT_NUM: 'BLD15-00002' }), permit({ ID: '4', AGENCY_NAME: '', PERMIT_NUM: 'BLD15-00003' })])).map(r => r.capture)
+  assert.deepEqual(names, ['permit', ...[2, 3].map(i => 'permit-' + parcel + '-' + i), 'permit'])
 })
 
 test('a permit is a line with an agency number, not the work the appraiser logs for himself', async () => {
@@ -78,9 +78,12 @@ test('a permit is a line with an agency number, not the work the appraiser logs 
   assert.deepEqual(await kept([{ PERMIT_NUM: '2020-FC' }, { STATUS_DSCR: 'Void' }, { PERMIT_NUM: '' }, { PERMIT_NUM: 'NONE' },
     { PERMIT_NUM: '2011 RECHECK' }, { PERMIT_NUM: 'RINS-1282020' }, { PERMIT_NUM: 'SPLITS 2025', PERMIT_TYPE: 'SPLITS' },
     { PERMIT_NUM: 'AGPM-9122022', PERMIT_TYPE: 'AG LND' }, ...['2011-1', '2011', '2017-FWO', '2001-1 (CS)', 'TRIM 2002'].map(inspection),
-    { PERMIT_NUM: '2005-1' }]), ['2005-1'])
+    { PERMIT_NUM: '2008', DSCR: 'RECHECK VALUE (BA)' }, { PERMIT_NUM: '2008-1', DSCR: 'CK FOR NEW RES' }, { PERMIT_NUM: '2005-1' }]), ['2005-1'])
   const numbers = ['243211', '191805', '58997-1-1', '2012-3-1', '2003-125', 'L 51527-1-1', 'BP-05-00887', 'HC 1083', '65-2-1', '2007-00000008']
   assert.deepEqual(await kept(numbers.map(inspection)), numbers)
+  // A void line of finished work counts when no other line has the permit.
+  const done = { STATUS_DSCR: 'Void', PERMIT_TYPE: 'DE MH', CO_DT: '2020-10-03 00:00:00' }
+  assert.deepEqual(await kept([{ ...done, PERMIT_NUM: 'BR-1' }, { PERMIT_NUM: 'BR-1' }, { ...done, PERMIT_NUM: 'BR-22' }]), ['BR-1', 'BR-22'])
 })
 
 test('unescaped quotes and a line feed in a description do not shift a line', async () => {
@@ -115,6 +118,8 @@ test('the unit is the one of the permit', async () => {
   }
   assert.deepEqual(await unit('#12', ['12', '17']), ['12', 'Dr', 'KATHLEEN'])
   assert.deepEqual(await unit('#12', ['17']), ['12', 'Dr', null])
+  assert.deepEqual(await unit('', ['17'], { SITE_STR: 'SAMPLE OAK #12' }), ['12', 'Dr', null])
+  assert.deepEqual(await unit('', [''], { SITE_STR: 'SAMPLE OAK #12' }), ['12', 'Dr', 'KATHLEEN'])
   assert.deepEqual(await unit('#12', ['']), ['12', 'Dr', 'KATHLEEN'])
   assert.deepEqual(await unit('', ['12', '17']), [null, 'Dr', 'KATHLEEN'])
   assert.deepEqual(await unit('33881', ['']), [null, 'Dr', 'KATHLEEN'])
@@ -133,6 +138,9 @@ test('the description outranks the appraisal category when it names other work',
   assert.equal(await work('RES ADDN', 'POOL ENCLOSURE'), 'ScreenEnclosure,Addition')
   assert.equal(await work('RES ADDN', 'KITCHEN REMODEL'), ',Alteration')
   assert.equal(await work('RES ADDN', 'RESIDENTIAL ADDITION/REMODEL'), 'BuildingAddition,Addition')
+  assert.equal(await work('RES ADDN', 'PHOTOVOLTAIC SYSTEM'), 'Solar,Addition')
+  assert.equal(await work('RES ADDN', 'A/C CHANGE OUT'), 'MechanicalHVAC,Replacement')
+  assert.equal(await work('RES ADDN', 'REMOVE AND REPLACE ROOF'), 'Roofing,Replacement')
   assert.equal(await work('RES ADDN', ''), 'BuildingAddition,Addition')
 })
 
