@@ -210,10 +210,10 @@ function terms(text, rows) {
   const term = /(?:Final Payment Date,?|term of (?:the |this )?(?:note|loan) (?:is|of)) (\d{2,3}) (years|months)\b/i.exec(text)
   const months = term ? +term[1] * (/years/i.test(term[2]) ? 12 : 1) : 0
   if (months > 0 && months <= 600) fields.term_months = months
-  // OCR puts spaces inside a figure and reads its commas as periods. A figure that goes on
-  // after the match, "$237, 5O0.00", is read in part only and supports no amount.
-  const figures = [...text.matchAll(/(?:principal (?:sum|amount) of|promissory note dated.{0,90}?in the amount of|Dollars\s*\(U\.S\.)\s*\$\s*(?:(\d{1,3}(?:\s?[,.]\s?\d{3})+)(?:\s?[,.]\s?(\d{2}))?|(\d+)\.(\d{2})|(\d{4,}))(?![A-Z\d]|\s?[,.]?\s?\d|\s?[,.][A-Z])/gi)];
-  const amounts = new Set(figures.map(m => Number((m[1] || m[3] || m[5]).replace(/\D/g, '') + '.' + (m[2] || m[4] || '00'))))
+  // OCR puts spaces inside a figure, "$237, 500. 00", and reads its commas as periods. Accept
+  // the spaces only up to the cents, and no figure that goes on after the match, "$237, 5O0.00".
+  const figures = [...text.matchAll(/(?:principal (?:sum|amount) of|promissory note dated.{0,90}?in the amount of|Dollars\s*\(U\.S\.)\s*\$\s*(\d{1,3}(?:\s?,\s?\d{3}|\.\d{3})+(?:,\d\d|\s?\.\d\d|\s?\. (?:00|\d\d(?=\s?\))))(?![A-Z]?\d|[,. ]\d|\s?[ODQSIL]{1,3}[,.\d])|(?:\d{1,3}(?:[,.]\d{3})+|\d{4,}|\d+\.\d\d)(?!\s?[,.]?\s?(?:[A-Z]?\d|[ODQSIL]{1,3}[,.\d])))/gi)];
+  const amounts = new Set(figures.map(m => Number(m[1].replace(/\D(?=\d\d$)/, '#').replace(/[^\d#]/g, '').replace('#', '.'))))
   if (amounts.size > 1) return null
   if (amounts.size === 1) {
     const [principal] = amounts
