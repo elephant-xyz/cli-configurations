@@ -11,18 +11,21 @@ const permit = (OBJECTID, NUMBER, fields = {}) => ({
   STATUS: 'Issued', TYPE: 'Commercial Building', WORKCLASS: 'Commercial New Building Permit',
   APPLYDATE: day('2020-01-02'), ISSUEDATE: day('2020-02-03'), COMPLETEDATE: null, PRO_URL: null, ...fields,
 })
+// Residential rows have no city or ZIP field.
+const commercial = { CITY: null, POSTALCODE: null }
 const older = { CITY: 'TUCSON', POSTALCODE: '85701', MAINADDRESS: null }
 
 // Answers like the ArcGIS layers do, two rows a page, and returns the saved captures.
-async function download(layers, { count = (rows) => rows.length } = {}) {
+async function download(layers, { count = (rows) => rows.length, revision = () => 1, more = false } = {}) {
   const saved = []
   const http = { request: async (request) => {
     const query = request.multiValueQueryString
     const name = /Permits|Residential|Commercial/.exec(request.url)[0]
     const rows = layers[{ Permits: 'history', Residential: 'residential', Commercial: 'commercial' }[name]]
-    const last = Number(/OBJECTID > (\d+)$/.exec(query.where[0])?.[1])
-    const body = query.returnCountOnly ? { count: count(rows) }
-      : { features: rows.filter((r) => r.OBJECTID > last).slice(0, 2).map((attributes) => ({ attributes })) }
+    const last = Number(/OBJECTID > (\d+)$/.exec(query.where?.[0])?.[1])
+    const body = !query.where ? { editingInfo: { lastEditDate: revision() } }
+      : query.returnCountOnly ? { count: count(rows) }
+        : { exceededTransferLimit: more, features: rows.filter((r) => r.OBJECTID > last).slice(0, 2).map((attributes) => ({ attributes })) }
     return { status: 200, request, json: () => body }
   } }
   await fetch({ tools: { http, capture: { save: async (name, response) => {
@@ -48,13 +51,13 @@ const transform = (number, captures) => runHandler('AZ/Pima/transforms/permits',
   Object.fromEntries(captures.map(({ name, json, provenance }) => [name, { request: provenance.from.request, body: json }])),
   { captures: { request_identifier: number } })
 
-const none = { residential: [permit(1, 'R1')], commercial: [permit(1, 'C1')] }
+const none = { residential: [permit(1, 'R1')], commercial: [permit(1, 'C1', commercial)] }
 
 test('Tucson: a permit in several layers becomes one record with the refreshed facts', async () => {
   const records = await split({
     history: [permit(3, 'T1', older), permit(5, 'T2', older), permit(9, 'T3 ', older)],
     residential: [permit(1, 'T1', { STATUS: 'Complete', COMPLETEDATE: day('2020-05-06') })],
-    commercial: [permit(1, 'T9'), permit(2, 'T2', { ADDRESS: '200 E SAMPLE OAK ST' })],
+    commercial: [permit(1, 'T9', commercial), permit(2, 'T2', { ...commercial, ADDRESS: '200 E SAMPLE OAK ST' })],
   })
   assert.deepEqual(Object.keys(records).sort(), ['T1', 'T2', 'T3', 'T9'])
 
@@ -87,8 +90,11 @@ test('Tucson: a permit with several addresses uses only the marked main address'
 test('Tucson: a layer that is cut short or changes fails', async () => {
   const history = [permit(1, 'T1', older)]
   await assert.rejects(download({ ...none, history }, { count: (rows) => rows.length + 1 }), /Truncated/)
-  let calls = 0
-  await assert.rejects(download({ ...none, history }, { count: () => (calls++ ? 2 : 1) }), /changed/)
+  await assert.rejects(download({ ...none, history }, { more: true }), /disagrees/)
+  let edit = 0
+  await assert.rejects(download({ ...none, history }, { revision: () => ++edit }), /changed/)
+  const { ISSUEDATE, ...undated } = history[0]
+  await assert.rejects(download({ ...none, history: [undated] }), /Missing Tucson permit field/)
   const captures = (await download({ ...none, history: [1, 2, 3].map((n) => permit(n, 'T' + n, older)) }))
     .filter(({ name }) => name !== 'history-000002')
   await assert.rejects(assemble({
@@ -106,6 +112,7 @@ test('Tucson: reads buildings as units and street names that contain a suffix wo
     [files.normalized_address.street_name, files.normalized_address.street_suffix_type, files.normalized_address.unit_identifier],
     ['STARR PASS', 'Blvd', 'BLDG 10'])
   assert.equal((await run({ WORKCLASS: 'Fire Alarm System Permit' })).files.property_improvement.improvement_type, 'FireProtectionSystem')
+  assert.equal((await run({ WORKCLASS: 'Swimming Pool Demolition Permit' })).files.property_improvement.improvement_type, 'Demolition')
   assert.equal((await run({ ADDRESS: null })).reason, 'INVALID_SITUS_ADDRESS')
   assert.equal((await run({ ISSUEDATE: day('1810-01-01') })).reason, 'INCONSISTENT_PERMIT_DATES')
 })

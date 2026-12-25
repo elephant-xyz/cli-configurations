@@ -94,10 +94,10 @@ function date(value) {
 
 function permitType(row) {
   const work = [row.TYPE, row.WORKCLASS].join(' ')
+  if (/demolition/i.test(work)) return 'Demolition'
   if (/solar/i.test(work)) return 'Solar'
   if (/fenc/i.test(work)) return 'Fencing'
   if (/\b(?:pool|spa)\b/i.test(work)) return 'PoolSpaInstallation'
-  if (/demolition/i.test(work)) return 'Demolition'
   if (/fire (?:automatic extinguishing|alarm) system/i.test(work)) return 'FireProtectionSystem'
   if (/electrical/i.test(work)) return 'Electrical'
   if (/plumbing/i.test(work)) return 'Plumbing'

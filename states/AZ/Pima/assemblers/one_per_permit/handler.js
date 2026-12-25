@@ -38,8 +38,9 @@ export async function assemble({ sources, tools, emit }) {
   const stats = { records: 0, current_only: 0, ambiguous: 0 }
   const send = async (number, history) => {
     const now = current.get(number)
-    // A row that names another address says nothing about the current one.
-    if (now && history?.attributes.ADDRESS !== now.attributes.ADDRESS) history = null
+    // An older row for another address or parcel does not support the current one.
+    if (now && ['ADDRESS', 'PARCEL'].some((key) => history?.attributes[key] !== now.attributes[key]))
+      history = null
     const captures = []
     for (const [name, entry] of [['history', history], ['current', now]])
       if (entry) captures.push({ name, type: 'json', json: entry.attributes, provenance: entry.provenance })
