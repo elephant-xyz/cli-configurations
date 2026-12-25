@@ -47,10 +47,10 @@ const directions = { N: 'N', S: 'S', E: 'E', W: 'W', NORTH: 'N', SOUTH: 'S', EAS
 
 /** The site, for example "551 SAMPLE DR APARTMENT 6206, EUSTIS, FL 32726". A street that cannot be read stays empty. */
 function site(text) {
-  const [, street, unit = null, place] = /^(.*?)(?: (?:UNIT|APARTMENT|APT|SUITE|STE) ([A-Z0-9-]+))?(?:, (.*))?$/.exec(text.toUpperCase().replace(/\s+/g, ' ').trim())
+  const [, street, unit = null, place] = /^(.*?)(?:,? (?:UNIT|APARTMENT|APT|SUITE|STE) ([A-Z0-9-]+))?(?:, (.*))?$/.exec(text.toUpperCase().replace(/\s+/g, ' ').trim())
   const [, city = null, zip = null] = /^([A-Z ]+), FL(?: (3\d{4}))?$/.exec(place ?? '') ?? []
   const words = street.split(' ')
-  const number = /^[1-9]\d*$/.test(words[0]) ? words.shift() : null
+  const number = /^[1-9]\d*[A-Z]?$/.test(words[0]) ? words.shift() : null
   const pre = words.length > 2 ? directions[words[0]] ?? null : null
   if (pre) words.shift()
   const post = words.length > 2 ? directions[words.at(-1)] ?? null : null
