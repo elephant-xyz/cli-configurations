@@ -314,15 +314,21 @@ export async function handler(helpers) {
   const { entity, link, request, source } = await context(helpers)
   const req = request(source)
   const q = req.multiValueQueryString
-  if (req.url !== 'https://rdlxweb.guilfordcountync.gov/gis/gis_viewimage.php' || q.bookcode[0] !== 'r')
+  if (req.method !== 'GET' || req.url !== 'https://rdlxweb.guilfordcountync.gov/gis/gis_viewimage.php')
     throw Error('Wrong registry')
+  if (
+    Object.keys(q || {}).sort().join() !== 'bookcode,booknum,bookpage' ||
+    Object.values(q).some((a) => !Array.isArray(a) || a.length !== 1 || typeof a[0] !== 'string') ||
+    q.bookcode[0] !== 'r'
+  )
+    throw Error('Ambiguous registry request')
   const book = q.booknum[0],
     page = q.bookpage[0]
   if (
-    [q.bookcode, q.booknum, q.bookpage].some((a) => a.length !== 1) ||
-    ![book, page].every((v) => /^[1-9]\d{0,5}$/.test(v))
+    ![book, page].every((v) => /^[1-9]\d{0,5}$/.test(v)) ||
+    helpers.input.captures.sourceUrl !== req.url + '?bookcode=r&booknum=' + book + '&bookpage=' + page
   )
-    throw Error('Ambiguous registry request')
+    throw Error('Registry image does not match the request')
   const pages = helpers.ocr(scan(helpers.readCaptureBytes(source)), { engines: true, pages: 4 })
   const { date, number } = stamp(pages, book, page)
   if (date !== source.slice(11) || number !== helpers.input.captures.request_identifier)
