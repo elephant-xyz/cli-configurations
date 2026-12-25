@@ -20,6 +20,8 @@ datasets:
     sources:
     - css
 transforms:
+  county_forsythproperty:
+    dataset: forsythproperty
   tax_forsythproperty:
     dataset: forsythproperty
   mortgage_resolution:
@@ -27,6 +29,8 @@ transforms:
   property_improvement_css:
     dataset: css
 publications:
+  County:
+  - county_forsythproperty
   Tax:
   - tax_forsythproperty
   Mortgage:
@@ -34,6 +38,8 @@ publications:
   Property Improvement:
   - property_improvement_css
 publication_identities:
+  County:
+  - parcel_identifier
   Tax:
   - parcel_identifier
   Mortgage:
