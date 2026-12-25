@@ -58,11 +58,6 @@ publication_identities:
   Mortgage: [loan_identifier]
   Property Improvement: [parcel_identifier, permit_number, permit_issue_date]
 publication_priority:
-  County:
-    - transform: property
-      hosts: [www.lakecopropappr.com]
-    - transform: roll_property
-      hosts: [services9.arcgis.com]
   Tax:
     - transform: taxes
       hosts: [www.lakecopropappr.com]
@@ -72,4 +67,9 @@ publication_priority:
     - transform: sales
       hosts: [www.lakecopropappr.com]
     - transform: roll_sales
+      hosts: [services9.arcgis.com]
+  County:
+    - transform: property
+      hosts: [www.lakecopropappr.com]
+    - transform: roll_property
       hosts: [services9.arcgis.com]
