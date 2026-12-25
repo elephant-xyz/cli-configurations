@@ -1,16 +1,19 @@
 version: 1
 sources:
   erp: {mode: list, host: ca.dep.state.fl.us}
+  county_permits: {mode: list, host: aca-prod.accela.com}
   appraiser: {mode: direct, host: search.pascopa.com}
   weekly: {mode: bulk, host: ftp01.pascopa.com}
   state_roll: {mode: bulk, host: services9.arcgis.com}
 datasets:
   projects: {sources: [erp]}
+  county_permit_pages: {sources: [county_permits], assemble: county_permits}
   parcels: {sources: [appraiser]}
   weekly_sites: {sources: [weekly], assemble: by_parcel}
   tax_sites: {sources: [weekly, state_roll], assemble: tax_by_parcel}
 transforms:
   erp_permit: {dataset: projects}
+  county_permit: {dataset: county_permit_pages}
   county: {dataset: parcels}
   tax: {dataset: parcels}
   roll_tax: {dataset: tax_sites}
@@ -18,7 +21,7 @@ transforms:
   weekly_county: {dataset: weekly_sites}
   weekly_sales: {dataset: weekly_sites}
 publications:
-  Property Improvement: [erp_permit]
+  Property Improvement: [county_permit, erp_permit]
   County: [county, weekly_county]
   Tax: [tax, roll_tax]
   Sales History: [sales_history, weekly_sales]
@@ -26,6 +29,7 @@ publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
+  Property Improvement: [permit_number]
 publication_priority:
   County:
     - transform: weekly_county
