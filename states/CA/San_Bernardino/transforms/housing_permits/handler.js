@@ -37,7 +37,7 @@ function parseAddress(row) {
       Object.hasOwn(suffixes, name) || words.slice(1, -1).some((word) => Object.hasOwn(suffixes, word))) return null
   return {
     street_number: number, street_pre_directional_text: pre, street_name: name, street_suffix_type: suffix,
-    street_post_directional_text: post, route_number: null, city_name: complete ? town : null,
+    street_post_directional_text: post, route_number: null, city_name: complete && town?.length > 2 ? town : null,
     // The "unit" of a detached house is its lot.
     unit_identifier: row.UNIT_CAT === 'SFD' ? null : unit, county_name: 'San Bernardino',
     state_code: 'CA', country_code: 'US', postal_code: zip, plus_four_postal_code: plus4,
@@ -45,11 +45,11 @@ function parseAddress(row) {
 }
 
 // Nine digits, or thirteen with a suffix. The table has lost the leading zero of many of them.
+// Several parcel numbers in one row give "123456789,123456780", which is compared but not published.
 function parcelNumber(value) {
-  const apn = String(value ?? '').trim()
-  if (!/^\d{3,4}(-?)\d{3}\1\d{2}(?:-?\d{4})?$/.test(apn)) return null
-  const digits = apn.replaceAll('-', '')
-  return digits.padStart(digits.length > 9 ? 13 : 9, '0').replace(/^(\d{9})0000$/, '$1')
+  const parts = String(value ?? '').split(/,|\band\b/i).map((part) => part.trim())
+  if (!parts.every((part) => /^\d{3,4}(-?)\d{3}\1\d{2}(?:-?\d{4})?$/.test(part))) return null
+  return [...new Set(parts.map((part) => part.replaceAll('-', '')).map((digits) => digits.padStart(digits.length > 9 ? 13 : 9, '0').replace(/^(\d{9})0000$/, '$1')))].join()
 }
 
 // The value that all rows agree on. Rows of different years can leave some of them empty.
@@ -66,8 +66,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!request?.url.startsWith('https://data.ca.gov/api/3/action/datastore_search')) return reject('INVALID_PERMIT_REQUEST')
     rows.push(...JSON.parse(await readCapture(name)))
   }
-  const bare = (value) => String(value ?? '').toUpperCase().replaceAll('-', '')
-  if (rows.some((row) => row.CNTY_NAME !== 'San Bernardino' || !bare(row.JURS_TRACKING_ID).includes(bare(number)))) return reject('PERMIT_NUMBER_MISMATCH')
+  const numbers = (value) => String(value ?? '').toUpperCase().replaceAll('-', '').split(/[^A-Z0-9]+/)
+  if (rows.some((row) => row.CNTY_NAME !== 'San Bernardino' || !/\d/.test(number) || !numbers(row.JURS_TRACKING_ID).includes(numbers(number).join(' ')))) return reject('PERMIT_NUMBER_MISMATCH')
   // Another year's row can lack the address.
   const addresses = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim())).map(parseAddress)
   if (!addresses.length || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
