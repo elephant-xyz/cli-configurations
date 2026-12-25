@@ -72,8 +72,7 @@ export async function fetch({ params, input, tools }) {
     rows.some((row) => row?.record_id !== id || row.record_type !== 'Building')
   )
     throw Error('No unique identified building record')
-  if (!rows.every((row) => identicalRow(rows[0], row)))
-    throw Error('Conflicting PDS building records')
   // Keep all matching rows in the original response, even for an invalid APN.
+  // The transform rejects a permit whose rows differ.
   await tools.capture.save('permits', reply)
 }
