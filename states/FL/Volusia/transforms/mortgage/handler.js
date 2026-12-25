@@ -43,85 +43,65 @@ function parseDate(value) {
     : null
 }
 
-// Only an unreadable situs may be checked against another OCR engine.
-// Require one explicitly labelled collateral address. Preserve units and directionals.
-function situs(text, unit) {
-  const addresses = new Map()
-  const pattern =
-    /(?:\bwhich (?:currently )?has the address of\s*,?|\bthe premises located at\s*:|\bproperty address\s*[:#]|\b(?:real property or its )?address is commonly known as)\s*(\d.{5,180}?\b(?:FL\.?|Florida)\s*,?\s*\d{5}(?:-\d{4})?)(?!\d)/gi
-  for (const m of text.matchAll(pattern)) {
-    const value = m[1]
-      .replace(/[\[({|]\s*(?:Street|Steet|City|State|Zip Code)\s*[\])}|lI]/gi, ' ')
-      .replace(/\s+/g, ' ')
-      .replace(/\s+,/g, ',')
-      .trim()
-    // Some forms include the county between city and state. Preserve
-    // the printed text on the loan and parse only the city as the city.
-    const parsed = value.replace(
-      /(,\s*[A-Za-z .'-]+),\s*Volusia(?: County)?,(?=\s*(?:Florida|FL)\b)/i,
-      '$1,',
-    )
-    const unitMatch = /\s+(\d+[A-Z]?),\s*[A-Z .'-]+,\s*(?:Florida|FL)\b/i.exec(parsed)
-    const street =
-      unit &&
-      unitMatch &&
-      unitMatch[1] === unit &&
-      !UNIT.test(parsed.slice(0, unitMatch.index).split(/\s+/).at(-1))
-        ? parsed.slice(0, unitMatch.index) + ' UNIT' + parsed.slice(unitMatch.index)
-        : parsed
-    const address = toAddress(street)
-    if (!address) return null
-    if (unit && unit !== address.unit_identifier) return { reason: 'UNIT_MISMATCH' }
-    if (
-      !address.street_name ||
-      !address.street_number ||
-      !address.city_name ||
-      address.state_code !== 'FL' ||
-      !address.postal_code ||
-      !/[A-Z]/.test(address.street_name) ||
-      !/^[A-Z][A-Z '-]*$/.test(address.city_name) ||
-      !/^[1-9]/.test(address.street_number) ||
-      !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(address.street_name) ||
-      /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS)\b/.test(address.street_name) ||
-      (address.unit_identifier && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(address.unit_identifier))
-    )
-      return null
-    // A damaged suffix can silently become part of the street name. For
-    // suffixless streets require a numbered route or a second occurrence
-    // of the printed address in the document. Never guess the missing suffix.
-    if (
-      !address.street_suffix_type &&
-      !/^(?:(?:STATE|COUNTY|US) (?:ROAD|RD|HIGHWAY|HWY)|CR|SR|US) \d+[A-Z]?$/.test(
-        address.street_name,
-      )
-    ) {
-      const words = (s) =>
-        s
-          .toUpperCase()
-          .replace(/[^A-Z0-9-]+/g, ' ')
-          .trim()
-      if (words(text).split(words(value)).length < 3)
-        return null
-    }
-    addresses.set(JSON.stringify(address), { address, value })
-  }
-  if (addresses.size > 1) return { reason: 'CONFLICTING_SITUS' }
-  return [...addresses.values()][0]
+// Mailing cities of county parcels. OCR splits them or drops the comma before them.
+var CITIES = ['DAYTONA BEACH SHORES', 'SOUTH DAYTONA', 'DAYTONA BEACH', 'NEW SMYRNA BEACH', 'ORMOND BEACH', 'PORT ORANGE',
+  'PONCE INLET', 'HOLLY HILL', 'EDGEWATER', 'OAK HILL', 'DELTONA', 'DEBARY', 'DELAND', 'ORANGE CITY', 'LAKE HELEN',
+  'DE LEON SPRINGS', 'PIERSON', 'SEVILLE', 'BARBERVILLE', 'OSTEEN', 'ENTERPRISE', 'CASSADAGA', 'GLENWOOD', 'ASTOR', 'MIMS',
+  'FLAGLER BEACH', 'WILBUR-BY-THE-SEA', 'ORMOND-BY-THE-SEA', 'DAYTONA', 'NEW SMYRNA']
+var CITY_END = new RegExp(String.raw`^(.*?)[\s,.]+(` +
+  CITIES.map((c) => [...c.replace(/\W/g, '')].join(String.raw`[\s.-]*`)).join('|') + ')$', 'i');
+var ZIP = /^(?:321|327)/;
+var STATE = String.raw`\b(?:[FP]\w{0,2}or\w?da|F[L1I])\b\??[\s,._]*`;
+var SITUS = String.raw`[\s:;,.]*(?=(\d+)(?![\dilo]))(?:(\d[^:;]{5,155}?(?:\s?:\s*)?` + STATE + String.raw`3\d{4}(?:(?:\s?-\s?)?\d{4})?)(?!\d))?`;
+var CLAUSE = new RegExp(String.raw`\b(?:which (?:currently )?has (?:the|an) (?:street )?a\w{2,4}[eo]ss of|known and having an address of|property address\s*[:#]|(?:(?:commonly|also) known(?: and addressed)? as|a\/?k\/?a):?|(?:property|premises)["”)]*(?: is)?,? (?:located|situated)(?: in Volusia County)? at)` + SITUS, 'gi');
+var CAPTIONS = /[[({|¡]\s*(?:S[a-np-tv-z][a-z]{2,5}|C[a-z]{1,3}[yl]|Municipality|County|Address|Z[il1]p(?: C\w{2,4})?)\b(?:\s*(?:[,/&]|and)\s*(?:C[a-z]{1,3}[yl]|State|Z[il1]p(?: C\w{2,4})?)\b)*\s*[\])}|!]*/gi;
+function situs(printed, unit) {
+  const tail = new RegExp(String.raw`\W+` + STATE + String.raw`(3\d{4})(?:(?:\s?-\s?)?(\d{4}))?$`, 'i').exec(printed);
+  const left = printed.slice(0, tail?.index).replace(/[›»•„]/g, ',').replace(/\s+/g, ' ').trim()
+    .replace(/[, ]*\bVolusia(?: County)?[ ,.]*$/i, '')
+    .replace(/ Tr1\b/gi, ' TRL').replace(/ Hi11\b/gi, ' HILL')
+    .replace(/ IN(?=\s*,)/gi, ' LN').replace(/ PI(?=\s*,| UNIT)/gi, ' PL').replace(/ B[I1]VD\b/gi, ' BLVD').replace(/([a-z])(?=(?:Ter|Dr|Ln|Ave|St|Rd|Ct|Cir|Blvd|Trl|Way|Pl|Loop)\.?,)/g, '$1 ').replace(/[, _.:]*$/, '')
+    .replace(/,?\s([NS])\.?\s?([EW])\.?(?=[ ,])/gi, ' $1$2');
+  const known = CITY_END.exec(left);
+  // Several properties, a stray number before the house number, or another city such as "WEST DELAND".
+  if (!tail || !known || !ZIP.test(tail[1]) || /\b(?:(?:COUNTY|STATE) (?:ROAD|RD)|HIGHWAY|HWY|ROUTE|[CS]R) #|(?:\band|&)\s*\d|,\s*\d+\s+[A-Z]|^\d+(?: \d{4,} |\w?\s*,\s*\d)/i.test(left) ||
+      /,(?! *(?:#|(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b))[^,\d]*[A-Z][^,\d]*$/i.test(known[1]) ||
+      /\b(?:NORTH|SOUTH|EAST|WEST) $/i.test(left.slice(0, -known[2].length))) return null;
+  const letters = (v) => v.replace(/[^A-Z]/gi, '').toUpperCase();
+  const city = CITIES.find((c) => letters(c) === letters(known[2]));
+  let street = known[1].trim().toUpperCase().replace(/^(\d+) ?- ?(?=\d)/, '$1-').replace(/^(\d+)([NSEW]) (?=[A-Z]|\d+(?:ST|ND|RD|TH)\b)/, '$1 $2 ').replace(/\.(?= |,|$)/g, '');
+  // The unit of the legal description, printed without a marker.
+  if (unit && street.endsWith(' ' + unit) && !UNIT.test(street.split(/\s+/).at(-2)) && !/\b(?:(?:COUNTY|STATE) (?:ROAD|RD)|HIGHWAY|HWY|ROUTE|U\.?S|[CS]R) \S+$/.test(street)) street = street.slice(0, -unit.length) + 'UNIT ' + unit;
+  const address = toAddress(street, city, tail[1], tail[2] ?? null);
+  return address && /^[1-9]/.test(address.street_number) && /^(?=.*[A-Z])[A-Z0-9][A-Z0-9 .'-]*$/.test(address.street_name) &&
+    // Tax stamps and other lines printed across the clause.
+    (address.street_suffix_type || !/ ST [A-Z]|[A-Z]{3}(?:TER|DR|LN|AVE|ST|RD|CT|CIR|BLVD|TRL|WAY|PL|LOOP)$/.test(address.street_name)) &&
+    !/[A-Z]\d/.test(address.street_name) &&
+    !/ (?:STREET|AVE|AVENUE|BLVD|CIR|CIRCLE|CT|COURT|DR|DRIVE|LN|LANE|LOOP|PL|RD|ROAD|TER|TRL) [A-Z]| CI$| (?:\d+-\w+|[A-Z]-\d+)$/.test(address.street_name) &&
+    !/\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS)\b/.test(address.street_name) &&
+    (!address.unit_identifier || !UNIT.test(address.unit_identifier) && /^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(address.unit_identifier)) ? address : null;
 }
-
-function situsOf(pages, full, unit) {
-  const primary = situs(full, unit)
-  if (primary) return primary
-  const valid = new Map()
-  for (const engine of ['livetext', 'tesseract']) {
-    const text = pages.map((p) => p[engine] || '').join(' ')
-    const reading = situs(text.replace(/\s+/g, ' '), unit)
-    if (reading?.reason) return reading
-    if (reading) valid.set(JSON.stringify(reading.address), reading)
-  }
-  if (!valid.size) return { reason: 'UNREADABLE_SITUS' }
-  if (valid.size > 1) return { reason: 'CONFLICTING_SITUS' }
-  return [...valid.values()][0]
+// The address of a party, not of the property.
+var NOTICE = /\b(?:notices?|mail(?:ed|ing))\b(?:(?!property|jurisdiction)[^;]){0,100}$/i;
+var PARTY = /\b(?:lender|mortgagee|nominee|beneficiary|bank|corporation|company|association|LLC|Inc|(?:borrower|mortgagor)\S{0,2} address|(?:its|whose|principal) office)\b(?:(?!property|jurisdiction)[^;]){0,100}$/i;
+var OFFICE = /\b(?:offices?|place of business)\b[^;]{0,60}$/i;
+function collateral(texts, unit) {
+  // Florida Housing prints the property as the address of the borrower.
+  texts = texts.map((t) => t.replace(/whose address is(?=[^(;]{10,120}\(this address is the Property Address)/gi, 'Property Address:'));
+  const numbers = new Set();
+  const sites = texts.flatMap((text, engine) => [...text.matchAll(CLAUSE)].flatMap((match) => {
+    const before = text.slice(Math.max(0, match.index - 120), match.index);
+    if (!/^property address/i.test(match[0]) && !/property or its address is $/i.test(before) &&
+        (NOTICE.test(before) || (/^(?:prop|prem|which currently has the)/i.test(match[0]) ? OFFICE : PARTY).test(before))) return [];
+    // One engine can misread the address the other read well, but not another house.
+    numbers.add(+match[1]);
+    const site = match[2] && situs(match[2], unit);
+    return site ? [{ site, engine, printed: match[2].replace(/[›»•„]/g, ',').replace(/\s+/g, ' ').replace(/ ,/g, ',').trim() }] : [];
+  }));
+  const plus = new Set(sites.map(({ site }) => site.plus_four_postal_code).filter(Boolean));
+  for (const { site } of sites) site.plus_four_postal_code = plus.size === 1 ? [...plus][0] : null;
+  if (numbers.size !== 1 || new Set(sites.map(({ site }) => JSON.stringify(site).replace(/ /g, ''))).size !== 1) return null;
+  return { ...sites[0], agreed: new Set(sites.map((s) => s.engine)).size > 1 };
 }
 
 var PARCEL_LABELS = [
@@ -159,8 +139,6 @@ function parcelIds(text) {
   }
   return ids
 }
-const STATES = { FLORIDA: 'FL' }
-const CODES = new Set(['FL'])
 var DIRECTIONS = {
   N: 'N',
   S: 'S',
@@ -308,56 +286,17 @@ var suffixOf = (word) => {
   const code = w.charAt(0) + w.slice(1).toLowerCase()
   return SUFFIX_WORDS[w] ?? (SUFFIX_CODES.has(code) ? code : null)
 }
-var UNIT = /^(?:APT|APARTMENT|UNIT|STE|SUITE|#|LOT|BLDG|NO)\.?$/i
-function toAddress(printed) {
-  const tokens = (printed ?? '')
-    .toUpperCase()
-    .replace(/#(?=[A-Z0-9])/g, '# ')
-    .replace(/,/g, ' , ')
-    .split(/\s+/)
-    .filter(Boolean)
-  let postal = null
-  let plus = null
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(tokens.at(-1) ?? '')
-  if (zip) {
-    tokens.pop()
-    postal = zip[1]
-    plus = zip[2] ?? null
-  }
-  while (tokens.at(-1) === ',') tokens.pop()
-  let state = null
-  for (const n of [3, 2, 1]) {
-    const words = tokens.slice(-n).join(' ').replace(/\./g, '')
-    const code = STATES[words] ?? (n === 1 && CODES.has(words) ? words : null)
-    if (tokens.length > n && code) {
-      state = code
-      tokens.splice(-n)
-      break
-    }
-  }
-  while (tokens.at(-1) === ',') tokens.pop()
-  const comma = tokens.lastIndexOf(',')
-  let street = comma > 0 ? tokens.slice(0, comma) : tokens
-  let city = comma > 0 ? tokens.slice(comma + 1) : []
-  if (comma < 0) {
-    const at = street.findLastIndex((t, i) => i > 1 && suffixOf(t))
-    const after = at > 0 && (DIRECTIONS[street[at + 1]] ? at + 2 : at + 1)
-    const end = after && UNIT.test(street[after] ?? '') && street[after + 1] ? after + 2 : after
-    if (end) {
-      city = street.slice(end)
-      street = street.slice(0, end)
-    }
-  }
-  street = street.filter((t) => t !== ',')
+var UNIT = /^(?:APT|APARTMENT|UNIT|STE|SUITE|#|LOT|BLDG|CONDO|NO)\.?$/i
+function toAddress(printed, city, postal, plus) {
+  const street = printed.replace(/(\b(?:APT|APARTMENT|UNIT|STE|SUITE)\.?)? ?#/g, (_, marker) => ' ' + (marker || '#') + ' ').split(/[\s,]+/).filter(Boolean)
   const number = /^\d+[A-Z]?(?:-\d+)?$/.test(street[0] ?? '') ? street.shift() : null
   let unit = null
   const marker = street.findIndex((t, i) => i > 0 && UNIT.test(t))
-  if (marker === 0) return null
-  if (marker > 0 && street[marker + 1]) {
+  if (marker > 0) {
+    if (!street[marker + 1]) return null
     unit = street.slice(marker + 1).join(' ')
-    street = street.slice(0, marker)
+    street.length = marker
   }
-  if (marker >= 0 && !unit) return null
   let post = null
   if (street.length > 2 && DIRECTIONS[street.at(-1)] && suffixOf(street.at(-2)))
     post = DIRECTIONS[street.pop()]
@@ -374,8 +313,7 @@ function toAddress(printed) {
   )
     return null
   const name = street.join(' ')
-  const cityName = city.join(' ').replace(/\./g, '').replace(/\s+/g, ' ').trim()
-  const address = {
+  return {
     street_number: number,
     street_pre_directional_text: pre,
     street_name: name || null,
@@ -383,15 +321,43 @@ function toAddress(printed) {
     street_post_directional_text: post,
     unit_identifier: unit,
     route_number: null,
-    city_name: cityName || null,
-    state_code: state,
+    city_name: city,
+    state_code: 'FL',
     postal_code: postal,
     plus_four_postal_code: plus,
     country_code: 'US',
+    county_name: 'Volusia',
   }
-  address.county_name = 'Volusia'
-  return address
 }
+// The first printed figure. Asterisks and dots fill the blank. OCR puts spaces inside the figure,
+// "$237, 500. 00", and reads its commas as periods. Accept the spaces only up to the cents, and no
+// figure that goes on after the match, "$237, 5O0.00", nor a long one without any separator.
+var MONEY = String.raw`(?:\$|\bU[.,]?\s*S[.,]*\s*[$S]?|\bS(?=\*))[\s*.]*(\d{1,3}(?:\s?[,.]\s?\d{3})+(?:(?=\s?\))|\.\d\d|(?:\s?[.-]\s?|\s)00|(?:,|\s?\.\s?)\d\d(?=\s?\)))(?![A-Z,. ]?\d|[ODQSIL]{1,3}\b|\s[OQ]{1,3}\b|\s[ODQSIL]{1,3}[,.\d])|(?:\d{1,3}(?:,\d{3})+|\d{4,6}|\d+\.\s?\d\d)(?=[,.;]?(?:$| ?\)| \(| ?[+&]| (?:IS\b|A\b|(?![ODQSIL]{1,3}\b)[A-Z]{2,}\b))))`;
+var FIGURE = new RegExp('^[^$\\x00]{0,270}?' + MONEY, 'i');
+// A credit limit does not establish a draw or a note amount.
+var NOT_PRINCIPAL = /\b(?:credit agreement|up to (?:the |a )?principal (?:sum|amount)|revolving (?:credit|line|loan)|open ?end(?:ed)? (?:(?:real estate )?mortgage|line|credit|plan)|reborrow|credit ?l(?:imit|ine)s?|line of credit|heloc|reverse mortgage|home equity conversion|maximum principal balance|undetermined sum|or so much|or such lesser)\b/i;
+// Read the promise to pay. Fees, future advances and maximum liens are not the principal.
+// Returns each amount and whether its first digit is certain. Words such as "Dollars (U.S. $"
+// alone do not say what an amount is: accept only one that is known already.
+function principals(text, stated, known) {
+  const amounts = new Map();
+  for (const promise of text.matchAll(/\b(?:principal (?:sum|amount) of|(?:promises? to |to )pay (?:to )?(?:the order of )?(?:the )?lende\w?|owes (?:the )?lende\w?|original principal amount[: ]|(?:with a loan|note) amount\b|promissory note dated.{0,90}?in the amount of|dollars\s*(?=\(U\.?\s?S))|(?=\(U\.?\s?S[^)]{5,25}\) plus interest)/gi)) {
+    if (/\b(?:maximum|additional|up to|lesser of|exceed|advances?|balance|unpaid|outstanding|install?ments?|(?:subject|subordinate|junior|inferior) to|(?<!\bthis (?:(?:mortgage )?is an? )?)(?:first|prior|senior|superior|existing) (?:mortgage|lien))\b(?:(?!\. (?:borrower|mortgagor|the|this)\b)[^;$]){0,200}$/i.test(text.slice(Math.max(0, promise.index - 220), promise.index)) ||
+        /^(?:dollars|$)/i.test(promise[0]) && /\b(?:monthly|payments?|price|tax(?:es)?|apprais\w+|value)\b[^;$]{0,160}$/i.test(text.slice(Math.max(0, promise.index - 180), promise.index))) continue;
+    const clause = text.slice(promise.index + promise[0].length, promise.index + promise[0].length + 330);
+    const figure = FIGURE.exec(clause);
+    if (!figure || /\b(?:interest rate|maximum|fees?|tax(?:es)?|escrow|penalty|insurance|install?ments?|balance|charges?|advances?|up to|lesser of|exceed|monthly|(?:each|every) month|payments?|(?:first|prior|senior|superior|existing) (?:mortgage|lien))\b/i.test(clause.slice(0, figure[0].length)) ||
+        /^\W*(?:(?:per|each|every|a) (?:month|year)|monthly|on (?:or before )?the \w+(?: day)? of (?:each|every)|(?:in|for|as|of) (?:interest|(?:[\w'’]+ ){0,3}(?:fees?|penalty|costs|charges|insurance|taxes)))\b/i.test(clause.slice(figure[0].length))) continue;
+    const amount = Number(figure[1].replace(/[ ,.-]+(\d\d)$/, '#$1').replace(/[ ,.]/g, '').replace('#', '.'));
+    // In "U.S. 580,000.00" the first digit can be a misread dollar sign, in "U.S. S2,000.00" the S a digit.
+    const clear = /\$|S\*/.test(figure[0]) || !/^[358]/.test(figure[1]) && !/S\d[\d,. ]*$/.test(figure[0]);
+    const confirmed = amount === stated;
+    if (amount && (confirmed || amount >= 1000 && (/^(?!dollars)./i.test(promise[0]) || known?.has(amount)))) amounts.set(amount, amounts.get(amount) || clear);
+  }
+  return amounts;
+}
+
+var TITLE = /^\s*(?:(?:FLORIDA|PARTIAL CLAIMS?|SUBORDINATE|SECOND|FIRST|JUNIOR|EQUITY SHARING|REAL ESTATE|PURCHASE MONEY|CONSTRUCTION|BALLOON|SHORT FORM|PAYMENT SUPPLEMENT|FHA CASE NO\W+[\d-]+)\s+)*MORTGAGE(?:\s+DEED)?(?:\s+\(\w+\)|\s+WITH FUTURE ADVANCE CLAUSE|\s+MIN\b.*|\s+\d[\d-]*)?\s*$/im
 var config = { timeoutMs: 3e5 }
 async function handler({
   input,
@@ -461,7 +427,7 @@ async function handler({
     return reject('PDF_PAGE_COUNT_MISMATCH')
   const texts = pages.map((p) => p.vision || p.tesseract || p.livetext || '')
   const stamp =
-    /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M\s+Instrument\s*#\s*(\d+)\s+#\s*1\s+Book:\s*(\d+)\s+Page:\s*(\d+)\b/i.exec(
+    /\b(\d{1,2})\/(\d{1,2})\/(\d{4})[\s.]+\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M\s+Instrument\s*#\s*(\d+)\s+#\s*1\s+Book:\s*(\d+)\s+Page:\s*(\d+)\b/i.exec(
       texts[0].slice(0, 400),
     )
   if (
@@ -476,23 +442,32 @@ async function handler({
     const pageId = /^\s*Instrument\s*#\s*(\d{10})\b/i.exec(text)?.[1]
     if (pageId && pageId !== instrumentNumber) return reject('CONFLICTING_INSTRUMENT')
   }
-  if (!/^\s*(?:(?:FLORIDA|PARTIAL CLAIMS)\s+)?MORTGAGE\s*$/im.test(texts[0]))
+  const engines = ['vision', 'livetext', 'tesseract'].filter((e) => pages.some((p) => p[e]))
+  const readings = engines.map((e) => pages.map((p) => p[e] || '\x00').join(' '))
+  const first = engines.map((e) => pages[0][e]).join('\n')
+  if (!TITLE.test(first) && !/\bTHIS (?:SUBORDINATE )?MORTGAGE\s*(?:[(,]|(?:is|IS|made|MADE|dated|DATED)\b)/.test(first))
     return reject('MISSING_MORTGAGE_TITLE')
-  const opening = texts.slice(0, 4).join('\n')
+  const opening = texts.join('\n')
   const flat = opening.replace(/\s+/g, ' ')
-  const full = texts.join(' ').replace(/\s+/g, ' ')
-  const riders = texts.slice(3).join(' ').replace(/\s+/g, ' ')
+  const riders = (texts[3] || '').replace(/\s+/g, ' ')
   const unit = /^\s*(?:UNIT|APT|APARTMENT)\s+(?:NO\.?\s*)?#?([A-Z0-9-]+)\b/i.exec(
     field('legal'),
   )?.[1]
-  const property = situsOf(pages, full, unit)
-  if (property.reason) return reject(property.reason)
-  const { address, value } = property
+  // Close up spaced digits, "3 3 8 0 1".
+  const clean = (text) => text.replace(/\s+/g, ' ')
+    .replace(/(?<![^\s$])\d{1,3}[,.]?(?: (?:\d[,.]?|[,.])){3,}(?!\d)/g, (digits) => digits.replace(/ /g, ''))
+  const property = collateral(readings.map((t) => clean(t.replace(CAPTIONS, ' '))), unit)
+  if (!property) return reject('UNREADABLE_SITUS')
+  const { site: address, printed: value, agreed } = property
+  // The declaration can number a unit differently, "UNIT B407" for "#407". Then two engines must
+  // read the printed one.
+  if (unit && unit !== address.unit_identifier && !(address.unit_identifier && agreed))
+    return reject('UNIT_MISMATCH')
   const parcels = parcelIds(opening)
   if (parcels.size > 1) return reject('CONFLICTING_PARCEL_IDS')
-  const parcel = [...parcels][0]
+  // Either side can have a typing error. The index names several parcels of one loan in one field.
   const indexed = field('parcel').toUpperCase().replace(/-/g, '')
-  if (parcel && indexed && indexed !== parcel) return reject('PARCEL_IDENTIFIER_MISMATCH')
+  const parcel = [...parcels].find((id) => !indexed || indexed.split(/\s+/).includes(id))
   const note = new RegExp(String.raw`\b(?:promissory )?note,?\s+(?:is )?dated\s+` + DATE, 'i').exec(
     flat,
   )
@@ -512,26 +487,21 @@ async function handler({
   const end = parseDate(maturity?.[1])
   if ((noteDate && noteDate > recordDate) || (end && end <= (noteDate || recordDate)))
     return reject('INCONSISTENT_MORTGAGE_DATES')
-  const credit = /line of credit|credit line|maximum lien|credit agreement|revolving credit/i.test(
-    flat,
-  )
-  // Read the principal from the note clause, never from stamps or index data.
-  const amounts = new Set()
-  for (const m of flat.matchAll(
-    /(?:to pay(?: [^$]{1,120})? Lender|principal (?:sum|amount) of|note amount)\b[^$]{0,220}\$\s*((?:\d{1,3}(?:,\s*\d{3})+|\d+)\.\s*\d{2})(?!\d)/gi,
-  ))
-    amounts.add(Number(m[1].replace(/[,\s]/g, '')))
-  const amount = [...amounts][0]
-  if (credit) return reject('CREDIT_LIMIT_NOT_PRINCIPAL')
-  if (amounts.size > 1) return reject('CONFLICTING_PRINCIPAL')
-  if (!Number.isFinite(amount) || amount <= 0)
-    return reject('UNREADABLE_PRINCIPAL')
+  if (readings.some((t) => NOT_PRINCIPAL.test(t.replace(/[\s-]+/g, ' ')))) return reject('CREDIT_LIMIT_NOT_PRINCIPAL')
+  // Read the principal from the note clause, never from stamps or index data. The index
+  // confirms a reading. It states no amount for a loan without tax.
   const finance = field('finance')
-  if (
-    finance &&
-    (!/^\$[\d,]+\.\d{2}$/.test(finance) || Number(finance.replace(/[$,]/g, '')) !== amount)
-  )
-    return reject('PRINCIPAL_MISMATCH')
+  if (finance && !/^\$[\d,]+\.\d{2}$/.test(finance)) return reject('PRINCIPAL_MISMATCH')
+  const stated = Number(finance.replace(/[$,]/g, ''))
+  const cleaned = readings.map(clean)
+  const found = new Set(cleaned.flatMap((t) => [...principals(t, stated).keys()]))
+  if (!found.size) return reject('UNREADABLE_PRINCIPAL')
+  if (stated && !found.has(stated)) return reject('PRINCIPAL_MISMATCH')
+  const figures = cleaned.map((t) => principals(t, stated, found))
+  // One reading must not state two amounts. Without an indexed one, two engines must read the same.
+  if (figures.some((f) => f.size > 1) || !stated && (found.size > 1 || figures.filter((f) => [...f.values()].includes(true)).length < 2))
+    return reject('CONFLICTING_PRINCIPAL')
+  const amount = stated || [...found][0]
   const min = /\bMIN\s*[:#]?\s*(\d[\d -]{16,25}\d)\b/i.exec(flat)?.[1].replace(/\D/g, '')
   const term =
     /\b(?:term of (?:the |this )?(?:loan|note) (?:is |shall be )?|loan term:\s*)(\d{1,3}) (months?|years?)\b/i.exec(
@@ -625,7 +595,7 @@ async function handler({
   ) {
     loan.interest_rate_type = 'Adjustable'
   }
-  const initial = full.match(
+  const initial = flat.match(
     /\binitial (?:fixed )?interest rate of\s*(\d{1,2})\s*\.\s*(\d{1,5})\s*%/i,
   )
   if (initial) loan.note_rate_percent = Number(initial[1] + '.' + initial[2])

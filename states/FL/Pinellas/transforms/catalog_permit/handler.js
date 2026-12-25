@@ -1,0 +1,98 @@
+const catalog = 'https://www.pcpao.gov/dal/databasefile/downloadDatabaseFile'
+const directions = /^(?:N|S|E|W|NE|NW|SE|SW)?$/
+const suffixes = 'Ave Dr St Blvd Rd Way Ln Ct Cir Ter Pl Trl Pkwy Loop Is Pt Plz Psge Trce Run Cswy Path Grn Hwy Xing Sq Rdg Row Cv Shl Bnd Pass Lndg Vis Gln Crk Vw Cor Cres Vlg Isle Blf'.split(' ')
+
+function situs(p) {
+  const street = [p.STR_NUM,p.STR_NUM_SFX,p.STR_PFX,p.STR_NAME,p.STR_SFX,p.STR_SFX_DIR,p.STR_UNIT].filter(Boolean).join(' ')
+  const suffix = suffixes.find(s => s.toUpperCase() === p.STR_SFX)
+  const unit = p.STR_UNIT?.replace(/^#\s*/, '')
+  if (p.SITE_ADDRESS !== street || p.SITE_CITYZIP !== p.STR_CITY + ', FL ' + p.STR_ZIP ||
+      !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !/^(?!00000)\d{5}$/.test(p.STR_ZIP) ||
+      !/^[1-9]\d*$/.test(p.STR_NUM) || !/^(?:[A-Z]|1\/2)?$/.test(p.STR_NUM_SFX) ||
+      !directions.test(p.STR_PFX) || !directions.test(p.STR_SFX_DIR) || (p.STR_SFX && !suffix) ||
+      !/^[A-Z0-9 .'-]+$/.test(p.STR_NAME) || /\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(p.STR_NAME) ||
+      (p.STR_UNIT && !/^[A-Z0-9][A-Z0-9 .-]*$/.test(unit))) return null
+  return {
+    city_name: p.STR_CITY, county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
+    postal_code: p.STR_ZIP, plus_four_postal_code: null,
+    street_number: [p.STR_NUM, p.STR_NUM_SFX].filter(Boolean).join(' '),
+    street_name: p.STR_NAME, street_suffix_type: suffix || null,
+    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: p.STR_SFX_DIR || null,
+    unit_identifier: unit || null, route_number: null
+  }
+}
+
+const permitTypes = {
+  POOL: 'PoolSpaInstallation', 'SPA/JAC/HT': 'PoolSpaInstallation', DOCK: 'DockAndShore',
+  'SEA WALL': 'DockAndShore', FENCE: 'Fencing', 'WINDOWS/DOORS': 'ExteriorOpeningsAndFinishes',
+  DEMOLITION: 'Demolition', 'BUILDING MOVE': 'StructureMove', FIRESPRINK: 'FireProtectionSystem',
+  PLUMBING: 'Plumbing', ELECTRICAL: 'Electrical', 'SOLAR PANELS': 'Solar',
+  'HEAT/AIR': 'MechanicalHVAC', ROOF: 'Roofing'
+}
+function date(value) {
+  const iso = value.match(/^((?:19|20)\d{2}-\d{2}-\d{2}) 00:00:00$/)?.[1]
+  return iso && Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString().slice(0, 10) === iso ? iso : null
+}
+
+const directory = 'https://www.pcpao.gov/tools-data/data-downloads/raw-database-files'
+export async function handler({input, readCapture, writeJson, writeRelationship, reject}) {
+  const caps = input.captures.captures
+  if (caps.length !== 3 || caps.map(c=>c.name).sort().join(',') !== 'permit,property,release')
+    return reject('INVALID_CATALOG_CAPTURE')
+  for (const c of caps) {
+    const q = c.request
+    if (c.name === 'release') {
+      if (q?.method !== 'GET' || q.url !== directory || q.multiValueQueryString ||
+          c.provenance?.source_id !== 'permit_release') return reject('INVALID_RELEASE_REQUEST')
+    } else {
+      const table = c.name === 'permit' ? 'RP_PERMITS' : 'RP_PROPERTY_INFO'
+      if (q?.method !== 'POST' || q.url !== catalog || q.multiValueQueryString ||
+          q.body !== 'hdn_tbl_name=' + table + '&hdn_ftype=csv' ||
+          c.provenance?.source_id !== 'catalog' || c.provenance.member !== table+'.csv')
+        return reject('INVALID_CATALOG_REQUEST')
+    }
+  }
+  const p = JSON.parse(await readCapture('property'))
+  const row = JSON.parse(await readCapture('permit'))
+  const day = JSON.parse(await readCapture('release'))?.date
+  const key = p?.STRAP
+  if (typeof key !== 'string' || !/^(?!0+$)\d{6}[A-Z0-9]{12}$/.test(key) ||
+      key !== input.parcel?.parcel_identifier ||
+      p.PARCEL_NUMBER !== key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$3-$2-$1-$4-$5-$6') ||
+      p.VISIBLE_YN !== 'Y' || p.STATUS !== '' || !['Residential','Condo','Commercial','Both'].includes(p.PARCEL_TYPE))
+    return reject('INVALID_PARCEL_IDENTITY')
+  if (!Array.isArray(row) || row.length !== 11 || row.some(s=>typeof s !== 'string') ||
+      row[0] !== key || row[1] !== p.PARCEL_NUMBER || row[2] !== input.captures.request_identifier ||
+      !/^(?!PI\d{6})[A-Z0-9][A-Z0-9./-]{2,59}$/.test(row[2]) || !/[1-9]/.test(row[2]) || !row[5] || !row[6])
+    return reject('INVALID_PERMIT_IDENTITY')
+  const issue = date(row[7])
+  const closed = date(row[8])
+  if (typeof day !== 'string' || date(day + ' 00:00:00') !== day || !issue ||
+      issue < '1970-01-01' || issue > day || (row[8] && (!closed || closed < issue || closed > day)))
+    return reject('INVALID_PERMIT_DATE')
+  const site = situs(p)
+  if (!site) return reject('INVALID_PROPERTY_SITUS')
+  const improvement = {
+    permit_number:row[2], permit_issue_date:issue,
+    improvement_type: Object.hasOwn(permitTypes,row[4]) ? permitTypes[row[4]] : null,
+    improvement_status: null, completion_date:null, contractor_type:null
+  }
+  if (closed) improvement.permit_close_date = closed
+  const parcel_identifier = key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$1 $2 $3 $4 $5 $6')
+  const link = (type,from,to) => writeRelationship({ type, name: from + '_to_' + to, from, to })
+  await writeJson('property_improvement',improvement)
+  await writeJson('normalized_address',site)
+  await writeJson('parcel',{parcel_identifier})
+  await link('property_improvement_has_address','property_improvement','normalized_address')
+  await link('parcel_has_property_improvement','parcel','property_improvement')
+  for (const c of caps) {
+    const name = 'source_http_request_'+c.name
+    await writeJson(name,c.request)
+    if (c.name === 'property') {
+      await link('normalized_address_has_source_http_request','normalized_address',name)
+      await link('parcel_has_source_http_request','parcel',name)
+    } else await link('property_improvement_has_source_http_request','property_improvement',name)
+    const doc = input.capture_documents?.[c.name]
+    if (doc) await link('source_http_request_has_source_document',name,doc)
+  }
+}

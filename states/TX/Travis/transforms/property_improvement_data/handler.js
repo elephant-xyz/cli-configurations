@@ -1,4 +1,30 @@
 const api = 'https://data.austintexas.gov/resource/3syk-w9eu.json'
+// Select only permit evidence. Applicant and contractor contact columns must
+// never enter the capture. Reject any wider response or inline contact details.
+const fields = [
+  'project_id', 'permit_number', 'issue_date', 'tcad_id', 'permittype', 'permit_type_desc',
+  'original_address1', 'original_city', 'original_state', 'original_zip', 'permit_location',
+  'applieddate', 'completed_date', 'status_current', 'work_class', 'permit_class',
+  'permit_class_mapped', 'certificate_of_occupancy', 'description', 'legal_description',
+  'housing_units', 'number_of_floors', 'total_new_add_sqft', 'contractor_trade',
+  'contractor_company_name', 'link',
+]
+function safePermit(row) {
+  const contact = /[^\s@]+@[^\s@]+|(?:^|\D)(?:\+?1[ .-]*)?(?:\(\d{3}\)|\d{3})[ .-]*\d{3}[ .-]*\d{4}(?!\d)|\b\d{3}[-. ]\d{4}\b|\b(?:tel|mailto):/i
+  return Object.keys(row).every((key) => {
+    if (!fields.includes(key)) return false
+    const value = row[key]
+    if (key === 'link')
+      return value == null || (
+        Object.keys(value).length === 1 &&
+        value.url === 'https://abc.austintexas.gov/web/permit/public-search-other?t_detail=1&t_selected_folderrsn=' + row.project_id
+      )
+    if (value == null) return true
+    if (typeof value !== 'string') return false
+    return ['project_id', 'tcad_id', 'permit_number'].includes(key) || !contact.test(value)
+  })
+}
+
 const clean = (value) =>
   String(value ?? '')
     .trim()
@@ -58,31 +84,6 @@ function address(line, city, zip, county, unit = null) {
   }
 }
 
-function person(raw) {
-  const parts = clean(raw).split(' ')
-  if (
-    parts.length < 2 ||
-    parts.length > 4 ||
-    parts.some((x) => !/^[A-Z]+$/.test(x)) ||
-    /\b(?:INC|LLC|TRUST|BANK|LTD|COMPANY|MORTGAGE|CORP|UNKNOWN|CONFIDENTIAL|ET AL|JR|SR|III|II|LP|AND)\b/.test(
-      clean(raw)
-    )
-  )
-    return null
-  const title = (x) => x[0] + x.slice(1).toLowerCase()
-  const last = parts.pop()
-  return {
-    first_name: title(parts.shift()),
-    last_name: title(last),
-    middle_name: parts.map(title).join(' ') || null,
-    birth_date: null,
-    prefix_name: null,
-    suffix_name: null,
-    us_citizenship_status: null,
-    veteran_status: null,
-  }
-}
-
 function day(timestamp) {
   if (timestamp == null) return null
   if (
@@ -106,7 +107,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     request.method !== 'GET' ||
     Object.keys(query ?? {})
       .sort()
-      .join() !== 'issue_date,permit_number,project_id'
+      .join() !== '$select,issue_date,permit_number,project_id' ||
+    !Array.isArray(query.$select) ||
+    query.$select.length !== 1 ||
+    query.$select[0] !== fields.join(',')
   )
     throw invalidSourceRecord;
   const rows = JSON.parse(await readCapture('permit'))
@@ -115,7 +119,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     !Array.isArray(rows) ||
     rows.length !== 1 ||
     !p ||
-    Object.keys(query).some(
+    !safePermit(p) ||
+    ['project_id', 'permit_number', 'issue_date'].some(
       (k) =>
         !Array.isArray(query[k]) || query[k].length !== 1 || typeof p[k] !== 'string' || query[k][0] !== p[k]
     ) ||
@@ -124,10 +129,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     !p.permittype ||
     !p.permit_number.endsWith(' ' + p.permittype) ||
     typeof p.tcad_id !== 'string' ||
-    !/^(?!0{10}$|9{10}$)\d{10}$/.test(p.tcad_id) ||
-    (p.link?.url &&
-      (!/^https:\/\/abc\.austintexas\.gov\//.test(p.link.url) ||
-        p.link.url.match(/[?&]t_selected_folderrsn=(\d+)(?:&|$)/i)?.[1] !== p.project_id))
+    !/^(?!0{10}$|9{10}$)\d{10}$/.test(p.tcad_id)
   )
     throw invalidSourceRecord;
   if (
@@ -250,15 +252,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (company && !/^(?:N\/?A|UNKNOWN|NONE|OWNER|HOMEOWNER|SELF)$/i.test(company)) {
     await emit('company', { name: company, sunbiz_document_number: null })
     await link('property_improvement_has_contractor', key, 'company')
-    if (/^[2-9]\d{2}[2-9]\d{6}$/.test(p.contractor_phone)) {
-      await emit('communication', { phone_number: '+1' + p.contractor_phone, email_address: null })
-      await link('company_has_communication', 'company', 'communication')
-    }
-    const contact = person(p.contractor_full_name?.replace(/\.(?= )/g, ''))
-    if (contact) {
-      await emit('person', contact)
-      await link('contractor_has_person', 'company', 'person')
-    }
   }
 
   // Footage for a remodel or trade permit need not describe the whole building.

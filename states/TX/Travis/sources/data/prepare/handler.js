@@ -1,6 +1,32 @@
 // City of Austin Development Services, Issued Construction Permits.
 // https://data.austintexas.gov/stories/s/ranj-cccq
 const url = 'https://data.austintexas.gov/resource/3syk-w9eu.json'
+// Select only permit evidence. Applicant and contractor contact columns must
+// never enter the capture. Reject any wider response or inline contact details.
+const fields = [
+  'project_id', 'permit_number', 'issue_date', 'tcad_id', 'permittype', 'permit_type_desc',
+  'original_address1', 'original_city', 'original_state', 'original_zip', 'permit_location',
+  'applieddate', 'completed_date', 'status_current', 'work_class', 'permit_class',
+  'permit_class_mapped', 'certificate_of_occupancy', 'description', 'legal_description',
+  'housing_units', 'number_of_floors', 'total_new_add_sqft', 'contractor_trade',
+  'contractor_company_name', 'link',
+]
+function safePermit(row) {
+  const contact = /[^\s@]+@[^\s@]+|(?:^|\D)(?:\+?1[ .-]*)?(?:\(\d{3}\)|\d{3})[ .-]*\d{3}[ .-]*\d{4}(?!\d)|\b\d{3}[-. ]\d{4}\b|\b(?:tel|mailto):/i
+  return Object.keys(row).every((key) => {
+    if (!fields.includes(key)) return false
+    const value = row[key]
+    if (key === 'link')
+      return value == null || (
+        Object.keys(value).length === 1 &&
+        value.url === 'https://abc.austintexas.gov/web/permit/public-search-other?t_detail=1&t_selected_folderrsn=' + row.project_id
+      )
+    if (value == null) return true
+    if (typeof value !== 'string') return false
+    return ['project_id', 'tcad_id', 'permit_number'].includes(key) || !contact.test(value)
+  })
+}
+
 const pageSize = 1000
 const travis = (id) => typeof id === 'string' && /^(?!0{10}$|9{10}$)\d{10}$/.test(id)
 
@@ -72,6 +98,7 @@ export async function fetch({ input, params = {}, tools }) {
   const response = await tools.http.request({
     url,
     multiValueQueryString: {
+      $select: [fields.join(',')],
       project_id: [input.project_id],
       permit_number: [input.permit_number],
       issue_date: [input.issue_date],
@@ -88,6 +115,7 @@ export async function fetch({ input, params = {}, tools }) {
     throw Error('Missing, ambiguous or conflicting Austin permit')
   const permit = rows[0]
   if (
+    !safePermit(permit) ||
     !permit.original_address1 ||
     !permit.permit_location ||
     !permit.original_city ||

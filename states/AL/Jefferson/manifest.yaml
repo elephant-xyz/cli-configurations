@@ -1,0 +1,26 @@
+version: 1
+sources:
+  jeffersonexpress:
+    mode: direct
+    host: jeffersonexpress.capturecama.com
+datasets:
+  jeffersonexpress:
+    sources:
+    - jeffersonexpress
+transforms:
+  county_jeffersonexpress:
+    dataset: jeffersonexpress
+  sales_history_jeffersonexpress:
+    dataset: jeffersonexpress
+  tax_jeffersonexpress_tax:
+    dataset: jeffersonexpress
+publications:
+  County:
+  - county_jeffersonexpress
+  Sales History:
+  - sales_history_jeffersonexpress
+  Tax:
+  - tax_jeffersonexpress_tax
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]
