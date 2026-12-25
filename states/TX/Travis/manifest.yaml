@@ -1,0 +1,58 @@
+version: 1
+sources:
+  clerk: {mode: list, host: www.tccsearch.org}
+  certified_2026: {mode: bulk, host: traviscad.org}
+  prod_container:
+    mode: direct
+    host: prod-container.trueprodigyapi.com
+  data:
+    mode: list
+    host: data.austintexas.gov
+datasets:
+  clerk: {sources: [clerk]}
+  certified_parcels: {sources: [certified_2026], assemble: by_pid}
+  prod_container:
+    sources:
+    - prod_container
+  data:
+    sources:
+    - data
+transforms:
+  mortgage_clerk: {dataset: clerk}
+  county_roll: {dataset: certified_parcels}
+  tax_roll: {dataset: certified_parcels}
+  county_prod_container:
+    dataset: prod_container
+  sales_history_prod_container:
+    dataset: prod_container
+  tax_prod_container:
+    dataset: prod_container
+  property_improvement_data:
+    dataset: data
+publications:
+  Mortgage: [mortgage_clerk]
+  County:
+  - county_prod_container
+  - county_roll
+  Sales History:
+  - sales_history_prod_container
+  Tax:
+  - tax_prod_container
+  - tax_roll
+  Property Improvement:
+  - property_improvement_data
+publication_identities:
+  Mortgage: [loan_identifier]
+  County: [parcel_identifier]
+  Tax: [parcel_identifier]
+publication_priority:
+  County:
+    - transform: county_prod_container
+      hosts: [prod-container.trueprodigyapi.com]
+    - transform: county_roll
+      hosts: [traviscad.org]
+  Tax:
+    - transform: tax_prod_container
+      hosts: [prod-container.trueprodigyapi.com]
+    - transform: tax_roll
+      hosts: [traviscad.org]
