@@ -1,5 +1,8 @@
 version: 1
 sources:
+  gis_pages:
+    mode: bulk
+    host: services2.arcgis.com
   publicaccess:
     mode: direct
     host: publicaccess.dekalbtaxga.gov
@@ -7,6 +10,9 @@ sources:
     mode: list
     host: services2.arcgis.com
 datasets:
+  parcel_pages:
+    sources: [gis_pages]
+    assemble: by_parcel
   publicaccess:
     sources:
     - publicaccess
@@ -14,6 +20,8 @@ datasets:
     sources:
     - services2
 transforms:
+  county_roll:
+    dataset: parcel_pages
   county_publicaccess:
     dataset: publicaccess
   sales_history_publicaccess:
@@ -25,6 +33,7 @@ transforms:
 publications:
   County:
   - county_publicaccess
+  - county_roll
   Sales History:
   - sales_history_publicaccess
   Tax:
@@ -33,3 +42,9 @@ publications:
   - property_improvement_services2
 publication_identities:
   County: [parcel_identifier]
+publication_priority:
+  County:
+    - transform: county_publicaccess
+      hosts: [publicaccess.dekalbtaxga.gov]
+    - transform: county_roll
+      hosts: [services2.arcgis.com]
