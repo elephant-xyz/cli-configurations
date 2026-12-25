@@ -146,8 +146,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       .text()
       .trim() || null
   const description = plat(legal?.replace(/\s*SQ\d{11}\s*$/, '').trim())
-  const lot = description?.[2] ?? /\bLOT\s+(\d+[A-Z]?)\s*(?:SQ\d{11})?$/i.exec(legal)?.[1]
-  if (!lot) return reject('MISSING_LEGAL_LOT')
+  const lot = description?.[2] ?? /\bLOT\s+(\d+[A-Z]?)\s*(?:SQ\d{11})?$/i.exec(legal)?.[1] ?? null
   await writeJson('property', {
     parcel_identifier: id,
     property_type: 'LandParcel',

@@ -43,3 +43,10 @@ test('Lake roll_property: only land without a building may lack a house number',
     assert.equal((await roll({ PHY_ADDR1: 'SAMPLE OAK RD', ...row })).reason, 'INVALID_SITUS_ADDRESS')
   assert.equal((await roll({ PHY_ADDR1: '100 SAMPLE OAK RD', NO_BULDNG: 1 })).files.normalized_address.street_number, '100')
 })
+
+test('Lake roll_property: a cooperative home without a unit goes without the estate type', async () => {
+  const estate = async row => (await roll({ PHY_ADDR1: '100 SAMPLE OAK RD', NO_BULDNG: 1, ...row })).files.property.ownership_estate_type
+  assert.equal(await estate({ DOR_UC: '005' }), undefined)
+  assert.equal(await estate({ DOR_UC: '005', PHY_ADDR1: '100 SAMPLE OAK RD # 5' }), 'Cooperative')
+  assert.equal(await estate({ DOR_UC: '004' }), 'Condominium')
+})

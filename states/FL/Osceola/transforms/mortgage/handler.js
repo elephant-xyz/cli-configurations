@@ -98,12 +98,26 @@ function tidyLender(value) {
   return /^[A-Za-z0-9][A-Za-z0-9 .,&'-]{3,99}$/.test(name) &&
     !/^(?:an? |the )|organized and existing|nominee|mortgage electronic registration|\bMERS\b/i.test(name) ? name : null;
 }
-var MONEY = String.raw`(\d{1,3}(?:\s?[.,]\s?\d{3})+|\d{4,9})(?:\s?[.,/]\s?(\d{1,2}))?(?!\d)`;
-function amountOf(whole, decimals) {
-  const value = Number(whole.replace(/\D/g, '') + '.' + (decimals?.length === 2 ? decimals : '00'));
-  return value >= 1e3 ? value : null;
+// The first printed figure. OCR prints a zero of the cents as O, D or Q.
+var MONEY = String.raw`(?:\$|U[.,]?\s*S[.,]*\s*\$?)\s*S?\s*(\d{1,4}(?:\s?[.,]\s?\d{3})+|\d{4,9}|\d{3}(?=\.\d\d\b))(?:\s?[.,/]\s?(\d{2}(?!\d)|[\dODQ]{2}\b|\d(?!\d)|[A-Z]\d\b))?(?!\d|\s?[.,]\s?\d{3})`;
+function amountOf([printed, whole, decimals = '00'], indexed) {
+  // "U.S. 5215,000.00" is a dollar sign that OCR read as a digit. In "U.S. 357,403.29"
+  // that is only possible, so with 57403.29 indexed the figure says nothing.
+  const unsigned = !printed.includes('$') && /^[358]/.test(whole);
+  const misread = unsigned && /^\d{4}\s?[.,]/.test(whole);
+  const dollars = Number(whole.replace(/\D/g, '').slice(misread ? 1 : 0));
+  const cents = decimals.replace(/[ODQ]/gi, '0');
+  // A figure with half-read cents is no principal, but it can contradict the indexed one.
+  if (!/^\d\d$/.test(cents)) return indexed > 0 && dollars !== Math.trunc(indexed) ? dollars : null;
+  const value = Number(dollars + '.' + cents);
+  if (unsigned && endsLike(value, indexed)) return null;
+  return value === indexed || (value >= 1e3 && !misread) ? value : null;
 }
-function extract(input) {
+var endsLike = (value, indexed) => indexed > 0 && value !== indexed && String(value).endsWith(String(indexed));
+// Clerk stamps and page breaks that interrupt a clause.
+var STAMPS = /=== PAGE \d+ ===|^(?:Book\d+\/Page\d+\S{0,4}\s+)?CFN[^\s\d]?\s*\d+\S{0,4}(?:\s+(?:OFFICIAL RECORDS|[O0]|DOC_TYPE \w+|BK\s*\d+|PG\s*\d+|PAGE\s*\d+\s+[O0]F\s+\d+)\b)*/gim;
+var NOT_PRINCIPAL = /\b(?:revolving (?:credit|line|loan)|open end(?:ed)? mortgage|reborrow|credit l(?:imit|ine)|line of credit|heloc|reverse mortgage)\b/i;
+function extract(input, indexed, barred) {
   const text = deaccent(input);
   const flat = text.replace(/\s+/g, ' ');
   const mins = [];
@@ -117,15 +131,35 @@ function extract(input) {
   const mers_min = mins[0]?.digits ?? null;
   // Read the promise to pay. Fees, future advances and maximum liens are not the principal.
   const amounts = [];
-  if (!/\b(?:revolving (?:credit|line)|credit limit|line of credit|reverse mortgage)\b/i.test(flat)) {
-    const commitment = /\b(?:principal (?:sum|amount) of|(?:promises? to |to )pay (?:the )?lender|owes (?:the )?lender|mortgagor in the sum of|original principal amount[: ])\b/gi;
-    for (const match of flat.matchAll(commitment)) {
-      if (/\b(?:maximum|additional|up to)\s*$/i.test(flat.slice(0, match.index))) continue;
-      const clause = flat.slice(match.index + match[0].length, match.index + 360);
-      const principal = new RegExp(String.raw`^[^$]{0,270}?(?:\$|U[.,]?\s*S[.,]?\s*\$?)\s*` + MONEY, 'i').exec(clause);
-      if (!principal || /\b(?:interest rate|maximum|fee|tax|escrow|penalty|insurance)\b/i.test(clause.slice(0, principal[0].length))) continue;
-      const amount = amountOf(principal[1], principal[2]);
+  if (!barred) {
+    const body = text.replace(STAMPS, ' ').replace(/\s+/g, ' ');
+    const other = /\b(?:interest rate|maximum|fee|tax|escrow|penalty|insurance)\b/i;
+    const commitment = /\b(?:principal (?:sum|amount) of|(?:promises? to |to )pay (?:the )?lende\w?|owes (?:the )?lende\w?|mortgagor in the sum of|original principal amount[: ])\b/gi;
+    for (const match of body.matchAll(commitment)) {
+      if (/\b(?:maximum|additional|up to)\s*$/i.test(body.slice(0, match.index))) continue;
+      const clause = body.slice(match.index + match[0].length, match.index + 360);
+      const principal = new RegExp('^[^$]{0,270}?' + MONEY, 'i').exec(clause);
+      if (!principal || other.test(clause.slice(0, principal[0].length))) continue;
+      const amount = amountOf(principal, indexed);
       if (amount) amounts.push(amount);
+    }
+    // Other forms state the note amount on the cover or in a recital, and OCR can
+    // lose the opening words of the standard promise. Accept only the indexed figure,
+    // and mark it 0 when its own words or another stated figure contradict it.
+    if (!amounts.length && indexed > 0) {
+      const values = [];
+      for (const source of [String.raw`\bnote amount:\s*` + MONEY,
+        String.raw`\bpromissory note\b[^$;]{0,200}?\b(?:in the|with a loan) amount of\s*` + MONEY,
+        MONEY + String.raw`\W{0,4}plus interest\W+(?:Each )?Borrower\b`]) {
+        for (const stated of body.matchAll(new RegExp(source, 'gi'))) {
+          const sentence = body.slice(Math.max(0, stated.index - 270), stated.index).split(/(?<!\bmax)\.\s/i).at(-1) + stated[0];
+          const after = body.slice(stated.index + stated[0].length, stated.index + stated[0].length + 60).replace(/^\s*\)?\.\s.*/, '');
+          const value = amountOf(stated, indexed);
+          const other_debt = other.test(sentence) || /\b(?:max(?:imum)?|up to|balance|advances?)\b/i.test(sentence + after);
+          values.push(value === indexed && other_debt ? 0 : value);
+        }
+      }
+      if (values.some(v => v === 0 || v === indexed)) amounts.push(values.every(v => v === indexed) ? indexed : 0);
     }
   }
   const dated = flat.replace(
@@ -339,6 +373,12 @@ var SUFFIX_WORDS = {
   VISTA: 'Vis',
   WY: 'Way',
   BLV: 'Blvd',
+  BIVD: 'Blvd',
+  TERR: 'Ter',
+  // OCR readings of PL and TRL.
+  PI: 'Pl',
+  PJ: 'Pl',
+  TRI: 'Trl',
 };
 var suffixOf = (word) => {
   const w = word.replace(/\.$/, '').toUpperCase();
@@ -353,7 +393,7 @@ function address(row) {
   const zip = /^(3\d{4})(?:-?(\d{4}))?$/.exec(String(row.situsZip || '').trim())
   const parts = street.replace(/\s*#\s*/g, ' # ').trim().split(/\s+/)
   const number = parts.shift()
-  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !zip || !city || !/^[A-Z][A-Z '-]+$/.test(city) ||
+  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !zip || !city || !/^(?!CITY$)[A-Z][A-Z '-]+$/.test(city) ||
       /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|TBD|NONE|NULL|UNADDRESSED)\b/.test(street + ' ' + city)) {
     return null
   }
@@ -430,68 +470,123 @@ function verifyDocument(captures, doc, pages) {
   }
   const [year, month, day] = recorded.split('-');
   const stamps = Object.values(textsOf([pages[0]]));
+  const date = month + '/' + day + '/' + year;
+  const own = (cfn, book, page, count) => [cfn, book, page, count].join() ===
+    [instrument, doc.book, doc.page, doc.doc_pages].join();
   if (!stamps.some(text => {
-    const stamp = /\bCFN\S?\s*(\d+)\s+BK\s*(\d+)\s+PG\s*(\d+)\s+PAGE\s*1\s+OF\s+(\d+)\b/i.exec(text);
-    return stamp && stamp[1] === instrument && stamp[2] === String(doc.book) &&
-      stamp[3] === String(doc.page) && stamp[4] === String(doc.doc_pages) &&
-      /Recorded in Osceola County[^\n]*?(\d{2}\/\d{2}\/\d{4})/i.exec(text)?.[1] === month + '/' + day + '/' + year;
+    // A re-recorded mortgage carries its earlier stamp too. Pair each identity with its date.
+    const dates = [...text.matchAll(/Recorded in Osceola County[^\n]*?(\d{2}\/\d{2}\/\d{4})/gi)].map(m => m[1]);
+    if ([...text.matchAll(/\bCFN[^\s\d]?\s*(\d+)\s+BK\s*(\d+)\s+PG\s*(\d+)\s+PAGE\s*1\s+OF\s+(\d+)\b/gi)]
+      .some((m, i) => own(m[1], m[2], m[3], m[4]) && dates[i] === date)) return true;
+    // Recordings at the counter print the CFN, "Bk b Pgs p-q" and "DATE: d h:m:s", then a
+    // "Book b/Page p CFN#n Page 1 of c" footer. Take the date that follows this CFN.
+    const counter = new RegExp(String.raw`\b${instrument}\b(?:(?!\bDATE\b|\bPage\b|\b\d{10}\b)[\s\S]){0,250}(?<!PRINT\w*\s*)\bDATE\s*:\s*(\S+)\s+\d{1,2}:\d{2}:\d{2}`, 'i').exec(text);
+    return counter?.[1] === date && [...text.matchAll(/\bBook\s?(\d+)\/Page\s?(\d+)\S{0,4}\s+CFN[^\s\d]?\s?(\d+)\S{0,4}\s+Page 1 of (\d+)\b/gi)]
+      .some(m => own(m[3], m[1], m[2], m[4]));
   })) return 'INVALID_RECORDING_STAMP';
   for (const page of pages.slice(1)) {
-    const refs = Object.values(textsOf([page])).map(text =>
-      /\bCFN\S?\s*(\d+)\s+OFFICIAL RECORDS\b/i.exec(text)?.[1]).filter(Boolean);
+    const refs = Object.values(textsOf([page])).flatMap(text =>
+      [...text.matchAll(/\bCFN[^\s\d]?\s*(\d+)\S{0,4}\s+(?:OFFICIAL RECORDS|Page \d+ of)\b/gi)].map(m => m[1]));
     if (refs.length && !refs.includes(instrument)) return 'UNRELATED_CLERK_PAGE';
   }
 }
 
+// Mailing cities of county parcels. OCR splits them ("KISSIM MEE") or drops the
+// comma before them, so match on letters alone.
+var CITIES = ['KISSIMMEE', 'SAINT CLOUD', 'ST CLOUD', 'DAVENPORT', 'CELEBRATION', 'KENANSVILLE',
+  'INTERCESSION CITY', 'HARMONY', 'POINCIANA', 'REUNION'];
+var CITY_END = new RegExp(String.raw`^(.*?)[\s,.]+(` +
+  CITIES.map(c => [...c.replace(' ', '')].join(String.raw`[\s.]*`)).join('|') + ')$', 'i');
+var ZIPS = /^(?:347(?:39|4[1-7]|5[89]|69|7[1-3])|338(?:48|9[67])|34972)/;
+var SITUS = String.raw`[\s:;,.]*(\d[^:;]{5,155}?(?:\s:\s*)?\b(?:[FP]\w{0,2}or\w?da|FL)\b[\s,.]*(?:Osceola\s*)?3\d{4}(?:-\d{4})?)\b`;
+// A form names the property once in its own clause. Read the looser wordings
+// only when that clause is absent.
+var SITUS_CLAUSES = [
+  [
+    String.raw`\b(?:which\s+(?:currently\s+)?[hb]as the a\w{2,4}[eo]ss of|(?:APN|parcel number):\s*\S+\s+which has the street address of|County, Florida\.\s*which has an address of|subject matter of this Mortgage has the following address(?:\(es\))?|property address\s*[:#]|(?:mortgaged property.{0,400}?|address is )commonly known as)` + SITUS,
+    String.raw`(?:^|\n)\s*(\d[^\n:;]{5,130}?\b(?:Florida|FL\.?)\s+3\d{4}(?:-\d{4})?)\s*\[Property Address\]`,
+  ],
+  [
+    String.raw`\b(?:commonly known(?: and addressed)? as|a\/?k\/?a|(?:property|premises|improvements thereof)["”)]*(?: owned by the Mortgagor)?(?: is)? located(?: in [a-z]+(?: county)?)? at|Osceola, State of Florida at|by this reference, with a physical location of|(?:planned unit development|condominium unit)[a-z()]{0,5}\s*:(?!\W*\d+\w?\W+(?:\w+\W+){0,3}?\d+ [A-Z]))` + SITUS,
+    String.raw`\baddress(?: is)?` + SITUS + String.raw`(?=\W{1,3}this address is the property address)`,
+  ],
+].map(tier => tier.map(source => new RegExp(source, 'gi')));
+function situs(printed) {
+  const tail = /\W+(?:[FP]\w{0,2}or\w?da|FL)[\s,.]*(?:Osceola\s*)?(3\d{4}(?:-\d{4})?)$/i.exec(printed);
+  if (!tail) return null;
+  const left = printed.slice(0, tail.index).replace(/[›»•„]/g, ',').replace(/\s+/g, ' ').trim()
+    .replace(/ IN(?=\s*,)/gi, ' LN').replace(/(?: [IL|])?[, _.]*$/i, '').replace(/[, ]+Osc\w{2}la(?: County)?$/i, '');
+  // Several properties, or a stray number before the house number.
+  if (/\b(?:and|&)\s*\d|^\d+(?: \d{4,} |\w?\s*,\s*\d)/i.test(left)) return null;
+  const known = CITY_END.exec(left);
+  // "WEST KISSIMMEE" is another city name. ", UNIT 5 KISSIMMEE" is not.
+  if (known && !/,[^,\d]*[A-Z][^,\d]*$/i.test(known[1]) &&
+      !/\b(?:NORTH|SOUTH|EAST|WEST) $/i.test(left.slice(0, -known[2].length))) {
+    const letters = s => s.replace(/[^A-Z]/gi, '').toUpperCase();
+    return address({ SitusStreet: known[1].replace(/,/g, ' '),
+      situsCity: CITIES.find(c => letters(c) === letters(known[2])), situsZip: tail[1] });
+  }
+  let at = left.lastIndexOf(',');
+  if (at < 0) {
+    const words = left.split(' ');
+    const end = words.findLastIndex((w, j) => j >= 2 && suffixOf(w) &&
+      !(w.toUpperCase() === 'ST' && /^CLOUD$/i.test(words[j+1])));
+    if (end < 2) return null;
+    let split = end + 1;
+    if (/^(?:N|S|E|W|NE|NW|SE|SW)$/i.test(words[split])) split++;
+    if (/^(?:UNIT|APT|STE|SUITE|#|LOT|BLDG)$/i.test(words[split])) split += 2;
+    else if (/^#?\d+[A-Z]?$/i.test(words[split])) split++;
+    at = words.slice(0, split).join(' ').length;
+  }
+  return address({ SitusStreet: left.slice(0, at).replace(/,/g, ' '), situsCity: left.slice(at + 1), situsZip: tail[1] });
+}
 function collateral(pages) {
   const parcels = new Set();
-  const sites = new Map();
+  const tiers = SITUS_CLAUSES.map(() => new Map());
   for (const text of Object.values(textsOf(pages))) {
     // A state at the end of a page can be followed by the ZIP on the next.
     // Only bridge a stamped footer when that ZIP has the property label.
-    const flat = text.replace(/(\b(?:FL|Florida))\s*\n[\s\S]{0,350}?\bCFN\S?\s*\d+[^\n]*\n\s*=== PAGE \d+ ===\s*(?=3\d{4}(?:-\d{4})?\s*,?\s*\W{0,4}Property Address)/gi, '$1 ')
-      .replace(/=== PAGE \d+ ===|^CFN\S?\s*\d+.*$|^Recorded in Osceola County.*$/gim, ' ')
-      .replace(/[[(|]\s*(?:Street|City|State|Zip Code)\s*[\])|]/gi, ' ')
+    const flat = text.replace(/(\b(?:FL|Florida))\s*\n[\s\S]{0,350}?\bCFN[^\s\d]?\s*\d+[^\n]*\n\s*=== PAGE \d+ ===\s*(?=3\d{4}(?:-\d{4})?\s*,?\s*\W{0,4}Property Address)/gi, '$1 ')
+      .replace(STAMPS, ' ')
+      // Form captions under the blanks, however the OCR closed the brackets.
+      .replace(/[[({|¡]\s*(?:S[tu]\w{0,2}e\w{1,2}|[CI]\w{1,2}y|Municipality|County|State|Address|Zip(?:\s*C\w{2,4})?)(?:l\b)?\s*[\])}|]*|\b(?:City|Zip Code)\s*[\])}!]/gi, ' ')
       .replace(/\s+/g, ' ');
     const parcel = /\b(?:A\.?P\.?N\.?(?:\s*\/\s*Tax ID)?|PIN|(?:Tax\s*)?Parcel(?:\s*(?:ID|Identification))?|Property ID|Folio|Tax ID)(?:\s*(?:No\.?|Number))?\s*[#:. ]*R?(\d{2}-?\d{2}-?\d{2}-?[A-Z0-9]{4}-?[A-Z0-9]{4}-?[A-Z0-9]{4})\b/gi;
     for (const match of flat.matchAll(parcel)) {
       const id = match[1].replace(/-/g, '').toUpperCase();
       if (!/^0+$/.test(id)) parcels.add(id);
     }
-    const clauses = [
-      /\b(?:which\s+(?:currently\s+)?has the address of|property address\s*[:#]|(?:mortgaged property.{0,400}?|address is )commonly known as\s*:?)\s*(\d[^:;]{5,155}?\b(?:Florida|FL\.?)\s+3\d{4}(?:-\d{4})?)\b/gi,
-      /(?:^|\n)\s*(\d[^\n:;]{5,130}?\b(?:Florida|FL\.?)\s+3\d{4}(?:-\d{4})?)\s*\[Property Address\]/gi,
-    ];
-    for (const [i, pattern] of clauses.entries()) {
-      for (const match of (i ? text : flat).matchAll(pattern)) {
-        const printed = match[1].trim();
-        const tail = /[,\s]+(?:Florida|FL\.?)\s+(3\d{4}(?:-\d{4})?)$/i.exec(printed);
-        if (!tail) continue;
-        const left = printed.slice(0, tail.index).replace(/[›»]/g, ',').replace(/\s+/g, ' ').trim().replace(/[, _]+$/, '');
-        let at = left.lastIndexOf(',');
-        if (at < 0) {
-          const words = left.split(' ');
-          const end = words.findLastIndex((w, j) => j >= 2 && suffixOf(w) &&
-            !(w.toUpperCase() === 'ST' && /^CLOUD$/i.test(words[j+1])));
-          if (end < 2) continue;
-          let split = end + 1;
-          if (/^(?:N|S|E|W|NE|NW|SE|SW)$/i.test(words[split])) split++;
-          if (/^(?:UNIT|APT|STE|SUITE|#|LOT|BLDG)$/i.test(words[split])) split += 2;
-          else if (/^#?\d+[A-Z]?$/i.test(words[split])) split++;
-          at = words.slice(0, split).join(' ').length;
+    for (const [tier, patterns] of SITUS_CLAUSES.entries()) {
+      for (const [i, pattern] of patterns.entries()) {
+        for (const match of (!tier && i ? text : flat).matchAll(pattern)) {
+          const printed = match[1];
+          // The address of a party, not of the property.
+          if (/^which/i.test(match[0]) && /\b(?:lender|mortgagee|nominee|beneficiary|bank|corporation|company|association|LLC|Inc)\b(?:(?!property|jurisdiction)[^;:]){0,100}$/i
+            .test(flat.slice(Math.max(0, match.index - 120), match.index))) continue;
+          // One engine can misread the address the other read well. Skip a
+          // reading that is not a valid address when another reading is valid.
+          const site = situs(printed);
+          if (!site) continue;
+          tiers[tier].set(JSON.stringify(site), { site, printed });
         }
-        // One engine can misread the address the other read well, such as a
-        // "[City]" caption read as "[Cily)" and kept as "2 SAMPLE WAY, SAMPLETOWN [CILY)".
-        // Skip a reading that is not a valid address when another reading is valid.
-        const site = address({ SitusStreet: left.slice(0, at).replace(/,/g, ' '),
-          situsCity: left.slice(at + 1), situsZip: tail[1] });
-        if (!site) continue;
-        sites.set(JSON.stringify(site), { site, printed });
       }
     }
   }
-  if (sites.size !== 1 || parcels.size > 1) return null;
-  return { ...sites.values().next().value, parcel_id: [...parcels][0] };
+  const read = [...tiers.find(t => t.size)?.values() ?? []];
+  // "SAMPLE 100P" is "SAMPLE LOOP" with its street type misread.
+  let sites = read.filter(({ site: a }) => a.street_suffix_type || !read.some(({ site: b }) =>
+    b.street_suffix_type && a.street_name.replace(/ \S+$/, '') === b.street_name && ['street_number', 'unit_identifier',
+      'street_pre_directional_text', 'street_post_directional_text'].every(key => a[key] === b[key])));
+  // Readings must agree on the street and unit, apart from word spacing. A county
+  // ZIP or mailing city then settles a misread ZIP or city, unless they favor different readings.
+  const same = pick => new Set(sites.map(({ site }) => JSON.stringify(pick(site)).replace(/ /g, ''))).size === 1;
+  if (!same(({ city_name, postal_code, plus_four_postal_code, ...street }) => street)) return null;
+  for (const good of [site => ZIPS.test(site.postal_code), site => CITIES.includes(site.city_name)]) {
+    if (read.some(({ site }) => good(site))) sites = sites.filter(({ site }) => good(site));
+  }
+  if (!same(site => site)) return null;
+  // Readings that disagree on the parcel, or a lien on several, support no single parcel.
+  return { ...sites[0], parcel_id: parcels.size === 1 ? [...parcels][0] : undefined };
 }
 // Some commercial forms define the secured note after the collateral clauses.
 // Limit rate matching to the initial rate, excluding margins, adjustments and caps.
@@ -561,7 +656,10 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const evidence = collateral(texts);
   if (!evidence) return reject('MISSING_OR_AMBIGUOUS_COLLATERAL');
   const { site, printed, parcel_id } = evidence;
-  const readings = Object.values(textsOf(opening)).map(extract);
+  const indexed = Number(doc.consid_1);
+  const spoken = Object.values(textsOf(opening));
+  const barred = spoken.some(text => NOT_PRINCIPAL.test(deaccent(text).replace(STAMPS, ' ').replace(/[\s-]+/g, ' ')));
+  const readings = spoken.map(text => extract(text, indexed, barred));
   const fields = {};
   for (const key of Object.keys(readings[0])) {
     const values = new Set(readings.map(r => r[key]).filter(v => v != null));
@@ -571,8 +669,13 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   if (!fields.maturity_date || fields.maturity_date <= recordDate) fields.maturity_date = null;
   const principals = new Set(readings.flatMap(r => r.amounts));
   if (!principals.size) return reject('MISSING_PRINCIPAL');
-  const [principal] = principals;
-  if (principals.size !== 1 || (doc.consid_1 > 0 && principal !== Number(doc.consid_1))) {
+  // When the engines differ, the Clerk's amount tells which one misread it. One
+  // reading with two amounts is a conflict in the instrument itself.
+  const principal = principals.has(indexed) ? indexed : [...principals][0];
+  // "$1,215,000.00" in one reading outweighs an indexed 215000.
+  const longer = [...principals].some(v => endsLike(v, indexed));
+  if (principals.has(0) || longer || (indexed > 0 && principal !== indexed) || (principals.size > 1 && !(indexed > 0)) ||
+      readings.some(r => new Set(r.amounts).size > 1)) {
     return reject('CONFLICTING_PRINCIPAL');
   }
   fields.loan_amount = principal;
@@ -580,7 +683,7 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   // Count only when every indexed mortgagor appears in the borrower definition.
   if (doc.direct_label === 'MORTGAGOR' && Array.isArray(doc.direct_parties) && doc.direct_parties.length) {
     const names = new Set(doc.direct_parties.map(s => s.trim().toUpperCase()));
-    const defined = Object.values(textsOf(opening)).some(text => {
+    const defined = spoken.some(text => {
       const clause = /\(A\)\s*\W*Borrower\W+is\s+(.{2,250}?)\s*(?:currently resid|Borrower is|\(B\))/i
         .exec(text.replace(/\s+/g, ' '))?.[1];
       if (!clause) return false;
@@ -610,7 +713,7 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   if (!loan.lender_name && mortgagees.length === 1) {
     const key = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const lender = key(mortgagees[0]);
-    if (lender && Object.values(textsOf(texts)).some((s) => key(s).includes(lender + 'ASMORTGAGEE'))) {
+    if (lender && spoken.some((s) => key(s).includes(lender + 'ASMORTGAGEE'))) {
       loan.lender_name = mortgagees[0];
     }
   }

@@ -8,7 +8,7 @@ export async function runHandler(path, captures, input = {}) {
   const result = await handler({
     input: {
       ...input,
-      captures: { ...input.captures, captures: list.map(([name, { request }]) => ({ name, request })) },
+      captures: { ...input.captures, captures: list.map(([name, { body, ...capture }]) => ({ name, ...capture })) },
       capture_documents: Object.fromEntries(list.map(([name]) => [name, 'document_' + name])),
     },
     readCapture: async name => {

@@ -9,7 +9,9 @@ function day(v) {
 }
 
 async function directory(tools) {
-  const page = await tools.http.request({ url, method: 'GET' })
+  // The site answers 403 to clients that do not name themselves like this.
+  const page = await tools.http.request({ url, method: 'GET',
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; elephant-cli; +https://github.com/elephant-xyz/elephant-cli)' } })
   if (page.status !== 200 || page.url !== url) throw Error('Unexpected Pinellas directory HTTP ' + page.status)
   const served = Date.parse(page.headers.date)
   if (!Number.isFinite(served)) throw Error('Missing HTTP date')
