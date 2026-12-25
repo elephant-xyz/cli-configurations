@@ -6,14 +6,22 @@ sources:
   corstat:
     mode: list
     host: corstat.coronaca.gov
+  open_parcels:
+    mode: bulk
+    host: hub.arcgis.com
 datasets:
   assessments:
     sources: [rivcoview]
   permits:
     sources: [corstat]
+  parcel_files:
+    sources: [open_parcels]
+    assemble: by_apn
 transforms:
   property:
     dataset: assessments
+  property_open:
+    dataset: parcel_files
   taxes:
     dataset: assessments
   sales:
@@ -21,7 +29,7 @@ transforms:
   permits:
     dataset: permits
 publications:
-  County: [property]
+  County: [property, property_open]
   Tax: [taxes]
   Sales History: [sales]
   Property Improvement: [permits]
@@ -29,3 +37,9 @@ publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [parcel_identifier, permit_number]
+publication_priority:
+  County:
+    - transform: property
+      hosts: [rivcoview.rivcoacr.org]
+    - transform: property_open
+      hosts: [hub.arcgis.com]
