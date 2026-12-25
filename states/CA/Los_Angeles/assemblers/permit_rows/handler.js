@@ -1,4 +1,4 @@
-// One record per permit of the paged LADBS datasets.
+// One record per permit of one trade: its paged LADBS datasets until 2009, until 2019 and since 2020.
 function* rows(text) {
   let header, cells = [];
   // Text is quoted and can hold line feeds. Dates and missing values are not quoted.
@@ -14,7 +14,7 @@ function* rows(text) {
 }
 
 export async function assemble({ sources, tools, emit }) {
-  const captures = sources.permit_pages?.[0]?.captures ?? [];
+  const captures = Object.values(sources).flat()[0]?.captures ?? [];
   const counts = {};
   for (const from of captures) {
     const [, dataset, part] = /^(\w{4}-\w{4})-(start|end|page)/.exec(from.name);
@@ -31,5 +31,5 @@ export async function assemble({ sources, tools, emit }) {
   }
   for (const [dataset, { start, page, end }] of Object.entries(counts))
     if (start !== page || end !== page) throw Error(`Expected ${start} permits of ${dataset}, got ${page}`);
-  if (Object.keys(counts).length !== 9) throw Error('Expected nine permit datasets');
+  if (Object.keys(counts).length !== 3) throw Error('Expected three permit datasets');
 }

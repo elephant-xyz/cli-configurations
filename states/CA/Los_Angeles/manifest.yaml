@@ -6,7 +6,7 @@ sources:
   permits:
     mode: list
     host: data.lacity.org
-  permit_pages:
+  building_permit_pages:
     mode: bulk
     host: data.lacity.org
 datasets:
@@ -14,8 +14,8 @@ datasets:
     sources: [assessor]
   permits:
     sources: [permits]
-  all_permits:
-    sources: [permit_pages]
+  building_permits:
+    sources: [building_permit_pages]
     assemble: permit_rows
 transforms:
   county:
@@ -26,13 +26,13 @@ transforms:
     dataset: parcels
   permits:
     dataset: permits
-  permit_rows:
-    dataset: all_permits
+  building_permit_rows:
+    dataset: building_permits
 publications:
   County: [county]
   Tax: [tax]
   Sales History: [sales_history]
-  Property Improvement: [permits, permit_rows]
+  Property Improvement: [permits, building_permit_rows]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]

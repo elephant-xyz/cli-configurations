@@ -1,4 +1,4 @@
-// `permits` and `permit_rows` are the same file, so that a permit gets the same facts from both sources.
+// `permits` and every `*_permit_rows` are the same file, so that a permit gets the same facts from the list and the pages.
 const suffixes = Object.fromEntries(
   ('AVE Ave,AV Ave,AVENUE Ave,ST St,STREET St,BLVD Blvd,BOULEVARD Blvd,DR Dr,DRIVE Dr,RD Rd,ROAD Rd,CT Ct,COURT Ct,' +
     'WAY Way,WY Way,PL Pl,PLACE Pl,LN Ln,LANE Ln,CIR Cir,CIRCLE Cir,TER Ter,TERRACE Ter,HWY Hwy,HIGHWAY Hwy,' +

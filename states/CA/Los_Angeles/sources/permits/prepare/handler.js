@@ -1,4 +1,4 @@
-// Source `permit_pages` reads all other issue dates. No permit may come from both, so change them only together.
+// Source `building_permit_pages` reads the other issue dates. No permit may come from both, so change them only together.
 const periods = [
   ['pi9x-tg5x', '2026-12-12', null],
   ['ysqd-apz7', '2026-12-12', null],
