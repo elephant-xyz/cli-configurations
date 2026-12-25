@@ -37,7 +37,7 @@ function* rows(tools, captures, name) {
 function isPermit({ PERMIT_TYPE, PERMIT_NUM, DSCR }) {
   const number = PERMIT_NUM.toUpperCase()
   if (!/\d/.test(number) || /FC|CHE?C?K|REVIEW|SPLIT|INSP|TRIM|^DE \d{4}$|^(?:[RCL]INS|LND|AGRI|AGPM|AGLI|AGCP|EXINV)/.test(number)) return false
-  const year = /^(?:199|20\d)\d(?!\d|[\s-]+(?!0000\d$)\d{3}|-\d+-\d)/.test(number)
+  const year = /^(?:199|20[0-2])\d(?!\d|[\s-]+(?!0000\d$)\d{3}|-\d+-\d)/.test(number)
   return / (?:NEW|ADDN)$/i.test(PERMIT_TYPE) ? !year || !/\b(?:RE-?)?CH?(?:EC)?K\b|REVIEW/i.test(DSCR)
     : !year && /\d.*\d/.test(number) && !/^(?:RES|COM|LAND|IMG|AG) /.test(number)
 }

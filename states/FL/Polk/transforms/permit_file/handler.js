@@ -20,7 +20,9 @@ const work = [
   [/(?<!LOADING )\bDOCK\b|\bSEA ?WALL\b|\bBOAT ?HOUSE\b/, 'DockAndShore'],
   [/\bFENCE\b/, 'Fencing'],
   [/\bADDITION/, 'BuildingAddition', 'Addition'],
-  [/\bREMODEL/, null, 'Alteration'],
+  [/\bREMODEL|^RENOVATION/, null, 'Alteration'],
+  [/^REPLACE (?!.*\b(?:NEW|SFR|MH|MOBILE|HOME|HOUSE)\b)/, null, 'Replacement'],
+  [/^(?:FOUNDATION )?REPAIR/, null, 'Repair'],
 ]
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {

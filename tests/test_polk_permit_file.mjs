@@ -79,7 +79,7 @@ test('a permit is a line with an agency number, not the work the appraiser logs 
     { PERMIT_NUM: '2011 RECHECK' }, { PERMIT_NUM: 'RINS-1282020' }, { PERMIT_NUM: '2026-INSP' }, { PERMIT_NUM: 'LND2022' }, { PERMIT_NUM: 'TRIM 2014' }, { PERMIT_NUM: 'DE 2012' }, { PERMIT_NUM: 'SPLITS 2025', PERMIT_TYPE: 'SPLITS' },
     { PERMIT_NUM: 'AGPM-9122022', PERMIT_TYPE: 'AG LND' }, ...['2011-1', '2011', '2017-FWO', '2001-1 (CS)', 'TRIM 2002'].map(inspection),
     { PERMIT_NUM: '2008', DSCR: 'RECHECK VALUE (BA)' }, { PERMIT_NUM: '2008-1', DSCR: 'CK FOR NEW RES' }, { PERMIT_NUM: '2005-1' }]), ['2005-1'])
-  const numbers = ['243211', '191805', '58997-1-1', '2012-3-1', '2003-125', 'L 51527-1-1', 'BP-05-00887', 'HC 1083', '65-2-1', '2007-00000008']
+  const numbers = ['243211', '191805', '58997-1-1', '2012-3-1', '2003-125', 'L 51527-1-1', 'BP-05-00887', 'HC 1083', '65-2-1', '2007-00000008', '2064']
   assert.deepEqual(await kept(numbers.map(inspection)), numbers)
   // A void line of finished work counts when no other line has the permit.
   const done = { STATUS_DSCR: 'Void', PERMIT_TYPE: 'DE MH', CO_DT: '2020-10-03 00:00:00' }
@@ -148,6 +148,10 @@ test('the description outranks the appraisal category when it names other work',
   assert.equal(await work('RES ADDN', 'PHOTOVOLTAIC SYSTEM'), 'Solar,Addition')
   assert.equal(await work('RES ADDN', 'A/C CHANGE OUT'), 'MechanicalHVAC,Replacement')
   assert.equal(await work('RES ADDN', 'REMOVE AND REPLACE ROOF'), 'Roofing,Replacement')
+  assert.equal(await work('RES ADDN', 'REPLACE WINDOWS'), ',Replacement')
+  assert.equal(await work('RES ADDN', 'FOUNDATION REPAIR'), ',Repair')
+  assert.equal(await work('RES ADDN', 'INTERIOR RENOVATION'), ',Alteration')
+  assert.equal(await work('RES NEW', 'REPLACE OLD HOUSE WITH NEW SFR'), 'ResidentialConstruction,New')
   assert.equal(await work('RES ADDN', ''), 'BuildingAddition,Addition')
 })
 
