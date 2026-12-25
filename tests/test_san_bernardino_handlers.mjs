@@ -1,0 +1,64 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { runHandler } from './run_handler.mjs'
+
+const APN = '012345678'
+const bulk = ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', use = '000', value = '0' }) =>
+  runHandler('CA/San_Bernardino/transforms/property_bulk', { parcel: {
+    request: {
+      method: 'GET',
+      url: 'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Internal_SB_County_Parcels_ForPublicView/FeatureServer/0/query',
+      multiValueQueryString: {
+        where: ['1=1'], outFields: ['*'], orderByFields: ['OBJECTID ASC'], resultType: ['standard'], resultRecordCount: ['10000'],
+        returnGeometry: ['false'], returnCentroid: ['true'], outSR: ['4326'], f: ['json'],
+      },
+    },
+    body: { spatialReference: { wkid: 4326 }, features: [{ centroid: { x: -117, y: 34 }, attributes: {
+      APN, OBJECTID: 1, SITUS_NBR: number, SITUS_NAME: name, SITUS_TYPE: type, SITUS_CITY: 'BARSTOW', SITUS_ZIP: zip,
+      SITUS_ADDRESS: [number, name, type, 'BARSTOW CA', zip].filter(x => x != null).join(' '), TYPEUSE: use, IMPR_VALUE: value,
+    } }] },
+  } }, { captures: { request_identifier: APN }, parcel: { parcel_identifier: APN } })
+
+const report = transform => ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', use = '000', value = '0', unit = '' }) => {
+  const apn = APN + '0000'
+  const year = (rvh_RollYear, rvh_ImprovementValue) => ({ rvh_ParcelNumber: apn, rvh_Supplement: 'NO', rvh_RollYear, rvh_ImprovementValue, rvh_TotalValue: '9', rvh_NetValue: '9' })
+  return runHandler('CA/San_Bernardino/transforms/' + transform, { report: {
+    request: { method: 'POST', url: 'https://arcportal.sbcounty.gov:2031/api/SQLData/SQLGatherParcelReportDataFromAPN', json: { apn } },
+    body: {
+      parcelMainData: [{
+        f_PARCEL_NBR: apn, f_ADDR_TYPE: 'ST', f_STATE: 'CA', f_STREET_NBR: String(number || ''), f_STREET_NAME: name, f_STREET_SUFF: type ?? '',
+        f_STREET_QUAL: unit, f_CITY: 'BARSTOW', f_ZIP_CODE: zip === '00000' ? '' : zip, p_LEGL_LOT: '1',
+        p_USE_CODE: use === '000' ? '0000 | VACANT' : '0510 | SFR',
+      }],
+      // A building in any roll year is no proof of vacant land.
+      rollValueHistoryList: [year('2020', '0'), year('2026', value)],
+      parcelHistoryList: [{ ph_ParcelNumber: apn, ph_EventGroup: 'TOT', ph_TableData: 'TRANSFER - SAMPLE', ph_EventDate: '01-02-2020' }],
+    },
+  } })
+}
+
+for (const [group, run] of [['property_bulk', bulk], ['sales', report('sales')], ['taxes', report('taxes')]]) {
+  const address = async fields => (await run(fields)).files?.normalized_address
+
+  test('San Bernardino ' + group + ': only vacant land may lack a house number', async () => {
+    const land = await address({ number: 0 })
+    assert.deepEqual([land?.street_number, land?.street_name, land?.street_suffix_type], [null, 'SAMPLE OAK', 'Rd'])
+    for (const fields of [
+      { value: '5' }, { use: '510' }, { name: null, type: null }, { type: null }, { name: 'LOT 5 SAMPLE' }, { name: 'US', type: 'HWY' },
+      { name: 'SAMPLE AND OAK' }, { name: 'SAMPLE ST & OAK' }, { name: 'SAMPLE ST @ OAK' }, { name: 'OFF SAMPLE' }, { name: '12 SAMPLE' }, { name: 'UNKNOWN' }, { name: 'UNNAMED DIRT' },
+    ]) assert.equal((await run({ number: 0, ...fields })).reason, 'MISSING_OR_AMBIGUOUS_SITUS', JSON.stringify(fields))
+  })
+
+  test('San Bernardino ' + group + ': an unknown ZIP is null, a wrong one is rejected', async () => {
+    const home = await address({ zip: '00000', use: '510', value: '5' })
+    assert.deepEqual([home?.street_number, home?.postal_code], ['100', null])
+    assert.equal((await address({})).postal_code, '92311')
+    for (const fields of [{ zip: '10001' }, { zip: '9231' }, { zip: '00000', type: null }, { zip: '00000', name: 'US', type: 'HWY' }])
+      assert.equal((await run(fields)).reason, 'MISSING_OR_AMBIGUOUS_SITUS', JSON.stringify(fields))
+  })
+}
+
+test('San Bernardino sales, taxes: a unit stays rejected, the county file does not show it', async () => {
+  for (const group of ['sales', 'taxes'])
+    assert.equal((await report(group)({ unit: 'UNIT 5' })).reason, 'UNSUPPORTED_SITUS_OR_UNIT')
+})

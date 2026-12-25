@@ -1,9 +1,11 @@
 const text = (value) => String(value ?? '').trim() || null
 
-function address(number, direction, name, suffix, city, zip) {
+function address(number, direction, name, suffix, city, zip, vacant) {
   const street = text(name)?.toUpperCase()
   const town = text(city)?.toUpperCase()
   const type = text(suffix)?.toUpperCase()
+  // One source leaves an unknown ZIP empty, the other prints 00000.
+  const noZip = /^(?:0{5})?$/.test(text(zip) ?? '')
   const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(text(zip))
   const suffixes =
     'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn'.split(
@@ -11,10 +13,17 @@ function address(number, direction, name, suffix, city, zip) {
     )
   const typeCode = suffixes.find((s) => s.toUpperCase() === type)
   const dir = text(direction)?.toUpperCase() ?? null
+  // An address without a number or ZIP needs a clear street: no unit label, other number,
+  // cut route name, intersection or relative place.
+  const clear =
+    typeCode &&
+    !/[^A-Z0-9 '-]|^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)
+  // The lexicon accepts a missing house number for a LandParcel without a building only.
+  const numberless = vacant && clear && /^0?$/.test(text(number) ?? '')
   const missing =
     /^(?:UNKNOWN|UNASSIGNED|NONE|NULL|N\/?A|NOT AVAILABLE|VACANT|NO ADDRESS|UNNAMED|TBD|PRIVATE|ADDRESS NOT ASSIGNED)$|PROTECTED|GOV\.? CODE/
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(text(number) ?? '') ||
+    !(numberless || /^[1-9]\d*[A-Z]?$/.test(text(number) ?? '')) ||
     !street ||
     !/[A-Z0-9]/.test(street) ||
     missing.test(street) ||
@@ -24,12 +33,11 @@ function address(number, direction, name, suffix, city, zip) {
     !town ||
     !/^[A-Z][A-Z '-]*$/.test(town) ||
     missing.test(town) ||
-    !postal ||
-    !/^9[0-6]\d{3}$/.test(postal[1])
+    !((noZip && clear) || /^9[0-6]\d{3}$/.test(postal?.[1]))
   )
     return null
   return {
-    street_number: text(number),
+    street_number: numberless ? null : text(number),
     street_pre_directional_text: dir,
     street_name: street,
     street_suffix_type: typeCode ?? null,
@@ -40,7 +48,7 @@ function address(number, direction, name, suffix, city, zip) {
     county_name: 'San Bernardino',
     state_code: 'CA',
     country_code: 'US',
-    postal_code: postal[1],
+    postal_code: noZip ? null : postal[1],
     plus_four_postal_code: postal?.[2] ?? null,
   }
 }
@@ -83,6 +91,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     [p.f_STREET_FRA, p.f_STREET_QUAL, p.p_LEGL_UNIT, p.f_UNIT, p.f_UNIT_NBR, p.f_APT].some(text)
   )
     return reject('UNSUPPORTED_SITUS_OR_UNIT')
+  const rolls = Array.isArray(report.rollValueHistoryList)
+    ? report.rollValueHistoryList.filter((row) => row?.rvh_ParcelNumber === apn)
+    : []
   const situs = address(
     p.f_STREET_NBR,
     p.f_STREET_DIR,
@@ -90,6 +101,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     p.f_STREET_SUFF,
     p.f_CITY,
     p.f_ZIP_CODE,
+    /^0000\s*\|\s*VACANT$/.test(text(p.p_USE_CODE)) &&
+      rolls.length > 0 &&
+      rolls.every((row) => text(row.rvh_ImprovementValue) === '0') &&
+      !report.sfrCharacteristicsList?.length,
   )
   if (!situs) return reject('MISSING_OR_AMBIGUOUS_SITUS')
   // Owner history rows have no parcel key. Use only the assessor's

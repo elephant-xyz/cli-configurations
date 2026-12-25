@@ -47,7 +47,8 @@ function address(row) {
   const street = clean(row.situs_street),
     city = clean(row.situs_community),
     unit = clean(row.situs_suite)
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(clean(row.situs_zip))
+  const postal = clean(row.situs_zip)
+  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(postal)
   const pre = clean(row.situs_pre_dir) || null
   const post = clean(row.situs_post_dir) || null
   const direction = /^(N|NE|E|SE|S|SW|W|NW)$/
@@ -56,22 +57,26 @@ function address(row) {
   const suffix = clean(row.situs_suffix)
   const placeholder =
     /^(?:UNKNOWN|NONE|NULL|N\/?A|VACANT|NO (?:SITUS|ADDRESS)|UNASSIGNED|UNNAMED|TBD|0+)$/i
+  // 0 is no house number. The lexicon accepts that for a LandParcel without a building only.
+  const thru = row.nucleus_situs_thru_nbr
+  const numberless = row.situs_address === 0 && !thru && row.asr_impr === 0 && row.total_lvg_area === 0 &&
+    row.unitqty === 0 && suffix && city && !unit &&
+    // no placeholder, unit label, other number, cut route name, intersection or relative place
+    !/[^A-Z0-9 '-]|^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/i.test(street)
   if (
-    !Number.isInteger(row.situs_address) ||
-    row.situs_address <= 0 ||
+    !(numberless || (Number.isInteger(row.situs_address) && row.situs_address > 0)) ||
     !street ||
     !/[A-Z]/i.test(street) ||
     placeholder.test(street) ||
     /\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ||
-    !/^[A-Z][A-Z '-]*$/.test(city) ||
+    (city && !/^[A-Z][A-Z '-]*$/.test(city)) ||
     placeholder.test(city) ||
-    !zip ||
-    !/^9[12]/.test(zip[1]) ||
+    (postal && !/^9[12]/.test(zip?.[1])) ||
     clean(row.situs_fraction) ||
     clean(row.situs_building) ||
     clean(row.nucleus_situs_thru_fractn) ||
     (row.nucleus_situs_from_nbr && row.nucleus_situs_from_nbr !== row.situs_address) ||
-    (row.nucleus_situs_thru_nbr && row.nucleus_situs_thru_nbr !== row.situs_address) ||
+    (thru && !(thru >= row.situs_address)) ||
     (unit && placeholder.test(unit))
   )
     return { reason: 'INVALID_SITUS_ADDRESS' }
@@ -79,16 +84,16 @@ function address(row) {
     state_code: 'CA',
     county_name: 'San Diego',
     country_code: 'US',
-    city_name: city,
-    street_number: String(row.situs_address),
+    city_name: city || null,
+    street_number: numberless ? null : row.situs_address + (thru > row.situs_address ? '-' + thru : ''),
     street_name: street,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
     unit_identifier: unit || null,
     route_number: null,
-    postal_code: zip[1],
-    plus_four_postal_code: zip[2] || null,
+    postal_code: zip?.[1] ?? null,
+    plus_four_postal_code: zip?.[2] || null,
   }
 }
 

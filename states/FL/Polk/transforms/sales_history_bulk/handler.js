@@ -16,9 +16,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('PARCEL_IDENTIFIER_MISMATCH')
   if (retained && (Number(retained[2]) & 4)) return skip('ALREADY_PUBLISHED_OR_COMPLETED')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
-  const site = /^(.+?)\s{2,}(.+?)\s+(\d{5})$/.exec(row.PROP_LOCATION?.trim())
+  // Two blanks separate street and city. With a second gap the border is not known.
+  const site = /^(\S+(?: \S+)*)\s{2,}(\S+(?: \S+)*?)\s+(\d{5}(?:-\d{4})?)$/.exec(row.PROP_LOCATION?.trim())
   if (!site) return reject('INCOMPLETE_PROPERTY_ADDRESS')
-  const physical = address(site[1], site[2] + ' FL ' + site[3])
+  const physical = address(site[1], site[2] + ' FL ' + site[3], row.TOT_BLD_VAL === 0 && !/\bCONDO/i.test(row.SHORT_DESC + ' ' + row.DOR_USECD))
   if (!physical) return reject('AMBIGUOUS_PROPERTY_ADDRESS')
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||
       (row.DOR_USECD != null && typeof row.DOR_USECD !== 'string')) return reject('INVALID_PARCEL_DETAILS')
@@ -26,6 +27,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const pages = input.captures.captures.filter(c => /^sales(?:_\d+)?$/.test(c.name))
   if (!pages.length) return reject('INVALID_SALES_RESULT')
   const deeds = []
+  const untyped = []
   for (const { name, request } of pages) {
     const result = JSON.parse(await readCapture(name))
     if (request?.url !== 'https://map.polkflpa.gov/proxy.ashx' ||
@@ -35,7 +37,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     for (const feature of result.features) {
       const sale = feature?.attributes
       if (sale?.PARCEL_ID !== id) return reject('SALES_PARCEL_MISMATCH')
-      if (typeof sale.TRNS_DSCR !== 'string' || !sale.TRNS_DSCR.trim()) return reject('MISSING_TRANSFER_TYPE')
+      if (typeof sale.TRNS_DSCR !== 'string' || !sale.TRNS_DSCR.trim()) {
+        untyped.push(sale.SALEDT)
+        continue
+      }
       // A life estate, lien or miscellaneous instrument need not convey ownership.
       if (!/^(?:[A-Z ]*\bDEED|QUIT CLAIM)$/i.test(sale.TRNS_DSCR.trim())) continue
       if (!Number.isFinite(sale.PRICE) || sale.PRICE < 0) return reject('INVALID_SALE_PRICE')
@@ -47,8 +52,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       deeds.push({ ...sale, source: 'source_http_request_' + name })
     }
   }
-  if (!deeds.length) return skip('NO_QUALIFYING_SALE')
   deeds.sort((a,b) => b.SALEDT - a.SALEDT)
+  // An old row without a type is left out. A row that could be the latest transfer is not.
+  if (untyped.some(day => !Number.isInteger(day) || !(day < deeds[0]?.SALEDT))) return reject('MISSING_TRANSFER_TYPE')
+  if (!deeds.length) return skip('NO_QUALIFYING_SALE')
   if (deeds[0].SALEDT === deeds[1]?.SALEDT) return reject('AMBIGUOUS_LATEST_DEED')
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await writeJson('source_http_request', request)
@@ -102,16 +109,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 }
 
 // Each handler is shipped alone. Preserve street directionals and explicit unit identifiers.
-function address(line, cityZip) {
+function address(line, cityZip, vacant) {
   const city = /^([A-Z][A-Z .'-]*?)[ ,]+(?:FL|FLORIDA)[ ,]+(\d{5})(?:-(\d{4}))?$/.exec(cityZip.trim().toUpperCase())
   let street = line.toUpperCase().trim().replace(/\s+/g, ' ').replace(/\.(?= |$)/g, '')
   const unit = /[ ,]+(?:(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)(?:\s+#?\s*|#|(?=\d))|#\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(street)
   if (unit) street = street.slice(0, unit.index)
-  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !/^\d+[A-Z]?(?:-\d+)? [A-Z\d '&-]+$/.test(street) ||
+  // The lexicon accepts a street without a house number for a LandParcel without a building only.
+  const numberless = vacant && !unit && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
+  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !(numberless ? /^(?!(?:.* )?(?:AND|AT|OFF?|NEAR) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+)? [A-Z\d '&-]+$/).test(street) ||
       /\b(?:UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street) ||
       /^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city[1])) return null
   const parts = street.split(' ')
-  const number = parts.shift()
+  const number = numberless ? null : parts.shift()
   const directions = {N:'N',S:'S',E:'E',W:'W',NE:'NE',NW:'NW',SE:'SE',SW:'SW',NORTH:'N',SOUTH:'S',EAST:'E',WEST:'W'}
   const suffixes = {
     STREET:'St', AVENUE:'Ave', BOULEVARD:'Blvd', CIRCLE:'Cir', COURT:'Ct', DRIVE:'Dr', HIGHWAY:'Hwy',
@@ -124,7 +133,8 @@ function address(line, cityZip) {
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
   const pre = parts.length > 1 && directions[parts[0]] ? directions[parts.shift()] : null
   const name = parts.join(' ')
-  if (!parseInt(number,10) || !/[A-Z]/.test(name) || /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
+  const road = suffix && !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b))/.test(name) || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(name)
+  if (!(numberless ? road : parseInt(number,10)) || !/[A-Z]/.test(name) || /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
       /\b(?:RD|ST|LN|DR|AVE|CT|BLVD|ROAD|DRIVE|STREET) \d+[A-Z]?$/.test(name) && !/^(?:STATE|COUNTY|US) /.test(name))
     return null
   return {
