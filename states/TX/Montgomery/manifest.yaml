@@ -1,5 +1,6 @@
 version: 1
 sources:
+  certified_2026: {mode: bulk, host: drive.usercontent.google.com}
   prod_container:
     mode: direct
     host: prod-container.trueprodigyapi.com
@@ -7,6 +8,7 @@ sources:
     mode: list
     host: cms1files.revize.com
 datasets:
+  certified_parcels: {sources: [certified_2026], assemble: by_pid}
   prod_container:
     sources:
     - prod_container
@@ -14,6 +16,8 @@ datasets:
     sources:
     - cms1files
 transforms:
+  county_roll: {dataset: certified_parcels}
+  tax_roll: {dataset: certified_parcels}
   county_prod_container:
     dataset: prod_container
   sales_history_prod_container:
@@ -25,10 +29,12 @@ transforms:
 publications:
   County:
   - county_prod_container
+  - county_roll
   Sales History:
   - sales_history_prod_container
   Tax:
   - tax_prod_container
+  - tax_roll
   Property Improvement:
   - property_improvement_cms1files
 publication_identities:
@@ -36,3 +42,15 @@ publication_identities:
   - parcel_identifier
   Sales History:
   - parcel_identifier
+  Tax: [parcel_identifier]
+publication_priority:
+  County:
+    - transform: county_prod_container
+      hosts: [prod-container.trueprodigyapi.com]
+    - transform: county_roll
+      hosts: [drive.usercontent.google.com]
+  Tax:
+    - transform: tax_prod_container
+      hosts: [prod-container.trueprodigyapi.com]
+    - transform: tax_roll
+      hosts: [drive.usercontent.google.com]
