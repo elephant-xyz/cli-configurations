@@ -73,11 +73,11 @@ function situs(card) {
   const { 0: [, values], 2: buildings } = card.parcel.sections;
   if (
     !numbered &&
-    (unit || values?.length !== 1 || values[0].id !== card.id || values[0].impmarket !== '$0' ||
+    (unit || values?.length !== 1 || values[0]?.id !== card.id || values[0].impmarket !== '$0' ||
       !Array.isArray(buildings) || !buildings.every((list) => Array.isArray(list) && !list.length) ||
       !(address.street_suffix_type || /^(?:(?:US|STATE|COUNTY) )?(?:HIGHWAY|HWY) \d+[A-Z]?$/.test(address.street_name)) ||
-      !/^[A-Z0-9 '-]+$/.test(address.street_name) ||
-      /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|-)(?: |$))/.test(address.street_name))
+      !/^[A-Z0-9 ']+$/.test(address.street_name) ||
+      /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE|COR|CORNER)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR)(?: |$))/.test(address.street_name))
   )
     return { reason: 'NO_HOUSE_NUMBER' };
   return address;

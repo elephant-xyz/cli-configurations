@@ -32,10 +32,11 @@ for (const transform of ['county', 'tax', 'sales_history'])
       assert.deepEqual([address?.street_number, address?.street_pre_directional_text, address?.street_name, address?.street_suffix_type, files?.property.property_type],
         [number, pre, name, suffix, 'LandParcel'], situs + ' ' + reason)
     }
+    assert.equal((await run(transform, '100 SAMPLE OAK RD', { impmarket: '$5,000', buildings: [[{ id: ID }], []] })).files.normalized_address.street_number, '100')
     for (const [situs, evidence] of [
       ['SAMPLE OAK RD', { impmarket: '$5,000' }], ['SAMPLE OAK RD', { impmarket: null }], ['SAMPLE OAK RD', { buildings: [[{ id: ID }], []] }],
       ['SAMPLE OAK RD', { buildings: [[], [{ id: ID }]] }], ['SAMPLE OAK RD', { buildings: null }], ['SAMPLE OAK RD', { more: [{ id: ID, impmarket: '$5,000' }] }], ['SAMPLE OAK RD UNIT 5'], ['VIA SAMPLE'], ['UNNAMED RD'],
-      ['0 SAMPLE OAK RD'], ['SAMPLE AND OAK RD'], ['SAMPLE DR - OAK RD'], ['100-29 SAMPLE DR'], ['LOT5 SAMPLE DR'], ['US HWY'], ['PUBLIC RIGHT OF WAY'], ['10-13-65'],
+      ['0 SAMPLE OAK RD'], ['SAMPLE AND OAK RD'], ['SAMPLE DR - OAK RD'], ['SAMPLE DR-OAK RD'], ['100-29 SAMPLE DR'], ['LOT5 SAMPLE DR'], ['US HWY'], ['PUBLIC RIGHT OF WAY'], ['10-13-65'],
     ]) assert.equal((await run(transform, situs, evidence)).reason, 'NO_HOUSE_NUMBER', situs + ' ' + JSON.stringify(evidence))
     assert.equal((await run(transform, '100 N')).reason, 'INVALID_SITUS_STREET')
   })
