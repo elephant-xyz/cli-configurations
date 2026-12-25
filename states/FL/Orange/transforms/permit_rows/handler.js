@@ -3,7 +3,7 @@ const suffixes = Object.fromEntries(
     .split(' ')
     .map((s) => [s.toUpperCase(), s])
     .concat(
-      'AV Ave,AVENUE Ave,BV Blvd,BOULEVARD Blvd,PY Pkwy,PARKWAY Pkwy,TL Trl,TRAIL Trl,CIRCLE Cir,TERRACE Ter,STREET St,STR St,DRIVE Dr,ROAD Rd,LANE Ln,COURT Ct,PLACE Pl,CROSSING Xing'
+      'AV Ave,AVENUE Ave,BV Blvd,BOULEVARD Blvd,PY Pkwy,PARKWAY Pkwy,TL Trl,TRAIL Trl,CIRCLE Cir,TERRACE Ter,STREET St,STR St,DRIVE Dr,ROAD Rd,LANE Ln,COURT Ct,PLACE Pl,CROSSING Xing,WY Way,LP Loop,GLEN Gln,PZ Plz,PLAZA Plz,BL Blvd,BLV Blvd,COVE Cv'
         .split(',')
         .map((s) => s.split(' ')),
     ),
@@ -12,7 +12,11 @@ const direction = /^[NS][EW]?$|^[EW]$/;
 
 // The same form as transform `permits`. It also reads a unit without a label, a range, and a street without a number.
 function address(line) {
-  let text = line.split('\n')[0].toUpperCase().replace(/(?:, *[A-Z ]+|[ ,]+ORLANDO),? FL \d{5}.*$/, '').replace(/\.(?= |$)/g, '');
+  let text = line
+    .toUpperCase()
+    .replace(/(?:, *[A-Z ]+|[ ,]+ORLANDO),? FL(?: \d{5}.*)?$/, '')
+    .replace(/\.(?= |$)/g, '')
+    .replace(/(\d) (ST|ND|RD|TH)(?= (?:ST|AVE?)\b)/, '$1$2');
   let unit = null;
   text = text.replace(/[ ,]+(?:#|(?:APT|UNIT|STE|SUITE)\b)[\s#-]*(.*)$/, (_, id) => ((unit = id.trim() || null), ''));
   const [, number = null, street] = /^(?:([1-9]\d*(?:-?[A-Z]| [A-DF-MO-RT-VX-Z](?=  )|\s*[-&/+]\s*\d+| 1\/2)?) +)?(.*)$/.exec(text.replace(/^[^A-Z1-9]+/, '').trim());
@@ -21,7 +25,14 @@ function address(line) {
   const end = parts.findLastIndex((s, i) => i && suffixes[s]);
   const from = end + 1 + (end > 0 && direction.test(parts[end + 1]));
   const rest = parts.slice(from).join(' ');
-  if (number && end > 0 && !unit && !/^(?:STATE|COUNTY)$/.test(parts[end - 1]) && /^[A-Z0-9][A-Z0-9 &+\/-]*$/.test(rest) && (/\d/.test(rest) || rest.length === 1)) {
+  if (
+    number &&
+    end > 0 &&
+    !unit &&
+    !/^(?:STATE|COUNTY)$/.test(parts[end - 1]) &&
+    /^(?!\d\d-\d\d-\d\d-)[A-Z0-9][A-Z0-9 &+\/-]*$/.test(rest) &&
+    (/\d/.test(rest) || rest.length === 1)
+  ) {
     unit = rest;
     parts.splice(from);
   }
@@ -30,7 +41,7 @@ function address(line) {
   const suffix = parts.length > 1 ? suffixes[parts.at(-1)] : null;
   if (suffix) parts.pop();
   const name = parts.join(' ');
-  if (!/[A-Z]/.test(name) || (!number && (!suffix || /[&+/]| (?:TO|AND|COR) /.test(street)))) return null;
+  if (!(suffix ? /\w/ : /[A-Z]/).test(name) || (!number && (!suffix || /[&+/]| (?:TO|AND|COR) /.test(street)))) return null;
   return {
     street_number: number?.replace(/ (?!1\/)|\s{2,}/g, '') ?? null,
     street_name: name,
@@ -48,6 +59,8 @@ function address(line) {
   };
 }
 
+// The city gives these to permits all over the city, the second one to 20,800 addresses on 5,500 streets.
+const placeholders = ['000000000000000', '312130317400021'];
 const types = {
   'Building Permit': 'GeneralBuilding',
   'Demolition Permit': 'Demolition',
@@ -63,6 +76,9 @@ const types = {
 };
 const worktypes = {
   'Building Permit': {
+    Sign: null,
+    Tent: null,
+    Dumpster: null,
     Roof: 'Roofing',
     Fence: 'Fencing',
     SFR: 'ResidentialConstruction',
@@ -70,6 +86,8 @@ const worktypes = {
     Addition: 'BuildingAddition',
     Solar: 'Solar',
   },
+  // Permits of the fire department for events, tents and fireworks.
+  'Fire Permit': { 'FD-TPA': null, 'FD-SEP': null },
   Electrical: { Solar: 'Solar' },
   Plumbing: { Solar: 'Solar', Irrigation: 'LandscapeIrrigation' },
   History: {
@@ -107,14 +125,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const source = input.captures.captures[0].request;
   const doc = input.capture_documents.permit;
   if (!(row.application_type in types)) return reject('INVALID_PERMIT_TYPE');
-  const situs = address(row.permit_address);
+  const lines = row.permit_address.split('\n').map(address);
+  const situs = lines.find((line) => line?.street_number) ?? lines.find(Boolean);
   if (!situs) return reject('NO_USABLE_ADDRESS');
   const issued = day(row.issue_permit_date);
+  const final = day(row.final_date);
+  const byWork = worktypes[row.application_type] ?? {};
   const permit = {
     permit_number: row.permit_number,
     permit_issue_date: issued,
-    final_inspection_date: day(row.final_date),
-    improvement_type: worktypes[row.application_type]?.[row.worktype] ?? types[row.application_type],
+    final_inspection_date: final && issued && final < issued ? null : final,
+    improvement_type:
+      row.worktype in byWork ? byWork[row.worktype] : types[row.application_type],
     improvement_action: actions[row.worktype] ?? null,
     improvement_status:
       statuses[row.application_status] ??
@@ -123,7 +145,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     contractor_type: null,
   };
   // A permit can name several parcels. The schema links it to one, so take the first. The document has them all.
-  const parcel = /^\d{6}[A-Z0-9]{9}(?= \*|$)/.exec(row.parcel_number)?.[0];
+  const parcel = row.parcel_number
+    .split(' * ')
+    .find((id) => /^\d{6}[A-Z0-9]{9}$/.test(id) && !placeholders.includes(id));
   const link = (type, from, to, name = type) => writeRelationship({ type, name, from, to });
   await writeJson('source_http_request', source);
   await link(

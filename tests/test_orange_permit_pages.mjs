@@ -82,11 +82,22 @@ test('old permits get their type from the work type', async () => {
   assert.equal(await type('History', 'Tent'), null)
   assert.equal(await type('Plumbing', 'Irrigation'), 'LandscapeIrrigation')
   assert.equal(await type('Engineering', 'Other'), null)
+  assert.equal(await type('Fire Permit', 'FD-TPA'), null)
+  assert.equal(await type('Fire Permit', 'FA'), 'FireProtectionSystem')
   assert.equal((await one({ application_type: 'New Type' })).rejected, 'INVALID_PERMIT_TYPE')
 })
 
 test('a permit on several parcels is linked to the first, also when the list is cut', async () => {
   assert.equal((await one({ parcel_number: '990000000000010 * 990000000000020 * 9900000' })).parcel.parcel_identifier, '990000000000010')
+})
+
+test("the city's placeholder is not a parcel", async () => {
+  assert.equal((await one({ parcel_number: '000000000000000 * 990000000000020' })).parcel.parcel_identifier, '990000000000020')
+  assert.equal((await one({ parcel_number: '312130317400021' })).parcel, undefined)
+})
+
+test('a final date before the issue date is left out', async () => {
+  assert.equal((await one({ final_date: '2020-06-10T00:00:00.000' })).property_improvement.final_inspection_date, null)
 })
 
 test('a permit needs an address, not a parcel', async () => {
@@ -106,6 +117,11 @@ test('address forms', async () => {
     ['100 1/2 S SAMPLE AVE.', '100 1/2', 'S', 'SAMPLE', 'Ave', null, null],
     ['100   -120 SAMPLE CT', '100-120', null, 'SAMPLE', 'Ct', null, null],
     ['100 SAMPLE CIR, ORLANDO, FL 32800', '100', null, 'SAMPLE', 'Cir', null, null],
+    ['100 SAMPLE DR ORLANDO FL', '100', null, 'SAMPLE', 'Dr', null, null],
+    ['100 SAMPLE DR\n05-23-31-2000-00-551', '100', null, 'SAMPLE', 'Dr', null, null],
+    ['NEW BUILDING\n100 SAMPLE DR', '100', null, 'SAMPLE', 'Dr', null, null],
+    ['100   33 RD ST 4', '100', null, '33RD', 'St', null, '4'],
+    ['100 36 ST', '100', null, '36', 'St', null, null],
     ['E SAMPLE CENTER RD', null, 'E', 'SAMPLE CENTER', 'Rd', null, null],
     ['100   STATE ROAD 400', '100', null, 'STATE ROAD 400', null, null, null],
   ]) {
