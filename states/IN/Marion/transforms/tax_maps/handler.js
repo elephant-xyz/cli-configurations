@@ -125,12 +125,12 @@ const canon = s => clean(s).toUpperCase().replace(/\bAV\.?$/,'AVE').replace(/[.,
 const numeric = s => Number(String(s).replace(/[$,]/g,''));
 
 function address(street,city,state,zip) {
-  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AV|AVE|RD|PL|DR|BLVD|LN|CT|WAY|CIR|PKWY|TER|TRL|HWY|PIKE)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$/.exec(clean(street).toUpperCase());
+  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AV|AVE|RD|PL|DR|BLVD|LN|CT|WAY|WA|CROSSING|XING|CIR|PKWY|TER|TRL|HWY|PIKE)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$/.exec(clean(street).toUpperCase());
   const z = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(zip);
   const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|UNIT|APT|STE|SUITE)\b|^0+$/i;
   if (!m || !z || !/^[A-Z .'-]+$/.test(city) || !/^[A-Z]{2}$/.test(state) ||
       [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
-  const suffix=m[4]==='AV'?'AVE':m[4];
+  const suffix=({AV:'AVE', WA:'WAY', CROSSING:'XING'})[m[4]] || m[4];
   return {
     country_code:'US',state_code:state,city_name:city,postal_code:z[1],plus_four_postal_code:z[2]||null,
     street_number:m[1],street_pre_directional_text:m[2]||null,street_name:m[3],

@@ -125,12 +125,12 @@ const canon = s => clean(s).toUpperCase().replace(/\bAV\.?$/,'AVE').replace(/[.,
 const numeric = s => Number(String(s).replace(/[$,]/g,''));
 
 function address(street,city,state,zip) {
-  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AV|AVE|RD|PL|DR|BLVD|LN|CT|WAY|CIR|PKWY|TER|TRL|HWY|PIKE)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$/.exec(clean(street).toUpperCase());
+  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AV|AVE|RD|PL|DR|BLVD|LN|CT|WAY|WA|CROSSING|XING|CIR|PKWY|TER|TRL|HWY|PIKE)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$/.exec(clean(street).toUpperCase());
   const z = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(zip);
   const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|UNIT|APT|STE|SUITE)\b|^0+$/i;
   if (!m || !z || !/^[A-Z .'-]+$/.test(city) || !/^[A-Z]{2}$/.test(state) ||
       [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
-  const suffix=m[4]==='AV'?'AVE':m[4];
+  const suffix=({AV:'AVE', WA:'WAY', CROSSING:'XING'})[m[4]] || m[4];
   return {
     country_code:'US',state_code:state,city_name:city,postal_code:z[1],plus_four_postal_code:z[2]||null,
     street_number:m[1],street_pre_directional_text:m[2]||null,street_name:m[3],
@@ -242,17 +242,25 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     return iso;
   }
   const transfers = [];
-  for (const c of front.filter(c=>c.y>475 && c.y<585 && c.x>=396 && c.x<451 && /^[A-Z][a-z]{2} \d{2}, \d{4}$/.test(c.value))) {
+  const transferCells = (left,right) => front.filter(c=>c.y>475 && c.y<585 && c.x>=left && c.x<right);
+  const types = transferCells(740,790);
+  const dates = transferCells(396,451);
+  const prices = transferCells(677,740);
+  // Some older sales have a blank Date column. Use only an explicit date
+  // printed on that same transfer, never the date from an adjacent row.
+  if (types.length!==prices.length || dates.some(d=>!types.some(c=>Math.abs(c.y-d.y)<1.3))) throw invalidSourceRecord;
+  for (const c of types) {
     const price = at(front,c.y,677,740);
-    const type = at(front,c.y,740,790);
-    if (!/^\d[\d,]*\.\d{2}$/.test(price) || !type || c.value==='Jan 01, 1900') throw invalidSourceRecord;
-    const data = {ownership_transfer_date:date(c.value)};
+    const recorded = at(front,c.y,396,451);
+    const stamp = / - ([A-Z][a-z]{2} \d{2}, \d{4})$/.exec(at(front,c.y,451,650,1.5));
+    const execution = stamp && stamp[1]!=='Jan 01, 1900' ? date(stamp[1]) : null;
+    if (!/^\d[\d,]*\.\d{2}$/.test(price) || (recorded && (!/^[A-Z][a-z]{2} \d{2}, \d{4}$/.test(recorded) || recorded==='Jan 01, 1900'))) throw invalidSourceRecord;
+    if (!recorded && (c.value!=='Sale' || !execution)) throw invalidSourceRecord;
+    const data = {ownership_transfer_date:recorded ? date(recorded) : execution};
     // A zero for an administrative transfer does not document a purchase.
     if (numeric(price)>0) data.purchase_price_amount = numeric(price);
-    transfers.push({data,source:'report'});
+    transfers.push({data,execution,source:'report'});
   }
-  if (front.filter(c=>c.y>475 && c.y<585 && c.x>=740 && c.x<790).length!==transfers.length)
-    throw invalidSourceRecord;
   const deed = field('Deed Type');
   const filed = field('File Date'), executed = field('Deed Date');
   if (deed && executed && !/^(?:1\/1\/1900|0\/)/.test(executed)) {

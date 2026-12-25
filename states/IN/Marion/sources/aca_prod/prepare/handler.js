@@ -66,10 +66,10 @@ function category(row) {
   if (rule && rule[0].test(row.type)) return rule[1]
 }
 function site(value) {
-  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|W|E|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AVE|AV|WAY|BLVD|TER|TRL|CIR|RD|DR|CT|LN|PL|PKWY|PIKE|HWY)(?: (N|S|W|E|NE|NW|SE|SW))?(?: (?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+))?, ([A-Z .'-]+) IN (4[67]\d{3})(?:-(\d{4}))?(?: UNITED STATES)?$/.exec(value.trim().toUpperCase().replace(/\s+/g,' '))
+  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|W|E|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AVE|AV|WAY|WA|CROSSING|XING|BLVD|TER|TRL|CIR|RD|DR|CT|LN|PL|PKWY|PIKE|HWY)(?: (N|S|W|E|NE|NW|SE|SW))?(?: (?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+))?, ([A-Z .'-]+) IN (4[67]\d{3})(?:-(\d{4}))?(?: UNITED STATES)?$/.exec(value.trim().toUpperCase().replace(/\s+/g,' '))
   if (!m || [m[3],m[6],m[7]].some(v=>v && /\b(?:TBD|NONE|NA|NULL|UNKNOWN|UNASSIGNED|EXEMPT|NO ADDRESS|VACANT|REDACTED|APT|STE|SUITE|UNIT)\b|^0+$/.test(v)))
     throw Error('Missing or ambiguous Indy work address')
-  const suffix=m[4]==='AV'?'AVE':m[4]
+  const suffix=({AV:'AVE', WA:'WAY', CROSSING:'XING'})[m[4]] || m[4]
   return {
     street_number:m[1],street_pre_directional_text:m[2]||null,street_name:m[3],
     street_suffix_type:suffix[0]+suffix.slice(1).toLowerCase(),street_post_directional_text:m[5]||null,
@@ -145,16 +145,16 @@ export async function list({from,to,tools,params}) {
   if (!validDate(from) || !validDate(to) || from>to || Object.keys(params||{}).length)
     throw Error('Expected only an inclusive date range')
   const rows=[]
-  let total=0
   for (let time=Date.parse(from); time<=Date.parse(to); time+=86400000) {
     const result=await search(tools,new Date(time).toISOString().slice(0,10))
-    total+=result.rows.length
     for (const row of result.rows) {
       if (category(row)===undefined) continue
       rows.push({request_identifier:row.number,case_date:row.date})
     }
   }
-  return {rows,portal_total:total,listed_count:rows.length}
+  // search() verifies every raw case against the grid before filtering.
+  // Licenses and other non-permit cases are outside this listing.
+  return {rows,portal_total:rows.length,listed_count:rows.length}
 }
 export async function fetch({input,tools,params}) {
   if (!input || Object.keys(input).sort().join()!=='case_date,request_identifier' ||

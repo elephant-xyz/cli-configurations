@@ -125,12 +125,12 @@ const canon = s => clean(s).toUpperCase().replace(/\bAV\.?$/,'AVE').replace(/[.,
 const numeric = s => Number(String(s).replace(/[$,]/g,''));
 
 function address(street,city,state,zip) {
-  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AV|AVE|RD|PL|DR|BLVD|LN|CT|WAY|CIR|PKWY|TER|TRL|HWY|PIKE)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$/.exec(clean(street).toUpperCase());
+  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AV|AVE|RD|PL|DR|BLVD|LN|CT|WAY|WA|CROSSING|XING|CIR|PKWY|TER|TRL|HWY|PIKE)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$/.exec(clean(street).toUpperCase());
   const z = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(zip);
   const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|UNIT|APT|STE|SUITE)\b|^0+$/i;
   if (!m || !z || !/^[A-Z .'-]+$/.test(city) || !/^[A-Z]{2}$/.test(state) ||
       [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
-  const suffix=m[4]==='AV'?'AVE':m[4];
+  const suffix=({AV:'AVE', WA:'WAY', CROSSING:'XING'})[m[4]] || m[4];
   return {
     country_code:'US',state_code:state,city_name:city,postal_code:z[1],plus_four_postal_code:z[2]||null,
     street_number:m[1],street_pre_directional_text:m[2]||null,street_name:m[3],
@@ -218,7 +218,9 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
 
   const blank = keys => Object.fromEntries(keys.split(' ').map(k=>[k,null]));
   const residential = card.filter(p=>p.some(c=>['Residential','Agriculture'].includes(c.value)) && p.some(c=>c.value==='Dwelling'));
-  if (residential.length!==1) throw Error('Expected one assessment card with dwelling');
+  const commercial = /^4\d{2}$/.test(field('Use Code')) && card.some(p=>p.some(c=>c.value==='Commercial' && c.x>350 && c.y>570));
+  if (residential.length!==(commercial ? 0 : 1)) throw invalidSourceRecord;
+  if (commercial) property.property_usage_type='Commercial';
   const b = residential[0];
   const features = [];
   const groups = {};
@@ -230,93 +232,97 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     const is_finished = /Bedroom|Bathroom|Family Room|Dining Room/.test(space_type);
     features.push({...blank('space_type space_type_index flooring_material_type size_square_feet has_windows window_design_type window_material_type window_treatment_type is_finished furnished paint_condition flooring_wear clutter_level visible_damage countertop_material cabinet_style fixture_finish_quality design_style natural_light_quality decor_elements pool_type pool_equipment spa_type safety_features view_type lighting_features condition_issues is_exterior pool_condition pool_surface_type pool_water_quality'),space_type,space_type_index:String(n),size_square_feet,is_exterior,is_finished,...extra});
   }
-  // Read actual construction year (not effective age), area and completion.
-  // The summary includes unfinished basements, so use Fin.Liv.Area for living space.
-  const rows = b.filter(c=>c.x>=360 && c.x<380 && c.y<=251 && /^\d{4}$/.test(c.value)).map(c=>{
-    const col = (lo,hi) => at(b,c.y,lo,hi,0.2);
-    const size = col(500,540), dims = /^(\d+)x(\d+)$/i.exec(size);
-    return {use:col(249,300),year:+c.value,effective:+col(381,405),units:+col(560,576),size:dims ? +dims[1]*+dims[2] : numeric(size),
-      material:col(313,343),complete:col(660,686)==='100'};
-  });
-  const house = rows.find(r=>r.use==='Dwelling');
-  if (!house?.year || !house.size || rows.filter(r=>r.use==='Dwelling').length!==1) throw invalidSourceRecord;
-  if (property.property_structure_built_year && house.year!==property.property_structure_built_year) throw invalidSourceRecord;
-  if (house.effective>=house.year && house.effective<=+field('Year')) property.property_effective_built_year=house.effective;
-  if (house.complete) property.build_status = 'Improved';
-  const structure = blank('architectural_style_type attachment_type exterior_wall_material_primary exterior_wall_material_secondary exterior_wall_condition exterior_wall_insulation_type flooring_material_primary flooring_material_secondary subfloor_material flooring_condition interior_wall_structure_material interior_wall_surface_material_primary interior_wall_surface_material_secondary interior_wall_finish_primary interior_wall_finish_secondary interior_wall_condition roof_covering_material roof_underlayment_type roof_structure_material roof_design_type roof_condition roof_age_years gutters_material gutters_condition roof_material_type foundation_type foundation_material foundation_waterproofing foundation_condition ceiling_structure_material ceiling_surface_material ceiling_insulation_type ceiling_height_average ceiling_condition exterior_door_material interior_door_material window_frame_material window_glazing_type window_operation_type window_screen_material primary_framing_material secondary_framing_material structural_damage_indicators');
-  const stories = numeric(at(b,580,91,122,2));
-  if (stories>0) structure.number_of_stories = stories;
-  if (house.material==='Brick') structure.exterior_wall_material_primary='Brick';
-  if (house.material==='Concr' && b.some(c=>c.value==='Blk' && c.x>310 && c.y>241)) structure.exterior_wall_material_primary='Concrete Block';
-  const floorRows = b.filter(c=>c.x>=125 && c.x<160 && c.y>450 && c.y<529 && /^(?:\d\.\d{2}|Basement|Attic)$/.test(c.value));
-  let living = 0;
-  for (const c of floorRows) {
-    const size = numeric(at(b,c.y,94,125)), finished = numeric(at(b,c.y,169,210));
-    if (!size) continue;
-    if (finished > size) throw Error('Invalid finished area');
-    const type = c.value==='Basement' || c.value==='Attic' ? c.value : 'Floor';
-    space(type,size,finished ? {livable_area_sq_ft:finished,is_finished:finished===size} : {});
-    if (finished && type!=='Basement') living+=finished;
-    if (finished && c.value==='1.00') structure.finished_base_area=finished;
-    if (finished && +c.value>1) structure.finished_upper_story_area=(structure.finished_upper_story_area||0)+finished;
-    if (finished && type==='Basement') structure.finished_basement_area=finished;
-  }
-  const dwelling='layout_'+(features.length+1);
-  const conditioned=b.find(c=>c.x>=130 && c.x<160 && c.value.startsWith('Air Conditioning'));
-  const air=conditioned && numeric(at(b,conditioned.y,105,130,0.3));
-  if (air>house.size) throw Error('Air-conditioned area exceeds dwelling area');
-  space('Building',house.size,{built_year:house.year,is_finished:living>0,
-    ...(living?{livable_area_sq_ft:living}:{}),...(air>0?{area_under_air_sq_ft:air}:{})});
-
-  for (const row of rows) {
-    const type = row.use==='Swimming Pool' ? 'Pool Area' :
-      /^T3 /.test(row.use) ? 'Building' : {'Main Garage':'Detached Garage','Utility Shed':'Shed','Patio-Pine-':'Patio','Lean-to':'Building','Garage':'Detached Garage'}[row.use];
-    if (type && row.size) {
-      if (row.units>100) throw invalidSourceRecord;
-      for (let i=0;i<(row.units||1);i++) space(type,row.size,{built_year:row.year,is_exterior:type==='Pool Area' || type==='Patio'});
+  // Commercial cards have a different layout. Retain the common parcel,
+  // tax and transfer facts without treating office space as a dwelling.
+  let structure = {}, utility = {}, dwelling;
+  if (b) {
+    // Read actual construction year (not effective age), area and completion.
+    // The summary includes unfinished basements, so use Fin.Liv.Area for living space.
+    const rows = b.filter(c=>c.x>=360 && c.x<380 && c.y<=251 && /^\d{4}$/.test(c.value)).map(c=>{
+      const col = (lo,hi) => at(b,c.y,lo,hi,0.2);
+      const size = col(500,540), dims = /^(\d+)x(\d+)$/i.exec(size);
+      return {use:col(249,300),year:+c.value,effective:+col(381,405),units:+col(560,576),size:dims ? +dims[1]*+dims[2] : numeric(size),
+        material:col(313,343),complete:col(660,686)==='100'};
+    });
+    const house = rows.find(r=>r.use==='Dwelling');
+    if (!house?.year || !house.size || rows.filter(r=>r.use==='Dwelling').length!==1) throw invalidSourceRecord;
+    if (property.property_structure_built_year && house.year!==property.property_structure_built_year) throw invalidSourceRecord;
+    if (house.effective>=house.year && house.effective<=+field('Year')) property.property_effective_built_year=house.effective;
+    if (house.complete) property.build_status = 'Improved';
+    structure = blank('architectural_style_type attachment_type exterior_wall_material_primary exterior_wall_material_secondary exterior_wall_condition exterior_wall_insulation_type flooring_material_primary flooring_material_secondary subfloor_material flooring_condition interior_wall_structure_material interior_wall_surface_material_primary interior_wall_surface_material_secondary interior_wall_finish_primary interior_wall_finish_secondary interior_wall_condition roof_covering_material roof_underlayment_type roof_structure_material roof_design_type roof_condition roof_age_years gutters_material gutters_condition roof_material_type foundation_type foundation_material foundation_waterproofing foundation_condition ceiling_structure_material ceiling_surface_material ceiling_insulation_type ceiling_height_average ceiling_condition exterior_door_material interior_door_material window_frame_material window_glazing_type window_operation_type window_screen_material primary_framing_material secondary_framing_material structural_damage_indicators');
+    const stories = numeric(at(b,580,91,122,2));
+    if (stories>0) structure.number_of_stories = stories;
+    if (house.material==='Brick') structure.exterior_wall_material_primary='Brick';
+    if (house.material==='Concr' && b.some(c=>c.value==='Blk' && c.x>310 && c.y>241)) structure.exterior_wall_material_primary='Concrete Block';
+    const floorRows = b.filter(c=>c.x>=125 && c.x<160 && c.y>450 && c.y<529 && /^(?:\d\.\d{2}|Basement|Attic)$/.test(c.value));
+    let living = 0;
+    for (const c of floorRows) {
+      const size = numeric(at(b,c.y,94,125)), finished = numeric(at(b,c.y,169,210));
+      if (!size) continue;
+      if (finished > size) throw Error('Invalid finished area');
+      const type = c.value==='Basement' || c.value==='Attic' ? c.value : 'Floor';
+      space(type,size,finished ? {livable_area_sq_ft:finished,is_finished:finished===size} : {});
+      if (finished && type!=='Basement') living+=finished;
+      if (finished && c.value==='1.00') structure.finished_base_area=finished;
+      if (finished && +c.value>1) structure.finished_upper_story_area=(structure.finished_upper_story_area||0)+finished;
+      if (finished && type==='Basement') structure.finished_basement_area=finished;
     }
+    dwelling='layout_'+(features.length+1);
+    const conditioned=b.find(c=>c.x>=130 && c.x<160 && c.value.startsWith('Air Conditioning'));
+    const air=conditioned && numeric(at(b,conditioned.y,105,130,0.3));
+    if (air>house.size) throw Error('Air-conditioned area exceeds dwelling area');
+    space('Building',house.size,{built_year:house.year,is_finished:living>0,
+      ...(living?{livable_area_sq_ft:living}:{}),...(air>0?{area_under_air_sq_ft:air}:{})});
 
-  }
-  for (const c of b.filter(c=>c.x>565 && c.y>390 && /^sf\s*-/.test(c.value))) {
-    const row = at(b,c.y,565,785,0.2);
-    const m = /(\d+)\s*sf\s*-/.exec(row);
-    const type = /^Porch- Open/i.test(row)?'Open Porch':/^Porch- Enclos/i.test(row)?'Enclosed Porch':
-      /^Stoop/i.test(row)?'Stoop':/^Patio/i.test(row)?'Patio':/Deck/i.test(row)?'Deck':null;
-    if (m && type) space(type,+m[1],{is_exterior:true});
-  }
-  for (const [label,type] of [['Bedrooms','Bedroom'],['Full Baths','Full Bathroom'],['Half Baths','Half Bathroom / Powder Room'],
-      ['Family Room','Family Room'],['Formal Dining Room','Dining Room']]) {
-    const c = b.find(item=>item.value===label && item.x<60);
-    if (!c) continue;
-    const count = +at(b,c.y,65,/Baths/.test(label)?80:104,0.2);
-    if (count>0 && count<=50) for (let i=0;i<count;i++) space(type);
-  }
-  for (const type of ['Attached Garage','Attached Carport']) {
-    const cell=b.find(c=>c.x>=130 && c.x<160 && c.value.startsWith(type));
-    const area=cell && numeric(at(b,cell.y,101,130,0.3));
-    if (area>0) space(type,area,{is_exterior:type==='Attached Carport'});
-  }
-  const utility = blank('cooling_system_type heating_system_type public_utility_type sewer_type water_source_type plumbing_system_type plumbing_system_type_other_description electrical_panel_capacity electrical_wiring_type hvac_condensing_unit_present electrical_wiring_type_other_description solar_panel_type solar_panel_type_other_description smart_home_features smart_home_features_other_description hvac_unit_condition hvac_unit_issues');
-  const fixtures = numeric(at(b,34,85,105,2));
-  if (fixtures>0) utility.plumbing_fixture_count = fixtures;
-  const tick = (page,x,y) => page.checked.some(p=>Math.abs(p.x-x)<2.5 && Math.abs(p.y-y)<3);
-  if (tick(b,90,429)) structure.roof_material_type='Shingle';
-  if (tick(b,199,549)) structure.foundation_type='Full Basement';
-  else if ([558,567,576].some(y=>tick(b,199,y))) structure.foundation_type='Partial Basement';
-  else if (tick(b,235,549)) structure.foundation_type='Crawl Space';
-  else if (b.some(c=>c.value==='Crawl' && c.x>125 && numeric(at(b,c.y,94,125))>0)) structure.foundation_type='Crawl Space';
-  if (tick(b,85,139)) utility.heating_system_type='Central';
-  if (tick(b,85,121)) utility.heating_system_type='HeatPump';
-  if (tick(b,85,95)) utility.cooling_system_type='CentralAir';
-  if (tick(front,54,396)) utility.water_source_type='Public';
-  if (tick(front,54,387)) utility.sewer_type='Public';
-  const ground = features.find(l=>l.space_type==='Floor');
-  if (ground && tick(b,62,322)) {
-    ground.flooring_material_type='Carpet';
-    if (stories===1) structure.flooring_material_primary='Carpet';
-  }
-  if (ground && tick(b,62,349)) ground.flooring_material_type='Wood';
+    for (const row of rows) {
+      const type = row.use==='Swimming Pool' ? 'Pool Area' :
+        /^T3 /.test(row.use) ? 'Building' : {'Main Garage':'Detached Garage','Utility Shed':'Shed','Patio-Pine-':'Patio','Lean-to':'Building','Garage':'Detached Garage'}[row.use];
+      if (type && row.size) {
+        if (row.units>100) throw invalidSourceRecord;
+        for (let i=0;i<(row.units||1);i++) space(type,row.size,{built_year:row.year,is_exterior:type==='Pool Area' || type==='Patio'});
+      }
 
+    }
+    for (const c of b.filter(c=>c.x>565 && c.y>390 && /^sf\s*-/.test(c.value))) {
+      const row = at(b,c.y,565,785,0.2);
+      const m = /(\d+)\s*sf\s*-/.exec(row);
+      const type = /^Porch- Open/i.test(row)?'Open Porch':/^Porch- Enclos/i.test(row)?'Enclosed Porch':
+        /^Stoop/i.test(row)?'Stoop':/^Patio/i.test(row)?'Patio':/Deck/i.test(row)?'Deck':null;
+      if (m && type) space(type,+m[1],{is_exterior:true});
+    }
+    for (const [label,type] of [['Bedrooms','Bedroom'],['Full Baths','Full Bathroom'],['Half Baths','Half Bathroom / Powder Room'],
+        ['Family Room','Family Room'],['Formal Dining Room','Dining Room']]) {
+      const c = b.find(item=>item.value===label && item.x<60);
+      if (!c) continue;
+      const count = +at(b,c.y,65,/Baths/.test(label)?80:104,0.2);
+      if (count>0 && count<=50) for (let i=0;i<count;i++) space(type);
+    }
+    for (const type of ['Attached Garage','Attached Carport']) {
+      const cell=b.find(c=>c.x>=130 && c.x<160 && c.value.startsWith(type));
+      const area=cell && numeric(at(b,cell.y,101,130,0.3));
+      if (area>0) space(type,area,{is_exterior:type==='Attached Carport'});
+    }
+    utility = blank('cooling_system_type heating_system_type public_utility_type sewer_type water_source_type plumbing_system_type plumbing_system_type_other_description electrical_panel_capacity electrical_wiring_type hvac_condensing_unit_present electrical_wiring_type_other_description solar_panel_type solar_panel_type_other_description smart_home_features smart_home_features_other_description hvac_unit_condition hvac_unit_issues');
+    const fixtures = numeric(at(b,34,85,105,2));
+    if (fixtures>0) utility.plumbing_fixture_count = fixtures;
+    const tick = (page,x,y) => page.checked.some(p=>Math.abs(p.x-x)<2.5 && Math.abs(p.y-y)<3);
+    if (tick(b,90,429)) structure.roof_material_type='Shingle';
+    if (tick(b,199,549)) structure.foundation_type='Full Basement';
+    else if ([558,567,576].some(y=>tick(b,199,y))) structure.foundation_type='Partial Basement';
+    else if (tick(b,235,549)) structure.foundation_type='Crawl Space';
+    else if (b.some(c=>c.value==='Crawl' && c.x>125 && numeric(at(b,c.y,94,125))>0)) structure.foundation_type='Crawl Space';
+    if (tick(b,85,139)) utility.heating_system_type='Central';
+    if (tick(b,85,121)) utility.heating_system_type='HeatPump';
+    if (tick(b,85,95)) utility.cooling_system_type='CentralAir';
+    if (tick(front,54,396)) utility.water_source_type='Public';
+    if (tick(front,54,387)) utility.sewer_type='Public';
+    const ground = features.find(l=>l.space_type==='Floor');
+    if (ground && tick(b,62,322)) {
+      ground.flooring_material_type='Carpet';
+      if (stories===1) structure.flooring_material_primary='Carpet';
+    }
+    if (ground && tick(b,62,349)) ground.flooring_material_type='Wood';
+  }
 
   await add('property',property);
   await link('property_has_source_http_request','property','source_http_request_report');
@@ -346,18 +352,25 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     return iso;
   }
   const transfers = [];
-  for (const c of front.filter(c=>c.y>475 && c.y<585 && c.x>=396 && c.x<451 && /^[A-Z][a-z]{2} \d{2}, \d{4}$/.test(c.value))) {
+  const transferCells = (left,right) => front.filter(c=>c.y>475 && c.y<585 && c.x>=left && c.x<right);
+  const types = transferCells(740,790);
+  const dates = transferCells(396,451);
+  const prices = transferCells(677,740);
+  // Some older sales have a blank Date column. Use only an explicit date
+  // printed on that same transfer, never the date from an adjacent row.
+  if (types.length!==prices.length || dates.some(d=>!types.some(c=>Math.abs(c.y-d.y)<1.3))) throw invalidSourceRecord;
+  for (const c of types) {
     const price = at(front,c.y,677,740);
-    const type = at(front,c.y,740,790);
-    if (!/^\d[\d,]*\.\d{2}$/.test(price) || !type || c.value==='Jan 01, 1900') throw invalidSourceRecord;
-    const data = {ownership_transfer_date:date(c.value)};
+    const recorded = at(front,c.y,396,451);
+    const stamp = / - ([A-Z][a-z]{2} \d{2}, \d{4})$/.exec(at(front,c.y,451,650,1.5));
+    const execution = stamp && stamp[1]!=='Jan 01, 1900' ? date(stamp[1]) : null;
+    if (!/^\d[\d,]*\.\d{2}$/.test(price) || (recorded && (!/^[A-Z][a-z]{2} \d{2}, \d{4}$/.test(recorded) || recorded==='Jan 01, 1900'))) throw invalidSourceRecord;
+    if (!recorded && (c.value!=='Sale' || !execution)) throw invalidSourceRecord;
+    const data = {ownership_transfer_date:recorded ? date(recorded) : execution};
     // A zero for an administrative transfer does not document a purchase.
     if (numeric(price)>0) data.purchase_price_amount = numeric(price);
-    const stamp = / - ([A-Z][a-z]{2} \d{2}, \d{4})$/.exec(at(front,c.y,451,650,1.5));
-    transfers.push({data,execution:stamp && stamp[1]!=='Jan 01, 1900' ? date(stamp[1]) : null,source:'report'});
+    transfers.push({data,execution,source:'report'});
   }
-  if (front.filter(c=>c.y>475 && c.y<585 && c.x>=740 && c.x<790).length!==transfers.length)
-    throw invalidSourceRecord;
   const deed = field('Deed Type');
   const filed = field('File Date'), executed = field('Deed Date');
   if (deed && executed && !/^(?:1\/1\/1900|0\/)/.test(executed)) {
@@ -432,7 +445,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   for (const [i,data] of years.entries()) {
     // Only the dwelling row, before neighborhood and trending factors.
     // Other buildings have their own separate costs on the same card.
-    if (data.tax_year === +at(front,596,620,652)) {
+    if (b && data.tax_year === +at(front,596,620,652)) {
       const y = b.find(c=>c.value==='Dwelling' && c.x>=249 && c.x<300)?.y;
       const replacement = numeric(at(b,y,576,615,0.2));
       const depreciated = numeric(at(b,y,636,661,0.2));
