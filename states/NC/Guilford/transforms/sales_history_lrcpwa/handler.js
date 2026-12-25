@@ -1,3 +1,10 @@
+// NCPTS omits .000 and prints the other PIN extensions after a dot.
+function matchesPin(formattedPin, id) {
+  const base = id.slice(0, 4) + '-' + id.slice(4, 6) + '-' + id.slice(6, 10)
+  return formattedPin === base + '.' + id.slice(11) ||
+    (id.endsWith('-000') && formattedPin === base)
+}
+
 // Split one leading compass token only when the source has no separate prefix.
 function streetParts(value, prefix) {
   const street = clean(value)
@@ -29,31 +36,49 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     return name
   }
 
+  if (!captures.some(c => c.name === 'parcel')) throw invalidSourceRecord
   const p = await json('parcel')
   const id = p.pin + '-' + p.pinExt
-  const search = await json('search')
-  const rows = search.results.filter((r) => r.formattedPin?.replace(/-/g, '') === p.pin)
   const land = 'https://lrcpwa.ncptscloud.com/api/'
+  const detail = request('parcel')
+  const selector = input.captures.request_identifier
+  const legacy = captures.some(c => c.name === 'search')
+  if (legacy) {
+    // Retain the original two-response consistency checks for queued archives.
+    const search = await json('search')
+    const rows = search.results.filter(r => matchesPin(r.formattedPin, id))
+    if (
+      captures.length !== 2 || (selector != null && selector !== id) ||
+      request('search').method !== 'GET' || detail.method !== 'GET' ||
+      request('search').url !== land + 'SimpleParcelSearch' ||
+      request('search').multiValueQueryString?.query?.[0] !== id ||
+      detail.url !== land + 'getParcelDetails' ||
+      detail.multiValueQueryString?.ParcelId?.[0] !== p.id ||
+      rows.length !== 1 ||
+      p.formattedPin !== rows[0].formattedPin ||
+      rows[0].isPending ||
+      rows[0].hasNonMappedParcels ||
+      p.reid !== rows[0].reid ||
+      rows[0].id !== p.id ||
+      search.totalCount !== search.results.length ||
+      rows[0].propertyDescription !== p.propertyDescription ||
+      rows[0].totalPropertyValue !== p.totalPropertyValue ||
+      rows[0].propertyAddress1 !== p.propertyAddress1 ||
+      rows[0].propertyAddress2 !== p.propertyAddress2
+    ) throw invalidSourceRecord
+  } else if (
+    captures.length !== 1 || selector !== id + ':' + p.reid ||
+    detail.method !== 'POST' ||
+    detail.url !== land + 'GetParcelDetailsByQueryParam' ||
+    detail.json?.searchKey !== 'reid' ||
+    detail.json.searchValue !== p.reid ||
+    Object.keys(detail.json).length !== 2
+  ) throw invalidSourceRecord
   if (
-    request('search').url !== land + 'SimpleParcelSearch' ||
-    request('parcel').url !== land + 'getParcelDetails' ||
-    request('search').multiValueQueryString.query[0] !== id ||
-    request('parcel').multiValueQueryString.ParcelId[0] !== p.id ||
-    !/^\d{10}-\d{3}$/.test(id) ||
-    typeof p.reid !== 'string' ||
-    !/^\d+$/.test(p.reid) ||
-    p.formattedPin !== rows[0]?.formattedPin ||
-    rows[0]?.isPending ||
-    rows[0]?.hasNonMappedParcels ||
+    !/^\d{10}-\d{3}$/.test(id) || !matchesPin(p.formattedPin, id) ||
+    typeof p.id !== 'string' || !/^\d+$/.test(p.id) ||
+    typeof p.reid !== 'string' || !/^\d+$/.test(p.reid) ||
     p.parcelId !== p.reid ||
-    rows.length !== 1 ||
-    p.reid !== rows[0].reid ||
-    rows[0].id !== p.id ||
-    search.totalCount !== search.results.length ||
-    rows[0].propertyDescription !== p.propertyDescription ||
-    rows[0].totalPropertyValue !== p.totalPropertyValue ||
-    rows[0].propertyAddress1 !== p.propertyAddress1 ||
-    rows[0].propertyAddress2 !== p.propertyAddress2 ||
     p.physicalAddressState !== 'NC' ||
     !/^[1-9]\d*[A-Z]?$/.test(p.physicalAddressStreetNumber) ||
     [p.physicalAddressStreetName, p.physicalAddressCity].some(
@@ -73,25 +98,30 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
   const locality =
     [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ') +
     (p.physicalAddressPlus ? '-' + p.physicalAddressPlus : '')
-  if (clean(p.propertyAddress2) !== clean(locality)) throw Error('Conflicting locality')
-  const street = [
-    p.physicalAddressStreetNumber,
+  if (clean(p.propertyAddress2) !== clean(locality)) throw invalidSourceRecord
+  const number = p.physicalAddressStreetNumber
+  const road = [
     p.physicalAddressDirectionPrefix,
     p.physicalAddressStreetName,
     p.physicalAddressStreetType,
     p.physicalAddressDirectionSuffix,
-    p.physicalAddressStreetMisc,
-  ]
-    .filter(Boolean)
-    .join(' ')
+  ].filter(Boolean).join(' ')
+  const misc = p.physicalAddressStreetMisc
+  // NCPTS prints a bare condo unit last on the property line but immediately
+  // after the house number on both location lines. Require all three to agree.
+  const condo = p.landClass === 'CONDO' && p.pinExt !== '000' && /^[1-9]\d*$/.test(misc)
+  const baseStreet = clean(number + ' ' + road)
+  const street = clean([baseStreet, misc].filter(Boolean).join(' '))
+  const location = condo ? clean(number + ' ' + misc + ' ' + road) : street
   if (
-    clean(street) !== clean(p.propertyAddress1) ||
-    clean(street) !== clean(p.locationAddress) ||
-    clean(street) !== clean(p.formattedPhysicalAddress) ||
-    p.buildings.some((b) => b.address && clean(b.address) !== clean(street)) ||
-    (p.physicalAddressStreetMisc && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(p.physicalAddressStreetMisc))
+    street !== clean(p.propertyAddress1) ||
+    location !== clean(p.locationAddress) ||
+    location !== clean(p.formattedPhysicalAddress) ||
+    p.buildings.some(b => b.address && clean(b.address) !== street &&
+      !(condo && clean(b.address) === baseStreet)) ||
+    (misc && !condo && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(misc))
   )
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   const address = {
     street_number: String(p.physicalAddressStreetNumber),
     ...streetParts(p.physicalAddressStreetName, p.physicalAddressDirectionPrefix),
@@ -107,11 +137,11 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     plus_four_postal_code: p.physicalAddressPlus || null,
   }
   await entity('normalized_address', address)
-  await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
+  if (legacy) await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
   return { p, id, address, entity, link, request, captures, json, key }
 }
 
-async function property({ p, id, entity, link }) {
+async function property({ p, id, entity, link, request }) {
   const b = p.buildings.length === 1 ? p.buildings[0] : null
   const data = {
     parcel_identifier: id,
@@ -143,7 +173,9 @@ async function property({ p, id, entity, link }) {
   await link('property_has_location', 'property', 'location')
   await entity('file', {
     name: 'Guilford NCPTS land record ' + id,
-    original_url: 'https://lrcpwa.ncptscloud.com/api/getParcelDetails?ParcelId=' + p.id,
+    original_url: request('parcel').method === 'POST'
+      ? request('parcel').url
+      : 'https://lrcpwa.ncptscloud.com/api/getParcelDetails?ParcelId=' + p.id,
   })
   await link('property_has_file', 'property', 'file')
 }
