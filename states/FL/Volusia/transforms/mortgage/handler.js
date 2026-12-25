@@ -64,26 +64,26 @@ function situs(printed, unit) {
     .replace(/,?\s([NS])\.?\s?([EW])\.?(?=[ ,])/gi, ' $1$2');
   const known = CITY_END.exec(left);
   // Several properties, a stray number before the house number, or another city such as "WEST DELAND".
-  if (!tail || !known || !ZIP.test(tail[1]) || /(?:\band|&)\s*\d|,\s*\d+\s+[A-Z]|^\d+(?: \d{4,} |\w?\s*,\s*\d)/i.test(left) ||
+  if (!tail || !known || !ZIP.test(tail[1]) || /\b(?:(?:COUNTY|STATE) (?:ROAD|RD)|HIGHWAY|HWY|ROUTE|[CS]R) #|(?:\band|&)\s*\d|,\s*\d+\s+[A-Z]|^\d+(?: \d{4,} |\w?\s*,\s*\d)/i.test(left) ||
       /,(?! *(?:#|(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b))[^,\d]*[A-Z][^,\d]*$/i.test(known[1]) ||
       /\b(?:NORTH|SOUTH|EAST|WEST) $/i.test(left.slice(0, -known[2].length))) return null;
   const letters = (v) => v.replace(/[^A-Z]/gi, '').toUpperCase();
   const city = CITIES.find((c) => letters(c) === letters(known[2]));
   let street = known[1].trim().toUpperCase().replace(/^(\d+) ?- ?(?=\d)/, '$1-').replace(/^(\d+)([NSEW]) (?=[A-Z]|\d+(?:ST|ND|RD|TH)\b)/, '$1 $2 ').replace(/\.(?= |,|$)/g, '');
   // The unit of the legal description, printed without a marker.
-  if (unit && street.endsWith(' ' + unit) && !UNIT.test(street.split(/\s+/).at(-2)) && !/\b(?:(?:COUNTY|STATE) (?:ROAD|RD)|HIGHWAY|HWY|[CS]R) \S+$/.test(street)) street = street.slice(0, -unit.length) + 'UNIT ' + unit;
+  if (unit && street.endsWith(' ' + unit) && !UNIT.test(street.split(/\s+/).at(-2)) && !/\b(?:(?:COUNTY|STATE) (?:ROAD|RD)|HIGHWAY|HWY|ROUTE|U\.?S|[CS]R) \S+$/.test(street)) street = street.slice(0, -unit.length) + 'UNIT ' + unit;
   const address = toAddress(street, city, tail[1], tail[2] ?? null);
   return address && /^[1-9]/.test(address.street_number) && /^(?=.*[A-Z])[A-Z0-9][A-Z0-9 .'-]*$/.test(address.street_name) &&
     // Tax stamps and other lines printed across the clause.
     (address.street_suffix_type || !/ ST [A-Z]|[A-Z]{3}(?:TER|DR|LN|AVE|ST|RD|CT|CIR|BLVD|TRL|WAY|PL|LOOP)$/.test(address.street_name)) &&
     !/[A-Z]\d/.test(address.street_name) &&
-    !/ (?:STREET|AVE|AVENUE|BLVD|CIR|CIRCLE|CT|COURT|DR|DRIVE|LN|LANE|LOOP|PL|RD|ROAD|TER|TRL) [A-Z]| CI$/.test(address.street_name) &&
+    !/ (?:STREET|AVE|AVENUE|BLVD|CIR|CIRCLE|CT|COURT|DR|DRIVE|LN|LANE|LOOP|PL|RD|ROAD|TER|TRL) [A-Z]| CI$| (?:\d+-\w+|[A-Z]-\d+)$/.test(address.street_name) &&
     !/\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS)\b/.test(address.street_name) &&
     (!address.unit_identifier || !UNIT.test(address.unit_identifier) && /^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(address.unit_identifier)) ? address : null;
 }
 // The address of a party, not of the property.
 var NOTICE = /\b(?:notices?|mail(?:ed|ing))\b(?:(?!property|jurisdiction)[^;]){0,100}$/i;
-var PARTY = /\b(?:lender|mortgagee|nominee|beneficiary|bank|corporation|company|association|LLC|Inc|(?:its|whose|principal) office)\b(?:(?!property|jurisdiction)[^;]){0,100}$/i;
+var PARTY = /\b(?:lender|mortgagee|nominee|beneficiary|bank|corporation|company|association|LLC|Inc|(?:borrower|mortgagor)\S{0,2} address|(?:its|whose|principal) office)\b(?:(?!property|jurisdiction)[^;]){0,100}$/i;
 var OFFICE = /\b(?:offices?|place of business)\b[^;]{0,60}$/i;
 function collateral(texts, unit) {
   // Florida Housing prints the property as the address of the borrower.
@@ -91,7 +91,7 @@ function collateral(texts, unit) {
   const numbers = new Set();
   const sites = texts.flatMap((text, engine) => [...text.matchAll(CLAUSE)].flatMap((match) => {
     const before = text.slice(Math.max(0, match.index - 120), match.index);
-    if (!/^property address/i.test(match[0]) && !/\bits address is $/i.test(before) &&
+    if (!/^property address/i.test(match[0]) && !/property or its address is $/i.test(before) &&
         (NOTICE.test(before) || (/^(?:prop|prem|which currently has the)/i.test(match[0]) ? OFFICE : PARTY).test(before))) return [];
     // One engine can misread the address the other read well, but not another house.
     numbers.add(+match[1]);
@@ -332,22 +332,22 @@ function toAddress(printed, city, postal, plus) {
 // The first printed figure. Asterisks and dots fill the blank. OCR puts spaces inside the figure,
 // "$237, 500. 00", and reads its commas as periods. Accept the spaces only up to the cents, and no
 // figure that goes on after the match, "$237, 5O0.00", nor a long one without any separator.
-var MONEY = String.raw`(?:\$|\bU[.,]?\s*S[.,]*\s*[$S]?|\bS(?=\*))[\s*.]*(\d{1,3}(?:\s?[,.]\s?\d{3})+(?:(?=\s?\))|\.\d\d|(?:\s?[.-]\s?|\s)00|(?:,|\s?\.\s?)\d\d(?=\s?\)))(?![A-Z,. ]?\d|[ODQSIL]{1,3}\b|\s[OQ]{1,3}\b|\s[ODQSIL]{1,3}[,.\d])|(?:\d{1,3}(?:,\d{3})+|\d{4,6}|\d+\.\s?\d\d)(?=[,.;]?(?:$| ?\)| \(| \+| (?:IS\b|(?![ODQSIL]{1,3}\b)[A-Z]{2,}\b))))`;
+var MONEY = String.raw`(?:\$|\bU[.,]?\s*S[.,]*\s*[$S]?|\bS(?=\*))[\s*.]*(\d{1,3}(?:\s?[,.]\s?\d{3})+(?:(?=\s?\))|\.\d\d|(?:\s?[.-]\s?|\s)00|(?:,|\s?\.\s?)\d\d(?=\s?\)))(?![A-Z,. ]?\d|[ODQSIL]{1,3}\b|\s[OQ]{1,3}\b|\s[ODQSIL]{1,3}[,.\d])|(?:\d{1,3}(?:,\d{3})+|\d{4,6}|\d+\.\s?\d\d)(?=[,.;]?(?:$| ?\)| \(| ?[+&]| (?:IS\b|A\b|(?![ODQSIL]{1,3}\b)[A-Z]{2,}\b))))`;
 var FIGURE = new RegExp('^[^$\\x00]{0,270}?' + MONEY, 'i');
 // A credit limit does not establish a draw or a note amount.
-var NOT_PRINCIPAL = /\b(?:credit agreement|up to (?:the |a )?principal (?:sum|amount)|revolving (?:credit|line|loan)|open ?end(?:ed)? (?:(?:real estate )?mortgage|line|credit|plan)|reborrow|credit ?l(?:imit|ine)s?|line of credit|heloc|reverse mortgage|home equity conversion|maximum principal balance|undetermined sum|or so much (?:there)?of)\b/i;
+var NOT_PRINCIPAL = /\b(?:credit agreement|up to (?:the |a )?principal (?:sum|amount)|revolving (?:credit|line|loan)|open ?end(?:ed)? (?:(?:real estate )?mortgage|line|credit|plan)|reborrow|credit ?l(?:imit|ine)s?|line of credit|heloc|reverse mortgage|home equity conversion|maximum principal balance|undetermined sum|or so much|or such lesser)\b/i;
 // Read the promise to pay. Fees, future advances and maximum liens are not the principal.
 // Returns each amount and whether its first digit is certain. Words such as "Dollars (U.S. $"
 // alone do not say what an amount is: accept only one that is known already.
 function principals(text, stated, known) {
   const amounts = new Map();
   for (const promise of text.matchAll(/\b(?:principal (?:sum|amount) of|(?:promises? to |to )pay (?:to )?(?:the order of )?(?:the )?lende\w?|owes (?:the )?lende\w?|original principal amount[: ]|(?:with a loan|note) amount\b|promissory note dated.{0,90}?in the amount of|dollars\s*(?=\(U\.?\s?S))|(?=\(U\.?\s?S[^)]{5,25}\) plus interest)/gi)) {
-    if (/\b(?:maximum|additional|up to|exceed|advances?|balance|unpaid|outstanding|install?ments?|(?:subject|subordinate|junior|inferior) to|(?:first|prior|senior|superior|existing) (?:mortgage|lien))\b(?:(?!\. (?:borrower|the|this)\b)[^;$]){0,200}$/i.test(text.slice(Math.max(0, promise.index - 220), promise.index)) ||
-        /^(?:dollars|$)/i.test(promise[0]) && /\b(?:monthly|payments?|price|tax(?:es)?|apprais\w+)\b[^;$]{0,100}$/i.test(text.slice(Math.max(0, promise.index - 120), promise.index))) continue;
+    if (/\b(?:maximum|additional|up to|lesser of|exceed|advances?|balance|unpaid|outstanding|install?ments?|(?:subject|subordinate|junior|inferior) to|(?<!\bthis (?:(?:mortgage )?is an? )?)(?:first|prior|senior|superior|existing) (?:mortgage|lien))\b(?:(?!\. (?:borrower|mortgagor|the|this)\b)[^;$]){0,200}$/i.test(text.slice(Math.max(0, promise.index - 220), promise.index)) ||
+        /^(?:dollars|$)/i.test(promise[0]) && /\b(?:monthly|payments?|price|tax(?:es)?|apprais\w+|value)\b[^;$]{0,160}$/i.test(text.slice(Math.max(0, promise.index - 180), promise.index))) continue;
     const clause = text.slice(promise.index + promise[0].length, promise.index + promise[0].length + 330);
     const figure = FIGURE.exec(clause);
-    if (!figure || /\b(?:interest rate|maximum|fees?|tax(?:es)?|escrow|penalty|insurance|install?ments?|balance|charges?|advances?|up to|exceed|monthly|payments?|(?:first|prior|senior|superior|existing) (?:mortgage|lien))\b/i.test(clause.slice(0, figure[0].length)) ||
-        /^\W*(?:(?:per|each|every|a) (?:month|year)|monthly|on the \w+(?: day)? of (?:each|every)|(?:in|for|as|of) (?:\w+ )?(?:fees?|interest|costs|charges|insurance|taxes))\b/i.test(clause.slice(figure[0].length))) continue;
+    if (!figure || /\b(?:interest rate|maximum|fees?|tax(?:es)?|escrow|penalty|insurance|install?ments?|balance|charges?|advances?|up to|lesser of|exceed|monthly|(?:each|every) month|payments?|(?:first|prior|senior|superior|existing) (?:mortgage|lien))\b/i.test(clause.slice(0, figure[0].length)) ||
+        /^\W*(?:(?:per|each|every|a) (?:month|year)|monthly|on (?:or before )?the \w+(?: day)? of (?:each|every)|(?:in|for|as|of) (?:interest|(?:[\w'’]+ ){0,3}(?:fees?|penalty|costs|charges|insurance|taxes)))\b/i.test(clause.slice(figure[0].length))) continue;
     const amount = Number(figure[1].replace(/[ ,.-]+(\d\d)$/, '#$1').replace(/[ ,.]/g, '').replace('#', '.'));
     // In "U.S. 580,000.00" the first digit can be a misread dollar sign, in "U.S. S2,000.00" the S a digit.
     const clear = /\$|S\*/.test(figure[0]) || !/^[358]/.test(figure[1]) && !/S\d[\d,. ]*$/.test(figure[0]);
