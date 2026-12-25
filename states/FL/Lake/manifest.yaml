@@ -6,11 +6,40 @@ sources:
   clerk:
     mode: list
     host: officialrecords.lakecountyclerk.org
+  permits:
+    mode: list
+    host: gis.lakecountyfl.gov
+  county_permits:
+    mode: bulk
+    host: c.lakecountyfl.gov
+  permit_archive:
+    mode: bulk
+    host: ipfs.filebase.io
+  gis_pages:
+    mode: bulk
+    host: services9.arcgis.com
+  roll_history:
+    mode: bulk
+    host: services9.arcgis.com
 datasets:
   parcels:
     sources: [appraiser]
   instruments:
     sources: [clerk]
+  issued_permits:
+    sources: [permits]
+  county_permit_rows:
+    sources: [county_permits]
+    assemble: county_permits
+  archive_permits:
+    sources: [permit_archive]
+    assemble: permit_archive
+  roll_parcels:
+    sources: [gis_pages]
+    assemble: roll_by_parcel
+  history_parcels:
+    sources: [roll_history]
+    assemble: history_by_parcel
 transforms:
   property:
     dataset: parcels
@@ -20,8 +49,50 @@ transforms:
     dataset: parcels
   mortgage:
     dataset: instruments
+  permit:
+    dataset: issued_permits
+  county_permit:
+    dataset: county_permit_rows
+  archive_permit:
+    dataset: archive_permits
+  roll_property:
+    dataset: roll_parcels
+  roll_taxes:
+    dataset: history_parcels
+  roll_sales:
+    dataset: history_parcels
 publications:
-  County: [property]
-  Tax: [taxes]
-  Sales History: [sales]
+  County: [property, roll_property]
+  Tax: [taxes, roll_taxes]
+  Sales History: [sales, roll_sales]
   Mortgage: [mortgage]
+  Property Improvement: [county_permit, permit, archive_permit]
+publication_identities:
+  County: [parcel_identifier]
+  Tax: [parcel_identifier, tax_year]
+  Sales History: [parcel_identifier]
+  Mortgage: [loan_identifier]
+  Property Improvement: [parcel_identifier, permit_number]
+publication_priority:
+  Tax:
+    - transform: taxes
+      hosts: [www.lakecopropappr.com]
+    - transform: roll_taxes
+      hosts: [services9.arcgis.com]
+  Sales History:
+    - transform: sales
+      hosts: [www.lakecopropappr.com]
+    - transform: roll_sales
+      hosts: [services9.arcgis.com]
+  County:
+    - transform: property
+      hosts: [www.lakecopropappr.com]
+    - transform: roll_property
+      hosts: [services9.arcgis.com]
+  Property Improvement:
+    - transform: county_permit
+      hosts: [c.lakecountyfl.gov]
+    - transform: permit
+      hosts: [gis.lakecountyfl.gov]
+    - transform: archive_permit
+      hosts: [ipfs.filebase.io]

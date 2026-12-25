@@ -3,25 +3,86 @@ sources:
   appraiser:
     mode: direct
     host: www.pcpao.gov
+  catalog:
+    mode: bulk
+    host: www.pcpao.gov
+  sales_catalog:
+    mode: bulk
+    host: www.pcpao.gov
   legistar:
     mode: list
     host: pinellas.legistar.com
+  permits:
+    mode: list
+    host: ca.dep.state.fl.us
+  permit_release:
+    mode: list
+    host: www.pcpao.gov
 datasets:
   parcels:
     sources: [appraiser]
+  catalog_parcels:
+    sources: [catalog]
+    assemble: catalog_by_strap
+  history_parcels:
+    sources: [catalog, sales_catalog]
+    assemble: history_by_strap
   instruments:
     sources: [legistar]
+  issued_permits:
+    sources: [permits]
+  catalog_permits:
+    sources: [permit_release, catalog]
+    assemble: permit_by_number
 transforms:
   property:
     dataset: parcels
+  roll_property:
+    dataset: catalog_parcels
   taxes:
     dataset: parcels
+  roll_taxes:
+    dataset: history_parcels
   sales:
     dataset: parcels
+  roll_sales:
+    dataset: history_parcels
   mortgage:
     dataset: instruments
+  permit:
+    dataset: issued_permits
+  catalog_permit:
+    dataset: catalog_permits
 publications:
-  County: [property]
-  Tax: [taxes]
-  Sales History: [sales]
+  County: [property, roll_property]
+  Tax: [taxes, roll_taxes]
+  Sales History: [sales, roll_sales]
   Mortgage: [mortgage]
+  Property Improvement: [permit, catalog_permit]
+publication_identities:
+  County: [parcel_identifier]
+  Tax: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Property Improvement: [permit_number]
+publication_priority:
+  County:
+    - transform: property
+      hosts: [www.pcpao.gov]
+      path: /property-details
+    - transform: roll_property
+      hosts: [www.pcpao.gov]
+      path: /dal/databasefile/downloadDatabaseFile
+  Tax:
+    - transform: taxes
+      hosts: [www.pcpao.gov]
+      path: /property-details
+    - transform: roll_taxes
+      hosts: [www.pcpao.gov]
+      path: /dal/databasefile/downloadDatabaseFile
+  Sales History:
+    - transform: sales
+      hosts: [www.pcpao.gov]
+      path: /property-details
+    - transform: roll_sales
+      hosts: [www.pcpao.gov]
+      path: /dal/databasefile/downloadDatabaseFile

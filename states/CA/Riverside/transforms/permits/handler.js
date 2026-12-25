@@ -8,7 +8,10 @@ function parseAddress(line, city, postal, unit) {
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
-  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
+  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street) ??
+    // Corona also writes the unit as a bare number after the street type.
+    (/\.\d/.test(line) ? null :
+      /(?<=^\d+[A-Z]? (?:(?!(?:AND|AT|ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|HWY|HIGHWAY|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH)\b)(?:[A-Z][A-Z']*|\d+(?:ST|ND|RD|TH)) )+(?:ST|AVE|(?<!(?:COUNTY|STATE) )RD|BLVD|WAY|DR|CT|LN)) (\d{1,4}[A-Z]?)$/.exec(street))
   const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
   if (secondary && separate && secondary[1] !== separate) return null
   const identifier = separate ?? secondary?.[1] ?? null

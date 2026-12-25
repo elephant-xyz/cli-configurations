@@ -88,6 +88,19 @@ function situs(card) {
     route_number: null,
   }
 }
+// The assessor's lot when it is not simply the first lot printed in the legal description, such as
+// "5-B" or "6&7". The field is short, so a longer list is cut off: "14&" for "LOTS 14 & 15 & 16".
+// Read those from the legal description, up to any earlier plat it resurveys.
+function assessedLot(lot, legal) {
+  if (!/[&-]$/.test(lot)) return lot
+  const number = String.raw`\d+[A-Z]?\b(?![.'"/%]|\s*(?:\d+\s*)?(?:FT|FEET|IN|INCHES|AC|ACS|ACRES)\b)`
+  const joiner = String.raw`\s*(?:,\s*&|&|,|\bAND\b|\bTHRU\b|\bTO\b|-|\s)\s*`
+  const found = new RegExp(String.raw`\bLOTS?\s+(${number}(?:${joiner}${number})*)`, 'g')
+  const lots = [...upper(legal).split(/\bRESUR/)[0].matchAll(found)].map((m) => m[1])
+  const first = /^\d+[A-Z]?/.exec(lot)?.[0]
+  const named = lots.join(' & ').match(/\d+[A-Z]?/g) || []
+  return named.includes(first) ? [...new Set(lots)].join(' & ') : lot.replace(/[&-]+$/, '')
+}
 async function assessment({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (new Set(captures.map((c) => c.name)).size !== captures.length)
@@ -178,9 +191,9 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
     await link('property_has_address', 'property', 'normalized_address')
     const field = (v) => (tidy(v) && !/^0+(\.0+)?$/.test(tidy(v)) ? tidy(v) : null)
     const printedLot = /\bLOTS?\s+([0-9]+[A-Z]?)(?=\s|$)/i.exec(legal)?.[1]
-    if (printedLot && field(current.Lot1) && printedLot !== field(current.Lot1))
-      throw Error('Conflicting lot')
+    const lot1 = field(current.Lot1)
     const lot =
+      (printedLot && lot1 && printedLot !== lot1 && assessedLot(lot1, legal)) ||
       /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(legal)?.[1] ||
       [field(current.Lot1), field(current.Lot2)].filter(Boolean).join(' & ') ||
       null
@@ -258,7 +271,10 @@ async function transfers(c, onDeed) {
       'deeds',
     )
     await c.link('property_has_sales_history', 'property', sale)
-    const instrument = tidy(d.InstrNum).replace(/^0+$/, '')
+    // Older deeds are typed as book-page or book/page; the recorder's own link drops the separator.
+    const instrument = tidy(d.InstrNum)
+      .replace(/^(\d+)[-/](\d+)$/, '$1$2')
+      .replace(/^0+$/, '')
     if (
       instrument &&
       ((tidy(d.DBook) && tidy(d.DPage) && tidy(d.DBook) + tidy(d.DPage) !== instrument) ||
@@ -290,6 +306,8 @@ async function transfers(c, onDeed) {
 }
 
 const positive = (n) => (Number.isFinite(n) && n > 0 ? n : null)
+// The schema takes building areas in whole square feet only.
+const wholeFeet = (n) => positive(Math.round(n))
 const residential = (b) =>
   /^(SINGLE FAMILY|GARDEN HOME|DUPLEX|TOWNHOUSE|APARTMENT)$/.test(upper(b.BldgTypeDesc))
 function propertyDetails(buildings) {
@@ -307,6 +325,37 @@ function propertyDetails(buildings) {
         ? 1
         : positive(b.NumApts) || undefined,
   }
+}
+// The space each assessor label names, first match wins. A label that matches nothing names no space.
+const PART_SPACES = [
+  [/^BASEMENT/, 'Basement'],
+  [/^ATTACHED GARAGE/, 'Attached Garage'],
+  [/^CARPORT/, 'Carport'],
+  [/^UTILITY ROOM/, 'Utility Closet'],
+  [/^OPEN PORCH/, 'Open Porch'],
+  [/PORCH/, 'Porch'],
+  [/STOOP/, 'Stoop'],
+  [/UTILITY SHED/, 'Shed'],
+  [/DECK/, 'Deck'],
+  [/^UPPER FLOOR/, 'Floor'],
+  [/PATIO/, 'Patio'],
+]
+const ACCESSORY_SPACES = [
+  [/CARPORT/, 'Carport'],
+  [/^GARAGE/, 'Detached Garage'],
+  [/^UTILITY/, 'Shed'],
+  [/^BARN/, 'Barn'],
+  [/^POOL\b/, 'Outdoor Pool'],
+]
+const spaceFor = (label, spaces) => spaces.find(([pattern]) => pattern.test(label))?.[1] || null
+// The finish the label states, or null when a basement or garage states none. The county counts
+// upper floors in the living area.
+function partFinished(label, type) {
+  if (/NO FINISH|UNFINISHED|DIRT FLOOR/.test(label)) return false
+  if (/FINISHED INTERIOR|INTERIOR FINISH|NORMAL LIVING AREA|FULL FINISH|LIVING QUARTERS/.test(label))
+    return true
+  if (type === 'Floor') return true
+  return /Basement|Garage/.test(type) ? null : false
 }
 async function details(c) {
   const buildings = await c.rows('buildings', 'BldgDetail', c.year)
@@ -423,9 +472,9 @@ async function details(c) {
       building,
       {
         built_year: b.YrBuilt,
-        total_area_sq_ft: b.TotalArea,
-        livable_area_sq_ft: positive(b.TotalLivingArea),
-        area_under_air_sq_ft: positive(b.TotalHCArea),
+        total_area_sq_ft: wholeFeet(b.TotalArea),
+        livable_area_sq_ft: wholeFeet(b.TotalLivingArea),
+        area_under_air_sq_ft: wholeFeet(b.TotalHCArea),
       },
       'buildings',
     )
@@ -493,8 +542,8 @@ async function details(c) {
     structure.number_of_buildings = buildings.length
     structure.number_of_stories = positive(b.NumStories)
     if (b.GroundFloorArea > 0 && b.GroundFloorArea + b.UpperFloorArea === b.TotalLivingArea) {
-      structure.finished_base_area = b.GroundFloorArea
-      structure.finished_upper_story_area = positive(b.UpperFloorArea)
+      structure.finished_base_area = wholeFeet(b.GroundFloorArea)
+      structure.finished_upper_story_area = wholeFeet(b.UpperFloorArea)
     }
     const category = (name) =>
       materials
@@ -525,38 +574,19 @@ async function details(c) {
         : null
     for (const [j, p] of parts.entries()) {
       const label = upper(p.AppDesc)
-      const type = /^BASEMENT/.test(label)
-        ? 'Basement'
-        : /^ATTACHED GARAGE/.test(label)
-          ? 'Attached Garage'
-          : /^OPEN PORCH/.test(label)
-            ? 'Open Porch'
-            : /PORCH/.test(label)
-              ? 'Porch'
-              : /DECK/.test(label)
-                ? 'Deck'
-                : /^UPPER FLOOR/.test(label)
-                  ? 'Floor'
-                  : /PATIO/.test(label)
-                    ? 'Patio'
-                    : null
-      if (
-        !type ||
-        (!/NO FINISH|FINISHED INTERIOR|NORMAL LIVING AREA/.test(label) &&
-          !/Porch|Deck|Patio/.test(type))
-      )
-        throw Error('Unclassified appendage or finish')
+      const type = spaceFor(label, PART_SPACES)
+      const finished = type && partFinished(label, type)
+      // Leave out a part whose space or finish the label does not say. The building still stands.
+      if (!type || finished === null) continue
       if (type === 'Basement' && label.includes('NO FINISH'))
-        structure.unfinished_basement_area = (structure.unfinished_basement_area || 0) + p.Area
+        structure.unfinished_basement_area = (structure.unfinished_basement_area || 0) + Math.round(p.Area)
       await space(
         type,
         'layout_appendage_' + i + '_' + j,
         {
           size_square_feet: positive(p.Area),
-          is_exterior: /Porch|Deck|Patio/.test(type),
-          is_finished: label.includes('NO FINISH')
-            ? false
-            : /FINISHED INTERIOR|NORMAL LIVING AREA/.test(label),
+          is_exterior: /Porch|Deck|Patio|Stoop|Carport/.test(type),
+          is_finished: finished,
         },
         app,
       )
@@ -564,12 +594,18 @@ async function details(c) {
     for (const [j, m] of misc.entries()) {
       if (m.BldgId !== b.Id) continue
       await improvement(main + '_misc_' + j, 'GeneralBuilding', null, 'misc')
-      const type = /CARPORT/.test(m.SubCategory) ? 'Carport' : null
-      if (type !== 'Carport') throw Error('Unclassified accessory finish')
+      const type = spaceFor(upper(m.SubCategory), ACCESSORY_SPACES)
+      // Paving, fences and similar items are improvements, not spaces.
+      if (!type) continue
       await space(
         type,
         'layout_misc_' + j,
-        { size_square_feet: positive(m.Size), built_year: positive(m.YrBuilt) },
+        {
+          size_square_feet: positive(m.Size),
+          built_year: positive(m.YrBuilt),
+          is_exterior: /Carport|Pool/.test(type),
+          is_finished: false,
+        },
         'misc',
       )
     }
@@ -754,12 +790,14 @@ export async function handler(ctx) {
   const size = land.length === 1 ? tidy(land[0].LotSize) : ''
   const dimensions = /^([1-9]\d*) X ([1-9]\d*)$/.exec(size)
   const acres = positive(current.AppraisedAcreage) || positive(Number(current.Acreage))
-  if (dimensions || acres || positive(current.Sqft)) {
+  // The lot schema accepts whole square feet only. Preserve the reported acreage independently.
+  const squareFeet = Number.isSafeInteger(current.Sqft) ? positive(current.Sqft) : null
+  if (dimensions || acres || squareFeet) {
     const lot = {
       lot_type: null,
       lot_length_feet: null,
       lot_width_feet: null,
-      lot_area_sqft: positive(current.Sqft),
+      lot_area_sqft: squareFeet,
       landscaping_features: null,
       view: null,
       fencing_type: null,

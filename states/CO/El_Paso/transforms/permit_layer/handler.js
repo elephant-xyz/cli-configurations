@@ -1,0 +1,107 @@
+// ArcGIS returns epoch milliseconds. Use Denver's local calendar date at issuance.
+function issueDate(ms) {
+  if (!Number.isSafeInteger(ms) || !Number.isFinite(new Date(ms).getTime()))
+    return null;
+  const year = new Date(ms).getUTCFullYear();
+  const sunday = (month, day, hour) => {
+    const start = Date.UTC(year, month, day, hour);
+    return start + ((7 - new Date(start).getUTCDay()) % 7) * 86400000;
+  };
+  const start = year >= 2007 ? sunday(2, 8, 9) : sunday(3, year >= 1987 ? 1 : 24, 9);
+  const end = year >= 2007 ? sunday(10, 1, 8) : sunday(9, 25, 8);
+  const offset = ms >= start && ms < end ? 6 : 7;
+  return new Date(ms - offset * 3600000).toISOString().slice(0, 10);
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+  const { captures, request_identifier: number } = input.captures;
+  const entries = [];
+  for (const { name, request } of captures) {
+    if (request?.url !== 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query')
+      throw Error('Expected the PPRBD permit layer');
+    entries.push(...JSON.parse(await readCapture(name)));
+  }
+  // The layer repeats some permits with a later date. The first entry is the permit.
+  const [p] = entries.sort((a, b) => a.PermitDate - b.PermitDate);
+  const facts = ({ OBJECTID, PermitDate, ...rest }) => JSON.stringify(rest);
+  if (entries.some(entry => facts(entry) !== facts(p))) return reject('CONFLICTING_PERMIT_RECORDS');
+  if (!Number.isInteger(p?.OBJECTID) || p.PermitNum !== number || p.PermitDept !== 'B' ||
+      !(p.EPC_BOCC_DistrictNum > 0) || p.StreetState !== 'CO')
+    return reject('INVALID_PERMIT_RECORD');
+  if (/\(TEST\)/i.test(p.ProjectDesc)) return reject('TEST_PERMIT');
+
+  const field = value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+  const street = field(p.StreetName);
+  const direction = field(p.StreetDir);
+  const zip = /^(8[01]\d{3})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
+  const suffix = 'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv Expy Plz'
+    .split(' ').find(s => s.toUpperCase() === field(p.StreetType));
+  // Some suites repeat another part of the address or say nothing.
+  const suite = field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '');
+  const unit = [field(p.StreetType), zip?.[1], 'CO', 'COLORADO', '0', 'NA', 'SAME'].includes(suite) ? '' : suite;
+  if (!Number.isInteger(p.AddressLow) || p.AddressLow < 1 || !(Number.isInteger(p.AddressHigh) && p.AddressHigh >= p.AddressLow) ||
+      !/^[A-Z0-9 .'-]+$/.test(street) || !/[A-Z]/.test(street) ||
+      /^(?:N|S|E|W|NE|NW|SE|SW)\b|\b(?:N|S|E|W|NE|NW|SE|SW)$/.test(street) ||
+      /\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|NULL|UNASSIGNED|NONE|TBD|NO ADDRESS)\b/.test(street) ||
+      (direction && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(direction)) ||
+      (field(p.StreetType) && !suffix) ||
+      (unit && (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNKNOWN|TBD|NONE)$/.test(unit))))
+    return reject('INVALID_PERMIT_SITUS');
+  // The layer writes the county, or zeros, where it has no city, ZIP or parcel.
+  const city = field(p.StreetCity);
+  const normalized = {
+    country_code: 'US', state_code: p.StreetState, county_name: 'El Paso',
+    city_name: city === 'EL PASO COUNTY' ? null : city || null, postal_code: zip?.[1] || null,
+    plus_four_postal_code: zip?.[2] || null,
+    street_number: p.AddressLow + (p.AddressHigh > p.AddressLow ? '-' + p.AddressHigh : ''),
+    street_name: street, street_pre_directional_text: direction || null,
+    street_post_directional_text: null, street_suffix_type: suffix || null,
+    unit_identifier: unit || null, route_number: null,
+  };
+  const issued = issueDate(p.PermitDate);
+  if (!issued) return reject('INVALID_PERMIT_DATE');
+  async function link(type, from, to) {
+    await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
+  }
+  const name = 'property_improvement';
+  await writeJson('normalized_address', normalized);
+  const description = p.ProjectDesc?.toUpperCase() || '';
+  const roof = /\bRE[ -]?ROOF\b/.test(description);
+  const residential = /^(RESIDENCE|RES-MODULAR)$/.test(description);
+  const type = roof
+    ? 'Roofing'
+    : /\bSOLAR\b/.test(description)
+      ? 'Solar'
+      : residential
+        ? 'ResidentialConstruction'
+        : null;
+  // F is Finaled. Locked and Pending do not establish a project phase.
+  const status = { F: 'Completed', O: 'Permitted' };
+  await writeJson(name, {
+    permit_number: p.PermitNum,
+    permit_issue_date: issued,
+    improvement_type: type,
+    improvement_action:
+      roof && /REPLACE|TEAR OFF/.test(description)
+        ? 'Replacement'
+        : residential && p.ProjectCode === '101'
+          ? 'New'
+          : null,
+    improvement_status: status[p.PermitStatus] ?? null,
+    completion_date: null,
+    contractor_type: null,
+  });
+  const parcel = p.parcel;
+  await link('property_improvement_has_address', name, 'normalized_address');
+  if (/^(?!0+$)\d{10}$/.test(parcel)) {
+    await writeJson('parcel', { parcel_identifier: parcel });
+    await link('parcel_has_property_improvement', 'parcel', name);
+  }
+  const entities = ['normalized_address', name, ...(/^(?!0+$)\d{10}$/.test(parcel) ? ['parcel'] : [])];
+  for (const [i, capture] of captures.entries()) {
+    const source = 'source_http_request_' + (i + 1);
+    await writeJson(source, capture.request);
+    await link('source_http_request_has_source_document', source, input.capture_documents[capture.name]);
+    for (const entity of entities) await link(entity + '_has_source_http_request', entity, source);
+  }
+}

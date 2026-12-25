@@ -2,24 +2,28 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
-function address(line, city, postal, unit) {
+function address(line, city, postal, unit, vacant) {
   if (!clean(line)) return { reason: 'MISSING_SITUS_ADDRESS' }
   const town = clean(city)?.toUpperCase()
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
-  let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
+  let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '').replace(/\s+/g, ' ')
   const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
-  const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
+  // The roll prints 0 in Unit for "no unit".
+  const noUnit = /^0+$/.test(clean(unit))
+  const separate = noUnit ? null : clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
   if (secondary && separate && secondary[1] !== separate) return { reason: 'CONFLICTING_UNIT' }
   const identifier = separate ?? secondary?.[1] ?? null
   if (secondary) street = street.slice(0, secondary.index)
+  // A leading blank is an empty house number. The lexicon accepts that for land without a building only.
+  const numberless = vacant && /^\s/.test(line) && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
   if (!town || !/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town) || !zip || !/^9[56]/.test(zip[1]) ||
-      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
+      !(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]? [A-Z0-9][A-Z0-9 '-]*$/).test(street) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
-      (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
+      (identifier != null && (/^0+$/.test(identifier) || (noUnit && !/\d|^[A-Z]{1,2}$/.test(identifier)) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
     return { reason: 'INVALID_SITUS_ADDRESS' }
   const tokens = street.split(' ')
-  const number = tokens.shift()
+  const number = numberless ? null : tokens.shift()
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const post = tokens.length > 1 && direction.test(tokens.at(-1)) ? tokens.pop() : null
   const expanded = { STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', BOULEVARD: 'Blvd', DRIVE: 'Dr', PLACE: 'Pl',
@@ -29,7 +33,7 @@ function address(line, city, postal, unit) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+  if ((numberless && (!suffix || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || /^(?!(?:US|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
     return { reason: 'AMBIGUOUS_STREET_NAME' }
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
@@ -39,15 +43,15 @@ function address(line, city, postal, unit) {
   }
 }
 
-function situs(parcel, expectedId) {
+function situs(parcel, expectedId, vacant) {
   if (typeof parcel?.APN !== 'string' || !/^\d{14}$/.test(parcel.APN) || /^0+$/.test(parcel.APN) ||
       parcel.APN !== expectedId || (parcel.APN_DASH &&
       (typeof parcel.APN_DASH !== 'string' || parcel.APN_DASH.replace(/-/g, '') !== parcel.APN)))
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' }
-  const site = address(parcel.SitusAddress1, parcel.City, parcel.SitusZip, parcel.Unit)
+  const site = address(parcel.SitusAddress1, parcel.City, parcel.SitusZip, parcel.Unit, vacant)
   if (site.reason) return site
   if (clean(parcel.FullAddress)) {
-    const full = address(parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit)
+    const full = address(parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit, vacant)
     if (full.reason) return full
     if (Object.keys(site).some(key => full[key] !== site[key])) return { reason: 'CONFLICTING_SITUS_ADDRESS' }
   }
@@ -92,7 +96,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   const parcel = JSON.parse(await readCapture('parcel'))
   const id = parcel?.APN
-  const site = situs(parcel, expectedId)
+  const roll = JSON.parse(await readCapture('assessment'))
+  const site = situs(parcel, expectedId, roll?.ParcelNumber === id && roll.Structure === 0 &&
+    /^\d{4}$/.test(roll.RollYear) && String(roll.RollYear) === String(parcel.LastRollYear))
   if (site.reason) return reject(site.reason)
   if (parcel.GISType !== 'Parcels') return reject('INVALID_PARCEL_TYPE')
   const location = { block: clean(parcel.Block), lot: clean(parcel.Lot), township: null, range: null, section: null }
@@ -133,4 +139,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_file', 'property', 'file')
   await link('sales_history_has_file', 'sales_history', 'file')
   await source('parcel', [...propertyEntities, 'sales_history', 'file'])
+  if (site.street_number === null) await source('assessment', ['normalized_address'])
 }

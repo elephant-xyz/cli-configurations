@@ -61,6 +61,32 @@
       "additionalProperties": {
         "$ref": "#/$defs/publicationTransforms"
       }
+    },
+    "publication_identities": {
+      "description": "Optional non-empty map of exact declared publication group labels (e.g. 'County', 'Sales History') to ordered non-empty arrays of distinct, case-sensitive ASCII entity field names ([A-Za-z0-9_]{1,128}).",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/publicationGroup"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/publicationIdentityFields"
+      }
+    },
+    "publication_priority": {
+      "description": "Opt-in priority for keyed publications. Each list ranks every producer once, preferred first, by the exact hosts in its linked or embedded source HTTP requests.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/publicationGroup"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 2,
+        "items": {
+          "$ref": "#/$defs/publicationProducer"
+        }
+      }
     }
   },
   "$defs": {
@@ -106,6 +132,27 @@
         },
         "host": {
           "$ref": "#/$defs/hostname"
+        },
+        "browser": {
+          "$ref": "#/$defs/sourceBrowser"
+        }
+      }
+    },
+    "sourceBrowser": {
+      "description": "Managed browser session required by this source's online prepare handlers. Omit to keep existing runtime defaults.",
+      "type": "object",
+      "required": [
+        "required",
+        "engine"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "description": "Prepare must fail before source access when the exact engine is unavailable.",
+          "const": true
+        },
+        "engine": {
+          "const": "camoucat"
         }
       }
     },
@@ -187,6 +234,56 @@
       "uniqueItems": true,
       "items": {
         "$ref": "#/$defs/logicalId"
+      }
+    },
+    "identityField": {
+      "description": "Case-sensitive ASCII entity field name (1..128 letters, digits, or underscores; no line breaks).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_]{1,128}$",
+      "not": {
+        "type": "string",
+        "pattern": "[\\r\\n]"
+      }
+    },
+    "publicationIdentityFields": {
+      "description": "Ordered non-empty array of distinct, case-sensitive ASCII entity field names identifying a packed record for this publication group.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/identityField"
+      }
+    },
+    "publicationProducer": {
+      "type": "object",
+      "required": [
+        "transform",
+        "hosts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "transform": {
+          "$ref": "#/$defs/logicalId"
+        },
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/hostname"
+          }
+        },
+        "path": {
+          "description": "Optional case-sensitive URL path shared by the listed hosts. Excludes query strings and fragments.",
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$",
+          "not": {
+            "pattern": "[\\r\\n]"
+          }
+        }
       }
     }
   }
