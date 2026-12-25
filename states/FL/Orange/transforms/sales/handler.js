@@ -51,6 +51,7 @@ function isBareLand($) {
   return (
     grid.length === 1 &&
     column >= 0 &&
+    grid.find('th.ValueColumnHeader').length === grid.find('td.DataCell').length &&
     values.length === grid.find('tr.MetaRow').length &&
     values[0] === '$0' &&
     values.every((value) => !value || value === '$0') &&
@@ -87,7 +88,7 @@ function address(line, city, zip = null, plus = null, $ = null) {
     $ &&
     isBareLand($) &&
     /^[A-Z0-9 ']+$/.test(parts.join(' ')) &&
-    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|COR|CORNER)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|TO|OFF?|NEAR)(?: |$))/.test(
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|COR|CORNER|[NS][EW]C|NOT|SIDE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|OR|AT|TO|THRU|THROUGH|OFF?|NEAR)(?: |$))/.test(
       parts.join(' '),
     );
   if (
