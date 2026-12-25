@@ -16,8 +16,8 @@ function address(line, zip) {
       .replace(/\s+/g, ' ').trim().replace(/^(\d+) -+(?=\d)/, '$1-')) ?? [];
   if (!number) return null;
   // "100 #4 N SAMPLE PL" and "100 1-5 W SAMPLE AVE" have the unit before the street. "AVE 41" is Avenue 41.
-  // "TEMP" at the end is a temporary power pole.
-  const street = rest.replace(/ TEMP(?: POWER)?(?: POLE)?(?: ?#? ?\d+)?$/, '').replace(/^(#\S+|\d\S*(?= [NSEW] )) (.+)$/, '$2 $1').replace(/^((?:[NSEW] )?)AVE? (?=\d)/, '$1AVENUE ');
+  // "TEMP" or "TPP" at the end is a temporary power pole.
+  const street = rest.replace(/ (?:TE?MP|TEMPORARY|TPP)(?: (?:CONSTRUCTION|POWER|POLE|SERVICE|GENERATOR|OVERHEAD))*(?: ?#? ?\d+)?$/, '').replace(/^(#\S+|\d\S*(?= [NSEW] )) (.+)$/, '$2 $1').replace(/^((?:[NSEW] )?)AVE? (?=\d)/, '$1AVENUE ');
   const label = street.search(/ (?:UNIT|APT|APARTMENT|STE|SUITE|BLDG|BUILDING|SPACE|LOT|FLOOR|FLR|LEVEL|NO(?= \d))(?![A-Z])| ?#/);
   let unit = label < 0 ? '' : street.slice(label);
   const parts = (label < 0 ? street : street.slice(0, label)).split(' ');
@@ -51,9 +51,10 @@ function address(line, zip) {
   };
 }
 
-// Leaves out what the permit does not do ("no foundation replacement") and doors inside the building.
+// Leaves out what the permit does not do ("no foundation replacement"), auto repair shops and doors inside the building.
 const work = (text = '') => text
   .replace(/\b(?:no|not|without) (?:(?:(?!permits?\b)[a-z-]+ ){0,3}(?:replacement|change[- ]?outs?|repairs?|alterations?|remodel(?:ing)?|re-?roofing|roofing|revisions?)|replac(?:ed?|ing)|re-?roof)\b/gi, '')
+  .replace(/\b(?:auto(?:motive|mobile)?|vehicle|car|truck|tire|body)s? repairs?\b|\brepair (?:shop|garage|facility|station|center|bays?)\b/gi, '')
   .replace(/\bint(?:erior|\.)? (?:\w+ )?doors?\b/gi, '');
 
 // The trade decides. Only a building permit for work on an existing building gets its type from the description.
