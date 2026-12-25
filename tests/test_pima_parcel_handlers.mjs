@@ -1,0 +1,59 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { runHandler } from './run_handler.mjs'
+import { runCli } from './run_cli.mjs'
+
+const PARCEL = '123456780'
+const run = (transform, fields) => runHandler('AZ/Pima/transforms/' + transform, { parcel: {
+  request: { method: 'GET', url: 'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer/12/query',
+    multiValueQueryString: { where: ["PARCEL='" + PARCEL + "'"], outFields: ['*'], returnGeometry: ['true'], outSR: ['4326'], f: ['json'] } },
+  body: { features: [{ attributes: {
+    PARCEL, ADR_STATUS: 'ONE', ADDRESS_OL: '100 E SAMPLE OAK ST', LAT: 32, LON: -111, LEGAL1: 'SAMPLE ESTATES LOT 5 BLK 2', LEGAL2: null,
+    LEGAL3: null, LEGAL4: null, LOT_R: '5', LOT: '00005', RECORDDATE: '20200102', SEQ_NUM_D: 20200020001, DOCKET: null, PAGE: null, ...fields,
+  } }] },
+} }, { captures: { request_identifier: PARCEL } })
+
+for (const transform of ['property', 'sales']) {
+  test('Pima ' + transform + ': a zero-padded or multi-lot legal text is no lot conflict', async () => {
+    for (const [LEGAL1, subdivision, block] of [
+      ['SAMPLE ESTATES LOT 5 BLK 2', 'SAMPLE ESTATES', '2'], ['SAMPLE ESTATES    LOT 0005 BLK 002', 'SAMPLE ESTATES', '002'],
+      ["SAMPLE ESTATES LOT 5 & W30' LOT 4 BLK 2", null, null], ["SAMPLE ESTATES LOT 5& W30' LOT 4", null, null], ['SAMPLE RESUB OF LOTS 1 2 & 3 LOT 5 BLK 2', 'SAMPLE RESUB OF LOTS 1 2 & 3', '2'],
+      ['SAMPLE ESTATES LOT 4 BLK 1 & LOT 005 BLK 2', null, null],
+    ]) {
+      const { files } = await run(transform, { LEGAL1 })
+      assert.deepEqual([files?.location.lot, files?.property.subdivision, files?.location.block], ['5', subdivision, block], LEGAL1)
+    }
+    const { files } = await run(transform, { LOT_R: '005', LEGAL1: 'SAMPLE ESTATES LOT 005 BLK 2' })
+    assert.deepEqual([files.location.lot, files.location.block], ['005', '2'])
+    for (const LEGAL1 of ['SAMPLE ESTATES LOT 6', 'SAMPLE RESUB OF LOTS 1 2 & 3 LOT 6', 'SAMPLE RESUB OF LOT 5 LOT 6', 'SAMPLE REPLAT OF LOT 5 LOT 6', 'SAMPLE SUBDIVISION OF LOT 5 LOT 6', 'SAMPLE ESTATES LOT 5 -A & LOT 4', 'SAMPLE ESTATES LOT 5-A & LOT 4'])
+      assert.equal((await run(transform, { LEGAL1 })).reason, 'CONFLICTING_LOTS', LEGAL1)
+  })
+}
+
+test('Pima sales: older deeds are read with a short sequence or without one', async () => {
+  for (const [fields, name] of [
+    [{}, ', sequence 20200020001'], [{ RECORDDATE: '19920102', SEQ_NUM_D: 92000001 }, ', sequence 92000001'],
+    [{ RECORDDATE: '19800102', SEQ_NUM_D: 0 }, ''], [{ RECORDDATE: '19800102', SEQ_NUM_D: 0, DOCKET: '12', PAGE: 3 }, ', docket 12, page 3'],
+    [{ RECORDDATE: '19920102', SEQ_NUM_D: 92000001, DOCKET: '12', PAGE: 3 }, ', docket 12, page 3'],
+  ]) {
+    const { files } = await run('sales', fields)
+    assert.equal(files?.file.name, 'Pima County Assessor ownership record' + name)
+    assert.equal(files.sales_history.ownership_transfer_date, (fields.RECORDDATE ?? '20200102').replace(/(....)(..)(..)/, '$1-$2-$3'))
+  }
+  assert.equal((await run('sales', { RECORDDATE: '19930102', SEQ_NUM_D: 92000001 })).reason, 'DEED_YEAR_MISMATCH')
+  for (const fields of [{ SEQ_NUM_D: 12345 }, { RECORDDATE: '19920102', SEQ_NUM_D: null }, { RECORDDATE: '19920102', SEQ_NUM_D: 92000000 }, { SEQ_NUM_D: 0 }, { RECORDDATE: '20920102', SEQ_NUM_D: 92000001 }, { SEQ_NUM_D: null }, { RECORDDATE: '20000102', SEQ_NUM_D: '00000000' }, { RECORDDATE: '19800102', SEQ_NUM_D: 0, DOCKET: '12' }, { RECORDDATE: null, SEQ_NUM_D: 0 }])
+    assert.equal((await run('sales', fields)).reason, 'INCOMPLETE_DEED', JSON.stringify(fields))
+})
+
+test('Pima taxes: a legal text without a lot is published without one', () => {
+  for (const [legal, lot] of [['SAMPLE ESTATES LOT 5', '5'], ['S100 FT OF W200 FT NW4 NE4 1 AC SEC 1-2-3', null]]) {
+    const { files } = runCli('AZ/Pima/transforms/taxes', 'Tax', { inquiry: {
+      request: { method: 'GET', url: 'https://www.to.pima.gov/propertyInquiry', multiValueQueryString: { stateCode: [PARCEL] } },
+      body: '<h4><b>' + PARCEL + '</b></h4><h6 class="card-title">PROPERTY ADDRESS</h6><p>100 E SAMPLE OAK ST</p>' +
+        '<h6 class="card-title">LEGAL DESCRIPTION</h6><p>' + legal + '</p><div class="yearlyCollapse">' +
+        [['STATE CODE', PARCEL], ['TAX YEAR', '2025'], ['TOTAL TAX', '$1,000.50']].map(([key, value]) =>
+          '<div class="card-header">' + key + '</div><div class="card-body">' + value + '</div>').join('') + '</div>',
+    } })
+    assert.deepEqual([files?.location.lot, files?.tax_2025.yearly_tax_amount], [lot, 1000.5], legal)
+  }
+})
