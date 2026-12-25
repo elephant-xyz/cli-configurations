@@ -60,11 +60,11 @@ export async function list({ from, to, params, tools }) {
   const prefix = 'ctl00$ContentPlaceHolder1$'
   const years = $('#ctl00_ContentPlaceHolder1_lstYears_DropDown li').toArray().map(el => $(el).text().trim())
   const index = years.indexOf(year)
-  if (!fields.__VIEWSTATE || !/<\/html>/i.test(page.text())) throw Error('Legislative search form unavailable')
+  if (!fields.__VIEWSTATE) throw Error('Legislative search form unavailable')
   if (index < 0) {
-    // The archive holds nothing older than the oldest year the form offers.
+    // The archive holds nothing older than the oldest year a complete page offers.
     const oldest = years.filter(value => /^\d{4}$/.test(value)).sort()[0]
-    if (year < oldest) return []
+    if (year < oldest && /<\/html>/i.test(page.text())) return []
     throw Error('Legislative search year unavailable')
   }
   fields[prefix + 'txtSearch'] = 'mortgage'
