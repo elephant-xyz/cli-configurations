@@ -21,7 +21,7 @@ export async function assemble({ sources, params, tools, emit }) {
   const wanted = ids && new Set(ids)
   if (sources.weekly?.length !== 1 || sources.state_roll?.length !== 1)
     throw Error('Expected one weekly export and one state roll')
-  const stats = { emitted: 0, no_address: 0, several_addresses: 0, not_in_roll: 0, conflicting_roll: 0 }
+  const stats = { emitted: 0, no_address: 0, not_in_roll: 0, conflicting_roll: 0 }
   const store = tools.createSpillStore({ buckets: wanted ? 4 : 256 })
   try {
     const refs = {}
@@ -74,10 +74,12 @@ export async function assemble({ sources, params, tools, emit }) {
       }
       for (const [id, { roll, site_addresses: sites, legal }] of parcels) {
         if (!roll.length) { stats.not_in_roll++; continue }
-        if (sites.length !== 1) { stats[sites.length ? 'several_addresses' : 'no_address']++; continue }
+        if (!sites.length) { stats.no_address++; continue }
         // A parcel of several polygons has one row each. They must state the same facts.
         if (roll.slice(1).some(r => JSON.stringify(r.facts) !== JSON.stringify(roll[0].facts))) { stats.conflicting_roll++; continue }
-        const csv = (name, table, [{ row, line }]) => ({ name, type: 'json', json: row, provenance: { ...refs[table], lines: [line] } })
+        const csv = (name, table, rows) => ({
+          name, type: 'json', json: rows.length > 1 ? rows.map(r => r.row) : rows[0].row, provenance: { ...refs[table], lines: rows.map(r => r.line) },
+        })
         await emit({
           record_key: id, parcel: { parcel_identifier: id },
           captures: [

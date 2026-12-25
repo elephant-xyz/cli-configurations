@@ -95,7 +95,20 @@ test('names no parcel twice and leaves out conflicting rows', async () => {
   const twin = { ...roll, OBJECTID: 12 }
   assert.equal((await join([roll, twin], [site])).length, 1, 'polygons of one parcel repeat the same facts')
   await assert.rejects(join([roll, { ...twin, JV: 1 }], [site]), /Missing eligible/)
-  await assert.rejects(join([roll], [site, [id, '9', 'OTHER', 'ROAD', 'HUDSON', '34667', '', '']]), /Missing eligible/)
+})
+
+test('a parcel with several addresses gets the first one of the county file', async () => {
+  const later = [id, '9', 'OTHER', 'ROAD', 'HUDSON', '34667', '', '']
+  const first = async (rolled, sites) => {
+    const { files, outcome } = await run((await join([{ ...roll, PHY_ADDR1: rolled }], sites))[0])
+    return outcome ?? files.normalized_address.street_number
+  }
+  // The roll names one of the addresses, not always the first.
+  for (const rolled of ['8100 SAMPLE OAK', '9 OTHER', ' ']) assert.equal(await first(rolled, [site, later]), '8100')
+  assert.equal(await first('10 OTHER', [site, later]), 'reject CONFLICTING_SITUS')
+  assert.equal(await first('9 OTHER', [[id, '0', ...site.slice(2)], later]), 'reject INVALID_SITUS')
+  const [one] = await join([roll], [site])
+  assert.equal(one.captures.find(c => c.name === 'site').json.ADDRESS_NUMBER, '8100', 'one address keeps its form')
 })
 
 test('verification_ids selects parcels and refuses unknown ones', async () => {
