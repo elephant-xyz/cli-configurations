@@ -120,7 +120,8 @@ function parcelProperty(row) {
     );
   if (plat) property.subdivision = plat[1];
   if (row.ZONING.trim()) property.zoning = row.ZONING.trim();
-  if (row.IMPCOUNT.trim() === '1') {
+  // A site improvement (such as paving) is not a building.
+  if (row.IMPCOUNT.trim() === '1' && row.RESSTYLE.trim() !== 'SITE IMPROVEMENT (CODE ONLY)') {
     // The roll can name a future year for a planned building.
     if (/^[1-9]\d{3}$/.test(row.YearBlt.trim()) && row.YearBlt.trim() <= row.LastUpdate.slice(-4)) {
       property.property_structure_built_year = Number(row.YearBlt);
