@@ -48,6 +48,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       /^https:\/\/app\.pascoclerk\.com\/public-pa-results-or-image-view\.asp\?instrument=(\d{10})$/i.exec(
         href,
       )?.[1];
+    references[type ? 'typed' : 'untyped'].add(cells.first().text().replace(/\s+/g, ''));
     let file;
     if (number) {
       const signature = JSON.stringify([type, date, amount]);
@@ -58,8 +59,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       records.set(number, signature);
     }
     // Rows of the 1970s and 1980s often name no instrument type, so nothing shows that they are a deed.
-    const reference = cells.first().text().replace(/\s+/g, '');
-    references[type ? 'typed' : 'untyped'].add(reference);
     if (!type) continue;
     if (number) {
       file = 'file_' + records.size;
@@ -182,7 +181,7 @@ function situs(card) {
     .map(line => cheerio.load(line).text().replace(/\s+/g, ' ').trim().toUpperCase()).filter(Boolean);
   if (fields.length !== 1 || lines.length !== 1) return null;
   // "100 SAMPLE ROAD, UNIT 5 DADE CITY, FL 33525" has no comma between the unit and the city.
-  const line = lines[0].replace(/(, UNIT (?=[A-Z-]*\d)[A-Z0-9-]+) (?=(?!BLDG?|BUILDING|LOT|APT|STE|SUITE|SPACE|FLOOR|REAR|PHASE)[A-Z]{2})/, '$1, ');
+  const line = lines[0].replace(/(, UNIT (?=[A-Z-]*\d)[A-Z0-9-]+) (?=(?:DADE CITY|HOLIDAY|HUDSON|LAND O'? ?LAKES|LUTZ|NEW PORT RICHEY|ODESSA|PORT RICHEY|SAN ANTONIO|SPRING HILL|ST LEO|TRINITY|WESLEY CHAPEL|ZEPHYRHILLS),? FL )/, '$1, ');
   const match = /^(.+?),(?!\s*UNIT\b)\s*([^,]+),?\s+FL\s+(\d{5}(?:-\d{4})?)$/.exec(line);
   if (!match) return null;
   return address(match[1], match[2].trim() + ' FL ' + match[3]);

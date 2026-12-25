@@ -26,7 +26,7 @@ test('Pasco: a unit without a comma before the city is a unit', () => {
     }
   // The tax card is read after the address, so a missing history shows that the address was accepted.
   assert.equal(run('tax', 'Tax', { situs: '100 SAMPLE ROAD, UNIT 2505 DADE CITY, FL 33525' }).reason, 'MISSING_ASSESSMENT_ROWS')
-  for (const situs of ['100 SAMPLE ROAD, UNIT DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 BUILDING A DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 BLD A DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 B DADE CITY, FL 33525', 'No Physical Address'])
+  for (const situs of ['100 SAMPLE ROAD, UNIT DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 BUILDING A DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 BLD A DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 TOWER A DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 B DADE CITY, FL 33525', 'No Physical Address'])
     for (const [transform, group] of [['county', 'County'], ['sales_history', 'Sales History'], ['tax', 'Tax']])
       assert.equal(run(transform, group, { situs }).reason, 'INVALID_SITUS', situs)
 })
@@ -39,5 +39,6 @@ test('Pasco sales: an old row without an instrument type is no deed', () => {
   assert.equal(sales([['1/1975', '', '$9,000']]).reason, 'NO_QUALIFYING_SALE')
   assert.equal(sales([['1/2000', '', '$9,000', 1], ['1/2000', 'Warranty Deed', '$5,000', 1]]).reason, 'CONFLICTING_SALE_REFERENCES')
   // Different instruments, same book and page.
+  assert.equal(sales([['1/2000', 'Warranty Deed', '$5,000', 2, 6], ['1/2000', 'Warranty Deed', '$5,000', 2, 7], ['1/2000', '', '$9,000', 1, 7]]).reason, 'CONFLICTING_SALE_REFERENCES')
   assert.equal(sales([['1/2000', '', '$9,000', 1, 7], ['1/2000', 'Warranty Deed', '$5,000', 2, 7]]).reason, 'CONFLICTING_SALE_REFERENCES')
 })
