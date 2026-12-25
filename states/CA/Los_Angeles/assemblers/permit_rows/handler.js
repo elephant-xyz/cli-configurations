@@ -22,6 +22,9 @@ export async function assemble({ sources, tools, emit }) {
     const count = counts[dataset] ??= { page: 0 };
     for (const row of rows(tools.readText(from))) {
       if (part !== 'page') { count[part] = Number(row.count); continue; }
+      // The pages are in the order of the number, so this also finds a permit that is there twice.
+      if (row.permit_nbr <= count.last) throw Error('Permits of ' + dataset + ' are not in order');
+      count.last = row.permit_nbr;
       count.page++;
       await emit({
         record_key: row.permit_nbr,

@@ -37,7 +37,7 @@ function address(line, zip) {
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] || null;
   if (suffix) parts.pop();
   const name = parts.join(' ');
-  if (/^[^A-Z\d]/.test(name) || !suffix && !/[A-Z]/.test(name)) return null;
+  if (/^(?:[^A-Z\d]|UNKNOWN\b)/.test(name) || !suffix && (!/[A-Z]/.test(name) || directions[name])) return null;
   unit = unit.replace(/#/g, ' ').replace(/^ *(?:UNIT|APT|APARTMENT|STE|SUITE|NO(?= [A-Z]?-?\d))(?![A-Z])[ -]*/, '').replace(/\s+/g, ' ').trim();
   const postal = /^(\d{5})(?:-(\d{4}))?$/.exec(zip);
   return {
@@ -45,14 +45,19 @@ function address(line, zip) {
     // The schema refuses a street that is named like a direction, such as "E ST".
     street_name: /\b(?:NE|NW|SE|SW)\b|^[ENSW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[ENSW]$/.test(name) ? null : name,
     street_suffix_type: suffix, street_post_directional_text: post,
-    unit_identifier: /^(?:N\/?A|NONE|TBD)?$/.test(unit) ? null : unit,
+    unit_identifier: /^(?:N\/?A|NONE|TBD|VACANT)?$/.test(unit) ? null : unit,
     route_number: null, city_name: null, county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
     postal_code: postal?.[1] ?? null, plus_four_postal_code: postal?.[2] ?? null,
   };
 }
 
+// Leaves out what the permit does not do ("no foundation replacement") and doors inside the building.
+const work = (text = '') => text
+  .replace(/\b(?:no|not|without) (?:(?:[a-z-]+ ){0,3}(?:replacement|repairs?|alterations?|remodel(?:ing)?|re-?roofing|roofing|revisions?)|replac(?:ed?|ing)|re-?roof)\b/gi, '')
+  .replace(/\bint(?:erior|\.)? (?:\w+ )?doors?\b/gi, '');
+
 // The trade decides. Only a building permit for work on an existing building gets its type from the description.
-function category({ permit_type: type = '', permit_group: group, work_desc: work, solar }) {
+function category({ permit_type: type = '', permit_group: group, work_desc, solar }) {
   if (/solar/i.test(type) || solar === 'Y') return 'Solar';
   if (/pool|spa\b/i.test(type)) return 'PoolSpaInstallation';
   if (/^Bldg-Addition/i.test(type)) return 'BuildingAddition';
@@ -65,24 +70,25 @@ function category({ permit_type: type = '', permit_group: group, work_desc: work
   if (group !== 'Building') return null;
   if (/relocation/i.test(type)) return 'StructureMove';
   if (!/alter|repair/i.test(type)) return 'GeneralBuilding';
-  if (/\b(?:re-?roof|roofing)/i.test(work)) return 'Roofing';
-  return /replace\b.*\b(?:windows?|doors?)\b|\b(?:windows?|doors?)\s+change[- ]?out\b/i.test(work) ? 'ExteriorOpeningsAndFinishes' : 'GeneralBuilding';
+  if (/\b(?:re-?roof|roofing)/i.test(work(work_desc))) return 'Roofing';
+  return /replace\b[^.;]*\b(?:windows?|doors?)\b|\b(?:windows?|doors?)(?: *\(\d+\))?\s*change[- ]?out\b/i.test(work(work_desc)) ? 'ExteriorOpeningsAndFinishes' : 'GeneralBuilding';
 }
 
 function action(row) {
+  const text = work(row.work_desc);
   if (/\bnew\b/i.test(row.permit_type)) return 'New';
   if (/addition/i.test(row.permit_type)) return 'Addition';
   if (/demolition/i.test(row.permit_type)) return 'Remove';
-  if (/re-?plaster|repair/i.test(row.work_desc)) return 'Repair';
-  if (/(?<!not )replace(?!ment (?:cost|value))|re-?roof|\bchange[- ]?out\b/i.test(row.work_desc)) return 'Replacement';
-  if (/alteration|remodel|revise/i.test(row.work_desc)) return 'Alteration';
+  if (/re-?plaster|repair/i.test(text)) return 'Repair';
+  if (/replace(?!ment (?:cost|value))|re-?roof|\bchange[- ]?out\b/i.test(text)) return 'Replacement';
+  if (/alteration|remodel|revise/i.test(text)) return 'Alteration';
   return null;
 }
 
 const today = new Date().toISOString().slice(0, 10);
 // A date that is before the issue date or in the future is left out.
-const day = (value = '', from = '') => {
-  const date = value.slice(0, 10);
+const day = (value, from = '') => {
+  const date = value?.slice(0, 10);
   return date && date >= from && date <= today ? date : null;
 };
 
@@ -123,7 +129,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   // Scope construction facts to the work described by this permit.
   const stories = /\b(\d+)[- ]story dwelling\b/i.exec(row.work_desc)?.[1];
-  const composition = /composition shingles/i.test(row.work_desc);
+  // Old shingles can be removed or stay below the new roof. The last word before them tells.
+  const composition = /^(?:with|install|apply|new|re-?roof)/i.test(
+    /.*\b(with|install|apply|new|re-?roof|over|remov|exist|replac|tear|strip|old).*?composition shingles/is.exec(row.work_desc)?.[1]);
   if (stories || composition) {
     const structure = {
       architectural_style_type: null,

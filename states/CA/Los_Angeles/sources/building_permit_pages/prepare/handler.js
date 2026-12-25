@@ -22,14 +22,15 @@ export async function fetch({ params, tools }) {
       await tools.capture.save(dataset + '-' + name, response);
       return response;
     }
-    const count = async name =>
-      Number((await get(name, { $select: ['count(*)'] })).text().match(/\d+/)?.[0]);
-    const total = await count('start');
+    // The city writes its datasets anew once a week. The time shows it even if the count stays the same.
+    const state = async name => (await get(name, { $select: ['count(*),max(:updated_at)'] })).text();
+    const start = await state('start');
+    const total = Number(/\d+/.exec(start)?.[0]);
     if (!(total > 0)) throw Error('Invalid permit count');
     for (let offset = 0; offset < total; offset += limit)
       await get('page-' + String(offset / limit + 1).padStart(3, '0'), {
         $select: [fields], $order: ['permit_nbr'], $limit: [String(limit)], $offset: [String(offset)],
       });
-    if (await count('end') !== total) throw Error('The permits changed during the download');
+    if (await state('end') !== start) throw Error('The permits changed during the download');
   }
 }

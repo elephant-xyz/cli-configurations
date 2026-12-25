@@ -31,7 +31,7 @@ async function download(answer, trade = 'building') {
   } })
   return captures
 }
-const count = n => `"count"\n"${n}"\n`
+const count = (n, time = '2026-12-21T16:00:00.000Z') => `"count","max_updated_at"\n"${n}","${time}"\n`
 // Every dataset has at least one permit. The tests look at the ones of the first dataset.
 const others = d => [permit({ permit_nbr: '00000-00000-' + parseInt(d.slice(0, 3), 36).toString().padStart(5, '0') })]
 const pages = (rows, total = rows.length) => (d, q) => {
@@ -116,7 +116,7 @@ test('units, ranges and names without a suffix are read as the city prints them'
     assert.deepEqual([a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type,
       a.street_post_directional_text, a.unit_identifier], parts, line)
   }
-  for (const line of ['', 'N SAMPLE AVE', '100 200', '100 - 102 N SAMPLE AVE', 'No Primary ADDRESS for: 1'])
+  for (const line of ['', 'N SAMPLE AVE', '100 200', '100 - 102 N SAMPLE AVE', '100 N', '100 UNKNOWN STREET NAME', 'No Primary ADDRESS for: 1'])
     assert.equal((await one({ primary_address: line })).rejected, 'INVALID_PERMIT_ADDRESS', line)
 })
 
@@ -127,7 +127,9 @@ test('the pages follow the count, a change during the download fails and a missi
   assert.deepEqual(offsets.filter(o => o.startsWith('e67z')), ['e67z-kt2n 0', 'e67z-kt2n 50000', 'e67z-kt2n 100000'])
   let n = 0
   await assert.rejects(download((d, q) => /count/.test(q.$select) ? count(++n) : csv([])), /changed/)
+  await assert.rejects(download((d, q) => /count/.test(q.$select) ? count(1, `2026-12-21T16:00:0${++n}.000Z`) : csv([])), /changed/)
   await assert.rejects(run([permit()], 2), /Expected 2 permits of e67z-kt2n, got 1/)
+  await assert.rejects(run([permit(), permit()]), /not in order/)
 })
 
 test('the trade decides the type, a description only for work on an existing building', async () => {
@@ -140,6 +142,24 @@ test('the trade decides the type, a description only for work on an existing bui
   assert.equal(await type('Building', 'Bldg-Relocation', ''), 'StructureMove')
   assert.equal((await one({ work_desc: 'Rehabilitation below 10% of replacement cost' })).property_improvement.improvement_action, null)
   assert.equal((await one({ work_desc: 'WATER HEATER CHANGE OUT' })).property_improvement.improvement_action, 'Replacement')
+})
+
+test('work that is not done and materials that are removed are no facts', async () => {
+  for (const [work_desc, type, action, roof] of [
+    ['Add anchor bolts; no foundation replacement', 'GeneralBuilding', null],
+    ['General rehabilitation. No alteration & no structural changes.', 'GeneralBuilding', null],
+    ['Remodel only. No replacement of windows or doors.', 'GeneralBuilding', 'Alteration'],
+    ['Non-structural repair', 'GeneralBuilding', 'Repair'],
+    ['NO STRUCTURAL CHANGE REPLACE WINDOWS', 'ExteriorOpeningsAndFinishes', 'Replacement'],
+    ['Replace interior doors only.', 'GeneralBuilding', 'Replacement'],
+    ['Windows (12) change-out (same size)', 'ExteriorOpeningsAndFinishes', 'Replacement'],
+    ['T/O (E) ROOF, INSTALL 30 YEAR COMPOSITION SHINGLES', 'GeneralBuilding', null, 'Composition'],
+    ['Re-roof. Remove composition shingles and install metal roof.', 'Roofing', 'Replacement'],
+  ]) {
+    const r = await one({ work_desc })
+    assert.deepEqual([r.property_improvement.improvement_type, r.property_improvement.improvement_action, r.structure?.roof_material_type],
+      [type, action, roof], work_desc)
+  }
 })
 
 const read = path => readFileSync(new URL(`../states/CA/Los_Angeles/${path}/handler.js`, import.meta.url), 'utf8')
