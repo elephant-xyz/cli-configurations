@@ -3,20 +3,41 @@ sources:
   services1:
     mode: direct
     host: services1.arcgis.com
+  services1_property_improvement:
+    mode: list
+    host: services1.arcgis.com
+  secured_server:
+    mode: direct
+    host: www.secured-server.biz
 datasets:
   services1:
     sources:
     - services1
+  services1_property_improvement:
+    sources:
+    - services1_property_improvement
+  secured_server:
+    sources:
+    - secured_server
 transforms:
   county_services1:
     dataset: services1
   sales_history_services1:
     dataset: services1
+  property_improvement_services1_property_improvement:
+    dataset: services1_property_improvement
+  tax_secured_server:
+    dataset: secured_server
 publications:
   County:
   - county_services1
   Sales History:
   - sales_history_services1
+  Property Improvement:
+  - property_improvement_services1_property_improvement
+  Tax:
+  - tax_secured_server
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
+  Tax: [parcel_identifier]
