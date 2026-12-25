@@ -57,7 +57,7 @@ for (const [group, run] of [['property_bulk', bulk], ['sales', report('sales')],
     ]) assert.equal((await address({ city, ...home }))?.city_name, name)
     for (const city of ['30 PALMS', '29 PALMS 5', '29', 'BARSTOW (HELEND'])
       assert.equal((await run({ city, ...home })).reason, 'MISSING_OR_AMBIGUOUS_SITUS')
-    for (const [type, code] of [['TR', 'Trl'], ['TRL', 'Trl'], ['TER', 'Ter']])
+    for (const [type, code] of [['TR', 'Trl'], ['TRL', 'Trl'], ['TER', 'Ter'], ['RTE', 'Rte']])
       assert.equal((await address({ type, ...home }))?.street_suffix_type, code)
     assert.equal((await run({ type: 'TX', ...home })).reason, 'MISSING_OR_AMBIGUOUS_SITUS')
   })
