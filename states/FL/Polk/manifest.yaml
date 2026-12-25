@@ -24,6 +24,7 @@ publications:
   Property Improvement: [permit, permit_file]
 publication_identities:
   County: [parcel_identifier]
+  Tax: [parcel_identifier, tax_year]
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
   # `name` is the source document's: the appraiser's parcel and line number of a permit, since agencies reuse permit
