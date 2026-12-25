@@ -4,8 +4,8 @@ const rest = 'MAIL_STREET,MAIL_CITY,SITUS_STREET,SITUS_CITY,STREET_NUMBER,STREET
   'LAND,STRUCTURES,SHAPESTArea,SHAPESTLength'
 // The item, the header and the fewest rows of a complete file.
 const files = {
-  parcels: ['47ad3e55e5c94243b1ecf1629d210452_50', 'OBJECTID,APN,FLAG,' + rest, 800000],
-  condominiums: ['f7a19782e3c84c6893f3469963283d06_30', 'OBJECTID,APN,CONDO_FLOOR,' + rest, 60000],
+  parcels: ['47ad3e55e5c94243b1ecf1629d210452_50', 'OBJECTID,APN,FLAG,' + rest, 840000],
+  condominiums: ['f7a19782e3c84c6893f3469963283d06_30', 'OBJECTID,APN,CONDO_FLOOR,' + rest, 65000],
 }
 // Mailing addresses are personal data. LAND and STRUCTURES carry no roll year:
 // they equal the county's unfinished roll for the next year.

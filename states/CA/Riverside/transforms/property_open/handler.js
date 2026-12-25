@@ -93,10 +93,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: types[use] ?? 'LandParcel',
     property_legal_description_text: null,
   }
-  // A share in the common area is not part of the subdivision's name. Map
-  // references and notes are no name at all.
-  const subdivision = clean(row.SUBDIVISION_NAME?.replace(/[ ,&]*(?:\b(?:INT(?:ERE?ST)?\b|AREAS? IN COMMON|[CM][MB] ?\d+\/).*|\(SEE\b.*|,)$/, ''))
-  if (subdivision && !/^(?:C TR|TR|PM|RS|NONE)$|\b(?:SEE|NAME|IN COM|COMM? LOT)|(?:\(|FOR CM)$/.test(subdivision)) property.subdivision = subdivision
+  // Cut off shares in the common area and map references. The files garble
+  // some names with lower-case text.
+  const subdivision = clean(row.SUBDIVISION_NAME?.replace(/[ ,&(]*(?:\b(?:INT(?:ERE?ST)?\b|AREAS? IN COMMON|[CM][MB] ?\d+\/|(?:ALSO )?SEE\b|FOR CM\b).*)?$/, ''))
+  if (subdivision && !/^(?:C TR|TR|PM|RS|NONE)$|[a-z=]|\b(?:NAME|IN COM|COMM? LOT)/.test(subdivision))
+    property.subdivision = subdivision
   if (forms[use]) property.structure_form = forms[use]
   if (forms[use] || /^(?:Single Family Dwelling|SFD with Secondary Unit\(s\)|Factory Built SFD|Condo or PUD|Residential Condominium|MH on Foundation \(MF\)|Multiple Living Units \(MH\)|Apartment\b.*|Residential Use Zoned Commercial|Vacant Residential\b.*)$/.test(use))
     property.property_usage_type = 'Residential'
@@ -110,7 +111,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     township: null, range: null, section: null,
     block: single(row.BLOCK),
     // The file names only one of several lots.
-    lot: row.LOT_TYPE === 'Lot' && row.MULTIPLE === 'Single' ? single(row.LOT) : null,
+    lot: /^L(?:ot)?$/i.test(row.LOT_TYPE) && row.MULTIPLE === 'Single' ? single(row.LOT) : null,
   })
   await link('property_has_location', 'property', 'location')
 
