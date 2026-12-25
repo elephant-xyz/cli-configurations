@@ -47,7 +47,7 @@ const directions = { N: 'N', S: 'S', E: 'E', W: 'W', NORTH: 'N', SOUTH: 'S', EAS
 
 /** The site, for example "551 SAMPLE DR APARTMENT 6206, EUSTIS, FL 32726". A street that cannot be read stays empty. */
 function site(text) {
-  const [, street, unit = null, place] = /^(.*?)(?: (?:UNIT|APARTMENT|APT|SUITE|STE) ([A-Z0-9-]+))?(?:, (.*))?$/.exec(text.toUpperCase())
+  const [, street, unit = null, place] = /^(.*?)(?: (?:UNIT|APARTMENT|APT|SUITE|STE) ([A-Z0-9-]+))?(?:, (.*))?$/.exec(text.toUpperCase().replace(/\s+/g, ' ').trim())
   const [, city = null, zip = null] = /^([A-Z ]+), FL(?: (3\d{4}))?$/.exec(place ?? '') ?? []
   const words = street.split(' ')
   const number = /^[1-9]\d*$/.test(words[0]) ? words.shift() : null
@@ -89,10 +89,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!permit.number) return reject('INVALID_PERMIT_NUMBER')
   // Section, township and range. The last two are never 00.
   if (!/^\d\d(?!00)\d\d(?!00)\d\d[A-Z0-9]{12}$/.test(permit.parcel)) return reject('INVALID_PARCEL_IDENTIFIER')
+  if (!permit.address) return reject('NO_ADDRESS')
   const [submitted, issued, closed] = [permit.submitted, permit.issued, permit.closed].map(day)
   const status = statuses[permit.status] ?? null
   const [improvement_type = null, improvement_action = null] = kinds[permit.type] ?? []
-  await writeJson('address', site(permit.address ?? ''))
+  await writeJson('address', site(permit.address))
   await writeJson('parcel', { parcel_identifier: permit.parcel })
   await writeJson('property_improvement', {
     permit_number: permit.number,

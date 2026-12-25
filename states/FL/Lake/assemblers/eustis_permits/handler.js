@@ -23,5 +23,5 @@ export async function assemble({ sources, params, tools, emit }) {
     if (test || !json.parcel) { left_out++; continue }
     await emit({ record_key, captures: [{ name: 'permit', type: 'json', json, provenance }] })
   }
-  console.log(JSON.stringify({ permits: permits.size, left_out_without_parcel: left_out }))
+  console.log(JSON.stringify({ permits: permits.size, left_out }))
 }

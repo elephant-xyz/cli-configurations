@@ -14,7 +14,7 @@ const permit = ({ uuid = 'a', number = '25-00001', type = 'Re-Roof', status = 'C
 })
 const answer = (totalCount, rows) => JSON.stringify({ data: { getViewsDataForViewDashboard: [{ totalCount, rows }] } })
 
-async function download(permits, { total = permits.length, status = 200, size = 1000 } = {}) {
+async function download(permits, { total = permits.length, status = 200, size = 1000, change = answer => answer } = {}) {
   const saved = {}
   await fetch({
     input: { request_identifier: 'eustis_permits', run: 'bulk-' + 'a'.repeat(40) }, tools: {
@@ -26,7 +26,7 @@ async function download(permits, { total = permits.length, status = 200, size = 
         if (!filter) return { status, text: () => answer(total, permits.slice(0, limit)) }
         const { type, exactStart, exactEnd } = filter.date
         const found = permits.filter(({ columns: { 5: issued } }) => type === 'IsNull' ? !issued : issued && issued[0].dateTime >= exactStart && issued[0].dateTime.slice(0, 10) <= exactEnd)
-        return { status, text: () => answer(found.length, found.slice(offset, offset + Math.min(limit, size))) }
+        return { status, text: () => change(answer(found.length, found.slice(offset, offset + Math.min(limit, size))), offset) }
       } },
     },
   })
@@ -44,6 +44,9 @@ test('Eustis permits: a list that is not complete fails', async () => {
   await assert.rejects(download(many, { size: 0 }), /ends after 0 of 1/)
   await assert.rejects(download(Array(10000).fill(permit())), /more permits than the list shows/)
   await assert.rejects(download([]), /counts 0/)
+  await assert.rejects(download(many, { size: 2, change: (text, offset) => offset ? answer(2, []) : text }), /2025: the list changed/)
+  await assert.rejects(download(many, { size: 2, change: (text, offset) => offset ? answer(3, [many[3]]) : text }), /2025: the list has a permit twice/)
+  await assert.rejects(download(many, { change: text => text.replace('{', '{"errors":[{}],') }), /Unexpected answer/)
   await assert.rejects(download(many, { status: 403 }), /HTTP 403/)
 })
 
@@ -97,7 +100,7 @@ test('Eustis permit: site addresses', async () => {
   const cases = {
     '551 SAMPLE DR APARTMENT 6206, EUSTIS, FL 32726': '551 SAMPLE Dr # 6206 EUSTIS 32726', '15 W SAMPLE HILL AVE UNIT C1, EUSTIS, FL 32726': '15 W SAMPLE HILL Ave # C1 EUSTIS 32726',
     '2901 S US HWY 441 SUITE 3, EUSTIS, FL 32726': '2901 S US HWY 441 # 3 EUSTIS 32726', '100 E ST, GRAND ISLAND, FL 32735': 'GRAND ISLAND 32735',
-    '12 SAMPLE RD SOUTH, UMATILLA, FL 32784': '12 SAMPLE Rd S UMATILLA 32784', '2418 Sample Way': '2418 SAMPLE Way', '17 CR 44A, EUSTIS, FL 32736': '17 CR 44A EUSTIS 32736',
+    '12 SAMPLE RD SOUTH, UMATILLA, FL 32784': '12 SAMPLE Rd S UMATILLA 32784', '2418 Sample Way': '2418 SAMPLE Way', '12 SAMPLE ST,\nEUSTIS, FL 32726': '12 SAMPLE St EUSTIS 32726', '17 CR 44A, EUSTIS, FL 32736': '17 CR 44A EUSTIS 32736',
     'SAMPLE RD, EUSTIS, FL 32726': 'EUSTIS 32726',
   }
   for (const [address, expected] of Object.entries(cases)) {
@@ -105,5 +108,5 @@ test('Eustis permit: site addresses', async () => {
     assert.equal([a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text,
       a.unit_identifier && '# ' + a.unit_identifier, a.city_name, a.postal_code].filter(Boolean).join(' '), expected, address)
   }
-  assert.equal((await run({ address: null })).files.address.county_name, 'Lake')
+  assert.equal((await run({ address: null })).reason, 'NO_ADDRESS')
 })
