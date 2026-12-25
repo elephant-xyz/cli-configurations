@@ -23,6 +23,7 @@ function text(b, from, to) {
       narrow = !narrow
       i++
     } else {
+      check(narrow || i + 1 < to)
       out += String.fromCharCode(narrow ? b[i] : u16(b, i))
       i += narrow ? 1 : 2
     }
@@ -48,7 +49,13 @@ function definition(page, names) {
     at += 2 + length
   }
   for (const name of names) if (!columns[name]) throw Error('The export has no column ' + name)
-  return { columns: names.map((name) => [name, columns[name]]), rows: u32(page, 16), read: 0 }
+  return {
+    columns: names.map((name) => [name, columns[name]]),
+    count,
+    variables: u16(page, 43),
+    rows: u32(page, 16),
+    read: 0,
+  }
 }
 
 function check(valid) {
@@ -95,8 +102,9 @@ function* rowsOf(page, table, memos) {
     if (deleted) continue
     const count = u16(page, from)
     const present = end - Math.ceil(count / 8)
-    check(present - 2 >= from + 2)
+    check(count === table.count && present - 2 >= from + 2)
     const variables = u16(page, present - 2)
+    check(variables === table.variables)
     // The variable values lie between the fixed ones and the list of their offsets.
     const list = present - 4 - variables * 2
     check(list >= from + 2)
@@ -104,10 +112,10 @@ function* rowsOf(page, table, memos) {
     const record = {}
     for (const [name, { type, number, variable, fixed }] of table.columns) {
       record[name] = null
-      if (number >= count || !(page[present + (number >> 3)] & (1 << (number & 7)))) continue
+      if (!(page[present + (number >> 3)] & (1 << (number & 7)))) continue
       const start = variable === null ? from + 2 + fixed : offset(variable)
       const stop = variable === null ? start + (type === 4 ? 4 : 8) : offset(variable + 1)
-      check((variable === null || variable < variables) && start >= from + 2)
+      check(start >= from + 2)
       check(start <= stop && stop <= (variable === null ? offset(0) : list))
       record[name] = read(type, page, start, stop, memos)
     }

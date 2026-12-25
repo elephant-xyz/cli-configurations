@@ -22,43 +22,60 @@ const reasons = {
 }
 // These two also hold other work, which the description may name.
 const broadReasons = { RES: 'ResidentialConstruction', COM: 'CommercialConstruction' }
-// The first match wins. Descriptions that name no kind of work, such as MISCELLANEOUS, have none.
+// Only what a description starts with, after sizes and words like these, is its kind of work. Later
+// words often name other work, as in UNDER EXISTING ROOF or DEMO BY OTHERS. The first match wins.
+const filler =
+  /^(?:[^A-Z]|(?:A(?!\/)|AN|THE|OF|R|X|FT|SF|SQ|TON|SEER|HIGH|DOUBLE|NEW|ADD|ADDING|INSTALL|INSTALLING|INSTALLATION|REPLACE|REPLACING|REPLACEMENT|REPAIR|REBUILD|CONSTRUCT|BUILD|REMOVE (?:AND|&) REPLACE|CHANGE ?OUT|CHG OUT|EXISTING|EXTENDED|COVERED|RES|REZ|RESIDENTIAL|COMMERCIAL|HURRICANE|MATT|MATTHEW|STORM|DAMAGE|CONCRETE|PAVER|WOOD|WOODEN|VINYL|PVC|ALUM|ALUMINUM|FRAME|MOTORIZED|(?:ELECTRIC )?ROLL ?(?:DOWN)?)(?![A-Z]))+/
 const descriptions = [
-  [/^IMPACT (?:CITY|FEE)|PREPAID IMPACT|LICENSE|INSPECTION/, null],
-  [/\bDEMO(?:LITION|LISH)?\b/, 'Demolition'],
-  [/^(?:NEW |NC[ -]*)?(?:N?SFR|SFRD|SINGLE FAMILY)\b/, 'ResidentialConstruction'],
-  [/^(?:TWO|5 OR MORE|3 & 4|2,3,& 4) FAMILY BL/, 'ResidentialConstruction'],
-  [/\bMOBILE HOME\b/, 'MobileHomeRV'],
-  [/\bSOLAR\b/, 'Solar'],
-  // Not work beside a pool or below a roof, such as POOL FENCE or UNDER EXISTING ROOF
+  [/^IMPACT (?:CITY|FEE)|^PREPAID IMPACT|LICENSE|INSPECTION/, null],
   [
-    /^(?:(?:NEW|ADD|INSTALL|RES|RESIDENTIAL|CONCRETE|GUNITE|FIBERGLASS|(?:IN|ABOVE)[ -]?GROUND|SWIMMING) )*POOL(?:$| (?:PTO|IN ?GROUND|ABOVE GROUND|PERMIT|AND|WITH|W)\b)/,
+    /^(?:(?:SFR|OTHER BLDGS|INTERIOR|INT|PARTIAL|EXPLORATORY|HOUSE|BLDG|MH) )?DEMO(?:LITION|LISH)?\b(?!.*\b(?:REPLAC|NEW|REBUILD))/,
+    'Demolition',
+  ],
+  [
+    /^(?:NC[ -]*)?(?:N?SFR|SFRD|SINGLE FAMILY|FAMILY BL|TWO FAMILY BL|OR MORE FAMILY BL)/,
+    'ResidentialConstruction',
+  ],
+  [/^MOBILE HOME\b(?! PARK)/, 'MobileHomeRV'],
+  [/^(?:ROOF MOUNTED )?SOLAR\b/, 'Solar'],
+  [
+    /^(?:(?:GUNITE|FIBERGLASS|(?:IN|ABOVE)[ -]?GROUND|CONCRETE|SWIMMING) )*POOL(?:$| (?:&|(?:PTO|IN ?GROUND|ABOVE GROUND|PERMIT|AND|WITH|W)\b))/,
     'PoolSpaInstallation',
   ],
-  [/\bSCREEN|\bPOOL\b.*\bENCL|\bENCL.*\bPOOL\b/, 'ScreenEnclosure'],
   [
-    /\bRE-? ?ROOF|^ROOF\b(?! OVER| MOUNT)|\b(?:NEW|REPLACE|REPAIR|SHINGLE|SLOPE) ROOF\b(?! OVER)/,
-    'Roofing',
+    /^(?:POOL )?SCREEN(?:ED)?\b(?! (?:DOOR|PANEL))|^SCRN ENCL|^(?:SWIMMING )?POOL (?:\w+ )?ENCL|^ENCLOSURE (?:FOR|OVER|AROUND) POOL/,
+    'ScreenEnclosure',
   ],
-  [/\bWINDOWS?\b|\bDOORS?\b|\bSIDING\b/, 'ExteriorOpeningsAndFinishes'],
-  [/\bSHUTTERS?\b|\bAWNINGS?\b/, 'ShutterAwning'],
-  [/\bFENC(?:E|ING)\b/, 'Fencing'],
+  [/^(?:(?:SHINGLE|METAL|TILE|LOW SLOPE) )?(?:RE-? ?ROOF|ROOF(?:$| REP(?:AIR|LACE)))/, 'Roofing'],
+  [
+    /^(?:(?:SINGLE|EXTERIOR|ENTRY|FRONT|REAR|BACK|SIDE|PATIO|GARAGE|SLIDING GLASS|IMPACT) )*(?:WINDOWS?|DOORS?|SIDING)\b/,
+    'ExteriorOpeningsAndFinishes',
+  ],
+  [/^(?:ACCORDION )?(?:SHUTTERS?|AWNINGS?)\b/, 'ShutterAwning'],
+  [/^(?:(?:CHAIN ?LINK|PRIVACY|POOL) )*FENC(?:E|ING)\b/, 'Fencing'],
   [/^WELL\/PUMP/, 'WellPermit'],
-  [/^MECHANICAL\b|\bHVAC\b|\bA\/C\b|\bAC (?:CH|SYSTEM|UNIT)|\bHEAT PUMP\b/, 'MechanicalHVAC'],
+  [
+    /^(?:ROOF ?TOP )?(?:MECHANICAL\b|HVAC\b|A\/C\b|AC (?:CH|SYSTEM|UNIT)|HEAT PUMP\b)/,
+    'MechanicalHVAC',
+  ],
+  [/^(?:PLUMBING|(?:HOT |GALLON |TANKLESS |ELECTRIC )*WATER HEATER)\b/, 'Plumbing'],
   [/^ELEC(?:TRIC(?:AL)?)?\b/, 'Electrical'],
-  [/^PLUMBING\b|\bWATER HEATER\b/, 'Plumbing'],
-  [/^GAS\b/, 'GasInstallation'],
-  [/\bFIRE (?:ALARM|SPRINKLER|PROTECTION|SUPPRESSION)/, 'FireProtectionSystem'],
-  [/\bDOCK\b|\bSEAWALL\b/, 'DockAndShore'],
+  [/^GAS\b(?! STATION| CANOPY)/, 'GasInstallation'],
+  [/^FIRE (?:ALARM|SPRINKLER|PROTECTION|SUPPRESSION)/, 'FireProtectionSystem'],
+  [/^(?:(?:BOAT|PRIVATE|FLOATING) )*(?:DOCK|SEAWALL)\b/, 'DockAndShore'],
   [/^TREE REMOVAL/, 'VegetationRemoval'],
   [/^DRIVEWAY/, 'DrivewayPermit'],
   [/^COUNTY UTILITIES|^UTILITY CONNECTION/, 'UtilitiesConnection'],
   [/^ADDITION$/, 'BuildingAddition'],
   [
-    /^ADDITIONS\/ALTERATION|^AG EXEMPT STRUCTURE|^(?:STRU OTHER THAN|NON ?RESIDENTIAL)|\b(?:GARAGE|CARPORTS?|SHED|DECK|PATIO|SLAB|REMODEL|RENOVATION|ALTERATIONS?)\b/,
+    /^ADDITIONS\/ALTERATION|^AG EXEMPT STRUCTURE|^STRU OTHER THAN|^NON ?RESIDENTIAL|^(?:(?:DETACHED|ATTACHED|INTERIOR|KITCHEN|BATH|BATHROOM|BUILDING) )*(?:GARAGE|CARPORTS?|SHED|DECK|PATIO|SLAB|REMODEL|RENOVATION|ALTERATIONS?)\b/,
     'GeneralBuilding',
   ],
 ]
+// This permit itself is cancelled, not an earlier one that the description refers to.
+const cancelledPermit =
+  /^(?:[\W\d]|COUNTY )*(?:CANCEL|VOID)|(?:[-(/*.]|\b(?:PERMIT|FOLDER)(?: WAS| IS)?) *(?:CANCEL(?:L?ED)?|VOID(?:ED)?)\b(?! PERMIT| APPLICATION| FILL)|\b(?:CANCELL?ED|VOID)$/
+const otherPermit = /\b(?:ORIGINAL|OLD|PRIOR|LAST|REPLACES)\b|#\d/
 
 function permitOf(row, exported) {
   // An unusable date is left out, the permit is kept. 1905-03-14 is the bare number 1900.
@@ -67,9 +84,10 @@ function permitOf(row, exported) {
   const completed = date(row.COMPL_DATE)
   // A completion before the issue date contradicts itself.
   const work = clean(row.WORK_DESC).toUpperCase()
-  const cancelled = /^\W*(?:CANCEL|VOID)/.test(work)
+  const cancelled = cancelledPermit.test(work) && !otherPermit.test(work)
   const done = !cancelled && completed && (!issued || completed >= issued) ? completed : null
-  const named = descriptions.find(([pattern]) => pattern.test(work))
+  const subject = work.replace(filler, '')
+  const named = descriptions.find(([pattern]) => pattern.test(subject))
   const type = reasons[row.WHY] ?? (named ? named[1] : (broadReasons[row.WHY] ?? null))
   return {
     // As written: on one parcel " 3491D" and "3491D" are two permits.
@@ -80,7 +98,7 @@ function permitOf(row, exported) {
     improvement_action: type === 'Demolition' ? 'Remove' : null,
     completion_date: done,
     contractor_type: null,
-    is_owner_builder: /^(?:HOME ?)?OWNER\b/.test(clean(row.CONTRACTOR).toUpperCase()) || null,
+    is_owner_builder: /^(?:HOME ?)?OWNER\b(?!')/.test(clean(row.CONTRACTOR).toUpperCase()) || null,
   }
 }
 
@@ -150,6 +168,7 @@ function propertyOf(parcel) {
           ? 'ManufacturedHome'
           : 'Building'
         : 'LandParcel',
+    ...(parcel.LIVUNIT > 0 && { number_of_units: parcel.LIVUNIT }),
   }
 }
 

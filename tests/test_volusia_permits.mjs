@@ -35,6 +35,7 @@ function definition(table, rows) {
   const columns = columnsOf(table)
   page[0] = 2
   page.writeUInt32LE(rows, 16)
+  page.writeUInt16LE(columns.filter((c) => c.variable !== null).length, 43)
   page.writeUInt16LE(columns.length, 45)
   let at = 63
   for (const c of columns) {
@@ -234,12 +235,15 @@ test('fails when a table has other rows than it says', async () => {
 test('fails on damaged rows', async () => {
   await assert.rejects(run(database({ memoRow: 7 })), /damaged row/)
   await assert.rejects(run(database({ memoRow: 0 })), /damaged row/)
-  // No variable values, though the row says that some are present
-  const damage = (row, i) => {
-    if (!i) row.writeUInt16LE(0, row.length - 4)
-    return row
-  }
-  await assert.rejects(run(database({ damage })), /damaged row/)
+  for (const damage of [
+    (row) => row.writeUInt16LE(15, 0), // one column less
+    (row) => row.writeUInt16LE(9, row.length - 4), // one variable value less
+    (row) => row.writeUInt16LE(row.readUInt16LE(row.length - 6) + 1, row.length - 6), // half a character
+  ])
+    await assert.rejects(
+      run(database({ damage: (row, i) => (i === 1 && damage(row), row) })),
+      /damaged row/,
+    )
 })
 test('fails without one table each', async () => {
   await assert.rejects(
@@ -278,7 +282,7 @@ async function transform(json) {
 }
 const record = (change = {}, situs = {}) => ({
   exported: '2026-12-20',
-  parcel: { PARID: '1', ALT_ID: '123400000010', LUC: '0100', APRBLDG: 5 },
+  parcel: { PARID: '1', ALT_ID: '123400000010', LUC: '0100', APRBLDG: 5, LIVUNIT: 2 },
   situs: [
     {
       PARID: '1',
@@ -312,6 +316,7 @@ test('writes every permit of a parcel', async () => {
   assert.equal(written.company_1.name, 'SAMPLE ROOFING INC.')
   assert.equal(written.company_2, undefined)
   assert.equal(written.property.property_type, 'Building')
+  assert.equal(written.property.number_of_units, 2)
   assert.equal(written.normalized_address.street_suffix_type, 'Trl')
   assert.equal(written.normalized_address.city_name, null)
   assert.equal(links.filter((l) => l.startsWith('property_has_property_improvement')).length, 2)
@@ -337,12 +342,21 @@ test('names the kind of work only when the source does', async () => {
     ['RES', 'Inground pool', 'PoolSpaInstallation'],
     ['RES', 'UNKNOWN', 'ResidentialConstruction'],
     [null, 'NEW SFR', 'ResidentialConstruction'],
+    [null, 'SINGLE FAMILY-DETACH', 'ResidentialConstruction'],
+    [null, 'REPLACE A/C', 'MechanicalHVAC'],
     [null, 'SCREEN POOL ENCLOSURE', 'ScreenEnclosure'],
     [null, 'INTERIOR DEMO', 'Demolition'],
     ['RES', 'IMPACT CITY', null],
     [null, 'POOL FENCE', 'Fencing'],
     [null, 'POOL SC ENCL', 'ScreenEnclosure'],
     [null, 'INGROUND SWIMMING POOL WITH SCREEN', 'PoolSpaInstallation'],
+    ['RES', 'NEW BATHROOM, DEMO BY OTHERS', 'ResidentialConstruction'],
+    [null, 'ROOF TOP A/C', 'MechanicalHVAC'],
+    [null, 'DUMPSTER SCREEN', null],
+    [null, '10X12 WOOD SHED', 'GeneralBuilding'],
+    [null, 'REPLACEMENT OF EXISTING GARAGE DOOR', 'ExteriorOpeningsAndFinishes'],
+    [null, 'REPLACE 3 INTERIOR DOORS', null],
+    [null, 'REPLACE 3 WINDOWS', 'ExteriorOpeningsAndFinishes'],
     [null, 'WINDOWS UNDER EXISTING ROOF', 'ExteriorOpeningsAndFinishes'],
     [null, 'ROOM UNDER EXISTING ROOF', null],
     [null, 'LOW SLOPE ROOF', 'Roofing'],
@@ -355,9 +369,26 @@ test('names the kind of work only when the source does', async () => {
   }
 })
 test('does not call a cancelled permit completed', async () => {
-  const change = { WORK_DESC: '"VOID PERMIT" REROOF', COMPL_DATE: '2005-01-01' }
-  const { property_improvement_1: p } = (await transform(record(change))).written
-  assert.deepEqual([p.improvement_status, p.completion_date], ['Cancelled', null])
+  for (const [WORK_DESC, cancelled] of [
+    ['"VOID PERMIT" REROOF', true],
+    ['DEMO (VOID)', true],
+    ['PERMIT VOIDED', true],
+    ['NEW SFR / PERMIT CANCELLED / REPLACED WITH 1', true],
+    ['ADDITION CANCELED', true],
+    ['RENOVATION (VOIDED PERMIT 21-1)', false],
+    ['SFR LAST PERMIT CANCELLED', false],
+    ['POLYURETHANE FOR REPAIR/VOID FILL', false],
+  ]) {
+    const change = { WORK_DESC, COMPL_DATE: '2005-01-01' }
+    const { property_improvement_1: p } = (await transform(record(change))).written
+    const expected = cancelled ? ['Cancelled', null] : ['Completed', '2005-01-01']
+    assert.deepEqual([p.improvement_status, p.completion_date], expected, WORK_DESC)
+  }
+})
+test('does not take a company for a home owner', async () => {
+  const { written } = await transform(record({ CONTRACTOR: "HOMEOWNER'S SAMPLE INC" }))
+  assert.equal(written.property_improvement_1.is_owner_builder, null)
+  assert.equal(written.company_1.name, "HOMEOWNER'S SAMPLE INC")
 })
 test('keeps numbers that differ only by a space apart', async () => {
   const { written } = await transform(record({ NUM: ' 3491D' }))
