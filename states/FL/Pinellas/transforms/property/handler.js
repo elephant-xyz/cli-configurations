@@ -1,5 +1,8 @@
 import { load } from 'cheerio'
 
+// Words and ordinals only: a lone letter, a number or a dash may belong to the house number, a unit or a range.
+const clearName = /^(?:[A-Z']{2,}|\d+(?:ST|ND|RD|TH))(?: (?:[A-Z']{2,}|\d+(?:ST|ND|RD|TH)))*$/
+
 function parcelIdentity(html, $, request) {
   const matches = [...html.matchAll(/\bvar\s+g_strap\s*=\s*["'](\d{6}[A-Z0-9]{12})["']/g)]
   const strap = matches[0]?.[1]
@@ -31,13 +34,18 @@ function situs($) {
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
   const suffix = parts.length > 1 && suffixes.find(s => s.toUpperCase() === parts[parts.length - 1])
   if (suffix) parts.pop()
-  if (!number || !parts.length || !/[A-Z]/.test(parts.join(' ')) ||
-      /^(?:UNKNOWN|UNASSIGNED|NONE|VACANT|NO ADDRESS|NO SITE ADDRESS|N A|TBD)$/.test(parts.join(' ')) ||
+  const name = parts.join(' ')
+  // Land without a building may have a clear street and no house number. A boat slip is not land.
+  const numberless = clearName.test(name) && !number && !unit && suffix && $('#tbs').text().trim() === '0' &&
+    !/w\/\s*improvement|\bslips?\b/i.test($('#property_use').text()) &&
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|[NS][EW]C|NOT)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|(?:.* )?(?:SIDE|COR|CORNER|AND|OR|AKA|AT|TO|THRU|THROUGH|OFF?|NEAR|SLIPS?)(?: |$))/.test(name)
+  if ((!number && !numberless) || !parts.length || !/[A-Z]/.test(name) ||
+      /^(?:UNKNOWN|UNASSIGNED|NONE|VACANT|NO ADDRESS|NO SITE ADDRESS|N A|TBD)$/.test(name) ||
       (parts.length === 1 && suffixes.some(s => s.toUpperCase() === parts[0]))) return null
   return {
     city_name: city[1], county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
     postal_code: city[2], plus_four_postal_code: city[3] || null,
-    street_number: number, street_name: parts.join(' '), street_suffix_type: suffix || null,
+    street_number: number, street_name: name, street_suffix_type: suffix || null,
     street_pre_directional_text: pre, street_post_directional_text: post,
     unit_identifier: unit || null, route_number: null
   }
@@ -79,7 +87,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const buildings = $('#tbs').text().trim().replace(/,/g, '')
   if (!use || !/^\d+$/.test(buildings)) return reject('INVALID_PROPERTY_DETAILS')
   const built = Number(buildings) > 0
-  const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use)
+  // Many condominium villas have their own house number and no unit: publish the building and leave out the estate type.
+  // Without a street type the name may end in a unit ("SAMPLE AVE 5B").
+  const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use) &&
+    !(built && !address.unit_identifier && address.street_suffix_type && clearName.test(address.street_name))
   const property = {
     parcel_identifier,
     property_type: condo ? 'Unit' : built ? 'Building' : 'LandParcel',
