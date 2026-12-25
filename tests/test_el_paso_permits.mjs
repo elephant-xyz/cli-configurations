@@ -58,3 +58,53 @@ test('El Paso: keeps the house number range of the source', async () => {
   assert.equal(await number(100, 90), 'INVALID_PERMIT_SITUS')
   assert.equal(await number(100, null), 'INVALID_PERMIT_SITUS')
 })
+
+test('El Paso older permits: saves every page and stops at a layer that changes', async () => {
+  const { fetch } = await import('../states/CO/El_Paso/sources/older_permits/prepare/handler.js')
+  const [a, b, c] = ['A1', 'A2', 'A3'].map((PermitNum, i) => entry(i + 1, '2010-01-02T18:00:00Z', { PermitNum }))
+  const read = async ({ count = 3, pages = [[a, b], [c]], firsts = [a, c] }) => {
+    const saved = []
+    const asked = []
+    const queue = [...pages]
+    const request = async ({ multiValueQueryString: { where: [where], returnCountOnly } }) => {
+      asked.push(where)
+      const rows = returnCountOnly ? [] : where.startsWith('OBJECTID IN') ? firsts : queue.shift() ?? []
+      return { status: 200, json: () => ({ count, features: rows.map((attributes) => ({ attributes })) }) }
+    }
+    await fetch({ tools: { http: { request }, capture: { save: async (name) => { saved.push(name) } } } })
+    return { saved, asked }
+  }
+  const { saved, asked } = await read({})
+  assert.deepEqual(saved, ['page-001', 'page-002'])
+  assert.match(asked[2], /OBJECTID > 2$/)
+  assert.equal(asked[3], 'OBJECTID IN (1,3)')
+  await assert.rejects(read({ count: 4 }), /Incomplete/)
+  await assert.rejects(read({ count: 2, pages: [[a, b, c]], firsts: [a] }), /changed/)
+  await assert.rejects(read({ pages: [[b, a], [c]] }), /Unordered/)
+  await assert.rejects(read({ firsts: [a] }), /changed/)
+  await assert.rejects(read({ firsts: [a, { ...c, PermitNum: 'A9' }] }), /changed/)
+})
+
+test('El Paso older permits: one record per number, with every entry', async () => {
+  const { assemble } = await import('../states/CO/El_Paso/assemblers/older_permits/handler.js')
+  const read = async (...pages) => {
+    const outcomes = {}
+    await assemble({
+      sources: { older_permits: [{ captures: pages.map((rows) => ({ text: JSON.stringify({ features: rows.map((attributes) => ({ attributes })) }) })) }] },
+      tools: { readText: ({ text }) => text },
+      emit: async ({ record_key, captures }) => {
+        const request = { method: 'GET', url: 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query' }
+        outcomes[record_key] = await runHandler('CO/El_Paso/transforms/older_permits', Object.fromEntries(captures.map(({ name, json }) => [name, { request, body: json }])), { captures: { request_identifier: record_key } })
+      },
+    })
+    return outcomes
+  }
+  const other = entry(3, '2010-01-02T18:00:00Z', { PermitNum: 'A2' })
+  const { A1, A2 } = await read([later, other], [first])
+  assert.equal(A1.files.property_improvement.permit_issue_date, '2022-03-28')
+  assert.ok(A1.links.includes('normalized_address > source_http_request_2'))
+  assert.equal(A2.files.property_improvement.permit_issue_date, '2010-01-02')
+  assert.equal(A2.files.parcel.parcel_identifier, '1234567890')
+  assert.equal((await read([first, { ...later, AddressLow: 90 }])).A1.reason, 'CONFLICTING_PERMIT_RECORDS')
+  assert.equal((await read([{ ...first, parcel: null }])).A1.files.parcel, undefined)
+})

@@ -12,6 +12,9 @@ sources:
   permits:
     mode: list
     host: maps.pprbd.org
+  older_permits:
+    mode: bulk
+    host: maps.pprbd.org
 datasets:
   parcels:
     sources: [assessor]
@@ -23,6 +26,9 @@ datasets:
     assemble: by_parcel
   permits:
     sources: [permits]
+  older_permits:
+    sources: [older_permits]
+    assemble: older_permits
 transforms:
   county:
     dataset: parcels
@@ -34,11 +40,13 @@ transforms:
     dataset: transfers
   permits:
     dataset: permits
+  older_permits:
+    dataset: older_permits
 publications:
   County: [county, roll_county]
   Tax: [tax]
   Sales History: [sales_history]
-  Property Improvement: [permits]
+  Property Improvement: [permits, older_permits]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier, tax_year]
