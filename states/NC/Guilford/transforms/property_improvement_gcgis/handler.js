@@ -67,9 +67,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     typeof p.PERMITNUMBER !== 'string' ||
     !/^[A-Z0-9-]+$/.test(p.PERMITNUMBER) ||
     p.PERMITNUMBER !== input.captures.request_identifier ||
-    typeof p.PARCELNUMBER !== 'string' ||
-    !/^\d+$/.test(p.PARCELNUMBER) ||
-    !/[1-9]/.test(p.PARCELNUMBER)
+    (p.PARCELNUMBER !== null &&
+      (typeof p.PARCELNUMBER !== 'string' || !/^(?!0+$)\d+$/.test(p.PARCELNUMBER)))
   )
     return reject('CONFLICTING_PERMIT_IDENTITY')
   if (
@@ -82,15 +81,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const clean = (value) => typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : ''
   const kind = clean(p.PERMITTYPE)
   const work = clean(p.WORKCLASS)
+  const application = clean(p.APPLICATIONTYPE)
+  // The newer form separates the construction action from the residential subtype.
+  const newHome = kind === 'Residential' && application === 'New Construction' &&
+    ['Townhouse', 'New Single Family'].includes(work)
   if (
     !['Residential', 'Commercial'].includes(kind) ||
     !work ||
-    clean(p.APPLICATIONTYPE) !== kind + ' - Building - ' + work
+    (!newHome && application !== kind + ' - Building - ' + work)
   )
     return reject('UNRESOLVED_PERMIT_CLASS')
   const address = situs(p)
   if (!address) return reject('INVALID_PERMIT_ADDRESS')
-  const action = /^New\b/.test(work)
+  const action = newHome || /^New\b/.test(work)
     ? 'New'
     : /\bAddition\b/.test(work)
       ? 'Addition'
@@ -123,6 +126,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     contractor_type: null,
   })
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
+  // Permit number is the publication identity. Never infer a parcel from the address.
+  if (p.PARCELNUMBER === null) return
   await entity('parcel', { parcel_identifier: p.PARCELNUMBER })
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   // Only whole-building permits support a property area. Permit valuation is not a fee.
