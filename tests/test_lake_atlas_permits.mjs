@@ -13,7 +13,7 @@ function base32(bytes) {
 }
 
 /** A small archive with the same layout as the real one. */
-function archive(edit = () => {}) {
+function archive(edit = () => {}, contractor = 'SAMPLE ROOFING LLC') {
   const parts = []
   const varint = n => (n < 128 ? [n] : [(n % 128) + 128, ...varint(Math.floor(n / 128))])
   const put = value => {
@@ -34,7 +34,7 @@ function archive(edit = () => {}) {
     permit_number: n, permit_required: true, request_identifier: n, source_http_request: origin(n),
   })
   const [first, second] = [permit('21-0001'), permit('21-0002')]
-  const company = put({ name: 'SAMPLE ROOFING LLC', sunbiz_document_number: null })
+  const company = put({ name: contractor, sunbiz_document_number: null })
   const seed = put({ label: 'Seed', relationships: { address_has_parcel: put({ from: address, to: parcel }) } })
   const group = put({
     label: 'Property Improvement',
@@ -61,6 +61,13 @@ test('Lake Atlas archive: every permit comes out with its own parcel, address an
       const digest = createHash('sha256').update(JSON.stringify(data)).digest()
       assert.equal(base32(Buffer.concat([Buffer.from([1, 0xa9, 2, 0x12, 32]), digest])), cid)
     }
+})
+
+test('Lake Atlas archive: a contractor marked as a private person stays out', () => {
+  for (const name of ['SAMPLE, PAT/INDIVIDUAL', 'PAT SAMPLE (OWNER)']) {
+    const { root, bytes } = archive(undefined, name)
+    assert.equal([...permits(readArchive(bytes), root)][1].blocks.contractor, undefined)
+  }
 })
 
 test('Lake Atlas archive: a changed, missing or cut block fails', () => {

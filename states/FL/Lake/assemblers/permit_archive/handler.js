@@ -71,9 +71,11 @@ export function* permits(read, from = root) {
         const id = parcel.data.parcel_identifier
         if (read(property['/']).parcel_identifier !== id) throw Error('A permit names another parcel')
         const contractor = contractors.get(permit.cid)
+        // The city marks some private persons this way.
+        const person = contractor && /\/INDIVIDUAL|\(OWNER\)|OWNER.BUILDER./.test(read(contractor['/']).name)
         yield {
           key: id.replace(/-/g, '') + '/' + permit.data.permit_number,
-          blocks: { permit, parcel, address, ...(contractor && { contractor: block(contractor) }) },
+          blocks: { permit, parcel, address, ...(contractor && !person && { contractor: block(contractor) }) },
         }
       }
     }

@@ -1,32 +1,31 @@
 const url = 'https://c.lakecountyfl.gov/offices/building_services/permit_activity_reports/permits_issued_by_type.aspx'
 
 // The county's permit types. Zoning, signs, tents, towers, plan reviews and changes of use have no type in the lexicon.
+// Neither do PW and AL, which the county also used for antennas and burglar alarms.
 const types = {
   Roofing: 'RF RFR RFC CRF CRFW ROR ROC ARO',
   ResidentialConstruction: 'SF SFW SA TF TR FF FFW RA ARSR',
   CommercialConstruction: 'OB OBW SR SRW SS SSW SC SCW SE SEW HI HIW HM HMW IB IBW PG PGW CR CRW AR ARW ARSC BO BOW CA CAW ASC SBC FDC',
   BuildingAddition: 'RD GA ADR ADC',
-  GeneralBuilding: 'NR NRW CD OS SB SBR ASR GHR GHC FD FDW FDR CC CCR CCC RW',
+  GeneralBuilding: 'NR NRW CD OS SB SBR ASR GHR GHC FD FDW FDR CC CCR CCC RW ACR ACC WFR WFC WFRW WFCW',
   MechanicalHVAC: 'MC MCR MACR MACC MCC MCCA CMC MKHC MWIC BGMC',
   Electrical: 'EL ELR ELC ELRA CEL LV LVAS GER GEC BGEL',
   Plumbing: 'PL PLR PLC CPL BGPL DWTS',
   GasInstallation: 'GS GSR GSC CGS FT FTW',
   PoolSpaInstallation: 'RP POR POC CP CPW PAG CPM PMC PMR PR PA',
-  ScreenEnclosure: 'PER PEC ACR ACC',
+  ScreenEnclosure: 'PER PEC',
   ExteriorOpeningsAndFinishes: 'WD WDR WDC VS VSR VSC BGWD',
   Solar: 'SL SLVR SLVC SLTR SLTC SLRR BGSL',
   LandscapeIrrigation: 'IR IRR IRC LS',
-  FireProtectionSystem: 'FS FSR FSC FSA FALR FALC FAAE FAC FE FEPE FMR FMC WT ERCS LL SP AL ALPE',
+  FireProtectionSystem: 'FS FSR FSC FSA FALR FALC FAAE FAC FE FEPE FMR FMC WT ERCS LL SP',
   MobileHomeRV: 'MH MHW MK AM PM',
   StructureMove: 'MV MVW',
   Demolition: 'DM',
   DockAndShore: 'MRNR MRNC',
-  Fencing: 'WFR WFC WFRW WFCW',
-  UtilitiesConnection: 'PW',
   SiteDevelopment: 'SD',
 }
 const actions = {
-  New: 'SF SFW SA TF POR PAG POC MCR',
+  New: 'SF SFW SA TF POR PAG POC',
   Addition: 'RD GA ADR ADC AM',
   Alteration: 'RA ARSR ARSC BO BOW CA CAW CPM PMC PMR FSA FAAE',
   Replacement: 'RF RFR RFC CRF CRFW MACR MACC MCCA ELRA',
@@ -53,8 +52,8 @@ const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
 function site(text) {
   // The appraiser writes US HIGHWAY and GRACES, the county's list also U.S. HWY. and GRACE'S.
   const [, number, pre, rest] = /^(\d*) *(?:([NS][EW]?|[EW]) +(?=\S))?(.*?) *$/.exec(text.toUpperCase().replace(/[.']/g, ''))
-  // Two spaces or more come before the unit, and sometimes before the suffix.
-  const [, street, unit] = /^(.*\S) {2,}(\S+(?: \S+)*)$/.exec(rest) ?? [, rest, '']
+  // Two spaces or more come before the unit, and sometimes before the suffix or a route number.
+  const [, street, unit] = /^(.*\S) {2,}(\S+(?: \S+)*)$/.exec(rest.replace(/^((?:(?:US|STATE|COUNTY|OLD) +)*(?:HWY|HIGHWAY|ROAD|CR|SR)) +(?=\d)/, '$1 ')) ?? [, rest, '']
   // The county's list writes GRAYS AIRPORT RD as GRAY S AIRPORT RD too, and adds a town in parentheses.
   const words = street.replace(/\([^)]*\)/g, ' ').replace(/([A-Z]{3}) S (?=[A-Z])/g, '$1S ').trim().split(/ +/)
   const both = !suffixOf(words.at(-1)) && suffixOf(unit)
@@ -65,7 +64,7 @@ function site(text) {
   const name = words.join(' ')
   const good = /^[A-Z0-9][A-Z0-9 &\/-]*$/.test(name) && (/[A-Z]/.test(name) || suffix === 'Hwy') &&
     // The first three are the lexicon's own rule.
-    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|PERMITS|CONFIDENTIAL|RIGHT OF WAY|PO BOX|\b(?:UNKNOWN|UNASSIGNED|VACANT|COMMON AREA|NO ADDRESS|TBD)\b/.test(name)
+    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|^SEE\b|CONFIDENTIAL|RIGHT OF WAY|PO BOX|\b(?:UNKNOWN|UNASSIGNED|VACANT|COMMON AREA|NO ADDRESS|TBD)\b/.test(name)
   const [, id] = /^(?:(?:UNIT|APT|STE|SUITE|LOT|BLDG|BLD|TRACT)\b)?[ #]*([A-Z]{0,2}-?\d+(?:-?[A-Z])?|[A-Z])$/.exec(both ? '' : unit) ?? []
   return {
     street_number: good && Number(number) ? number : null,
@@ -95,7 +94,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!/^\d+$/.test(row.PERMIT_NBR)) return reject('INVALID_PERMIT_NUMBER')
   let folio = row.FOLIO_NBR.trim().replace(/-/g, '')
   if (/^\d-/.test(row.FOLIO_NBR) && row.SECTION.trim() === '0' + folio[0]) folio = '0' + folio
-  if (!/^\d{6}[A-Z0-9]{12}$/.test(folio) || /^0+$/.test(folio)) return reject('INVALID_PARCEL_IDENTIFIER')
+  if (/\bTEST\b/.test(row.ADDR)) return reject('TEST_PERMIT')
+  // Section, township and range. The last two are never 00.
+  if (!/^\d\d(?!00)\d\d(?!00)\d\d[A-Z0-9]{12}$/.test(folio)) return reject('INVALID_PARCEL_IDENTIFIER')
 
   const type = row.TYPE.trim()
   const status = find(statuses, row.STATUS.trim())
@@ -104,7 +105,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('parcel', { parcel_identifier: folio })
   await writeJson('property_improvement', {
     permit_number: row.PERMIT_NBR,
-    application_received_date: applied,
+    // An application after the issue date contradicts itself.
+    application_received_date: issued && issued < applied ? null : applied,
     permit_issue_date: issued,
     // A completion before the issue date contradicts itself.
     completion_date: status === 'Completed' && final && !(final < issued) ? final : null,
@@ -112,7 +114,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_status: status,
     improvement_action: find(actions, type),
     contractor_type: null,
-    is_owner_builder: row.APPL_TYPE === 'OW' || null,
+    // Some applications of owners name a contractor, see the assembler for DBA.
+    is_owner_builder: (row.APPL_TYPE === 'OW' && row.DBA === '') || null,
   })
   // The state fields of the form, 30 kB long, stay in the prepared archive.
   await writeJson('source_http_request', {
@@ -123,7 +126,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_improvement_has_address', 'property_improvement', 'address')
   await link('property_improvement_has_source_http_request', 'property_improvement', 'source_http_request')
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permit)
-  if (row.DBA && row.APPL_TYPE !== 'OW') {
+  if (row.DBA) {
     await writeJson('company', { name: row.DBA.trim(), sunbiz_document_number: null })
     await link('property_improvement_has_contractor', 'property_improvement', 'company')
   }

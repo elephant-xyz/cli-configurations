@@ -78,7 +78,7 @@ test('Lake County permits: a record has the permit but no private person', async
   assert.equal(first.record_key, '2015070001')
   assert.equal(first.captures[0].provenance.line, 2)
   assert.equal(first.captures[0].json.DBA, 'SAMPLE ROOFING INC')
-  assert.equal(second.captures[0].json.DBA, '')
+  assert.equal(second.captures[0].json.DBA, null)
   assert.doesNotMatch(JSON.stringify([first.captures[0].json, second.captures[0].json]), /PAT|0100"|555/)
 })
 
@@ -131,14 +131,23 @@ test('Lake County permit: dates, kind of work, status and contractor', async () 
 })
 
 test('Lake County permit: owners, permits never issued and unknown codes', async () => {
-  const owner = await run({ APPL_TYPE: 'OW' })
+  const owner = await run({ APPL_TYPE: 'OW', DBA: '' })
   assert.equal(owner.files.property_improvement.is_owner_builder, true)
   assert.equal(owner.files.company, undefined)
+  for (const DBA of ['SAMPLE ROOFING INC', 'PAT SAMPLE']) {
+    const hired = await run({ APPL_TYPE: 'OW', DBA })
+    assert.equal(hired.files.property_improvement.is_owner_builder, null)
+    assert.equal(hired.files.company?.name, DBA.endsWith('INC') ? DBA : undefined)
+  }
   const { files } = await run({ TYPE: 'ZPS', STATUS: 'EXPIRED', ISSD_DATE: '', DBA: '' })
   assert.deepEqual([files.property_improvement.permit_issue_date, files.property_improvement.completion_date,
     files.property_improvement.improvement_type, files.property_improvement.improvement_status], [null, null, null, null])
   const odd = await run({ FINL_DATE: '6/3/2015 12:00:00 AM' })
   assert.equal(odd.files.property_improvement.completion_date, null)
+  const early = await run({ ISSD_DATE: '6/3/2015 12:00:00 AM' })
+  assert.equal(early.files.property_improvement.application_received_date, null)
+  assert.equal(early.files.property_improvement.permit_issue_date, '2015-06-03')
+  assert.equal((await run({ ADDR: '12345  TEST RD  ' })).reason, 'TEST_PERMIT')
 })
 
 test('Lake County permit: parcel numbers', async () => {
@@ -147,6 +156,7 @@ test('Lake County permit: parcel numbers', async () => {
   assert.equal(await id('4-23-26-0100-000-00300', '14'), 'INVALID_PARCEL_IDENTIFIER')
   assert.equal(await id('042326010000000300', ''), '042326010000000300')
   assert.equal(await id('', ''), 'INVALID_PARCEL_IDENTIFIER')
+  assert.equal(await id('11-00-00-0100-000-00300', '11'), 'INVALID_PARCEL_IDENTIFIER')
   assert.equal((await run({}, { method: 'GET' })).reason, 'INVALID_PERMIT_REQUEST')
 })
 
@@ -156,6 +166,7 @@ test('Lake County permit: site addresses', async () => {
     '847  EIGHTH  ST  ': ['847', null, 'EIGHTH', 'St', null, null],
     '41521 N EMERALDA ISLAND RD  ': ['41521', 'N', 'EMERALDA ISLAND', 'Rd', null, null],
     '16250  CR 448    ': ['16250', null, 'CR 448', null, null, null],
+    '1525  US HWY  27    B': ['1525', null, 'US HWY 27', null, null, 'B'],
     '1525  US HWY 27    ': ['1525', null, 'US HWY 27', null, null, null],
     '799 E 50 HY  ': ['799', 'E', '50', 'Hwy', null, null],
     '4845  CAPE HATTERAS  DR  199': ['4845', null, 'CAPE HATTERAS', 'Dr', null, '199'],

@@ -44,8 +44,8 @@ export async function assemble({ sources, params, tools, emit }) {
           name: 'permit', type: 'json',
           json: {
             ...Object.fromEntries(kept.map(name => [name, permit[name]])),
-            // Any other name may be a private person.
-            DBA: /\b(?:LLC|PLLC|INC|INCORPORATED|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP)\.?$/.test(permit.DBA.trim()) ? permit.DBA : '',
+            // Any other name may be a private person: null if there is one, empty if the county has none.
+            DBA: !permit.DBA.trim() ? '' : /\b(?:LLC|PLLC|INC|INCORPORATED|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP)\.?$/.test(permit.DBA.trim()) ? permit.DBA : null,
           },
           provenance: { from: capture, line },
         }],
