@@ -5,8 +5,8 @@ import { runCli } from './run_cli.mjs'
 const ID = '01-23-45-0010-00000-0050'
 const DEED = ['1/2/2000', 'Warranty Deed', '$5,000']
 const card = ({ situs, sales = [DEED] }) => `<span id="lblParcelID">${ID}</span><span id="lblPhysicalAddress">${situs}</span>
-<span id="lblLegalDescription">SAMPLE ESTATES PB 1 PG 2 LOT 5</span><table id="tblSaleLines"><tbody>${sales.map(([date, type, price], i) =>
-    `<tr><th>${date}</th><td><a href="https://app.pascoclerk.com/public-pa-results-or-image-view.asp?instrument=200000000${i}">1 / 2</a></td><td>${type}</td><td></td><td>V</td><td>${price}</td></tr>`).join('')}</tbody></table>`
+<span id="lblLegalDescription">SAMPLE ESTATES PB 1 PG 2 LOT 5</span><table id="tblSaleLines"><tbody>${sales.map(([date, type, price, i = date.length]) =>
+    `<tr><th>${date}</th><td><a href="https://app.pascoclerk.com/public-pa-results-or-image-view.asp?instrument=20000000${i + 10}">1 / 2</a></td><td>${type}</td><td></td><td>V</td><td>${price}</td></tr>`).join('')}</tbody></table>`
 const history = `<span id="ContentPlaceHolder1_lblParcelID">${ID}</span><table id="tblHistory"><caption>Property Value History for Parcel ${ID}</caption></table>`
 const request = path => ({ method: 'GET', url: 'https://search.pascopa.com/' + path, multiValueQueryString: { parcel: [ID] } })
 const run = (transform, group, fields) => runCli('FL/Pasco/transforms/' + transform, group, {
@@ -26,7 +26,7 @@ test('Pasco: a unit without a comma before the city is a unit', () => {
     }
   // The tax card is read after the address, so a missing history shows that the address was accepted.
   assert.equal(run('tax', 'Tax', { situs: '100 SAMPLE ROAD, UNIT 2505 DADE CITY, FL 33525' }).reason, 'MISSING_ASSESSMENT_ROWS')
-  for (const situs of ['100 SAMPLE ROAD, UNIT DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 BLDG A DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 B DADE CITY, FL 33525', 'No Physical Address'])
+  for (const situs of ['100 SAMPLE ROAD, UNIT DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 BUILDING A DADE CITY, FL 33525', '100 SAMPLE ROAD, UNIT 5 B DADE CITY, FL 33525', 'No Physical Address'])
     for (const [transform, group] of [['county', 'County'], ['sales_history', 'Sales History'], ['tax', 'Tax']])
       assert.equal(run(transform, group, { situs }).reason, 'INVALID_SITUS', situs)
 })
@@ -37,4 +37,5 @@ test('Pasco sales: an old row without an instrument type is no deed', () => {
   assert.deepEqual(Object.keys(files).filter(name => /^sales_history_\d+$/.test(name)), ['sales_history_1'])
   assert.deepEqual(files.sales_history_1, { ownership_transfer_date: '2000-01-02', purchase_price_amount: 5000 })
   assert.equal(sales([['1/1975', '', '$9,000']]).reason, 'NO_QUALIFYING_SALE')
+  assert.equal(sales([['1/2000', '', '$9,000', 1], ['1/2000', 'Warranty Deed', '$5,000', 1]]).reason, 'CONFLICTING_SALE_REFERENCES')
 })
