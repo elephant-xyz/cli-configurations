@@ -28,21 +28,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!Number.isInteger(p?.OBJECTID) || p.PermitNum !== number || p.PermitDept !== 'B' ||
       !(p.EPC_BOCC_DistrictNum > 0) || p.StreetState !== 'CO')
     return reject('INVALID_PERMIT_RECORD');
+  if (/\(TEST\)/i.test(p.ProjectDesc)) return reject('TEST_PERMIT');
 
   const field = value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
   const street = field(p.StreetName);
   const direction = field(p.StreetDir);
-  const unit = field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '');
-  const zip = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
+  const zip = /^(8[01]\d{3})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
   const suffix = 'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv Expy Plz'
     .split(' ').find(s => s.toUpperCase() === field(p.StreetType));
+  // Some suites repeat another part of the address or say nothing.
+  const suite = field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '');
+  const unit = [field(p.StreetType), zip?.[1], 'CO', 'COLORADO', '0', 'NA', 'SAME'].includes(suite) ? '' : suite;
   if (!Number.isInteger(p.AddressLow) || p.AddressLow < 1 || !(Number.isInteger(p.AddressHigh) && p.AddressHigh >= p.AddressLow) ||
       !/^[A-Z0-9 .'-]+$/.test(street) || !/[A-Z]/.test(street) ||
       /^(?:N|S|E|W|NE|NW|SE|SW)\b|\b(?:N|S|E|W|NE|NW|SE|SW)$/.test(street) ||
       /\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|NULL|UNASSIGNED|NONE|TBD|NO ADDRESS)\b/.test(street) ||
       (direction && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(direction)) ||
       (field(p.StreetType) && !suffix) ||
-      (field(p.AddressSuite) && (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNKNOWN|TBD|NONE)$/.test(unit))))
+      (unit && (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNKNOWN|TBD|NONE)$/.test(unit))))
     return reject('INVALID_PERMIT_SITUS');
   // The layer writes the county, or zeros, where it has no city, ZIP or parcel.
   const city = field(p.StreetCity);
