@@ -114,19 +114,38 @@ export async function fetch({ input, params = {}, tools }) {
   const y = new Date(t).getUTCFullYear()
   const sunday = (m, d, h) => Date.UTC(y, m, d + ((7 - new Date(Date.UTC(y, m, d)).getUTCDay()) % 7), h)
   const hours = t >= sunday(2, 8, 7) && t < sunday(10, 1, 6) ? 4 : 5
+  // Verify the public property location before requesting related records.
+  const site = r?.MainAddressInfo
   if (
     r?.PermitId?.toLowerCase() !== input.CaseId.toLowerCase() ||
     r.PermitNumber !== input.CaseNumber ||
+    r.Issued !== true ||
+    !/Z$/.test(r.IssueDate) ||
     y < 2007 ||
     t - hours * 3600000 !== Date.parse(input.IssueDate + 'Z') ||
     !r.MainAddress ||
-    !r.MainAddressInfo ||
-    r.MainAddressInfo.AddressProtected
+    site?.AddressProtected !== false ||
+    site.IsDeleted ||
+    site.GeneralDelivery ||
+    site.POBox ||
+    site.RuralRoute ||
+    site.AddressType?.trim().toUpperCase() !== 'PROPERTY LOCATION'
   )
     throw Error('Conflicting permit or missing public location')
   await tools.capture.save('permit', response)
   const fees = await request(tools, 'entity/fees/search/summary', key)
-  if (!Number.isFinite(fees.result?.TotalFee)) throw Error('Missing permit fee summary')
+  // Avoid collecting contact details for a permit with unusable fee evidence.
+  const { TotalFee, TotalPaidFee, TotalUnpaidFee } = fees.result ?? {}
+  // EnerGov can return a binary rounding tail such as 4351.049999999999.
+  // Reconcile in cents and reject genuine fractions of a cent.
+  const cents = [TotalFee, TotalPaidFee, TotalUnpaidFee].map(value => {
+    if (!Number.isFinite(value)) return null
+    const scaled = value * 100
+    const rounded = Math.round(scaled)
+    return Number.isSafeInteger(rounded) && Math.abs(scaled - rounded) < 1e-6 ? rounded : null
+  })
+  if (cents.includes(null) || cents[0] < 0 || cents[0] !== cents[1] + cents[2])
+    throw Error('Missing or conflicting permit fees')
   await tools.capture.save('fees', fees.response)
   for (const section of ['contacts', 'inspections']) {
     const { response, result } = await request(tools, 'entity/' + section + '/search/search', {
