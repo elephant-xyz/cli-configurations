@@ -72,6 +72,8 @@ const descriptions = [
     'GeneralBuilding',
   ],
 ]
+// Not a company such as HOMEOWNER'S INC
+const ownerBuilder = /^(?:HOME ?)?OWNER\b(?!')/
 // This permit itself is cancelled, not an earlier one that the description refers to.
 const cancelledPermit =
   /^(?:[\W\d]|COUNTY )*(?:CANCEL|VOID)|(?:[-(/*.]|\b(?:PERMIT|FOLDER)(?: WAS| IS)?) *(?:CANCEL(?:L?ED)?|VOID(?:ED)?)\b(?! PERMIT| APPLICATION| FILL)|\b(?:CANCELL?ED|VOID)$/
@@ -98,7 +100,7 @@ function permitOf(row, exported) {
     improvement_action: type === 'Demolition' ? 'Remove' : null,
     completion_date: done,
     contractor_type: null,
-    is_owner_builder: /^(?:HOME ?)?OWNER\b(?!')/.test(clean(row.CONTRACTOR).toUpperCase()) || null,
+    is_owner_builder: ownerBuilder.test(clean(row.CONTRACTOR).toUpperCase()) || null,
   }
 }
 
@@ -221,7 +223,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!i) await link('property_improvement_has_address', file, 'normalized_address')
     const contractor = clean(row.CONTRACTOR).toUpperCase()
     // Other names may be private persons.
-    if (!/\b(?:LLC|INC|CORP|CORPORATION|LTD|LLP)\.?$/.test(contractor)) continue
+    if (
+      ownerBuilder.test(contractor) ||
+      !/\b(?:LLC|INC|CORP|CORPORATION|LTD|LLP)\.?$/.test(contractor)
+    )
+      continue
     if (!companies.has(contractor)) {
       companies.set(contractor, 'company_' + (companies.size + 1))
       await emit(

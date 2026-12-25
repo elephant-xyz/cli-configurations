@@ -137,6 +137,7 @@ function database({
     { PARID: 1000002, ROLLTYPE: 'REAL', ALT_ID: '123400000020', LUC: '0000', APRBLDG: 0 },
   ]
   const situs = [
+    { PARID: 1000001, ADRNO: 8, ADRSTR: 'NOT NUMBERED' },
     { PARID: 1000001, OWNSEQ: 2, ADRNO: 9, ADRSTR: 'OTHER' },
     {
       PARID: 1000001,
@@ -211,7 +212,7 @@ test('groups all permits of a parcel, and keeps permits of parcels no longer lis
   assert.equal(parcel.PARID, '1000001')
   assert.deepEqual(
     situs.map((s) => s.ADRSTR),
-    ['SAMPLE OAK', 'OTHER'],
+    ['SAMPLE OAK', 'OTHER', 'NOT NUMBERED'],
   )
   assert.deepEqual(
     permits.map((p) => [p.NUM, p.PERMDT, p.WORK_DESC, p.CONTRACTOR, p.AMOUNT]),
@@ -239,6 +240,7 @@ test('fails on damaged rows', async () => {
     (row) => row.writeUInt16LE(15, 0), // one column less
     (row) => row.writeUInt16LE(9, row.length - 4), // one variable value less
     (row) => row.writeUInt16LE(row.readUInt16LE(row.length - 6) + 1, row.length - 6), // half a character
+    (row) => row.writeUInt16LE(row.readUInt16LE(row.length - 8) - 2, row.length - 8), // a number cut short
   ])
     await assert.rejects(
       run(database({ damage: (row, i) => (i === 1 && damage(row), row) })),
@@ -389,6 +391,9 @@ test('does not take a company for a home owner', async () => {
   const { written } = await transform(record({ CONTRACTOR: "HOMEOWNER'S SAMPLE INC" }))
   assert.equal(written.property_improvement_1.is_owner_builder, null)
   assert.equal(written.company_1.name, "HOMEOWNER'S SAMPLE INC")
+  const owner = await transform(record({ CONTRACTOR: 'OWNER = SAMPLE INC' }))
+  assert.equal(owner.written.property_improvement_1.is_owner_builder, true)
+  assert.equal(owner.written.company_1, undefined)
 })
 test('keeps numbers that differ only by a space apart', async () => {
   const { written } = await transform(record({ NUM: ' 3491D' }))

@@ -109,10 +109,14 @@ function* rowsOf(page, table, memos) {
     const list = present - 4 - variables * 2
     check(list >= from + 2)
     const offset = (i) => from + u16(page, list + (variables - i) * 2)
+    check(offset(variables) === list)
     const record = {}
     for (const [name, { type, number, variable, fixed }] of table.columns) {
       record[name] = null
-      if (!(page[present + (number >> 3)] & (1 << (number & 7)))) continue
+      if (!(page[present + (number >> 3)] & (1 << (number & 7)))) {
+        check(variable === null || offset(variable) === offset(variable + 1))
+        continue
+      }
       const start = variable === null ? from + 2 + fixed : offset(variable)
       const stop = variable === null ? start + (type === 4 ? 4 : 8) : offset(variable + 1)
       check(start >= from + 2)
@@ -205,8 +209,10 @@ export async function assemble({ sources, params, tools, emit }) {
 
     for (let bucket = 0; bucket < store.bucketCount; bucket++) {
       const groups = new Map()
-      for (const { key, value } of store.readBucket(bucket)) {
-        const [name, row] = value
+      for (const {
+        key,
+        value: [name, row],
+      } of store.readBucket(bucket)) {
         if (!groups.has(key)) groups.set(key, { PERMITS: [], PARCEL: [], SITUS: [] })
         groups.get(key)[name].push(row)
       }
@@ -214,7 +220,8 @@ export async function assemble({ sources, params, tools, emit }) {
         if (!PERMITS.length) continue
         if (PARCEL.length > 1) throw Error('A parcel is listed twice')
         PERMITS.sort(byDateAndNumber)
-        SITUS.sort((a, b) => a.OWNSEQ - b.OWNSEQ)
+        // Rows without a number are further addresses; the county's own map shows the first number.
+        SITUS.sort((a, b) => (a.OWNSEQ ?? 1e9) - (b.OWNSEQ ?? 1e9))
         const parcel = PARCEL[0] ?? null
         const save = async (record_key, permits) => {
           if (wanted && !wanted.has(record_key)) return
