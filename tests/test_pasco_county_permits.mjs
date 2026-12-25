@@ -119,7 +119,7 @@ test('Pasco County permits: a record has the permit, its dates, site, parcel and
   const companies = async (...licensed) => Object.entries((await run({ licensed })).files).filter(([name]) => name.startsWith('company')).map(([, { name }]) => name)
   assert.deepEqual(await companies(professional, professional, 'A PERSON <br/> 7 SAMPLE BUILDERS INC<br/> 1 PRIVATE ST<br/>CERT Building CBC1'), ['SAMPLE ROOFING & SONS LLC', '7 SAMPLE BUILDERS INC'])
   assert.deepEqual(await companies('A PERSON <br/> 1 AIR PARK RD<br/> HUDSON, FL, 34667<br/>', 'A PERSON <br/> ANOTHER PERSON<br/>', 'A PERSON <br/> FL, United States<br/>',
-    'A PERSON <br/> SAMPLE AIR INC person@example.com<br/>', 'A PERSON <br/> SAMPLE AIR INC (813) 555-0100<br/>', 'A PERSON <br/> SAMPLE INSPECTIONS LLC<br/>PRIVATE PROVIDER LP PPBU1'), [])
+    'A PERSON <br/> SAMPLE AIR INC person@example.com<br/>', 'A PERSON <br/> SAMPLE AIR INC (813) 555 - 0100<br/>', 'A PERSON <br/> SAMPLE INSPECTIONS LLC<br/>PRIVATE PROVIDER LP PPBU1'), [])
 })
 
 test('Pasco County permits: a closed permit is complete with its final inspection only', async () => {
@@ -154,6 +154,8 @@ test('Pasco County permits: kind of work from the type and the form', async () =
   assert.equal(await kind('RES - Solar Water Heaters or Solar Pool Heaters'), 'Solar ')
   assert.equal(await kind('RES - Opening Protection for Windows and Doors'), 'ShutterAwning ')
   assert.equal(await kind('Sign - Wall'), ' ')
+  assert.equal(await kind('Residential Addition', work('Addition - Aluminum Structure with Screen Roof')), 'ScreenEnclosure Addition')
+  assert.equal(await kind('Residential Gas', work('New Tank')), 'GasInstallation New')
   const { property_improvement: home } = (await run({ type: 'Residential New', licensed: 'A PERSON <br/> <br/>OIC Owner is Contractor 1', steps: issued + inspected + stage('Closed', step('Closed', '05/20/2024')), form: {
     'Is this a Replacement Structure?': 'Yes', 'Inspections Outsourced': 'Yes', 'Plans Review - Private Provider': 'No' } })).files
   assert.deepEqual([home.improvement_action, home.private_provider_inspections, home.private_provider_plan_review, home.is_owner_builder, home.permit_close_date],

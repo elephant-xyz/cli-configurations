@@ -16,7 +16,7 @@ export function facts(html) {
   const professionals = html.split("id='tbl_licensedps'")[1]?.split('<h1')[0] ?? ''
   const companies = Array.from(professionals.matchAll(/<td class='td_child_left'>[^<]*<\/td><td>[^<]*<br\/>([^<]*)<br\/>([\s\S]*?)(?=<td class='td_child_left'|$)/g))
     .filter(([, , rest]) => !/PRIVATE PROVIDER|ARCHITECT|ENGINEER/.test(rest)).map(([, name]) => clean(name).toUpperCase())
-    .filter(name => business.test(name) && !/@|\d{3}\D{0,3}\d{3}\D?\d{4}/.test(name) && (!/^\d+ /.test(name) || /\b(?:LLC|INC|CORP|LTD)\b/.test(name)))
+    .filter(name => business.test(name) && !/@|(?:\d[^A-Z\d]*){7}/.test(name) && (!/^\d+ /.test(name) || /\b(?:LLC|INC|CORP|LTD)\b/.test(name)))
   return {
     number: label('PermitNumber'), type: label('PermitType'), status: label('RecordStatus'),
     street: site[0], unit: site.slice(1, -1).find(line => !/^LATITUDE|^LONGITUDE|\bFL\b/.test(line)), place: site.find(line => /\bFL\b/.test(line)),
