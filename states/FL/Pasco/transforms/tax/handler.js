@@ -190,7 +190,7 @@ function situs(card) {
   if (fields.length !== 1 || lines.length !== 1) return null;
   // "100 SAMPLE ROAD, UNIT 5 DADE CITY, FL 33525" has no comma between the unit and the city.
   const line = lines[0].replace(/(, UNIT (?=[A-Z-]*\d)[A-Z0-9-]+) (?=(?!BLDG|LOT|APT|STE|SUITE)[A-Z]{2})/, '$1, ');
-  const match = /^(.+?),\s*((?!UNIT\b)[^,]+),?\s+FL\s+(\d{5}(?:-\d{4})?)$/.exec(line);
+  const match = /^(.+?),(?!\s*UNIT\b)\s*([^,]+),?\s+FL\s+(\d{5}(?:-\d{4})?)$/.exec(line);
   if (!match) return null;
   return address(match[1], match[2].trim() + ' FL ' + match[3]);
 }
