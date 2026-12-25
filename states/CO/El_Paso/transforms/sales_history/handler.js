@@ -9,7 +9,7 @@ function parseJson(text) {
 
 // LOCATION is the assessor's physical address. LOCATIONZIP is GIS-derived,
 // not a postal assertion. Preserve the card's street and unit identity.
-function situs(value) {
+function situs(row) {
   const address = {
     country_code: 'US',
     state_code: 'CO',
@@ -25,7 +25,7 @@ function situs(value) {
     unit_identifier: null,
     route_number: null,
   };
-  let street = value.trim().toUpperCase().replace(/\s+/g, ' ');
+  let street = row.LOCATION.trim().toUpperCase().replace(/\s+/g, ' ');
   const unit = street.match(/ (?:#\s*|(?:UNIT|APT|STE|SUITE)\s+#?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/);
   if (unit) {
     address.unit_identifier = unit[1];
@@ -50,12 +50,10 @@ function situs(value) {
   if (!parts.length || parts.some((s) => direction.test(s)) || !/[A-Z]/.test(parts.join(' ')))
     return { reason: numbered ? 'INVALID_SITUS_STREET' : 'NO_HOUSE_NUMBER' };
   address.street_name = parts.join(' ');
-  // Only land without a unit, listed buildings or building value may have a clear street and no house number.
-  const { 0: [, values], 2: buildings } = card.parcel.sections;
+  // Only land without a unit or a building may have a clear street and no house number.
   if (
     !numbered &&
-    (unit || values?.length !== 1 || values[0]?.id !== card.id || values[0].impmarket !== '$0' ||
-      !Array.isArray(buildings) || !buildings.every((list) => Array.isArray(list) && !list.length) ||
+    (unit || row.IMPCOUNT.trim() ||
       !(address.street_suffix_type || /^(?:(?:US|STATE|COUNTY) )?(?:HIGHWAY|HWY) \d+[A-Z]?$/.test(address.street_name)) ||
       !/^[A-Z0-9 ']+$/.test(address.street_name) ||
       /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|PRIVATE|PUBLIC|[NS][EW]C|NOT)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO|TRACT|TR|PARCEL|BLOCK|BLK)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:SIDE|COR|CORNER|AND|OR|AKA|AT|TO|THRU|THROUGH|OFF?|NEAR)(?: |$))/.test(address.street_name))
@@ -153,7 +151,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const stamp = row.LastUpdate.match(/^(\d\d?)\/(\d\d?)\/(\d{4})$/);
   if (!stamp || stamp[3] + stamp[1].padStart(2, '0') + stamp[2].padStart(2, '0') !== date)
     return reject('INCONSISTENT_ROLL_DATE');
-  const site = situs(row.LOCATION);
+  const site = situs(row);
   if (site.reason) return reject(site.reason);
   const property = parcelProperty(row);
   const capture = captures.find((c) => c.name === 'sales');
