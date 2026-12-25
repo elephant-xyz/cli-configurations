@@ -75,16 +75,17 @@ test('one line of a Lakeland number shares its identity with the city list', asy
 test('a permit is a line with an agency number, not the work the appraiser logs for himself', async () => {
   const kept = async rows => (await run(rows.map((row, i) => permit({ ID: String(i + 1), ...row })))).map(r => r.property_improvement.permit_number)
   const inspection = PERMIT_NUM => ({ PERMIT_TYPE: 'RES INSP', AGENCY_NAME: '', PERMIT_NUM })
-  assert.deepEqual(await kept([{ PERMIT_NUM: '2020-FC' }, { STATUS_DSCR: 'Void' }, { PERMIT_NUM: '' }, { PERMIT_NUM: 'NONE' },
+  assert.deepEqual(await kept([{ PERMIT_NUM: '2020-FC' }, { PERMIT_NUM: '' }, { PERMIT_NUM: 'NONE' },
     { PERMIT_NUM: '2011 RECHECK' }, { PERMIT_NUM: 'RINS-1282020' }, { PERMIT_NUM: '2026-INSP' }, { PERMIT_NUM: 'LND2022' }, { PERMIT_NUM: 'TRIM 2014' }, { PERMIT_NUM: 'DE 2012' }, { PERMIT_NUM: 'SPLITS 2025', PERMIT_TYPE: 'SPLITS' },
     { PERMIT_NUM: 'AGPM-9122022', PERMIT_TYPE: 'AG LND' }, ...['2011-1', '2011', '2017-FWO', '2001-1 (CS)', 'TRIM 2002'].map(inspection),
     { PERMIT_NUM: '2008', DSCR: 'RECHECK VALUE (BA)' }, { PERMIT_NUM: '2008-1', DSCR: 'CK FOR NEW RES' }, { PERMIT_NUM: '2005-1' }]), ['2005-1'])
   const numbers = ['243211', '191805', '58997-1-1', '2012-3-1', '2003-125', 'L 51527-1-1', 'BP-05-00887', 'HC 1083', '65-2-1', '2007-00000008', '2064']
   assert.deepEqual(await kept(numbers.map(inspection)), numbers)
-  // A void line of finished work counts when no other line has the permit.
-  const done = { STATUS_DSCR: 'Void', PERMIT_TYPE: 'DE MH', CO_DT: '2020-10-03 00:00:00' }
-  assert.deepEqual(await kept([{ ...done, PERMIT_NUM: 'BR-1' }, { PERMIT_NUM: 'BR-1' }, { ...done, PERMIT_NUM: 'BR-22' },
-    { ...done, PERMIT_NUM: 'BR-33', ISSUE_DT: '2020-10-04 00:00:00' }]), ['BR-1', 'BR-22'])
+  // A void line counts when no other line has the permit. The appraiser's word does not say what became of the work.
+  const voided = await run([permit({ STATUS_DSCR: 'Void', PERMIT_NUM: 'BR-11' }), permit({ ID: '2', PERMIT_NUM: 'BR-11' }),
+    permit({ ID: '3', STATUS_DSCR: 'Void', PERMIT_NUM: 'BR-22' }), permit({ ID: '4', STATUS_DSCR: 'Void', PERMIT_NUM: 'BR-33', CO_DT: '2020-10-03 00:00:00' })])
+  assert.deepEqual(voided.map(r => [r.property_improvement.permit_number, r.property_improvement.improvement_status]),
+    [['BR-11', 'Permitted'], ['BR-22', null], ['BR-33', 'Completed']])
 })
 
 test('unescaped quotes and a line feed in a description do not shift a line', async () => {

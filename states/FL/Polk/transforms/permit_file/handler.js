@@ -51,7 +51,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_type: said ? said[1] : { 'RES NEW': 'ResidentialConstruction', 'COM NEW': 'CommercialConstruction',
       'RES ADDN': 'BuildingAddition', 'COM ADDN': 'BuildingAddition', 'DE MH': 'MobileHomeRV' }[type] ?? null,
     improvement_action: said?.[2] ?? (/ NEW$/.test(type) ? 'New' : / ADDN$/.test(type) ? 'Addition' : null),
-    improvement_status: completed || inspected ? 'Completed' : issued ? 'Permitted' : null,
+    improvement_status: completed || inspected ? 'Completed' : issued && row.STATUS_DSCR !== 'Void' ? 'Permitted' : null,
     contractor_type: null,
   })
   await writeJson('normalized_address', place)

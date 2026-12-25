@@ -41,7 +41,6 @@ function isPermit({ PERMIT_TYPE, PERMIT_NUM, DSCR }) {
   return / (?:NEW|ADDN)$/i.test(PERMIT_TYPE) ? !year || !/\b(?:RE-?)?CH?(?:EC)?K\b|REVIEW/i.test(DSCR)
     : !year && /\d.*\d/.test(number) && !/^(?:RES|COM|LAND|IMG|AG) /.test(number)
 }
-const isDone = row => [row.FINAL_DT, row.CO_DT].some(date => /^(?:19[2-9]|20)/.test(date) && date >= row.ISSUE_DT)
 
 const unitOf = text => text.toUpperCase().replace(/^(?:#|APT|UNIT|STE\.?|LOT)\s*#?/, '').trim()
 // The permit's column for the unit also holds ZIP codes and the end of the street.
@@ -100,9 +99,9 @@ export async function assemble({ sources, params, tools, emit }) {
       else if (row.STATUS_DSCR === 'Void') voided.push({ line, permit: row })
       else keep({ line, permit: row })
     }
-    // A void line counts when its work was finished and no other line has the permit.
+    // A void line counts when no other line has the permit.
     for (const entry of voided)
-      if (isDone(entry.permit) && !kept.has(entry.permit.PERMIT_NUM)) keep(entry)
+      if (!kept.has(entry.permit.PERMIT_NUM)) keep(entry)
       else stats.void++
     for (const { row } of rows(tools, captures, 'site'))
       if (!ids || ids.includes(row.PARCEL_ID)) store.put(row.PARCEL_ID, row)
