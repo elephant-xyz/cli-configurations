@@ -1,5 +1,8 @@
 version: 1
 sources:
+  rdlxweb:
+    mode: list
+    host: rdlxweb.guilfordcountync.gov
   lrcpwa:
     mode: direct
     host: lrcpwa.ncptscloud.com
@@ -7,6 +10,9 @@ sources:
     mode: list
     host: gcgis.guilfordcountync.gov
 datasets:
+  rdlxweb:
+    sources:
+    - rdlxweb
   lrcpwa:
     sources:
     - lrcpwa
@@ -14,6 +20,8 @@ datasets:
     sources:
     - gcgis
 transforms:
+  mortgage_rdlxweb:
+    dataset: rdlxweb
   tax_lrcpwa:
     dataset: lrcpwa
   county_lrcpwa:
@@ -23,6 +31,8 @@ transforms:
   property_improvement_gcgis:
     dataset: gcgis
 publications:
+  Mortgage:
+  - mortgage_rdlxweb
   Tax:
   - tax_lrcpwa
   County:
@@ -32,6 +42,7 @@ publications:
   Property Improvement:
   - property_improvement_gcgis
 publication_identities:
+  Mortgage: [loan_identifier]
   Tax: [parcel_identifier]
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
