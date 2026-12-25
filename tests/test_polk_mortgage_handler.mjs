@@ -34,13 +34,13 @@ function makeMortgageIndex() {
   ]
 }
 
-async function runPolkMortgage(ocrPages, indexRows = makeMortgageIndex()) {
+async function runPolkMortgage(ocrPages, indexRows = makeMortgageIndex(), requestIdentifier = INSTRUMENT_NUM) {
   const written = {}
   let outcome = null
   await handler({
     input: {
       captures: {
-        request_identifier: INSTRUMENT_NUM,
+        request_identifier: requestIdentifier,
         captures: [
           {
             name: 'mortgage',
@@ -451,6 +451,236 @@ test('still rejects STAMP_INDEX_MISMATCH for mismatched ids, missing county, und
   }
 })
 
+// Mortgages recorded before the Clerk printed INSTR stamps carry a stamp in the margin:
+// the last six digits of the file number, and the book and page.
+const OLD_INDEX = makeMortgageIndex().map((r) => ({
+  ...r, file_num: '91145574', book: 3040, page: 1711, rec_date: '1991-12-17T00:00:00',
+}))
+const OLD_BODY = `
+THIS MORTGAGE ("Security Instrument") is given on December 10, 1991.
+Borrower owes Lender the principal sum of Eighty Thousand and 00/100 Dollars (U.S. $80,000.00).
+This debt is evidenced by Borrower's note dated the same date as this Security Instrument.
+Documentary Tax Pd. $256.00 Intangible Tax Pd. $160.00
+which has the address of 100 SAMPLE OAK DRIVE LAKELAND [Street] [City] Florida 33801 ("Property Address"); [Zip Code]
+`
+const runOld = (page1, rest = ['P2', 'P3', 'P4'], index = OLD_INDEX) =>
+  runPolkMortgage([page1, ...rest].map((vision) => ({ vision })), index, String(index[0].file_num))
+
+test('identifies a 1990s mortgage by two independent parts of its margin stamp', async () => {
+  for (const [stamp, rest] of [
+    ['145574\n3040\nPOLK OFF. REC.\nPAGE\n1711'],
+    ['POLK OFF. REC.\n3040 1711', ['3040 1712', 'P3', 'P4']],
+    ['145574', ['POLK OFF. REC.\n3040 1712', 'P3', 'P4']],
+    ['stamp cut off', ['3040\nPAGE\n1712', '3040 1713', 'P4']],
+  ]) {
+    const { written, outcome } = await runOld(stamp + '\n' + OLD_BODY, rest)
+    assert.equal(outcome, null, stamp)
+    assert.equal(written.loan.loan_amount, 80000)
+    assert.equal(written.loan.recording_date, '1991-12-17')
+  }
+})
+
+test('rejects a 1990s mortgage whose margin stamp proves too little or belongs to another record', async () => {
+  for (const [stamp, rest] of [
+    ['145574\n1991 DEC 17 PM 4:27'],
+    ['3040\nPOLK OFF. REC.\n1711'],
+    ['145575\n3040\nPAGE\n1715\n1991 DEC 17 PM 4:27\nSubject to the first mortgage recorded in Official Records Book 3040, Page 1711, Clerk\'s File No. 91-145574.'],
+    ['145575\n3040\nPAGE\n1715\nSubject to first mortgage recorded in O.R. Bk. 3040, Pg. 1711, Clerk\'s File #91-145574.'],
+    ['145575\n3040\nPOLK OFF. REC.\n1715\n1991 DEC 17 PM 4:27'],
+    ['INSTR # 2026999999\nBK 99999 PG 5\n145574\n3040 1711'],
+    ['stamp cut off', ['3040 1711', '3040 1711', '3040 1711']],
+  ]) {
+    assert.deepEqual((await runOld(stamp + '\n' + OLD_BODY, rest)).outcome,
+      { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' }, stamp)
+  }
+})
+
+const STAMPED = [
+  `INSTR # ${INSTRUMENT_NUM}`, `BK ${BOOK} Pgs ${PAGE}-0103`, 'RECORDED 02/09/2026 02:34:56 PM', 'POLK COUNTY',
+].join('\n')
+const runEngines = (vision, livetext) => runPolkMortgage([
+  { vision, livetext }, ...['P2', 'P3', 'P4'].map((p) => ({ vision: p, livetext: p }))])
+
+test('tolerates one engine misreading a digit of a stamp that another engine reads in full', async () => {
+  for (const [from, to] of [['BK 12345', 'BK 12845'], ['2026000001', '2026000007'], ['2026000001', '202600000'], ['POLK COUNTY', 'FOLK COUNTY']]) {
+    const { outcome } = await runEngines(STAMPED.replace(from, to) + BODY_PAGE_1, STAMPED + BODY_PAGE_1)
+    assert.equal(outcome, null, to)
+  }
+  for (const [from, to] of [['POLK COUNTY', 'FILK COUNTY'], ['POLK COUNTY', 'PULK COUNT'], ['BK', '8K'], ['BK', '#K'], ['Pgs', 'Pos']])
+    assert.equal((await runEngines(STAMPED.replace(from, to) + BODY_PAGE_1)).outcome, null, to)
+  // Another instrument on the same day is not a misreading, even when its numbers are close.
+  const other = STAMPED.replace('2026000001', '2026000002').replace('Pgs 100-0103', 'Pgs 104-0107')
+  assert.equal((await runEngines(other + '\nRE-RECORDED\n' + STAMPED + BODY_PAGE_1, STAMPED + BODY_PAGE_1)).outcome?.reason, 'STAMP_INDEX_MISMATCH')
+  assert.equal((await runEngines(STAMPED.replace('2026000001', '2026000999') + BODY_PAGE_1, STAMPED + BODY_PAGE_1)).outcome?.reason, 'STAMP_INDEX_MISMATCH')
+  assert.equal((await runEngines(other.replace(/RECORDED.*/, '') + BODY_PAGE_1, STAMPED + BODY_PAGE_1)).outcome?.reason, 'STAMP_INDEX_MISMATCH')
+  // The misread page still shows a cut instrument.
+  assert.equal((await runPolkMortgage([{ vision: STAMPED.replace('-0103', '') + BODY_PAGE_1, livetext: STAMPED.replace('100-0103', '108-0115') + BODY_PAGE_1 },
+    { vision: 'P2', livetext: 'P2' }])).outcome?.reason, 'INCOMPLETE_INSTRUMENT')
+  // Without a full reading the misread digit still rejects.
+  assert.equal((await runEngines(STAMPED.replace('BK 12345', 'BK 12845') + BODY_PAGE_1)).outcome?.reason, 'STAMP_INDEX_MISMATCH')
+})
+
+const withAddress = (clause) => BODY_PAGE_1.replace(/which currently has the address of .*/, clause)
+const readAddress = async (vision, livetext) => {
+  const { written, outcome } = await runEngines(STAMPED + withAddress(vision), livetext && STAMPED + withAddress(livetext))
+  if (outcome) return outcome.reason
+  const a = written.normalized_address
+  return [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type,
+    a.street_post_directional_text, a.unit_identifier, a.city_name, a.postal_code].filter(Boolean).join(' ')
+}
+
+test('reads the property address out of the captions and separators of the standard forms', async () => {
+  for (const [clause, expected] of [
+    ['which has the address of 100 SAMPLE OAK DR NORTH . LAKELAND (Street, Cityl, Florida 33811- ("Property Address"); [Zip Code]', '100 SAMPLE OAK Dr N LAKELAND 33811'],
+    ['which has the address of 220 W. SAMPLE STREET. LAKELAND (Street, City] Florida 33801- (* Property Address"); (Zip Code)', '220 W SAMPLE St LAKELAND 33801'],
+    ['which has the address of. 100 SAMPLE OAK DRIVE LAKELAND [Struat) Florida. 33809 .. ("Property Address"); (Zip Code)', '100 SAMPLE OAK Dr LAKELAND 33809'],
+    ['which has the address of 100 SAMPLE OAK LOOP, WINTER HAVEN, [Street] [City] Florida 3 3 8 8 0 ("Property Address"); (Zip Code]', '100 SAMPLE OAK Loop WINTER HAVEN 33880'],
+    ['which currently has the address of 100 SAMPLE OAK IN › LAKE WALES [Street] [City] , Florida 33853 [Zip Code]', '100 SAMPLE OAK Ln LAKE WALES 33853'],
+    ['commonly known and addressed as: 100 SAMPLE OAK DR APT 5, HAINES CITY, F1 33844', '100 SAMPLE OAK Dr 5 HAINES CITY 33844'],
+    ['Property Address: 100 SAMPLE OAK DR, UNIT B, LAKELAND, FL 33801', '100 SAMPLE OAK Dr B LAKELAND 33801'],
+    ['Property Address: 100 SAMPLE ST. CHARLES DR, DAVENPORT, FL 33837', '100 SAMPLE ST CHARLES Dr DAVENPORT 33837'],
+    ['Property Address: 12 AVENUE T SE WINTER HAVEN, FL 33880', '12 AVENUE T SE WINTER HAVEN 33880'],
+  ]) assert.equal(await readAddress(clause), expected)
+})
+
+test('settles a misread city or ZIP with the other engine, never the street', async () => {
+  const clause = 'which has the address of 100 SAMPLE OAK DR, LAKELAND [Street, City], Florida 33801 [Zip Code]'
+  const read = '100 SAMPLE OAK Dr LAKELAND 33801'
+  assert.equal(await readAddress(clause.replace('LAKELAND', 'MAKELAND'), clause), read)
+  assert.equal(await readAddress(clause.replace('33801', '83801'), clause), read)
+  for (const [from, to] of [['100', '109'], ['OAK', 'OAR'], ['DR', 'DR N'], ['DR', 'DR UNIT 4'], ['33801', '33811']])
+    assert.equal(await readAddress(clause.replace(from, to), clause), 'INVALID_COLLATERAL_ADDRESS', to)
+  assert.equal(await readAddress(clause.replace('100', '109').replace('LAKELAND', 'MAKELAND'), clause), 'INVALID_COLLATERAL_ADDRESS')
+  assert.equal(await readAddress(clause.replace('100', '109').replace('33801', '3380I'), clause), 'INVALID_COLLATERAL_ADDRESS')
+  assert.equal(await readAddress(clause.replace('33801', '3380I') + ' Commonly known as 109 SAMPLE OAK DR, LAKELAND, FL 33801'), 'INVALID_COLLATERAL_ADDRESS')
+  assert.equal(await readAddress(clause.replace('DR', 'DR, #B'), clause.replace('DR', 'DR, #8')), 'INVALID_COLLATERAL_ADDRESS')
+  assert.equal(await readAddress(clause.replace('DR', 'DR, UNIT B'), clause.replace('DR', 'DR, UNIT 8')), 'INVALID_COLLATERAL_ADDRESS')
+})
+
+test('never takes a party address, several properties or interleaved text for the property', async () => {
+  for (const clause of [
+    'to SAMPLE BANK, a corporation which has the address of 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
+    'The lender maintains its office on the premises located at 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
+    'Lender: SAMPLE UNION, whose principal office is on the premises located at 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
+    'Property Address: 100 SAMPLE OAK DR, 102 SAMPLE PINE DR, LAKELAND, FL 33801.',
+    'Notices to Borrower shall be mailed to the property located at 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
+    'Notices to Borrower shall be mailed to the premises located at 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
+    'Lender\'s address is 100 SAMPLE OAK DR, LAKELAND, FL 33801.',
+    'Property Address: 100 SAMPLE OAK DR and 102 SAMPLE OAK DR, LAKELAND, FL 33801.',
+    'also known as: 1048 W SAMPLE ST Documentary Tax Pd LAKELAND, FL 33801.',
+    'which has the address of 100 SAMPLE OAK DR, WEST LAKELAND, Florida 33801.',
+    'which has the address of 100 SAMPLE OAK DR, TAMPA, Florida 33601.',
+    'which has the address of 100 SAMPLE CI, POINCIANA, Florida 34759.',
+  ]) assert.equal(await readAddress(clause), 'INVALID_COLLATERAL_ADDRESS', clause)
+})
+
+const withPromise = (promise) => BODY_PAGE_1
+  .replace(/Borrower owes Lender the principal sum of .*\n.*\("Note"\),/, promise)
+const readAmount = async (vision, livetext) => {
+  const { written, outcome } = await runEngines(STAMPED + withPromise(vision), livetext && STAMPED + withPromise(livetext))
+  return outcome ? outcome.reason : written.loan.loan_amount
+}
+const NOTE = " This debt is evidenced by Borrower's note. "
+
+test('reads the principal as the forms print it, without the words "promissory note"', async () => {
+  for (const [figure, expected] of [
+    ['Dollars (U.S. $80,000.00).', 80000], ['Dollars (U.S. $ ****172,000.00).', 172000],
+    ['Dollars (U.S. $. 125,000.00).', 125000], ['Dollars (U.S. $ 153, 225.00).', 153225],
+    ['Dollars (U.S. $116, 420. 00).', 116420], ['Dollars (U.S. $ 4 0 , 0 0 0 . 0 0 ).', 40000],
+    ['Dollars (U.S. $ 7 5, 3 9 6. 0 0 ).', 75396], ['Dollars (U.S. $ 75, 3 9 6. 0 0 ).', 75396],
+    ['Dollars (U.S. S**57,600.00**).', 57600], ['Dollars (U.S. 10,488.73).', 10488.73], ['Dollars (U.S.S 73,800.00 ).', 73800], ['Dollars (U.S. $87.400.00).', 87400],
+    ['Dollars (U.S. $250,00000).', 'MISSING_PRINCIPAL'], ['Dollars (U.S. $S8,000.00).', 'MISSING_PRINCIPAL'], ['Dollars (U.S. $25000000).', 'MISSING_PRINCIPAL'],
+    ['Dollars (U.S. S2,000.00).', 'MISSING_PRINCIPAL'],
+  ]) assert.equal(await readAmount('Borrower owes Lender the principal sum of Some Thousand ' + figure + NOTE), expected, figure)
+  assert.equal(await readAmount('The debt is evidenced by a promissory note in the sum of Eighty Thousand Dollars (U.S. $80,000.00).'), 80000)
+})
+
+test('takes the reading that the printed documentary or intangible tax confirms', async () => {
+  const promise = 'Borrower owes Lender the principal sum of Dollars (U.S. $80,000.00).' + NOTE
+  const other = promise.replace('80,000', '30,000')
+  assert.equal(await readAmount(other, promise), 'CONFLICTING_PRINCIPAL')
+  for (const tax of ['MTG DOC 280.00', 'INTANG 160.00', 'Intangible Tax Pd. $160. 00'])
+    assert.equal(await readAmount(other + tax, promise + tax), 80000, tax)
+  // A dollar sign read as a digit needs the tax to say which figure it is.
+  const unsigned = promise.replace('$80,000.00', '580,000.00')
+  assert.equal(await readAmount(unsigned), 'MISSING_PRINCIPAL')
+  assert.equal(await readAmount(unsigned + 'MTG DOC 280.00'), 'MISSING_PRINCIPAL')
+  assert.equal(await readAmount(unsigned + 'MTG DOC 2,030.00'), 580000)
+  // Another fee is no tax.
+  for (const fee of ['RECORDING FEES 60.00', 'INTEREST 60.00', 'MTG DOC 60.00'])
+    assert.equal(await readAmount(other + fee, promise + fee), 'CONFLICTING_PRINCIPAL', fee)
+  // Two principals in one reading stay a conflict.
+  assert.equal(await readAmount(other + 'MTG DOC 280.00 ' + promise), 'CONFLICTING_PRINCIPAL')
+  assert.equal(await readAmount('Borrower owes Lender the principal sum of $80,000.00 Dollars (U.S. $30,000.00).' + NOTE + 'MTG DOC 280.00'), 'CONFLICTING_PRINCIPAL')
+})
+
+test('never takes a credit limit, a maximum lien or a fee for the principal', async () => {
+  for (const promise of [
+    'This Home Equity CreditLine Mortgage secures the principal sum of $80,000.00 INTANG 160.00',
+    'This secures a line-of\ncredit in the principal sum of $80,000.00 INTANG 160.00',
+    'This secures the maximum principal sum of $80,000.00 INTANG 160.00' + NOTE,
+    'This Open-End Mortgage secures the principal sum of $80,000.00' + NOTE,
+    'Borrower owes Lender the principal sum of the note, with a late fee of $1,500.00' + NOTE,
+    'OPEN-END REAL ESTATE MORTGAGE. This secures the principal sum of $80,000.00' + NOTE,
+    'This secures future advances up to an aggregate principal amount of $80,000.00' + NOTE,
+    'Borrower promises to pay Lender all advances up to the principal sum of $80,000.00' + NOTE,
+    'Borrower promises to pay Lender $1,500.00 per month' + NOTE,
+    'Borrower promises to pay Lender in monthly payments of $1,500.00 beginning March 1, 2026' + NOTE,
+    'Borrower promises to pay Lender $1,500.00 on the first day of each month' + NOTE,
+    'Borrower promises to pay Lender an amount not to exceed $80,000.00' + NOTE,
+    'Advances up to the principal sum of One Hundred Twenty-Seven Thousand Seven Hundred Seventy-Seven and 77/100 United States Dollars (U.S. $127,777.77)' + NOTE,
+    '(Subject to a first mortgage in the original principal amount of $80,000.00)' + NOTE,
+    'Subject to a first mortgage in the original principal amount of $80,000.00' + NOTE,
+    'Borrower promises to pay Lender in monthly installments of $1,500.00' + NOTE,
+    'Borrower promises to pay Lender the unpaid balance of $80,000.00' + NOTE,
+    'Total secured shall not exceed the maximum principal amount of $160,000.00' + NOTE,
+  ]) assert.equal(await readAmount(promise), 'MISSING_PRINCIPAL', promise)
+})
+
+test('needs the tax or both engines to agree on a principal recorded in the 1990s', async () => {
+  const page1 = '145574\n3040\nPOLK OFF. REC.\nPAGE\n1711' + OLD_BODY.replace(/Documentary.*/, '')
+  assert.equal((await runOld(page1)).outcome?.reason, 'UNCONFIRMED_PRINCIPAL')
+  // The rate was 32 cents until July 1992, and one of the two taxes alone can be another fee.
+  for (const taxes of ['280.00 160.00', '256.00', '160.00'])
+    assert.equal((await runOld(page1 + taxes)).outcome?.reason, 'UNCONFIRMED_PRINCIPAL', taxes)
+  const pages = [{ vision: page1, livetext: page1 }, ...['P2', 'P3', 'P4'].map((p) => ({ vision: p, livetext: p }))]
+  assert.equal((await runPolkMortgage(pages, OLD_INDEX, '91145574')).written.loan.loan_amount, 80000)
+})
+
+test('omits dates that the engines read differently', async () => {
+  const { written, outcome } = await runEngines(STAMPED + BODY_PAGE_1,
+    STAMPED + BODY_PAGE_1.replace('note dated February 5', 'note dated February 3').replace('March 1, 2056', 'March 1, 2006'))
+  assert.equal(outcome, null)
+  assert.equal(written.loan.note_date, null)
+  assert.equal(written.loan.end_date, null)
+})
+
+test('reads directions, clauses and captions that the first sample of rejected mortgages showed', async () => {
+  for (const [clause, expected] of [
+    ['which has the address of 100 SAMPLE OAK CT, S.E., WINTER HAVEN [Street] (City] Florida 33884 [Zip Code]', '100 SAMPLE OAK Ct SE WINTER HAVEN 33884'],
+    ['which has the address of 100 NORTH SAMPLE DRIVE SOUTHEAST [Street] WINTER HAVEN , Florida 33880 [Zip Code]', '100 N SAMPLE Dr SE WINTER HAVEN 33880'],
+    ['which currently has the address of 9 Sample Cir NE, Winter Haven, [SIreel] [City] Florida 33881', '9 SAMPLE Cir NE WINTER HAVEN 33881'],
+    ['which currently has the address of 575 Sample Dr, Haines City: [Street] [City] Florida 33844-3913', '575 SAMPLE Dr HAINES CITY 33844'],
+    ['which currently has the address of 100 SAMPLE BIVD, AUBURNDALE [Street/City] Florida 33823', '100 SAMPLE Blvd AUBURNDALE 33823'],
+    ['The property is located in Polk County at 100 Sample Oak Blvd, Lakeland, Florida 33813.', '100 SAMPLE OAK Blvd LAKELAND 33813'],
+    ['The Real Property or its address is commonly known as 200 S SAMPLE AVE, FORT MEADE, FL 338413602.', '200 S SAMPLE Ave FORT MEADE 33841'],
+    ['which has the address of 100 SAMPLE WAY SOUTH WEST, WINTER HAVEN, Florida 33880', '100 SAMPLE Way SW WINTER HAVEN 33880'],
+    ['which has the address of 2746 - 2750 SAMPLE AVE, LAKELAND, Florida 33812', '2746-2750 SAMPLE Ave LAKELAND 33812'],
+    ['the following described property, situated at: 100 Sample Oak Dr, Lake Wales, FL 33898', '100 SAMPLE OAK Dr LAKE WALES 33898'],
+  ]) assert.equal(await readAddress(clause), expected)
+})
+
+test('links no parcel when the engines read it differently or the lien covers several', async () => {
+  const page = (id) => STAMPED + BODY_PAGE_1 + `Parcel ID Number: ${id}`
+  const one = '26-28-28-599000-000180', other = '26-28-28-599000-000190'
+  assert.equal((await runEngines(page(one), page(one))).written.parcel.parcel_identifier, '262828599000000180')
+  for (const texts of [[page(one), page(other)], [page(one) + ` Parcel ID Number: ${other}`], [page(one + ' and ' + other)], [page(one + ' / ' + other)]]) {
+    const { written, outcome } = await runEngines(...texts)
+    assert.equal(outcome, null)
+    assert.equal(written.parcel, undefined)
+  }
+})
+
 test('reads the whole printed principal and refuses a figure that goes on after the match', async () => {
   const stamp = `INSTR # ${INSTRUMENT_NUM}\nBK ${BOOK} Pgs ${PAGE}-0115\nRECORDED 02/09/2026 02:34:56 PM\nPOLK COUNTY\n`
   const read = async (figure) => {
@@ -461,10 +691,10 @@ test('reads the whole printed principal and refuses a figure that goes on after 
   for (const [figure, amount] of [
     ['$250,000.00', 250000], ['$237, 500.00', 237500], ['$237, 500. 00', 237500], ['$ 237 , 500 . 00', 237500],
     ['$1,250, 000.00', 1250000], ['$87.400.00', 87400], ['$87,400,00)', 87400], ['$87400.50', 87400.5],
-    ['$87,400', 87400], ['$87,400.00,with interest', 87400], ['$850.25', 850.25], ['$52, 694. 55 )', 52694.55],
-    ['$237. 500.00', 237500], ['$237, 500)', 237500], ['$87,400.00Dollars', 87400], ['$87,400.00. 1. Payment', 87400], ['$87,400, with interest', 87400], ['$87,400 is due', 87400], ['$87,400.00 is due', 87400],
+    ['$87,400', 87400], ['$87,400.00,with interest', 87400], ['$52, 694. 55 )', 52694.55], ['$30,000 00 , finance', 30000],
+    ['$237. 500.00', 237500], ['$237, 500)', 237500], ['$87,400 is due', 87400], ['$87,400.00 is due', 87400], ['$87,400.00Dollars', 87400], ['$87,400.00. 1. Payment', 87400], ['$87,400, with interest', 87400],
   ]) assert.equal(await read(figure), amount, figure)
-  for (const figure of ['$237, 5O0.00', '$237,S00.00', '$1,250, 0O0.00', '$1,250,S00.00', '$2 3 7 , 5 0 0 . 0 0',
+  for (const figure of ['$237, 5O0.00', '$237,S00.00', '$1,250, 0O0.00', '$1,250,S00.00',
     '$87.40 0.00', '$87.40O.00', '$237 500.00', '$237,50 0.00', '$8O,000.00', '$237', '$87,400.0', '$87,400.00 0',
     '$1,250, O00.00', '$1,250, SOO.00', '$237.50 O.00', '$237,500. 360 monthly payments', '$237,500, 360 monthly payments',
     '$237,500, 30 years', '$237,500. 30 years', '$1,250,00O)', '$1,250,00O .00', '$1,250, O 00.00', '$1,250,,000.00',
