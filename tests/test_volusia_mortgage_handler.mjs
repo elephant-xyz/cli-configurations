@@ -104,7 +104,9 @@ test('without an indexed amount, asks two engines for the same principal', async
 
 test('never takes a credit limit, a ceiling or a payment as the principal', async () => {
   assert.equal(await run(body({ more: 'This Mortgage secures a Home Equity Line of Credit.' })), 'CREDIT_LIMIT_NOT_PRINCIPAL')
-  for (const promise of ['Lender may make advances up to the maximum principal sum of $250,000.00', 'Borrower shall pay Lender monthly payments of $250,000.00'])
+  assert.equal(await run(body({ promise: 'promises to pay Lender $250,000.00 or so much thereof as may be advanced' })), 'CREDIT_LIMIT_NOT_PRINCIPAL')
+  for (const promise of ['Lender may make advances up to the maximum principal sum of $250,000.00', 'Borrower shall pay Lender monthly payments of $250,000.00',
+    'Borrower agrees to pay Lender $250,000.00 in fees', 'The appraised value is TWO HUNDRED FIFTY THOUSAND Dollars (U.S. $250,000.00)'])
     assert.equal(await run(body({ promise })), 'UNREADABLE_PRINCIPAL', promise)
 })
 
@@ -130,7 +132,7 @@ test('reads the property address through captions, line breaks and misread state
 })
 
 test('refuses an address that is not the readable address of one property', async () => {
-  for (const address of ['Lender is a corporation, whose office, also known as 100 SAMPLE OAK DR, DELTONA, FL 32738', 'which has the address of', 'Property Address: 100 (South) Sample Ave, Daytona Beach, FL 32118',
+  for (const address of ['Lender is a corporation, whose office, also known as 100 SAMPLE OAK DR, DELTONA, FL 32738', 'Lender\'s address is commonly known as 100 SAMPLE OAK DR, DELTONA, FL 32738', 'which has the address of', 'Property Address: 100 (South) Sample Ave, Daytona Beach, FL 32118',
     'Lender is a Florida corporation, which currently has an address of 100 SAMPLE OAK DR, DELTONA, FL 32738',
     'the mortgagor, an unmarried man, having an address of 100 SAMPLE OAK DR, DELTONA, FL 32738',
     'Lender maintains its office on premises located at 100 SAMPLE OAK DR, DELTONA, FL 32738',
