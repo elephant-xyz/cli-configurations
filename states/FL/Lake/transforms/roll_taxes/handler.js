@@ -8,7 +8,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const id = a.PARCEL_ID?.replace(/-/g, '')
   if (!/^\d{6}[A-Z0-9]{12}$/.test(id) || id !== input.captures.request_identifier || id !== input.parcel?.parcel_identifier)
     return reject('CONFLICTING_PARCEL_IDENTIFIER')
-  if (a.CO_NO !== 45 || a.FILE_T !== 'R' || !(a.ASMNT_YR >= 2026) || typeof a.PHY_ADDR1 !== 'string') return reject('INVALID_LAKE_ROLL_ROW')
+  if (a.CO_NO !== 45 || a.FILE_T !== 'R' || !Number.isInteger(a.ASMNT_YR) || a.ASMNT_YR < 2026 || typeof a.PHY_ADDR1 !== 'string') return reject('INVALID_LAKE_ROLL_ROW')
   // S_LEGAL is the state's short description. It often ends mid-word.
   const legal = a.S_LEGAL?.trim() || ''
   const address = situs(a, legal)

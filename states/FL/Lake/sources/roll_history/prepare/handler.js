@@ -1,7 +1,7 @@
 // FloridaGIO's Lake County item afde48d2180e4ca787ae1f122b8073a5 filters the
 // statewide cadastral layer by DOR county number 45. Request no owner or mailing fields.
 const layer = 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0'
-const fields = 'OBJECTID,PARCEL_ID,CO_NO,ASMNT_YR,FILE_T,S_LEGAL,PHY_ADDR1,PHY_ADDR2,PHY_CITY,PHY_ZIPCD,ALT_KEY,DOR_UC,NO_BULDNG,NO_RES_UNT,JV,AV_NSD,TV_NSD,TV_SD,LND_VAL,M_PAR_SAL1,SALE_PRC1,SALE_YR1,SALE_MO1,OR_BOOK1,OR_PAGE1,CLERK_NO1,M_PAR_SAL2,SALE_PRC2,SALE_YR2,SALE_MO2,OR_BOOK2,OR_PAGE2,CLERK_NO2'
+const fields = 'OBJECTID,PARCEL_ID,CO_NO,ASMNT_YR,FILE_T,S_LEGAL,PHY_ADDR1,PHY_ADDR2,PHY_CITY,PHY_ZIPCD,ALT_KEY,DOR_UC,NO_BULDNG,NO_RES_UNT,JV,AV_NSD,TV_NSD,TV_SD,LND_VAL,M_PAR_SAL1,SALE_PRC1,SALE_YR1,SALE_MO1,OR_BOOK1,OR_PAGE1,M_PAR_SAL2,SALE_PRC2,SALE_YR2,SALE_MO2,OR_BOOK2,OR_PAGE2'
 
 export async function fetch({ input, params, tools }) {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||

@@ -11,8 +11,8 @@ const row = {
   OBJECTID: 11, PARCEL_ID: '01-22-24-0020-000-29800', CO_NO: 45, ASMNT_YR: 2026, FILE_T: 'R', S_LEGAL: 'SAMPLE ESTATES LOT 298 PB 5 PG', PHY_ADDR1: '100 SAMPLE OAK DR',
   PHY_ADDR2: ' ', PHY_CITY: 'CLERMONT', PHY_ZIPCD: 34711, ALT_KEY: '1234567', DOR_UC: '001', NO_BULDNG: 1, NO_RES_UNT: 1,
   JV: 250000, AV_NSD: 130000, TV_NSD: 80000, TV_SD: 105000, LND_VAL: 40000,
-  M_PAR_SAL1: ' ', SALE_PRC1: 385100, SALE_YR1: 2025, SALE_MO1: '10', OR_BOOK1: '6618', OR_PAGE1: '2206', CLERK_NO1: ' ',
-  M_PAR_SAL2: ' ', SALE_PRC2: 0, SALE_YR2: 0, SALE_MO2: ' ', OR_BOOK2: ' ', OR_PAGE2: ' ', CLERK_NO2: ' '
+  M_PAR_SAL1: ' ', SALE_PRC1: 385100, SALE_YR1: 2025, SALE_MO1: '10', OR_BOOK1: '6618', OR_PAGE1: '2206',
+  M_PAR_SAL2: ' ', SALE_PRC2: 0, SALE_YR2: 0, SALE_MO2: ' ', OR_BOOK2: ' ', OR_PAGE2: ' '
 }
 const other = { ...row, OBJECTID: 12, PARCEL_ID: '01-22-24-0020-000-29900', ALT_KEY: '1234568' }
 
@@ -63,6 +63,7 @@ test('gives one record per parcel and leaves out unclear or withheld rows', asyn
   assert.deepEqual(records.map(r => [r.record_key, r.captures[0].json.JV]), [[id, 250000], ['012224002000029900', 250000]])
   assert.equal((await split([row, other, { ...other, OBJECTID: 13, JV: 1 }])).length, 1)
   assert.equal((await split([row, { ...other, S_LEGAL: 'CONFIDENTIAL' }])).length, 1)
+  await assert.rejects(split([row, { ...row, OBJECTID: 12, ALT_KEY: '1234568' }], { verification_ids: ['1234567'] }), /Missing eligible/)
   assert.deepEqual((await split([row, other], { verification_ids: ['1234568'] })).map(r => r.record_key), ['012224002000029900'])
   await assert.rejects(split([row], {}, c => c.slice(0, 2)), /Incomplete/)
   await assert.rejects(split([row], {}, c => [...c, c.at(-1)]), /Invalid row/)
@@ -91,6 +92,7 @@ test('roll_sales states the price and month of a sale but no invented day', asyn
   assert.match(files.file.name, /sales 2026-02 OR 6683\/1056, 2025-10 OR 6618\/2206$/)
   assert.deepEqual(links.filter(l => l.startsWith('property_has_sales')), ['property_has_sales_history property sales_history_1'])
   assert.equal((await run(sales, { ...second, M_PAR_SAL2: 'D' })).files.sales_history_1.purchase_price_amount, 385100, 'an amount for several parcels is not a price')
+  assert.equal((await run(sales, { ...second, M_PAR_SAL2: 'D', OR_BOOK2: ' ' })).files.sales_history_1.purchase_price_amount, 385100, 'a sale left out needs no reference')
   assert.equal((await run(sales, { SALE_PRC1: 0 })).outcome, 'skip NO_PRICED_SALE')
   assert.equal((await run(sales, { SALE_YR1: 0, SALE_PRC1: 0 })).outcome, 'skip NO_PRICED_SALE')
   assert.equal((await run(sales, { SALE_MO1: '13' })).outcome, 'reject INVALID_SALE')

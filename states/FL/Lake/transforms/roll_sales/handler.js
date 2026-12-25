@@ -18,10 +18,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const i of [1, 2]) {
     const [price, year, month, book, page] = ['SALE_PRC', 'SALE_YR', 'SALE_MO', 'OR_BOOK', 'OR_PAGE'].map(k => a[k + i])
     if (!year) continue
+    // An amount for several parcels is not the price of this one. Without a day and a price nothing is left to state.
+    if (a['M_PAR_SAL' + i].trim() || !(price > 0)) continue
     if (!Number.isInteger(year) || year > a.ASMNT_YR || !/^(?:0[1-9]|1[0-2])$/.test(month) || !/^\d+$/.test(book) || !/^\d+$/.test(page))
       return reject('INVALID_SALE')
-    // An amount for several parcels is not the price of this one. Without a day and a price nothing is left to state.
-    if (a['M_PAR_SAL' + i]?.trim() || !(price > 0)) continue
     sales.push({ price, when: year + '-' + month, ref: 'OR ' + book + '/' + page })
   }
   if (!sales.length) return skip('NO_PRICED_SALE')

@@ -10,7 +10,7 @@ export async function assemble({ sources, params, tools, emit }) {
   const { objectIds } = JSON.parse(tools.readText(catalog))
   objectIds.sort((a, b) => a - b)
   const stats = { rows: 0, invalid_id: 0, conflicting: 0, withheld: 0, emitted: 0 }
-  const store = tools.createSpillStore({ buckets: ids ? 4 : 256 })
+  const store = tools.createSpillStore({ buckets: 256 })
   try {
     for (const [page, capture] of pages.entries()) {
       const { url, multiValueQueryString: q } = capture.request ?? {}
@@ -19,7 +19,7 @@ export async function assemble({ sources, params, tools, emit }) {
         const { OBJECTID, ...facts } = attributes
         if (OBJECTID !== objectIds[stats.rows++] || facts.CO_NO !== 45) throw Error('Invalid row in the Lake roll')
         if (!/^\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{3}-[A-Z0-9]{5}$/.test(facts.PARCEL_ID)) stats.invalid_id++
-        else if (!ids || ids.includes(facts.ALT_KEY)) store.put(facts.PARCEL_ID.replace(/-/g, ''), { page, row, facts })
+        else store.put(facts.PARCEL_ID.replace(/-/g, ''), { page, row, facts })
       }
     }
     if (!stats.rows || stats.rows !== objectIds.length) throw Error('Incomplete Lake roll')
@@ -29,6 +29,7 @@ export async function assemble({ sources, params, tools, emit }) {
       for (const [id, [first, ...others]] of parcels) {
         // A parcel of several polygons has one row each. They must state the same facts.
         if (others.some(r => JSON.stringify(r.facts) !== JSON.stringify(first.facts))) { stats.conflicting++; continue }
+        if (ids && !ids.includes(first.facts.ALT_KEY)) continue
         const { S_LEGAL, PHY_ADDR1, PHY_ADDR2, PHY_CITY } = first.facts
         if (/CONFIDENTIAL|REDACTED|WITHHELD|PROTECTED|EXEMPT/i.test([S_LEGAL, PHY_ADDR1, PHY_ADDR2, PHY_CITY].join(' '))) { stats.withheld++; continue }
         await emit({
