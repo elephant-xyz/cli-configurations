@@ -63,8 +63,9 @@ function parseSalePrice(raw) {
 // unrecognized secondary identifier into the street or city.
 function parseSitus(raw) {
   const directions = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
-  const value = raw.trim().toUpperCase().replace(/\s+/g, ' ').replace(/\.(?=[ ,])/g, '')
+  const shorten = text => text.replace(/\.(?=[ ,])/g, '')
     .replace(/^(\d+[A-Z]?) (NORTH|SOUTH|EAST|WEST) /, (_, n, d) => n + ' ' + directions[d] + ' ');
+  const value = shorten(raw.trim().toUpperCase().replace(/\s+/g, ' '));
   if (!value || /^(?:N\/A|NOT GIVEN)$/.test(value)) {
     return { ok: false, reason: 'MISSING_SITUS_ADDRESS' };
   }
@@ -75,12 +76,24 @@ function parseSitus(raw) {
     TRL: 'Trl', TRAIL: 'Trl', HWY: 'Hwy', HIGHWAY: 'Hwy', BLVD: 'Blvd',
     BOULEVARD: 'Blvd', PKWY: 'Pkwy', PARKWAY: 'Pkwy', TER: 'Ter',
     TERRACE: 'Ter', LOOP: 'Loop', PATH: 'Path', RUN: 'Run', SQ: 'Sq', PASS: 'Pass',
+    TRCE: 'Trce', TRACE: 'Trce', COVE: 'Cv',
   };
-  const street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (RD|ROAD|DR|DRIVE|LN|LANE|ST|STREET|AVE|AVENUE|CT|COURT|PL|PLACE|CIR|CIRCLE|WAY|TRL|TRAIL|HWY|HIGHWAY|BLVD|BOULEVARD|PKWY|PARKWAY|TER|TERRACE|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ([A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$/.exec(value);
-  if (!street || /^0+[A-Z]?$/.test(street[1]) || !suffixes[street[4]] ||
+  let street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (RD|ROAD|DR|DRIVE|LN|LANE|ST|STREET|AVE|AVENUE|CT|COURT|PL|PLACE|CIR|CIRCLE|WAY|TRL|TRAIL|HWY|HIGHWAY|BLVD|BOULEVARD|PKWY|PARKWAY|TER|TERRACE|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ([A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$/.exec(value);
+  if (!street || street[7].split(' ').some(word => suffixes[word])) {
+    // Only right before a known city: a rarer type, a type word that ends the name ("QUAIL RUN RD") or two blanks
+    // in place of a missing type ("AVENIDA SAMPLE  CASA GRANDE").
+    const start = String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z']+(?: [A-Z']+)*)`;
+    const end = String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|ELOY|FLORENCE|GOLD CANYON|MARICOPA|QUEEN CREEK|SAN TAN VALLEY),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
+    street = RegExp(start + ` (${Object.keys(suffixes).join('|')})()(),? ` + end).exec(value) ??
+      RegExp(start + '()()() {2}' + end).exec(shorten(raw.trim().toUpperCase()));
+    const inner = street ? street[3].split(' ').slice(1) : [];
+    if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE)$/.test(inner.at(-1))) inner.pop();
+    // "SAMPLE RD OAK LN" is two streets.
+    if (inner.some(word => suffixes[word]) || /\b(?:AND|OR|AKA|AT|NO|NOT|SPC|CV|XING)\b| [A-Z]$/.test(street?.[3])) street = null;
+  }
+  if (!street || /^0+[A-Z]?$/.test(street[1]) ||
       !/[A-Z0-9]/.test(street[3]) ||
-      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3] + ' ' + street[7]) ||
-      street[7].split(' ').some(word => suffixes[word])) {
+      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3] + ' ' + street[7])) {
     if (!/^\d+[A-Z]?(?: |$)/.test(value) || /^0+[A-Z]?(?: |$)/.test(value)) {
       return { ok: false, reason: 'NO_HOUSE_NUMBER' };
     }
@@ -95,7 +108,7 @@ function parseSitus(raw) {
       street_number: street[1],
       street_pre_directional_text: street[2] || null,
       street_name: street[3],
-      street_suffix_type: suffixes[street[4]],
+      street_suffix_type: suffixes[street[4]] || null,
       street_post_directional_text: street[5] || null,
       unit_identifier: street[6] || null,
       city_name: street[7],
@@ -309,10 +322,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (salePrice.kind === 'zero') {
     return skipWith('NO_QUALIFYING_SALE');
   }
-  if (saleDate.kind !== 'valid' || salePrice.kind !== 'positive') {
-    return rejectWith('INCOMPLETE_SALE_RECORD');
-  }
-  const price = salePrice.value;
+  if (saleDate.kind !== 'valid') return rejectWith('INCOMPLETE_SALE_RECORD');
 
   const link = (type, from, to) => writeRelationship({
     type, from, to, name: 'relationship_' + from + '_' + to,
@@ -335,11 +345,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   await link('property_has_file', 'property', 'file');
 
-  await entity('sales_history', {
-    // The assessor gives a recording date, not a transfer date.
-    ownership_transfer_date: null,
-    purchase_price_amount: price,
-  });
+  // The assessor gives a recording date, not a transfer date. A transfer without a price ("Not Given")
+  // has no other fact, so it keeps the recording date like the Pima County ownership records.
+  await entity('sales_history', salePrice.kind === 'positive'
+    ? { ownership_transfer_date: null, purchase_price_amount: salePrice.value }
+    : { ownership_transfer_date: saleDate.value });
   await link('property_has_sales_history', 'property', 'sales_history');
   await link('sales_history_has_file', 'sales_history', 'file');
 }
