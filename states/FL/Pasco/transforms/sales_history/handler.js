@@ -33,6 +33,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const transfers = [];
   const records = new Map();
+  const references = { typed: new Set(), untyped: new Set() };
   const files = [];
   if ($('#tblSaleLines > tbody').length !== 1) return reject('MISSING_SALES_TABLE');
   for (const row of $('#tblSaleLines > tbody > tr').toArray()) {
@@ -57,6 +58,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       records.set(number, signature);
     }
     // Rows of the 1970s and 1980s often name no instrument type, so nothing shows that they are a deed.
+    const reference = cells.first().text().replace(/\s+/g, '');
+    references[type ? 'typed' : 'untyped'].add(reference);
     if (!type) continue;
     if (number) {
       file = 'file_' + records.size;
@@ -74,6 +77,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const period = iso ? iso.slice(0, 7) : month[2] + '-' + month[1].padStart(2, '0');
     transfers.push({ period, iso, price, file });
   }
+  if ([...references.untyped].some((reference) => /[1-9]/.test(reference) && references.typed.has(reference)))
+    return reject('CONFLICTING_SALE_REFERENCES');
   if (!transfers.length) return skip('NO_QUALIFYING_SALE');
 
   const request = await source('parcel');
@@ -177,7 +182,7 @@ function situs(card) {
     .map(line => cheerio.load(line).text().replace(/\s+/g, ' ').trim().toUpperCase()).filter(Boolean);
   if (fields.length !== 1 || lines.length !== 1) return null;
   // "100 SAMPLE ROAD, UNIT 5 DADE CITY, FL 33525" has no comma between the unit and the city.
-  const line = lines[0].replace(/(, UNIT (?=[A-Z-]*\d)[A-Z0-9-]+) (?=(?!BLDG|BUILDING|LOT|APT|STE|SUITE|SPACE|FLOOR|REAR|PHASE)[A-Z]{2})/, '$1, ');
+  const line = lines[0].replace(/(, UNIT (?=[A-Z-]*\d)[A-Z0-9-]+) (?=(?!BLDG?|BUILDING|LOT|APT|STE|SUITE|SPACE|FLOOR|REAR|PHASE)[A-Z]{2})/, '$1, ');
   const match = /^(.+?),(?!\s*UNIT\b)\s*([^,]+),?\s+FL\s+(\d{5}(?:-\d{4})?)$/.exec(line);
   if (!match) return null;
   return address(match[1], match[2].trim() + ' FL ' + match[3]);
