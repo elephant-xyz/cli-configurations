@@ -19,8 +19,8 @@ datasets:
     sources: [epc_roll]
     assemble: epc_by_schedule
   transfers:
-    sources: [assessor, sales]
-    assemble: by_parcel
+    sources: [epc_roll, sales]
+    assemble: epc_by_schedule
   permits:
     sources: [permits]
 transforms:
