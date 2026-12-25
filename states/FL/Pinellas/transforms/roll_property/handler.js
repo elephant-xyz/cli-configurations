@@ -3,6 +3,9 @@ const tables = { property: 'RP_PROPERTY_INFO', rates: 'RP_MILLAGE_RATES', permit
 const directions = /^(?:N|S|E|W|NE|NW|SE|SW)?$/
 const suffixes = 'Ave Dr St Blvd Rd Way Ln Ct Cir Ter Pl Trl Pkwy Loop Is Pt Plz Psge Trce Run Cswy Path Grn Hwy Xing Sq Rdg Row Cv Shl Bnd Pass Lndg Vis Gln Crk Vw Cor Cres Vlg Isle Blf'.split(' ')
 
+// Words and ordinals only: a lone letter, a number or a dash may belong to the house number, a unit or a range.
+const clearName = /^(?:[A-Z']{2,}|\d+(?:ST|ND|RD|TH))(?: (?:[A-Z']{2,}|\d+(?:ST|ND|RD|TH)))*$/
+
 function situs(p) {
   const street = [p.STR_NUM,p.STR_NUM_SFX,p.STR_PFX,p.STR_NAME,p.STR_SFX,p.STR_SFX_DIR,p.STR_UNIT].filter(Boolean).join(' ')
   const suffix = suffixes.find(s => s.toUpperCase() === p.STR_SFX)
@@ -60,9 +63,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcel_identifier = key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$1 $2 $3 $4 $5 $6')
   const built = amount(p.TOTAL_GROSS_SQFT) > 0
   // Many condominium villas have their own house number and no unit: publish the building and leave out the estate type.
-  // Without a street type the name may end in a unit ("SAMPLE AVE 5B"); a lone first letter may belong to the number.
+  // Without a street type the name may end in a unit ("SAMPLE AVE 5B").
   const unit = p.PARCEL_TYPE === 'Condo' && /\bCONDO(?:MINIUM)?\b/i.test(p.PROPERTY_USE) && 
-    !(built && !address.unit_identifier && address.street_suffix_type && !/^[A-Z] /.test(address.street_name))
+    !(built && !address.unit_identifier && address.street_suffix_type && clearName.test(address.street_name))
   const property = {
     parcel_identifier, property_type: unit ? 'Unit' : built ? 'Building' : 'LandParcel',
     property_legal_description_text: p.LEGAL || null
