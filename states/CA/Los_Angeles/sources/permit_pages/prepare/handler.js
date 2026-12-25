@@ -3,7 +3,7 @@
 const datasets = [
   ['e67z-kt2n', "issue_date < '2010-01-01'"],
   ['dyxf-7hc4', "issue_date < '2019-01-01'"],
-  ['pi9x-tg5x', "issue_date > '2024-01-23' AND issue_date < '2026-12-12'"],
+  ['pi9x-tg5x', "issue_date >= '2024-01-24' AND issue_date < '2026-12-12'"],
   ['h8me-eag6', "issue_date < '2010-01-01'"],
   ['yaaf-cyfa', "issue_date < '2020-01-01'"],
   ['ysqd-apz7', "issue_date < '2026-12-12'"],

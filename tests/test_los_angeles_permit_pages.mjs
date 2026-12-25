@@ -98,6 +98,7 @@ test('units, ranges and names without a suffix are read as the city prints them'
     ['100 N AVENUE 99', '100', 'N', 'AVENUE 99', null, null, null],
     ['100 S AVENUE OF THE STARS # 500', '100', 'S', 'AVENUE OF THE STARS', null, null, '500'],
     ['100 S CENTURY PARK EAST 1200', '100', 'S', 'CENTURY PARK', null, 'E', '1200'],
+    ['100 S CENTURY PARK EAS', '100', 'S', 'CENTURY PARK', null, 'E', null],
     ['100 E 111 PL', '100', 'E', '111', 'Pl', null, null],
     ['100 #4 N SAMPLE PL', '100', 'N', 'SAMPLE', 'Pl', null, '4'],
     ['100 1-5 W SAMPLE AVE', '100', 'W', 'SAMPLE', 'Ave', null, '1-5'],
@@ -134,6 +135,7 @@ test('the trade decides the type, a description only for work on an existing bui
   assert.equal(await type('Mechanical', 'Elevator', 'Replace elevator doors'), null)
   assert.equal(await type('Building', 'Bldg-Relocation', ''), 'StructureMove')
   assert.equal((await one({ work_desc: 'Rehabilitation below 10% of replacement cost' })).property_improvement.improvement_action, null)
+  assert.equal((await one({ work_desc: 'WATER HEATER CHANGE OUT' })).property_improvement.improvement_action, 'Replacement')
 })
 
 test('the list and the pages use the same transform', () => {

@@ -5,7 +5,9 @@ const suffixes = Object.fromEntries(
     'PKWY Pkwy,PARKWAY Pkwy,TRL Trl,TRAIL Trl,SQ Sq,SQUARE Sq,PLZ Plz,PLAZA Plz,ALY Aly,ALLEY Aly,LOOP Loop,WALK Walk')
     .split(',').map(s => s.split(' ')));
 const directions = { N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
-  NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
+  NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W',
+  // The city cuts long lines.
+  NORT: 'N', NOR: 'N', SOUT: 'S', SOU: 'S', EAS: 'E', EA: 'E', WES: 'W', WE: 'W' };
 
 function address(line, zip) {
   // "100", "100 1/2", "100-102", "100-100 1/2" and "100 1/4-1/2" are house numbers as the city prints them.
@@ -64,7 +66,7 @@ function category({ permit_type: type = '', permit_group: group, work_desc: work
   if (/relocation/i.test(type)) return 'StructureMove';
   if (!/alter|repair/i.test(type)) return 'GeneralBuilding';
   if (/\b(?:re-?roof|roofing)/i.test(work)) return 'Roofing';
-  return /replace\b.*\b(?:windows?|doors?)\b|\b(?:windows?|doors?) change[- ]?out\b/i.test(work) ? 'ExteriorOpeningsAndFinishes' : 'GeneralBuilding';
+  return /replace\b.*\b(?:windows?|doors?)\b|\b(?:windows?|doors?)\s+change[- ]?out\b/i.test(work) ? 'ExteriorOpeningsAndFinishes' : 'GeneralBuilding';
 }
 
 function action(row) {
@@ -72,7 +74,7 @@ function action(row) {
   if (/addition/i.test(row.permit_type)) return 'Addition';
   if (/demolition/i.test(row.permit_type)) return 'Remove';
   if (/re-?plaster|repair/i.test(row.work_desc)) return 'Repair';
-  if (/(?<!not )replace(?!ment (?:cost|value))|re-?roof|^\s*change[- ]?out\b/i.test(row.work_desc)) return 'Replacement';
+  if (/(?<!not )replace(?!ment (?:cost|value))|re-?roof|\bchange[- ]?out\b/i.test(row.work_desc)) return 'Replacement';
   if (/alteration|remodel|revise/i.test(row.work_desc)) return 'Alteration';
   return null;
 }
