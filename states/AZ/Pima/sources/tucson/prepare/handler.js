@@ -45,6 +45,7 @@ export async function fetch({ params, tools }) {
     const { response, data: { count } } = await get('/query', { where: [where], returnCountOnly: ['true'] })
     if (!Number.isSafeInteger(count) || count < 1) throw Error('Missing or empty Tucson layer: ' + name)
     await tools.capture.save(name + '-count', response)
+    const names = outFields.split(',')
     let last = 0
     let rows = 0
     for (let page = 1; rows < count; page++) {
@@ -58,7 +59,7 @@ export async function fetch({ params, tools }) {
       if (!Array.isArray(data.features) || !data.features.length)
         throw Error('Truncated Tucson permits: ' + name)
       for (const { attributes } of data.features) {
-        if (!outFields.split(',').every((field) => Object.hasOwn(attributes ?? {}, field)))
+        if (!names.every((field) => Object.hasOwn(attributes ?? {}, field)))
           throw Error('Missing Tucson permit field: ' + name)
         if (!Number.isSafeInteger(attributes.OBJECTID) || attributes.OBJECTID <= last)
           throw Error('Unordered Tucson permits: ' + name)

@@ -55,11 +55,11 @@ const none = { residential: [permit(1, 'R1')], commercial: [permit(1, 'C1', comm
 
 test('Tucson: a permit in several layers becomes one record with the refreshed facts', async () => {
   const records = await split({
-    history: [permit(3, 'T1', older), permit(5, 'T2', older), permit(9, 'T3 ', older)],
+    history: [permit(3, 'T1', older), permit(5, 'T2', older), permit(6, 'T4', { ...older, UNITORSUITE: '7' }), permit(9, 'T3 ', older)],
     residential: [permit(1, 'T1', { STATUS: 'Complete', COMPLETEDATE: day('2020-05-06') })],
-    commercial: [permit(1, 'T9', commercial), permit(2, 'T2', { ...commercial, ADDRESS: '200 E SAMPLE OAK ST' })],
+    commercial: [permit(1, 'T9', commercial), permit(2, 'T2', { ...commercial, ADDRESS: '200 E SAMPLE OAK ST' }), permit(3, 'T4', { ...commercial, UNITORSUITE: '8' })],
   })
-  assert.deepEqual(Object.keys(records).sort(), ['T1', 'T2', 'T3', 'T9'])
+  assert.deepEqual(Object.keys(records).sort(), ['T1', 'T2', 'T3', 'T4', 'T9'])
 
   const both = await transform('T1', records.T1)
   assert.equal(both.files.property_improvement.improvement_status, 'Completed')
@@ -72,6 +72,8 @@ test('Tucson: a permit in several layers becomes one record with the refreshed f
   assert.equal(moved.files.normalized_address.street_number, '200')
   assert.equal(moved.files.normalized_address.postal_code, null)
   assert.ok(!moved.links.some((link) => link.includes('history')))
+
+  assert.deepEqual(records.T4.map(({ name }) => name), ['current'])
 
   assert.equal((await transform('T3', records.T3)).files.property_improvement.permit_number, 'T3')
 })

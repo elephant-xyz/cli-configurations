@@ -38,8 +38,8 @@ export async function assemble({ sources, tools, emit }) {
   const stats = { records: 0, current_only: 0, ambiguous: 0 }
   const send = async (number, history) => {
     const now = current.get(number)
-    // An older row for another address or parcel does not support the current one.
-    if (now && ['ADDRESS', 'PARCEL'].some((key) => history?.attributes[key] !== now.attributes[key]))
+    // An older row for another address, unit or parcel does not support the current one.
+    if (now && ['ADDRESS', 'UNITORSUITE', 'PARCEL'].some((key) => history?.attributes[key] !== now.attributes[key]))
       history = null
     const captures = []
     for (const [name, entry] of [['history', history], ['current', now]])
@@ -53,7 +53,7 @@ export async function assemble({ sources, tools, emit }) {
   const facts = ({ attributes: { OBJECTID, MAINADDRESS, ...row } }) => JSON.stringify(row)
   const choose = (group) => {
     if (new Set(group.map(facts)).size === 1) return group[0]
-    const main = group.filter(({ attributes }) => attributes.MAINADDRESS === 1)
+    const main = group.filter(({ attributes }) => Number(attributes.MAINADDRESS) === 1)
     return main.length === 1 ? main[0] : null
   }
   const groups = new Map()
