@@ -46,7 +46,7 @@ function parseSitus(raw) {
     TRCE: 'Trce', TRACE: 'Trce', COVE: 'Cv',
   };
   let street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (RD|ROAD|DR|DRIVE|LN|LANE|ST|STREET|AVE|AVENUE|CT|COURT|PL|PLACE|CIR|CIRCLE|WAY|TRL|TRAIL|HWY|HIGHWAY|BLVD|BOULEVARD|PKWY|PARKWAY|TER|TERRACE|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ([A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$/.exec(value);
-  if (!street || /^[NSEW]$/.test(street[3]) || street[7].split(' ').some(word => suffixes[word])) {
+  if (!street || /^[NSEW]$|'S /.test(street[3]) || street[7].split(' ').some(word => suffixes[word])) {
     // Only right before a known city: a rarer type, a type word that ends the name ("QUAIL RUN RD") or two blanks
     // in place of a missing type ("AVENIDA SAMPLE  CASA GRANDE", "HIGHWAY 1  ELOY").
     const start = String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z']+(?: [A-Z']+)*`;
