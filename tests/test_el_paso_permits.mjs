@@ -45,3 +45,14 @@ test('El Paso: a permit number entered twice on one day is listed once', async (
   assert.deepEqual(await list({ from: '2022-03-28', to: '2022-03-28', tools: answer([first, twin]) }), [{ request_identifier: 'A1', issue_date: '2022-03-28' }])
   assert.equal((await read('2022-03-28', [twin, first])).kind, 'completed')
 })
+
+test('El Paso: keeps the house number range of the source', async () => {
+  const number = async (AddressLow, AddressHigh) => {
+    const { files, reason } = await read('2022-03-28', [{ ...first, AddressLow, AddressHigh }])
+    return files?.normalized_address.street_number ?? reason
+  }
+  assert.equal(await number(100, 100), '100')
+  assert.equal(await number(100, 104), '100-104')
+  assert.equal(await number(100, 90), 'INVALID_PERMIT_SITUS')
+  assert.equal(await number(100, null), 'INVALID_PERMIT_SITUS')
+})

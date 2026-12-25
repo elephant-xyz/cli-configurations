@@ -41,7 +41,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
   const suffix = 'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'
     .split(' ').find(s => s.toUpperCase() === field(p.StreetType));
-  if (!Number.isInteger(p.AddressLow) || p.AddressLow < 1 || p.AddressLow !== p.AddressHigh ||
+  if (!Number.isInteger(p.AddressLow) || p.AddressLow < 1 || !(Number.isInteger(p.AddressHigh) && p.AddressHigh >= p.AddressLow) ||
       !/^[A-Z0-9 .'-]+$/.test(street) || !/[A-Z]/.test(street) ||
       /\b(?:N|S|E|W|NE|NW|SE|SW|UNIT|APT|STE|SUITE|BLDG|UNKNOWN|NULL|UNASSIGNED|NONE|TBD|NO ADDRESS)\b/.test(street) ||
       (direction && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(direction)) ||
@@ -51,7 +51,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const normalized = {
     country_code: 'US', state_code: p.StreetState, county_name: 'El Paso',
     city_name: field(p.StreetCity) || null, postal_code: zip?.[1] || null,
-    plus_four_postal_code: zip?.[2] || null, street_number: String(p.AddressLow),
+    plus_four_postal_code: zip?.[2] || null,
+    street_number: p.AddressLow + (p.AddressHigh > p.AddressLow ? '-' + p.AddressHigh : ''),
     street_name: street, street_pre_directional_text: direction || null,
     street_post_directional_text: null, street_suffix_type: suffix || null,
     unit_identifier: unit || null, route_number: null,
