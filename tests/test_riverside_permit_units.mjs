@@ -20,6 +20,6 @@ test('Riverside permits: a number after the street type is the unit', async () =
     assert.deepEqual([address?.street_name, address?.street_suffix_type, address?.unit_identifier], [name, type, unit], line)
   }
   for (const line of ['100 SAMPLE ST 1-2', '100 SAMPLE ST 101 & 102', '100 SAMPLE ST 1/2', '100 SAMPLE ST 0', '100 COUNTY RD 5', '100 N ST 5', '100 ST 5',
-    '100 SAMPLE ST 5 #6', '100 SAMPLE ST 5 6', '100 SAMPLE ST 5 OAK AVE 6', '100 SAMPLE PL 5 OAK AVE 6', '100 SAMPLE ST 1.5'])
+    '100 SAMPLE ST 5 #6', '100 SAMPLE ST 5 6', '100 SAMPLE ST 5 OAK AVE 6', '100 SAMPLE PL 5 OAK AVE 6', '100 SAMPLE ST 1.5', '100 SAMPLE ST AND OAK ST 6', '100 SAMPLE AT OAK ST 6', '100 SAMPLE ST - OAK ST 6', '100 SAMPLE ST OAK ST 6'])
     assert.equal((await run(line)).reason, 'INVALID_SITUS_ADDRESS', line)
 })
