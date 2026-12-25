@@ -80,13 +80,23 @@ test('Tucson: a permit with several addresses uses only the marked main address'
       permit(5, 'MAIN', at('300 E OAK ST', 1)), permit(6, 'OPEN', at('300 E OAK ST', null)),
       permit(7, 'TWO', at('100 E OAK ST', 1)), permit(8, 'TWO', at('300 E OAK ST', 1)),
       permit(9, 'SIDE', at('100 E OAK ST', 0)), permit(10, 'SIDE', at('300 E OAK ST', 1)),
+      permit(11, 'SITE', at('100 E OAK ST', 0)), permit(12, 'SITE', at('300 E OAK ST', 1)),
     ],
-    // A refreshed row for the address the city marks as secondary.
-    commercial: [permit(1, 'SIDE', { ADDRESS: '100 E OAK ST' })],
+    // Refreshed rows for the address the city marks as secondary, one of them with a building added.
+    commercial: [permit(1, 'SIDE', { ADDRESS: '100 E OAK ST' }),
+      permit(2, 'SITE', { ADDRESS: '100 E OAK ST', UNITORSUITE: 'BLDG 5' })],
   })
-  assert.deepEqual(Object.keys(records).sort(), ['MAIN', 'SAME', 'SIDE'])
+  assert.deepEqual(Object.keys(records).sort(), ['MAIN', 'SAME', 'SIDE', 'SITE'])
+  assert.equal(records.SITE[0].json.ADDRESS, '300 E OAK ST')
   assert.equal(records.MAIN[0].json.ADDRESS, '300 E OAK ST')
   assert.equal(records.SIDE[0].json.ADDRESS, '300 E OAK ST')
+})
+
+test('Tucson: only a completed permit gets a completion date', async () => {
+  for (const [STATUS, expected] of [['Complete', '2020-05-06'], ['Canceled', null], ['Withdrawn', null], ['Denied', null], ['Issued', null]]) {
+    const records = await split({ ...none, history: [permit(1, 'T1', { ...older, STATUS, COMPLETEDATE: day('2020-05-06') })] })
+    assert.equal((await transform('T1', records.T1)).files.property_improvement.completion_date, expected, STATUS)
+  }
 })
 
 test('Tucson: a layer that is cut short or changes fails', async () => {

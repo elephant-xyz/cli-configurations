@@ -92,8 +92,7 @@ function date(value) {
   return Number.isFinite(value) ? new Date(value).toISOString().slice(0, 10) : null
 }
 
-function permitType(row) {
-  const work = [row.TYPE, row.WORKCLASS].join(' ')
+function permitType(work) {
   if (/demolition/i.test(work)) return 'Demolition'
   if (/solar/i.test(work)) return 'Solar'
   if (/fenc/i.test(work)) return 'Fencing'
@@ -142,7 +141,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_SITUS_ADDRESS')
   const address = normalize(row.ADDRESS, row.UNITORSUITE)
   if (!address) return reject('INVALID_SITUS_ADDRESS')
-  // Commercial permits may include city and ZIP. Residential rows often omit both.
   if (
     (row.CITY != null && typeof row.CITY !== 'string') ||
     (row.POSTALCODE != null && typeof row.POSTALCODE !== 'string')
@@ -198,12 +196,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const status = row.STATUS?.trim().toLowerCase()
   const improvement = {
     permit_number: number,
-    improvement_type: permitType(row),
+    improvement_type: permitType(work),
     improvement_action: action,
     application_received_date: date(row.APPLYDATE),
     permit_issue_date: date(row.ISSUEDATE),
     improvement_status: Object.hasOwn(statuses, status) ? statuses[status] : null,
-    completion_date: date(row.COMPLETEDATE),
+    // The city also dates the closing of cancelled, withdrawn and denied permits.
+    completion_date: status === 'complete' ? date(row.COMPLETEDATE) : null,
     contractor_type: null,
   }
   await writeJson('normalized_address', address)
@@ -223,7 +222,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson(requestName, capture.request)
   const doc = input.capture_documents?.[capture.name]
   if (doc) await link('source_http_request_has_source_document', requestName, doc)
-  const cite = (kind, name = kind) => link(kind + '_has_source_http_request', name, requestName)
+  const cite = (kind) => link(kind + '_has_source_http_request', kind, requestName)
   await cite('normalized_address')
   await cite('property_improvement')
   // The project valuation is not the permit fee, and the expiry date is not a close date.

@@ -37,12 +37,14 @@ export async function assemble({ sources, tools, emit }) {
   // One permit can cover several addresses. Take the one the city marks as the main address.
   // Without that mark no address is more right than the others, so the permit is left out.
   const facts = ({ attributes: { OBJECTID, MAINADDRESS, ...row } }) => JSON.stringify(Object.entries(row).sort())
-  const site = ({ attributes: row }) => JSON.stringify([row.ADDRESS, row.UNITORSUITE, row.PARCEL])
   const marked = (group, mark) => group.filter((entry) => String(entry.attributes.MAINADDRESS) === mark)
   function choose(group, now) {
     const main = marked(group, '1')
     // The refreshed row wins unless it names an address the city marks as a secondary one.
-    const at = (entries) => entries.some((entry) => site(entry) === site(now))
+    // It often adds a building or suite to an address that has none in the history.
+    const at = (entries) => entries.some(({ attributes: row }) =>
+      row.ADDRESS === now.attributes.ADDRESS && row.PARCEL === now.attributes.PARCEL &&
+      (!row.UNITORSUITE || row.UNITORSUITE === now.attributes.UNITORSUITE))
     if (now && (at(main) || !at(marked(group, '0')))) return now
     if (group.length === 1 || new Set(group.map(facts)).size === 1) return group[0]
     return main.length === 1 ? main[0] : null
