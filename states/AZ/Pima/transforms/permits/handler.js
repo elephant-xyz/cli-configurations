@@ -46,7 +46,7 @@ function normalize(raw, separateUnit) {
   const unit = clean(separateUnit).replace(/^(?:UNIT |APT |STE |SUITE |#\s*)/, '')
   if (/^(?:0+|NULL|NONE|NA|UNKNOWN|TBD)$/.test(unit || printed)) return null
   if (
-    (unit && !/^(?:BLDG [A-Z0-9-]+ UNIT )?[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit)) ||
+    (unit && !/^(?:BLDG [A-Z0-9-]+|(?:BLDG [A-Z0-9-]+ UNIT )?[A-Z0-9]+(?:-[A-Z0-9]+)*)$/.test(unit)) ||
     (printed && unit && printed !== unit)
   )
     return null
@@ -68,7 +68,8 @@ function normalize(raw, separateUnit) {
     ) ||
     words.some((word) => dir.test(word)) ||
     (!suffix && words.length === 1 && Object.hasOwn(suffixes, street)) ||
-    words.slice(1).some((word) => Object.hasOwn(suffixes, word))
+    // STARR PASS BL and TANQUE VERDE LOOP RD print their own suffix after the name.
+    (!suffix && words.slice(1).some((word) => Object.hasOwn(suffixes, word)))
   )
     return null
   return {
@@ -97,6 +98,7 @@ function permitType(row) {
   if (/fenc/i.test(work)) return 'Fencing'
   if (/\b(?:pool|spa)\b/i.test(work)) return 'PoolSpaInstallation'
   if (/demolition/i.test(work)) return 'Demolition'
+  if (/fire (?:automatic extinguishing|alarm) system/i.test(work)) return 'FireProtectionSystem'
   if (/electrical/i.test(work)) return 'Electrical'
   if (/plumbing/i.test(work)) return 'Plumbing'
   if (/mechanical|hvac/i.test(work)) return 'MechanicalHVAC'
@@ -108,46 +110,38 @@ function permitType(row) {
 }
 
 const root = 'https://services3.arcgis.com/9coHY2fvuFjG9HQX/arcgis/rest/services/'
-const endpoints = [
-  root + 'Residential_HFL/FeatureServer/85/query',
-  root + 'Commercial_HFL/FeatureServer/81/query',
-]
+const endpoints = {
+  history: [root + 'PDSD_PermitsPlans_All/FeatureServer/0/query'],
+  current: [
+    root + 'Residential_HFL/FeatureServer/85/query',
+    root + 'Commercial_HFL/FeatureServer/81/query',
+  ],
+}
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
   const captures = input.captures?.captures
-  const capture = captures?.[0]
-  const request = capture?.request
-  const query = request?.multiValueQueryString
-  if (
-    !Array.isArray(captures) ||
-    captures.length !== 1 ||
-    capture?.name !== 'permits' ||
-    request?.method !== 'GET' ||
-    !endpoints.includes(request.url) ||
-    !Array.isArray(query?.outFields) ||
-    query.outFields.length !== 1 ||
-    query.outFields[0] !== '*' ||
-    !Array.isArray(query.where) ||
-    query.where.length !== 1
-  )
+  if (!Array.isArray(captures) || !captures.length || captures.length > 2)
     return reject('INVALID_PERMIT_REQUEST')
-  const data = JSON.parse(await readCapture('permits'))
-  if (
-    data?.error ||
-    data?.exceededTransferLimit ||
-    !Array.isArray(data?.features) ||
-    data.features.length !== 1
-  )
-    return reject('INCOMPLETE_PERMIT_RESULTS')
-  const row = data.features[0]?.attributes
-  const number = row?.NUMBER
+  const rows = {}
+  for (const { name, request } of captures) {
+    if (
+      !Object.hasOwn(endpoints, name) ||
+      rows[name] ||
+      request?.method !== 'GET' ||
+      !endpoints[name].includes(request.url)
+    )
+      return reject('INVALID_PERMIT_REQUEST')
+    rows[name] = JSON.parse(await readCapture(name))
+  }
+  const number = input.captures.request_identifier
   if (
     typeof number !== 'string' ||
     !/^[A-Z0-9][A-Z0-9-]*$/i.test(number) ||
-    input.captures.request_identifier !== number ||
-    query.where[0] !== "NUMBER='" + number + "'"
+    Object.values(rows).some((r) => r?.NUMBER?.trim() !== number)
   )
     return reject('PERMIT_CAPTURE_MISMATCH')
+  // The refreshed row wins. It may lack the city and ZIP the older copy prints.
+  const row = { ...rows.history, ...rows.current }
   if (
     typeof row.ADDRESS !== 'string' ||
     (row.UNITORSUITE != null && typeof row.UNITORSUITE !== 'string')
@@ -191,6 +185,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     completed: 'Completed',
     canceled: 'Cancelled',
     cancelled: 'Cancelled',
+    withdrawn: 'Cancelled',
     'on hold': 'OnHold',
   }
   const work = [row.TYPE, row.WORKCLASS].join(' ')
@@ -231,11 +226,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   }
-  const requestName = 'source_http_request_' + capture.name
-  await writeJson(requestName, capture.request)
-  const doc = input.capture_documents?.[capture.name]
-  if (doc) await link('source_http_request_has_source_document', requestName, doc)
-  const cite = (kind, name = kind) => link(kind + '_has_source_http_request', name, requestName)
+  for (const { name, request } of captures) {
+    await writeJson('source_http_request_' + name, request)
+    const doc = input.capture_documents?.[name]
+    if (doc) await link('source_http_request_has_source_document', 'source_http_request_' + name, doc)
+  }
+  async function cite(entity) {
+    for (const { name } of captures)
+      await link(entity + '_has_source_http_request', entity, 'source_http_request_' + name)
+  }
   await cite('normalized_address')
   await cite('property_improvement')
   // The project valuation is not the permit fee, and the expiry date is not a close date.
