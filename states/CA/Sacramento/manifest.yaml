@@ -42,3 +42,5 @@ publications:
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier, tax_year]
+  # The source gives only the latest sale. With the date, a later sale does not replace an earlier one.
+  Sales History: [parcel_identifier, ownership_transfer_date]
