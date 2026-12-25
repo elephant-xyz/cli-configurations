@@ -40,10 +40,10 @@ function address(r, propertyType) {
   // (PAPER) marks a platted street that was never built.
   const line = clean(r.PHY_ADDR1).toUpperCase().replace(' (PAPER)', '')
   const labelled = / (?:(?:UNIT|UT|APT|STE|SUITE) |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(line)
-  const [, no, pre, rest] = /^(?:(0|[1-9]\d*[A-Z]?) )?(?:(N|NE|E|SE|S|SW|W|NW) )?(.*)$/.exec(
+  const [, no, pre, rest] = /^(?:(0+|[1-9]\d*[A-Z]?) )?(?:(N|NE|E|SE|S|SW|W|NW) )?(.*)$/.exec(
     line.slice(0, labelled?.index),
   )
-  const number = no === '0' ? undefined : no
+  const number = /^0/.test(no) ? undefined : no
   // In US HWY 17-92 the last word is the number of the road, not a unit.
   const [, street = rest, suffix, last] =
     (!/\b(?:US|STATE|COUNTY) (?:HWY|RD) \S+$/.test(rest) && suffixed.exec(rest)) || []
@@ -63,11 +63,12 @@ function address(r, propertyType) {
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
     !/[A-Z]/.test(street) ||
     !lexiconStreet.test(street) ||
-    / OFF$/.test(street) ||
+    // A note, a second unit, or a word after the number of a road (SR 44 202).
+    / OFF$|\b(?:UNIT|APT|STE|SUITE)\b|\b(?:SR|CR|HWY|RD) \d\S* /.test(street) ||
     clean(r.PHY_ADDR2) ||
     (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
     (zip && !/^3[2-4]\d{3}$/.test(zip)) ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NOT ASSIGNED|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL|WITHHELD|PROTECTED)\b/.test(
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NO CITY|NOT (?:ASSIGNED|AVAILABLE|APPLICABLE)|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL|WITHHELD|PROTECTED)\b/.test(
       line + ' ' + city,
     )
   )
@@ -110,7 +111,8 @@ function parcel(r) {
   if (/^4\d$/.test(use)) property.property_usage_type = 'Industrial'
   if (r.NO_BULDNG > 0) property.build_status = 'Improved'
   if (r.NO_RES_UNT > 0) property.number_of_units = r.NO_RES_UNT
-  const year = (value) => r.NO_BULDNG === 1 && value >= 1700 && value <= r.ASMNT_YR
+  const year = (value) =>
+    r.NO_BULDNG === 1 && Number.isInteger(value) && value >= 1700 && value <= r.ASMNT_YR
   if (year(r.ACT_YR_BLT)) property.property_structure_built_year = r.ACT_YR_BLT
   if (year(r.EFF_YR_BLT)) property.property_effective_built_year = r.EFF_YR_BLT
   return property
@@ -119,7 +121,7 @@ function parcel(r) {
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
   const { request_identifier: asked, captures } = input.captures
   const request = captures[0]?.request
-  const id = /^CO_NO=74 AND PARCEL_ID='(\d{4}[A-Z0-9]{8})'$/.exec(
+  const id = /^CO_NO=74 AND PARCEL_ID='((?!0+')\d{4}[A-Z0-9]{8})'$/.exec(
     request?.multiValueQueryString?.where?.join(),
   )?.[1]
   if (

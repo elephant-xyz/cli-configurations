@@ -58,7 +58,7 @@ test('state_roll asks for one parcel without owner columns', async () => {
 })
 
 test('state_roll refuses other selectors and incomplete answers', async () => {
-  for (const input of [{}, { parcel_id: '1' }, { parcel_id: "1234' OR 1=1" }, { parcel_id: id, x: id }, { parcel_id: 123400000010 }])
+  for (const input of [{}, { parcel_id: '1' }, { parcel_id: '000000000000' }, { parcel_id: "1234' OR 1=1" }, { parcel_id: id, x: id }, { parcel_id: 123400000010 }])
     await assert.rejects(prepare(input, body()))
   await assert.rejects(prepare({ parcel_id: id }, body(), 500))
   for (const data of [{ error: { code: 400 } }, body({}, []), body({}, [{}, {}]), body({ PARCEL_ID: '123400000011' }), { ...body(), exceededTransferLimit: true }])
@@ -94,6 +94,12 @@ test('vacant land has no building facts', async () => {
     assert.equal(written.property[k], undefined, k)
   assert.equal(written.structure, undefined)
   assert.equal(written.lot, undefined)
+})
+
+test('writes only whole years', async () => {
+  const { written } = await transform({ ACT_YR_BLT: '1980', EFF_YR_BLT: 1990.5 })
+  assert.equal(written.property.property_structure_built_year, undefined)
+  assert.equal(written.property.property_effective_built_year, undefined)
 })
 
 test('refuses a damaged outline and writes no empty location', async () => {
@@ -143,6 +149,12 @@ for (const [line, change, expected] of [
   ['NO ADDRESS', land, 'NO_UNAMBIGUOUS_SITUS'],
   ['NOT ASSIGNED', land, 'NO_UNAMBIGUOUS_SITUS'],
   ['0 NO STREET', land, 'NO_STREET_ADDRESS'],
+  ['000 NO STREET', land, 'NO_STREET_ADDRESS'],
+  ['100 SAMPLE DR APT 2 UNIT 3', {}, 'NO_UNAMBIGUOUS_SITUS'],
+  ['100 W SR 44 202', {}, 'NO_UNAMBIGUOUS_SITUS'],
+  ['100 US HWY 17-92 2', {}, 'NO_UNAMBIGUOUS_SITUS'],
+  ['NOT APPLICABLE', land, 'NO_UNAMBIGUOUS_SITUS'],
+  ['100 SAMPLE OAK DR', { PHY_CITY: 'NOT AVAILABLE' }, 'NO_UNAMBIGUOUS_SITUS'],
   ['N US HWY 17 W OFF', land, 'NO_UNAMBIGUOUS_SITUS'],
   ['100 SAMPLE OAK DR S', {}, 'NO_UNAMBIGUOUS_SITUS'],
   ['100 SAMPLE OAK DR', { PHY_ADDR2: 'UNIT 1' }, 'NO_UNAMBIGUOUS_SITUS'],

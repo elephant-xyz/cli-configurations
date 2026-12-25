@@ -12,7 +12,7 @@ export async function fetch({ input, tools }) {
     others.length ||
     !['parcel_id', 'request_identifier'].includes(key) ||
     typeof id !== 'string' ||
-    !/^\d{4}[A-Z0-9]{8}$/.test(id)
+    !/^(?!0+$)\d{4}[A-Z0-9]{8}$/.test(id)
   )
     throw Error('Supply one Volusia parcel number')
   const response = await tools.http.request({
