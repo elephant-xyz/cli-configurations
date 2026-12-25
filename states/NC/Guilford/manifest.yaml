@@ -3,20 +3,31 @@ sources:
   lrcpwa:
     mode: direct
     host: lrcpwa.ncptscloud.com
+  gcgis:
+    mode: list
+    host: gcgis.guilfordcountync.gov
 datasets:
   lrcpwa:
     sources:
     - lrcpwa
+  gcgis:
+    sources:
+    - gcgis
 transforms:
   county_lrcpwa:
     dataset: lrcpwa
   sales_history_lrcpwa:
     dataset: lrcpwa
+  property_improvement_gcgis:
+    dataset: gcgis
 publications:
   County:
   - county_lrcpwa
   Sales History:
   - sales_history_lrcpwa
+  Property Improvement:
+  - property_improvement_gcgis
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
+  Property Improvement: [permit_number]
