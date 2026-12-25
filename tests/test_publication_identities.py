@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -252,6 +253,114 @@ class PublicationIdentitiesTests(unittest.TestCase):
         for bad_selector in ("Nonexistent", "Sales__History", "County\n", "  County  "):
             with self.subTest(bad_selector=bad_selector), self.assertRaises(KeyError):
                 V1.prune_plan(manifest, [bad_selector])
+
+    def test_repository_manifests_declare_valid_emitted_identities(self) -> None:
+        # CT/Capitol emits town-scoped Parcel_ID ?? CAMA_Link (non-unique across towns/condos);
+        # NY/Nassau fans two independent sources into County with differing facts per parcel.
+        omitted_county_groups = {"CT/Capitol", "NY/Nassau"}
+
+        manifests = sorted((REPO_ROOT / "states").glob("*/*/manifest.yaml"))
+        self.assertGreater(len(manifests), 0)
+
+        for manifest_path in manifests:
+            county = f"{manifest_path.parent.parent.name}/{manifest_path.parent.name}"
+            parsed = V1.load_yaml_strict(manifest_path.read_text(encoding="utf-8"))
+            publications = parsed["publications"]
+            identities = parsed.get("publication_identities", {})
+
+            if "County" in publications:
+                expected = None if county in omitted_county_groups else ["parcel_identifier"]
+                self.assertEqual(identities.get("County"), expected, f"{county} [County]")
+
+            if "Mortgage" in publications:
+                # FL/Pinellas lists Legistar agenda attachments keyed by attachment ID, not
+                # instrument number, so one recorded mortgage can appear on multiple matters.
+                expected = None if county == "FL/Pinellas" else ["loan_identifier"]
+                self.assertEqual(identities.get("Mortgage"), expected, f"{county} [Mortgage]")
+
+            for group, fields in identities.items():
+                for tid in publications[group]:
+                    code = (manifest_path.parent / "transforms" / tid / "handler.js").read_text(
+                        encoding="utf-8"
+                    )
+                    code = re.sub(r"//[^\n]*", "", code)
+                    for field in fields:
+                        self.assertRegex(
+                            code,
+                            rf"(?<![.\w'\"]){re.escape(field)}\s*[:,}}]",
+                            f"{county} [{group}] transform '{tid}' does not emit '{field}'",
+                        )
+
+
+class PublicationPriorityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.validator = _make_validator()
+        cls.example = (V1.VALID_DIR / "publication-priority.yaml").read_text(encoding="utf-8")
+
+    def test_shared_host_requires_disjoint_exact_request_paths(self) -> None:
+        body = self.example.replace("hosts: [search.example.org]", "hosts: [search.example.org]\n      path: /detail")
+        body = body.replace("hosts: [downloads.example.org, assets.example.org]", "hosts: [search.example.org]\n      path: /dal/download")
+        manifest, errors = V1.validate_manifest_text(body, self.validator)
+        self.assertEqual(errors, [])
+        self.assertEqual(V1.prune_plan(manifest, ["County"])["publication_priority"]["County"][0]["path"], "/detail")
+        for alt in ["", "path: /dal/download", "path: /../detail", "path: /detail?x", "path: //detail"]:
+            with self.subTest(alt=alt):
+                _, errors = V1.validate_manifest_text(body.replace("path: /detail", alt), self.validator)
+                self.assertTrue(errors)
+
+    def test_plan_keeps_selected_priority_independent_of_publication_order(self) -> None:
+        manifest, errors = V1.validate_manifest_text(self.example, self.validator)
+        self.assertEqual(errors, [])
+        plan = V1.prune_plan(manifest, ["county"])
+        self.assertEqual(plan["publications"]["County"], ["summary", "detail"])
+        ranked = plan["publication_priority"]["County"]
+        self.assertEqual([row["transform"] for row in ranked], ["detail", "summary"])
+        self.assertEqual(V1.validate_manifest_data(plan, self.validator)[1], [])
+        ranked[0]["hosts"].clear()
+        self.assertEqual(manifest["publication_priority"]["County"][0]["hosts"], ["search.example.org"])
+        self.assertNotIn("publication_priority", V1.prune_plan(manifest, ["sales_history"]))
+
+    def test_priority_requires_exact_group_and_complete_ranking(self) -> None:
+        for group in ("county", "Tax", "Sales_History", "Seed"):
+            with self.subTest(group=group):
+                text = self.example.replace("  County:\n", f"  {group}:\n")
+                _, errors = V1.validate_manifest_text(text, self.validator)
+                self.assertIn(errors[0].rule_id, {"SEMANTIC_UNKNOWN_PUBLICATION_GROUP", "SCHEMA_PUBLICATION_GROUP"})
+        for producer in ("summary", "sales", "unknown"):
+            with self.subTest(producer=producer):
+                text = self.example.replace("transform: detail", f"transform: {producer}")
+                _, errors = V1.validate_manifest_text(text, self.validator)
+                self.assertEqual([err.rule_id for err in errors], ["SEMANTIC_PRIORITY_TRANSFORMS"])
+
+    def test_priority_is_optional_and_scoped_to_each_group(self) -> None:
+        body, rules = self.example.split("publication_priority:\n")
+        manifest, errors = V1.validate_manifest_text(body, self.validator)
+        self.assertEqual(errors, [])
+        self.assertNotIn("publication_priority", V1.prune_plan(manifest, ["County"]))
+        # The same hosts can distinguish the two flows for another group.
+        body = body.replace("  sales: {dataset: parcels}", "  sales: {dataset: parcels}\n  transfers: {dataset: roll}")
+        body = body.replace("Sales History: [sales]", "Sales History: [sales, transfers]")
+        more = rules.replace("County:", "Sales History:").replace("detail", "sales").replace("summary", "transfers")
+        text = body + "  Sales History: [parcel_identifier]\npublication_priority:\n" + rules + more
+        manifest, errors = V1.validate_manifest_text(text, self.validator)
+        self.assertEqual(errors, [])
+        selected = V1.prune_plan(manifest, ["sales_history"])
+        self.assertEqual(list(selected["publication_priority"]), ["Sales History"])
+        self.assertEqual(V1.validate_manifest_data(selected, self.validator)[1], [])
+
+    def test_rejects_invalid_priority_shapes_and_hosts(self) -> None:
+        body = self.example.split("publication_priority:\n")[0]
+        for value in ("{}", "null", "[]", "{County: []}", "{County: [{transform: detail, hosts: [a.org]}]}"):
+            with self.subTest(value=value):
+                _, errors = V1.validate_manifest_text(body + "publication_priority: " + value, self.validator)
+                self.assertEqual(errors[0].rule_id, "SCHEMA_PUBLICATION_PRIORITY")
+        for hosts in ("[]", "[a.org, a.org]", "[a.org:443]", "[A.org]", "[https://a.org]", "[a.org/path]",
+                      "[a.org]\n      rank: 1", '["a.org\\n"]', "search.example.org"):
+            with self.subTest(hosts=hosts):
+                text = self.example.replace("[search.example.org]", hosts)
+                _, errors = V1.validate_manifest_text(text, self.validator)
+                self.assertEqual(errors[0].rule_id, "SCHEMA_PUBLICATION_PRIORITY")
 
 
 if __name__ == "__main__":

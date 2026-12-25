@@ -1,10 +1,12 @@
 function address(street, city, zip) {
   if (typeof street !== 'string' || (city != null && typeof city !== 'string')) return null;
-  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '').split(/\s+/);
+  const line = street.trim().toUpperCase().replace(/[.,]/g, '').replace(/\s+/g, ' ');
+  // "100", "100 1/2", "100-102" and "100-100 1/2" are house numbers as the city prints them.
+  const number = /^[1-9]\d*[A-Z]?(?: [1-3]\/[2-4])?(?:-[1-9]\d*[A-Z]?(?: [1-3]\/[2-4])?)?(?= )/.exec(line)?.[0] ?? null;
+  const parts = line.slice(number?.length).trim().split(' ');
   const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
     AVENUE: 'AVE', BOULEVARD: 'BLVD', DRIVE: 'DR', ROAD: 'RD', COURT: 'CT', PLACE: 'PL',
     LANE: 'LN', CIRCLE: 'CIR', TERRACE: 'TER', HIGHWAY: 'HWY', PARKWAY: 'PKWY', TRAIL: 'TRL' };
-  const number = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/.test(parts[0]) ? parts.shift() : null;
   const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE|SUITE|APARTMENT)$|#)/.test(s));
   const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APARTMENT|APT|STE|SUITE|#)\s*/, '') : null;
   if (unitAt >= 0 && !unit) return null;
@@ -28,6 +30,18 @@ function address(street, city, zip) {
     county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
     postal_code: postal?.[1] || null, plus_four_postal_code: postal?.[2] || null,
   };
+}
+
+// A range or fraction must go up and be followed by one plain street, without a list:
+// "100-102,104", "100 1/2 - 102", "X AVE & Y ST" and "X DR LOT 12" are not one address.
+function clearRange({ street_number: number, street_name: name, street_suffix_type: suffix }, line) {
+  const [low, high = low] = number.split('-').map(n => {
+    const [whole, fraction] = n.split(' ');
+    const [top, bottom] = (fraction ?? '0/1').split('/');
+    return parseInt(whole, 10) + top / bottom;
+  });
+  return high >= low && !/,|\d\./.test(line) &&
+    (suffix ? /^(?!(?:.* )?(?:AND|AT) )[A-Z0-9 ']+$/ : /^(?:[A-Z]+|AVENUE \d+)$/).test(name);
 }
 
 function category(row) {
@@ -95,7 +109,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_PERMIT_DATES');
   // LADBS gives a primary street and ZIP. Planning districts do not establish a postal city.
   const normalized = address(row.primary_address, null, row.zip_code);
-  if (!normalized || !/^[1-9]\d*[A-Z]?$/.test(normalized.street_number || '') ||
+  if (!normalized?.street_number ||
+      (/[- ]/.test(normalized.street_number) && !clearRange(normalized, row.primary_address)) ||
       !normalized.street_name || !/[A-Z]/.test(normalized.street_name) ||
       /\b(?:UNKNOWN|NONE|NULL|UNASSIGNED|VACANT|NO ADDRESS|TBD)\b|[\/#]/.test(normalized.street_name) ||
       (normalized.unit_identifier && (!/^[A-Z0-9-]+$/.test(normalized.unit_identifier) ||

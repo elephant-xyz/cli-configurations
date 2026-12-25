@@ -16,21 +16,39 @@ async function query(tools, where, fields) {
 }
 
 export async function list({ from, to, params, tools }) {
-  if (Object.keys(params || {}).length) throw Error('List by issue dates only')
-  const rows = []
-  const seen = new Set()
+  const calendar = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) &&
+    Number.isFinite(Date.parse(s)) && day(Date.parse(s)) === s
+  if (Object.keys(params || {}).length || !calendar(from) || !calendar(to) || from > to)
+    throw Error('List by issue dates only')
+  // Fetch selects by number alone. Count across the whole window so a later
+  // duplicate disqualifies the first occurrence too, even on another day.
+  const counts = new Map()
+  let total = 0
+  let malformed = 0
   for (let date = from; date <= to;) {
     const next = day(Date.parse(date + 'T00:00:00Z') + 86400000)
     const { records } = await query(tools, "ISSUEDATE >= DATE '" + date + "' AND ISSUEDATE < DATE '" + next + "'", 'PERMITNUMBER,ISSUEDATE')
+    total += records.length
     for (const { PERMITNUMBER: id, ISSUEDATE: issued } of records) {
-      if (!valid(id) || !Number.isInteger(issued) || day(issued) !== date || seen.has(id))
-        throw Error('Missing, duplicate or conflicting permit in daily list')
-      seen.add(id)
-      rows.push({ permit_number: id })
+      if (!Number.isInteger(issued) || day(issued) !== date)
+        throw Error('Missing or conflicting Sugar Land issue date')
+      if (!valid(id)) malformed++
+      else counts.set(id, (counts.get(id) || 0) + 1)
     }
     date = next
   }
-  return rows
+  const rows = []
+  for (const [id, count] of counts) {
+    if (count === 1) rows.push({ permit_number: id })
+  }
+  const repeated = total - malformed - rows.length
+  // Only uniquely addressable numbers have a detail route. Surface exclusions
+  // separately from truncation, which query() always treats as an error.
+  if (malformed || repeated) console.log(JSON.stringify({
+    source_rows: total, malformed, repeated, eligible: rows.length,
+  }))
+  return { rows, portal_total: rows.length, listed_count: rows.length,
+    excluded_malformed: malformed, excluded_repeated: repeated, gaps: [], truncated: false }
 }
 
 export async function fetch({ input, params, tools }) {

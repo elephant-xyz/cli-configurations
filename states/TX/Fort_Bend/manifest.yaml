@@ -31,3 +31,5 @@ publications:
   - tax_esearch
   Property Improvement:
   - property_improvement_interactivemaps
+publication_identities:
+  County: [parcel_identifier]

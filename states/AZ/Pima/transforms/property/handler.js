@@ -1,8 +1,20 @@
+function lotOf(row) {
+  return row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
+}
+
+const unpadded = (lot) => lot.replace(/^0+(?=\d)/, '')
+
 // Restrict the split to a full platted description with a single lot.
-function plat(legal) {
-  return /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
+function plat(legal, lot) {
+  const parts = /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
     legal?.trim().replace(/\s+SQ\d{11}$/, ''),
   )
+  if (!parts || !lot || parts[2] === lot) return parts
+  if (unpadded(parts[2]) === unpadded(lot)) return /\bLOTS?\b/i.test(parts[1]) ? null : parts
+  // "SAMPLE LOT 5 & W30' LOT 4" names the assessor's lot first and then another one: split nothing.
+  // The lots of a resubdivision are those of the older plat.
+  const first = [...parts[1].matchAll(/\bLOT\s+(\d+[A-Z]?)(?=[\s&]|$)(?!\s*-)/gi)].map((match) => unpadded(match[1]))
+  return !/\bRE[ -]?(?:SUB|PLAT)|\b(?:SUB|SUBDIVISION|PLAT) OF LOT/i.test(parts[1]) && first.includes(unpadded(lot)) ? null : parts
 }
 
 function property(row) {
@@ -15,7 +27,7 @@ function property(row) {
   const description = legal || null
   return {
     parcel_identifier: row.PARCEL,
-    subdivision: plat(description)?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
+    subdivision: plat(description, lotOf(row))?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
     zoning: row.CURZONE_OL?.trim() || null,
     property_legal_description_text: description,
     // Regional Parcels describes the parcel itself and does not establish a building type.
@@ -43,9 +55,9 @@ function parcelAddress(row) {
 
 function location(row, legal) {
   const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
-  const subdivision = plat(legal)
-  const lot = row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
-  if (lot && subdivision && lot !== subdivision[2]) return { reason: 'CONFLICTING_LOTS' }
+  const lot = lotOf(row)
+  const subdivision = plat(legal, lot)
+  if (lot && subdivision && unpadded(lot) !== unpadded(subdivision[2])) return { reason: 'CONFLICTING_LOTS' }
   if (!Number.isFinite(row.LAT) || !Number.isFinite(row.LON)) return { reason: 'MISSING_PARCEL_CENTROID' }
   return {
     latitude: row.LAT,

@@ -9,6 +9,9 @@ sources:
   pds:
     mode: list
     host: data.sandiegocounty.gov
+  city:
+    mode: bulk
+    host: seshat.datasd.org
 datasets:
   parcels:
     sources: [sandag]
@@ -17,6 +20,9 @@ datasets:
     assemble: by_parcel
   permits:
     sources: [pds]
+  city_permits:
+    sources: [city]
+    assemble: split_city_permits
 transforms:
   county:
     dataset: parcels
@@ -26,8 +32,13 @@ transforms:
     dataset: assessments
   permits:
     dataset: permits
+  city_permits:
+    dataset: city_permits
 publications:
   County: [county]
   Sales History: [sales_history]
   Tax: [tax]
-  Property Improvement: [permits]
+  Property Improvement: [permits, city_permits]
+publication_identities:
+  County: [parcel_identifier]
+  Property Improvement: [permit_number]

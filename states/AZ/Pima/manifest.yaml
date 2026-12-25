@@ -6,11 +6,17 @@ sources:
   treasurer:
     mode: direct
     host: www.to.pima.gov
+  tucson:
+    mode: bulk
+    host: services3.arcgis.com
 datasets:
   parcels:
     sources: [gis]
   inquiries:
     sources: [treasurer]
+  issued_permits:
+    sources: [tucson]
+    assemble: one_per_permit
 transforms:
   property:
     dataset: parcels
@@ -18,7 +24,13 @@ transforms:
     dataset: parcels
   taxes:
     dataset: inquiries
+  permits:
+    dataset: issued_permits
 publications:
   County: [property]
   Sales History: [sales]
   Tax: [taxes]
+  Property Improvement: [permits]
+publication_identities:
+  County: [parcel_identifier]
+  Property Improvement: [permit_number]
