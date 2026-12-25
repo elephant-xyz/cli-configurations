@@ -17,7 +17,7 @@ function page(values = {}) {
     label('PermitStatus', v.status) + label('PermitAppliedDate', v.applied) + label('PermitIssuedDate', v.issued) +
     label('PermitFinaledDate', v.finaled) + `<a id="cplMain_ctl10_hlSiteAddress" title="Map">${v.address}</a>` + label('SiteCityStateZip', v.place) +
     (v.parcel ? `<a title="Go" href="parcel.aspx?activityNo=1">${v.parcel}</a>` : '') +
-    `<tr><td>OWNER</td><td>PAT PRIVATE</td><td>555-0100</td></tr><tr><td>CONTRACTOR</td><td>${v.contractor}</td><td>555-0101</td></tr>`
+    `<tr><td>OWNER</td><td>PAT PRIVATE</td><td>555-0100</td></tr><tr><td>CONTRACTOR</td><td>${v.contractor}</td><td>555-0101</td></tr><div id="cplMain_RadPageViewFees">`
 }
 const csv = rows => '\ufeff"PERMIT_NO","ISSUED","Permit Type","AK NUMBER","SITE_ADDR"\r\n' +
   rows.map(([number, issued, parcel = '']) => `"${number}","${issued}","FENCE","${parcel}","1 A ST"\r\n`).join('')

@@ -7,7 +7,8 @@ const business = new RegExp('\\b(?:LLC|PLLC|INC|INCORPORATED|CORP|CORPORATION|CO
   'SIGNS?|SOLAR|SOLUTIONS|SYSTEMS|WINDOWS?)\\b')
 
 /** The facts of a permit page. Its contacts are private persons too, so that only a company is kept, without its address. */
-export function facts(html) {
+export function facts(page) {
+  const html = page.slice(page.indexOf('<span id="cplMain_lblPermitNo">'), page.indexOf('<div id="cplMain_RadPageViewFees"'))
   const label = id => clean(RegExp('<span id="cplMain_ctl\\d+_lbl' + id + '"[^>]*>([^<]*)</span>').exec(html)?.[1])
   const contractors = Array.from(html.matchAll(/<td[^>]*>CONTRACTOR<\/td><td[^>]*>([^<]*)<\/td>/g), m => clean(m[1]).toUpperCase().replace(/\s+/g, ' '))
   return {
@@ -28,7 +29,8 @@ export async function assemble({ sources, params, tools, emit }) {
   if (!roll || others.length || !sources.clermont_permits?.length || Object.keys(params ?? {}).length)
     throw Error('Expected Clermont permits and one Lake County roll')
   const permits = sources.clermont_permits.map(({ captures: [page, search] }) => {
-    const json = facts(tools.readText(page))
+    // Copied, because a piece of a text keeps the whole 1 MB page in memory.
+    const json = JSON.parse(JSON.stringify(facts(tools.readText(page))))
     const row = search && /\n"([^"]*)","[^"]*","[^"]*","([^"]*)",/.exec(tools.readText(search))
     if (search && row?.[1] !== json.number) throw Error('The search found another permit than ' + json.number)
     return { page, json, search, key: json.parcel ?? row?.[2] ?? '' }
