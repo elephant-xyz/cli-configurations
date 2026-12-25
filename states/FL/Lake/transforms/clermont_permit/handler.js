@@ -79,29 +79,29 @@ function site(text, place) {
     unit = /^(?:[A-Z]|[A-Z0-9]*\d[A-Z0-9]*)(?:-[A-Z0-9]+)?$/.test(rest) ? rest : null
     return ''
   })
+  // After a house number the street ends with its route number or its last suffix. A unit may follow: 1200 DISSTON AVE 100, 2443 HWY 27 A
   const words = street.split(' ')
-  const two = / & (?:\d+[A-Z]?|[A-Z])$/.test(street) && words.splice(-2)
-  // A last word after the suffix or the route number is a unit too: 1200 DISSTON AVE 100, 2443 HWY 27 A
-  const [third, before, last] = words.slice(-3)
-  if (!unit && words.length > 3 && /^(?:\d+[A-Z]?|[A-Z])$/.test(last) &&
-      (/ (?:(?:HWY|HIGHWAY|SR|CR|(?:STATE|COUNTY) (?:ROAD|RD)) \d+|\d+ (?:HWY|HIGHWAY))$/.test(words.slice(0, -1).join(' ')) ||
-       suffixOf(before) && suffixOf(before) !== 'Hwy' && !/^(?:STATE|COUNTY|OLD)$/.test(third))) {
-    words.pop()
-    // E is the unit E or east, A & B are two units, and 0 is none.
-    unit = two || directionOf(last) || /^0+$/.test(last) ? null : last
-  } else if (two) words.push('&')
+  const route = /^(?:.+? \d+ (?:HWY|HIGHWAY)|(?:.* )?(?:HWY|HIGHWAY|US|SR|CR|(?:STATE|COUNTY|CO) (?:ROAD|RD)) \d+[A-Z]?)(?= |$)/.exec(street)?.[0].split(' ').length
+  const end = route ?? words.reduce((end, word, at) => at > 1 && suffixOf(word) ? at + 1 : end, words.length)
+  const tail = /^\d/.test(street) ? words.splice(end).join(' ') : ''
+  if (directionOf(tail)) words.push(tail)
+  else if (/^(?:[A-Z]|[A-Z]?-?\d+[A-Z]?|[A-Z]-\d+|\d+-[A-Z])$/.test(tail) && !/^0+$/.test(tail)) unit ??= tail
   const number = /^[1-9]\d*(?:-\d+)?$/.test(words[0]) ? words.shift() : null
   const pre = words.length > 2 || words.length > 1 && !suffixOf(words[1]) ? directionOf(words[0]) : null
   if (pre) words.shift()
-  const post = words.length > 1 ? directionOf(words.at(-1)) : null
-  if (post) words.pop()
+  // A last E is east or the unit E.
+  const last = words.length > 1 && directionOf(words.at(-1)) ? words.pop() : ''
+  const post = last.length > 1 ? directionOf(last) : null
   const suffix = words.length > 1 ? suffixOf(words.at(-1)) : null
   if (suffix) words.pop()
   const name = words.join(' ')
   const good = /^[A-Z0-9][A-Z0-9 -]*$/.test(name) && (/[A-Z]/.test(name) || suffix === 'Hwy') &&
-    // The first three are the lexicon's own rule. The words tell of a place and not of a street.
-    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|^NA$| -|- |\b(?:BLDG|UNKNOWN|UNASSIGNED|TBD|VACANT|ADDRESS|PO BOX)\b/.test(name) &&
-    !/\b(?:ALONG|AND|AT|BACKSIDE|BEHIND|BETWEEN|BY|CORNER|ENTRANCE|FOR|FROM|LOTS?|NEAR|NEXT|OF|OFF|ON|PAD|PERIMETER|PHASE|SEE|SIDE|TRACT|UNITS?)\b/.test(name)
+    // The first three are the lexicon's own rule.
+    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|^(?:NA|US)$| -|- |\b(?:BLDG|UNKNOWN|UNASSIGNED|TBD|VACANT|ADDRESS|PO BOX)\b/.test(name) &&
+    // A second house number
+    !/^\d+ |\d\D+\d/.test(name) && (route || !/ \d+[A-Z]?(?: |$)/.test(name)) &&
+    // A place and not a street
+    !/\b(?:ALONG|AND|AT|BACKSIDE|BEHIND|BETWEEN|BY|CORNER|ENTRANCE|FOR|FROM|LOTS?|NEAR|NEXT|OF|OFF|ON|OR|PAD|PERIMETER|PHASE|SEE|SIDE|THRU|TRACT|UNITS?)\b/.test(number ? name : street)
   return {
     street_number: good ? number : null, street_pre_directional_text: (good && pre) || null,
     street_name: good ? name : null, street_suffix_type: good ? suffix : null,

@@ -24,7 +24,9 @@ async function searcher(tools) {
     // The export has all rows of the last search, up to 100 in the order of their numbers. The page shows 20 of them.
     const file = await post({ 'ctl00$cplMain$btnExportToExcel': 'Export To Excel' })
     const rows = Array.from(file.text().matchAll(/^"([^"\r\n]+)","(\d\d\/\d\d\/\d{4})?",/gm), ([, number, issued]) => ({ number, issued }))
-    if (!rows.length || Math.ceil(rows.length / 20) !== Number(/\bpage 1 of (\d+)/.exec(page)?.[1] ?? 1))
+    const shown = Array.from(page.matchAll(/<tr class="rg(?:Alt)?Row"[^>]*>\s*<td>([^<]*)</g), match => match[1])
+    if (!rows.length || rows.slice(0, 20).map(row => row.number).join() !== shown.join() ||
+        Math.ceil(rows.length / 20) !== Number(/\bpage 1 of (\d+)/.exec(page)?.[1] ?? 1))
       throw Error('The export of ' + value + ' differs from the search result')
     return { file, rows }
   }

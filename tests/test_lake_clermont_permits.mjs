@@ -23,7 +23,7 @@ const csv = rows => '\ufeff"PERMIT_NO","ISSUED","Permit Type","AK NUMBER","SITE_
   rows.map(([number, issued, parcel = '']) => `"${number}","${issued}","FENCE","${parcel}","1 A ST"\r\n`).join('')
 
 /** The site with these permits, [number, issue date, parcel]. Its search and export give 100 rows at most, like the real one. */
-function tools(permits, { count, pages = {} } = {}) {
+function tools(permits, { count, lost, pages = {} } = {}) {
   const saved = {}
   let last
   const load = html => selector => {
@@ -37,11 +37,12 @@ function tools(permits, { count, pages = {} } = {}) {
       const answer = text => ({ status: 200, text: () => text })
       if (method === 'GET') return answer(query ? pages[query.activityNo[0]] ?? '' : '')
       const form = Object.fromEntries(body.split('&').map(pair => pair.split('=').map(decodeURIComponent)))
-      if (form['ctl00$cplMain$btnExportToExcel']) return answer(csv(last))
+      if (form['ctl00$cplMain$btnExportToExcel']) return answer(csv(last.filter(([number]) => number !== lost)))
       const [by, how, value] = ['ddSearchBy', 'ddSearchOper', 'txtSearchString'].map(name => form['ctl00$cplMain$' + name])
       last = permits.filter(([number, issued]) => by === 'Permit_Main.ISSUED' ? issued === value
         : how === 'AT LEAST' ? number >= value : number === value).sort().slice(0, 100)
-      return answer(last.length ? `page 1 of ${count ?? Math.ceil(last.length / 20)}` : 'There were no results to match your search.')
+      return answer(last.length ? `page 1 of ${count ?? Math.ceil(last.length / 20)}` +
+        last.slice(0, 20).map(([number], i) => `<tr class="${i % 2 ? 'rgAltRow' : 'rgRow'}" id="${i}">\n<td>${number}</td><td>`).join('') : 'There were no results to match your search.')
     } },
   }
 }
@@ -61,6 +62,8 @@ test('Clermont: a day with more permits than a search shows is listed in full', 
 
 test('Clermont: an export that differs from the page fails', async () => {
   await assert.rejects(list({ from: '2026-06-01', to: '2026-06-01', tools: tools([['26-0001', '06/01/2026']], { count: 2 }) }), /differs/)
+  await assert.rejects(list({ from: '2026-06-01', to: '2026-06-01',
+    tools: tools([['26-0001', '06/01/2026'], ['26-0002', '06/01/2026']], { lost: '26-0001' }) }), /differs/)
 })
 
 test('Clermont: a permit without a link to its parcel is searched for too', async () => {
@@ -174,10 +177,16 @@ test('Clermont: site addresses', async () => {
     ['238 CHESTNUT ST A & B', '', ['238', null, 'CHESTNUT', 'St', null, null, null]],
     ['16 HIGHWAY 50 F & G', '', ['16', null, 'HIGHWAY 50', null, null, null, null]],
     ['NW CORNER OF STATE ROAD 50 & 5', '', [null, null, null, null, null, null, null]],
-    ['639 8TH ST SUITES 10 & 11', '', [null, null, null, null, null, null, null]],
+    ['639 8TH ST SUITES 10 & 11', '', ['639', null, '8TH', 'St', null, null, null]],
     ['2901 SR 50 0', '', ['2901', null, 'SR 50', null, null, null, null]],
     ['BACK SIDE OF AIBONITO CIRCLE', '', [null, null, null, null, null, null, null]],
     ['1600 S US HWY 27 BUILDING 9', '', ['1600', 'S', 'US HWY 27', null, '9', null, null]],
+    ['2200 E HWY 50 B1', '', ['2200', 'E', 'HWY 50', null, 'B1', null, null]],
+    ['2757 CITRUS TOWER BLVD 2ND FLOOR', '', ['2757', null, 'CITRUS TOWER', 'Blvd', null, null, null]],
+    ['1200 OAKLEY SEAVER DR 102-104', '', ['1200', null, 'OAKLEY SEAVER', 'Dr', null, null, null]],
+    ['304 LAUREL COVE CT', '', ['304', null, 'LAUREL COVE', 'Ct', null, null, null]],
+    ['535 533 WEST AVE', '', [null, null, null, null, null, null, null]],
+    ['147 SUNNYSIDE 153 DR', '', [null, null, null, null, null, null, null]],
     ['RIGHT-OF-WAY ADDRESS', '', [null, null, null, null, null, null, null]],
     ['951 EAST AVE', '', ['951', null, 'EAST', 'Ave', null, null, null]],
     ['BEHIND AMPHITHEATER AT 3RD ST', 'CLERMONT, FL, 34711', [null, null, null, null, null, 'CLERMONT', '34711']],
