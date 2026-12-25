@@ -120,6 +120,8 @@ test('San Bernardino County: only a final permit is complete, and only after its
   }
   assert.deepEqual(await dates({ status: 'Expired' }), ['2019-05-14', null, null])
   assert.deepEqual(await dates({ steps: stage('Permit Issuance', step('Issued', '05/14/2019'), step('Issued', '05/16/2019')) + inspected }), [null, '2019-05-17', 'Completed'])
+  assert.deepEqual(await dates({ status: 'Approved', steps: issued }), ['2019-05-14', null, 'Permitted'])
+  assert.deepEqual(await dates({ status: 'Approved', steps: '' }), [null, null, 'Planned'])
   assert.deepEqual(await dates({ steps: issued }), ['2019-05-14', null, 'Completed'])
   assert.deepEqual(await dates({ status: 'Withdrawn', steps: stage('Plans Distribution', step('Issued', '05/01/2019')) }), [null, null, 'Cancelled'])
   assert.deepEqual(await dates({ steps: issued + stage('Inspections', step('Final', '05/02/2019')) }), ['2019-05-14', null, 'Completed'])

@@ -78,7 +78,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     completion_date: status === 'Completed' && finaled && !(finaled < issued) ? finaled : null,
     // Most of "Wall and Fence" are retaining walls.
     improvement_type: permit.type === 'Wall and Fence' && !permit.fence || permit.type === 'Mechanical' && permit.elevator ? null : find(types, permit.type),
-    improvement_status: status,
+    // Plans can change after the permit was issued.
+    improvement_status: status === 'Planned' && issued ? 'Permitted' : status,
     // An addition, a conversion, a legalization or a renewed permit is no new building.
     improvement_action: permit.existing && find(actions, permit.type) === 'New' ? null : find(actions, permit.type),
     contractor_type: null,
