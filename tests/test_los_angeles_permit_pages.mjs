@@ -1,15 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import * as list from '../states/CA/Los_Angeles/sources/permits/prepare/handler.js'
 import { fetch } from '../states/CA/Los_Angeles/sources/permit_pages/prepare/handler.js'
 import { assemble } from '../states/CA/Los_Angeles/assemblers/permit_rows/handler.js'
 import { handler } from '../states/CA/Los_Angeles/transforms/permit_rows/handler.js'
 
-const columns = 'permit_nbr,primary_address,zip_code,apn,permit_group,permit_type,submitted_date,issue_date,status_desc,status_date,work_desc,solar'.split(',')
 const permit = extra => ({
   permit_nbr: '01234-56789-01234', primary_address: '100 N SAMPLE AVE', zip_code: '90001', apn: '9900000010', permit_group: 'Building',
   permit_type: 'Bldg-Alter/Repair', submitted_date: '2005-01-02T00:00:00.000', issue_date: '2005-01-03T00:00:00.000',
   status_desc: 'Permit Finaled', status_date: '2005-02-01T00:00:00.000', work_desc: 'Re-roof "A"\nwith comp', solar: '', ...extra })
+const columns = Object.keys(permit())
 const cell = value => !value || /^\d{4}-\d\d-\d\dT/.test(value) ? value : '"' + value.replaceAll('"', '""') + '"'
 const csv = rows => [columns.map(c => `"${c}"`), ...rows.map(r => columns.map(c => cell(r[c])))].map(r => r.join()).join('\n') + '\n'
 
@@ -92,12 +93,19 @@ test('units, ranges and names without a suffix are read as the city prints them'
     ['100 S AVENUE OF THE STARS # 500', '100', 'S', 'AVENUE OF THE STARS', null, null, '500'],
     ['100 S CENTURY PARK EAST 1200', '100', 'S', 'CENTURY PARK', null, 'E', '1200'],
     ['100 E 111 PL', '100', 'E', '111', 'Pl', null, null],
+    ['100 #4 N SAMPLE PL', '100', 'N', 'SAMPLE', 'Pl', null, '4'],
+    ['100 1-5 W SAMPLE AVE', '100', 'W', 'SAMPLE', 'Ave', null, '1-5'],
+    ['100 N AVE 41', '100', 'N', 'AVENUE 41', null, null, null],
+    ['100 N AVENUE 99 K', '100', 'N', 'AVENUE 99', null, null, 'K'],
+    ['100 WEST BLVD', '100', null, 'WEST', 'Blvd', null, null],
+    ['100 N SAMPLE AVE E', '100', 'N', 'SAMPLE', 'Ave', null, 'E'],
+    ['100 SAMPLE WAY WEST', '100', null, 'SAMPLE', 'Way', 'W', null],
   ]) {
     const a = (await one({ primary_address: line })).normalized_address
     assert.deepEqual([a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type,
       a.street_post_directional_text, a.unit_identifier], parts, line)
   }
-  for (const line of ['', 'N SAMPLE AVE', '100 200', 'No Primary ADDRESS for: 1'])
+  for (const line of ['', 'N SAMPLE AVE', '100 200', '100 -102 N SAMPLE AVE', 'No Primary ADDRESS for: 1'])
     assert.equal((await one({ primary_address: line })).rejected, 'INVALID_PERMIT_ADDRESS', line)
 })
 
@@ -108,7 +116,20 @@ test('the pages follow the count, a change during the download fails and a missi
   assert.deepEqual(offsets.filter(o => o.startsWith('e67z')), ['e67z-kt2n 0', 'e67z-kt2n 50000', 'e67z-kt2n 100000'])
   let n = 0
   await assert.rejects(download((d, q) => /count/.test(q.$select) ? count(++n) : csv([])), /changed/)
-  await assert.rejects(run([permit()], 2), /Expected 10 permits, got 9/)
+  await assert.rejects(run([permit()], 2), /Expected 2 permits of e67z-kt2n, got 1/)
+})
+
+test('the trade decides the type, a description only for work on an existing building', async () => {
+  const type = async (permit_group, permit_type, work_desc) => (await one({ permit_group, permit_type, work_desc })).property_improvement.improvement_type
+  assert.equal(await type('Building', 'Bldg-Alter/Repair', 'Shower pan water proofing'), 'GeneralBuilding')
+  assert.equal(await type('Building', 'Bldg-Alter/Repair', 'Reroof with shingles'), 'Roofing')
+  assert.equal(await type('Mechanical', 'HVAC', 'Disconnect units for roofing'), 'MechanicalHVAC')
+  assert.equal(await type('Mechanical', 'Elevator', 'Replace elevator doors'), null)
+})
+
+test('the list and the pages use the same transform', () => {
+  const read = name => readFileSync(new URL(`../states/CA/Los_Angeles/transforms/${name}/handler.js`, import.meta.url), 'utf8')
+  assert.equal(read('permits'), read('permit_rows'))
 })
 
 // Both producers publish the same permit numbers, so every issue date must belong to exactly one of them.

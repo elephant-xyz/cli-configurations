@@ -1,54 +1,52 @@
-function address(street, city, zip) {
-  if (typeof street !== 'string' || (city != null && typeof city !== 'string')) return null;
-  const line = street.trim().toUpperCase().replace(/[.,]/g, '').replace(/\s+/g, ' ');
-  // "100", "100 1/2", "100-102" and "100-100 1/2" are house numbers as the city prints them.
-  const number = /^[1-9]\d*[A-Z]?(?: [1-3]\/[2-4])?(?:-[1-9]\d*[A-Z]?(?: [1-3]\/[2-4])?)?(?= )/.exec(line)?.[0] ?? null;
-  const parts = line.slice(number?.length).trim().split(' ');
-  const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
-    AVENUE: 'AVE', BOULEVARD: 'BLVD', DRIVE: 'DR', ROAD: 'RD', COURT: 'CT', PLACE: 'PL',
-    LANE: 'LN', CIRCLE: 'CIR', TERRACE: 'TER', HIGHWAY: 'HWY', PARKWAY: 'PKWY', TRAIL: 'TRL' };
-  const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE|SUITE|APARTMENT)$|#)/.test(s));
-  const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APARTMENT|APT|STE|SUITE|#)\s*/, '') : null;
-  if (unitAt >= 0 && !unit) return null;
-  if (parts.length > 1) {
-    parts[0] = abbreviations[parts[0]] || parts[0];
-    const last = parts.length - 1;
-    parts[last] = abbreviations[parts[last]] || parts[last];
-  }
-  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
-  const pre = direction.test(parts[0]) ? parts.shift() : null;
-  const post = direction.test(parts[parts.length - 1]) ? parts.pop() : null;
-  const suffix = ['Ave', 'St', 'Blvd', 'Dr', 'Rd', 'Ct', 'Way', 'Pl', 'Ln', 'Cir', 'Ter', 'Hwy', 'Pkwy', 'Trl']
-    .find(s => s.toUpperCase() === parts[parts.length - 1]);
+// `permits` and `permit_rows` are the same file, so that a permit gets the same facts from both sources.
+const suffixes = Object.fromEntries(
+  ('AVE Ave,AV Ave,AVENUE Ave,ST St,STREET St,BLVD Blvd,BOULEVARD Blvd,DR Dr,DRIVE Dr,RD Rd,ROAD Rd,CT Ct,COURT Ct,' +
+    'WAY Way,WY Way,PL Pl,PLACE Pl,LN Ln,LANE Ln,CIR Cir,CIRCLE Cir,TER Ter,TERRACE Ter,HWY Hwy,HIGHWAY Hwy,' +
+    'PKWY Pkwy,PARKWAY Pkwy,TRL Trl,TRAIL Trl,SQ Sq,SQUARE Sq,PLZ Plz,PLAZA Plz,ALY Aly,ALLEY Aly,LOOP Loop,WALK Walk')
+    .split(',').map(s => s.split(' ')));
+const directions = { N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
+  NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
+
+function address(line, zip) {
+  // "100", "100 1/2", "100-102", "100-100 1/2" and "100 1/4-1/2" are house numbers as the city prints them.
+  const [, number, rest] = /^([1-9]\d*[A-Z]?(?: \d\/\d)?(?:-(?:\d+[A-Z]?(?: \d\/\d)?|\d\/\d))?) (.+)$/
+    .exec((line ?? '').toUpperCase().replace(/[."()]/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim()) ?? [];
+  if (!number) return null;
+  // "100 #4 N SAMPLE PL" and "100 1-5 W SAMPLE AVE" have the unit before the street. "AVE 41" is Avenue 41.
+  const street = rest.replace(/^(#\S+|\d\S*(?= [NSEW] )) (.+)$/, '$2 $1').replace(/^((?:[NSEW] )?)AVE? (?=\d)/, '$1AVENUE ');
+  const label = street.search(/ (?:UNIT|APT|APARTMENT|STE|SUITE|BLDG|BUILDING|SPACE|LOT|FLOOR|FLR|LEVEL|NO(?= \d))(?![A-Z])| ?#/);
+  let unit = label < 0 ? '' : street.slice(label);
+  const parts = (label < 0 ? street : street.slice(0, label)).split(' ');
+  // "WEST BLVD" is a street name.
+  const pre = parts.length > 1 && !(parts[0].length > 1 && suffixes[parts[1]]) && directions[parts[0]] || null;
+  if (pre) parts.shift();
+  // The unit follows the suffix and its direction. One letter after "N SAMPLE AVE" is a unit, not a second direction.
+  // "9 ST" in "GRAND AVE 9 ST FL" is not a street with a suffix.
+  const end = parts.findLastIndex((s, i) => i && suffixes[s] && !/^\d+$/.test(parts[i - 1]));
+  // Without a suffix, a unit starts with a digit ("CENTURY PARK EAST 1200"). "AVENUE 66" is a street name.
+  const from = end > 0 ? end + 1 + (parts[end + 1] in directions && parts[end + 1].length > (pre ? 1 : 0)) :
+    /^AVENUE \d+( |$)/.test(parts.join(' ')) ? 2 : parts.findIndex((s, i) => i && /^\d/.test(s));
+  if (from > 0) unit = parts.splice(from).join(' ') + unit;
+  const post = parts.length > 1 && directions[parts.at(-1)] || null;
+  if (post) parts.pop();
+  const suffix = parts.length > 1 && suffixes[parts.at(-1)] || null;
   if (suffix) parts.pop();
+  const name = parts.join(' ');
+  if (/^[^A-Z\d]/.test(name) || !suffix && !/[A-Z]/.test(name)) return null;
   const postal = /^(\d{5})(?:-(\d{4}))?$/.exec(zip);
   return {
-    street_number: number, street_pre_directional_text: pre, street_name: parts.join(' ') || null,
-    street_suffix_type: suffix || null, street_post_directional_text: post,
-    unit_identifier: unit || null, route_number: null,
-    city_name: city?.toUpperCase().replace(/\s+CA$/, '').trim() || null,
-    county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
-    postal_code: postal?.[1] || null, plus_four_postal_code: postal?.[2] || null,
+    street_number: number, street_pre_directional_text: pre, street_name: name,
+    street_suffix_type: suffix, street_post_directional_text: post,
+    unit_identifier: unit.replace(/#/g, ' ').replace(/^ *(?:UNIT|APT|APARTMENT|STE|SUITE)(?![A-Z])[ -]*/, '')
+      .replace(/\s+/g, ' ').trim() || null,
+    route_number: null, city_name: null, county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
+    postal_code: postal?.[1] ?? null, plus_four_postal_code: postal?.[2] ?? null,
   };
 }
 
-// A range or fraction must go up and be followed by one plain street, without a list:
-// "100-102,104", "100 1/2 - 102", "X AVE & Y ST" and "X DR LOT 12" are not one address.
-function clearRange({ street_number: number, street_name: name, street_suffix_type: suffix }, line) {
-  const [low, high = low] = number.split('-').map(n => {
-    const [whole, fraction] = n.split(' ');
-    const [top, bottom] = (fraction ?? '0/1').split('/');
-    return parseInt(whole, 10) + top / bottom;
-  });
-  return high >= low && !/,|\d\./.test(line) &&
-    (suffix ? /^(?!(?:.* )?(?:AND|AT) )[A-Z0-9 ']+$/ : /^(?:[A-Z]+|AVENUE \d+)$/).test(name);
-}
-
-function category(row) {
-  const type = row.permit_type || '';
-  if (/solar/i.test(type) || row.solar === 'Y') return 'Solar';
-  if (/re-?roof|roofing/i.test(row.work_desc)) return 'Roofing';
-  if (/replace\b.*\b(?:windows?|doors?)\b/i.test(row.work_desc)) return 'ExteriorOpeningsAndFinishes';
+// The trade decides. Only a building permit for work on an existing building gets its type from the description.
+function category({ permit_type: type = '', permit_group: group, work_desc: work, solar }) {
+  if (/solar/i.test(type) || solar === 'Y') return 'Solar';
   if (/pool|spa\b/i.test(type)) return 'PoolSpaInstallation';
   if (/addition/i.test(type)) return 'BuildingAddition';
   if (/demolition/i.test(type)) return 'Demolition';
@@ -57,7 +55,10 @@ function category(row) {
   if (/mechanical|hvac/i.test(type)) return 'MechanicalHVAC';
   if (/fire sprinkler/i.test(type)) return 'FireProtectionSystem';
   if (/grading/i.test(type)) return 'SiteDevelopment';
-  return row.permit_group === 'Building' ? 'GeneralBuilding' : null;
+  if (group !== 'Building') return null;
+  if (/alter|repair/i.test(type) && /\b(?:re-?roof|roofing)/i.test(work)) return 'Roofing';
+  if (/alter|repair/i.test(type) && /replace\b.*\b(?:windows?|doors?)\b/i.test(work)) return 'ExteriorOpeningsAndFinishes';
+  return 'GeneralBuilding';
 }
 
 function action(row) {
@@ -70,78 +71,44 @@ function action(row) {
   return null;
 }
 
-function day(value) {
-  if (typeof value !== 'string') return null;
-  const iso = /^(\d{4}-\d\d-\d\d)(?:T\d\d:\d\d:\d\d(?:\.\d+)?Z?)?$/.exec(value)?.[1];
-  if (!iso || !Number.isFinite(Date.parse(value)) || !new Date(iso).toISOString().startsWith(iso))
-    return null;
-  return iso;
-}
-
-function parseCapture(raw) {
-  try {
-    return JSON.parse(raw);
-  } catch (error) {
-    if (error instanceof SyntaxError) return null;
-    throw error;
-  }
-}
+const today = new Date().toISOString().slice(0, 10);
+// A date that is before the issue date or in the future is left out.
+const day = (value = '', from = '') => {
+  const date = value.slice(0, 10);
+  return date && date >= from && date <= today ? date : null;
+};
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
-  const { captures, request_identifier: number } = input.captures;
-  const capture = captures[0];
-  const request = capture?.request;
-  const dataset = /^permit-(pi9x-tg5x|dyxf-7hc4|e67z-kt2n|ysqd-apz7|67is-svtd)$/.exec(capture?.name)?.[1];
-  const query = request?.multiValueQueryString?.permit_nbr;
-  if (captures.length !== 1 || !dataset || request?.method !== 'GET' ||
-      request.url !== 'https://data.lacity.org/resource/' + dataset + '.json' ||
-      !/^\d{5}-\d{5}-\d{5}$/.test(number) || !Array.isArray(query) || query.length !== 1 || query[0] !== number)
-    return reject('INVALID_PERMIT_REQUEST');
-  const rows = parseCapture(await readCapture(capture.name));
-  if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.permit_nbr !== number)
-    return reject('INVALID_PERMIT_RECORD');
-  const row = rows[0];
+  const capture = input.captures.captures[0];
+  // The list saves the city's answer for one permit, an array. The pages give the row itself.
+  const [row, ...others] = [JSON.parse(await readCapture(capture.name))].flat();
+  if (!row?.permit_nbr || others.length) return reject('INVALID_PERMIT_RECORD');
+  // LADBS gives a primary street and ZIP. Planning districts do not establish a postal city.
+  const normalized = address(row.primary_address, row.zip_code);
+  if (!normalized) return reject('INVALID_PERMIT_ADDRESS');
   const issued = day(row.issue_date);
   const submitted = day(row.submitted_date);
-  const statusDate = day(row.status_date);
-  if (!issued || (row.submitted_date && (!submitted || submitted > issued)) ||
-      (row.status_date && (!statusDate || (row.status_desc === 'Permit Finaled' && statusDate < issued))))
-    return reject('INVALID_PERMIT_DATES');
-  // LADBS gives a primary street and ZIP. Planning districts do not establish a postal city.
-  const normalized = address(row.primary_address, null, row.zip_code);
-  if (!normalized?.street_number ||
-      (/[- ]/.test(normalized.street_number) && !clearRange(normalized, row.primary_address)) ||
-      !normalized.street_name || !/[A-Z]/.test(normalized.street_name) ||
-      /\b(?:UNKNOWN|NONE|NULL|UNASSIGNED|VACANT|NO ADDRESS|TBD)\b|[\/#]/.test(normalized.street_name) ||
-      (normalized.unit_identifier && (!/^[A-Z0-9-]+$/.test(normalized.unit_identifier) ||
-        /^(?:UNKNOWN|NONE|TBD)$/.test(normalized.unit_identifier))))
-    return reject('INVALID_PERMIT_ADDRESS');
-  async function link(type, from, to) {
-    await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
-  }
+  const finaled = row.status_desc === 'Permit Finaled';
+  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   const name = 'property_improvement';
   const source = 'source_http_request';
-  await writeJson(source, request);
-  const document = input.capture_documents?.[capture.name];
-  if (document) await link('source_http_request_has_source_document', source, document);
+  await writeJson(source, capture.request);
+  await link('source_http_request_has_source_document', source, input.capture_documents[capture.name]);
   await writeJson('normalized_address', normalized);
   await link('normalized_address_has_source_http_request', 'normalized_address', source);
-  const finaled = row.status_desc === 'Permit Finaled';
-  const status = finaled ? 'Completed' : /cancel|revok/i.test(row.status_desc) ? 'Cancelled' :
-    row.status_desc === 'Issued' ? 'Permitted' : null;
-  const permit = {
+  await writeJson(name, {
     permit_number: row.permit_nbr, permit_issue_date: issued,
-    application_received_date: submitted,
-    improvement_type: category(row), improvement_action: action(row), improvement_status: status,
-    permit_close_date: finaled ? statusDate : null,
+    application_received_date: submitted && submitted <= issued ? submitted : null,
+    improvement_type: category(row), improvement_action: action(row),
+    improvement_status: finaled || /^Cof[CO] (?:Issued|Corrected)$/.test(row.status_desc) ? 'Completed' :
+      row.status_desc === 'Issued' ? 'Permitted' : null,
+    permit_close_date: finaled ? day(row.status_date, issued) : null,
     completion_date: null, contractor_type: null,
-  };
-  await writeJson(name, permit);
-  const parcel = row.apn;
+  });
   await link('property_improvement_has_source_http_request', name, source);
   await link('property_improvement_has_address', name, 'normalized_address');
-  if (typeof parcel === 'string' && /^\d{10}$/.test(parcel)) {
-    await writeJson('parcel', { parcel_identifier: parcel });
+  if (/^\d{10}$/.test(row.apn)) {
+    await writeJson('parcel', { parcel_identifier: row.apn });
     await link('parcel_has_property_improvement', 'parcel', name);
     await link('parcel_has_source_http_request', 'parcel', source);
   }

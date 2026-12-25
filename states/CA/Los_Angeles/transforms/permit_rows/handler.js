@@ -1,3 +1,4 @@
+// `permits` and `permit_rows` are the same file, so that a permit gets the same facts from both sources.
 const suffixes = Object.fromEntries(
   ('AVE Ave,AV Ave,AVENUE Ave,ST St,STREET St,BLVD Blvd,BOULEVARD Blvd,DR Dr,DRIVE Dr,RD Rd,ROAD Rd,CT Ct,COURT Ct,' +
     'WAY Way,WY Way,PL Pl,PLACE Pl,LN Ln,LANE Ln,CIR Cir,CIRCLE Cir,TER Ter,TERRACE Ter,HWY Hwy,HIGHWAY Hwy,' +
@@ -6,31 +7,35 @@ const suffixes = Object.fromEntries(
 const directions = { N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
   NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
 
-// The same form as transform `permits`. It also reads every unit that the city prints.
 function address(line, zip) {
   // "100", "100 1/2", "100-102", "100-100 1/2" and "100 1/4-1/2" are house numbers as the city prints them.
-  const [, number, street] = /^([1-9]\d*[A-Z]?(?: \d\/\d)?(?:-(?:\d+[A-Z]?(?: \d\/\d)?|\d\/\d))?) (.+)$/
-    .exec(line.toUpperCase().replace(/[."()]/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim()) ?? [];
+  const [, number, rest] = /^([1-9]\d*[A-Z]?(?: \d\/\d)?(?:-(?:\d+[A-Z]?(?: \d\/\d)?|\d\/\d))?) (.+)$/
+    .exec((line ?? '').toUpperCase().replace(/[."()]/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim()) ?? [];
   if (!number) return null;
+  // "100 #4 N SAMPLE PL" and "100 1-5 W SAMPLE AVE" have the unit before the street. "AVE 41" is Avenue 41.
+  const street = rest.replace(/^(#\S+|\d\S*(?= [NSEW] )) (.+)$/, '$2 $1').replace(/^((?:[NSEW] )?)AVE? (?=\d)/, '$1AVENUE ');
   const label = street.search(/ (?:UNIT|APT|APARTMENT|STE|SUITE|BLDG|BUILDING|SPACE|LOT|FLOOR|FLR|LEVEL|NO(?= \d))(?![A-Z])| ?#/);
   let unit = label < 0 ? '' : street.slice(label);
   const parts = (label < 0 ? street : street.slice(0, label)).split(' ');
-  const pre = parts.length > 1 && directions[parts[0]] || null;
+  // "WEST BLVD" is a street name.
+  const pre = parts.length > 1 && !(parts[0].length > 1 && suffixes[parts[1]]) && directions[parts[0]] || null;
   if (pre) parts.shift();
-  // The unit follows the suffix and its direction. "9 ST" in "GRAND AVE 9 ST FL" is not a street with a suffix.
+  // The unit follows the suffix and its direction. One letter after "N SAMPLE AVE" is a unit, not a second direction.
+  // "9 ST" in "GRAND AVE 9 ST FL" is not a street with a suffix.
   const end = parts.findLastIndex((s, i) => i && suffixes[s] && !/^\d+$/.test(parts[i - 1]));
   // Without a suffix, a unit starts with a digit ("CENTURY PARK EAST 1200"). "AVENUE 66" is a street name.
-  const from = end > 0 ? end + 1 + (parts[end + 1] in directions) :
-    parts.findIndex((s, i) => /^\d/.test(s) && i > (parts[0] === 'AVENUE' ? 1 : 0));
+  const from = end > 0 ? end + 1 + (parts[end + 1] in directions && parts[end + 1].length > (pre ? 1 : 0)) :
+    /^AVENUE \d+( |$)/.test(parts.join(' ')) ? 2 : parts.findIndex((s, i) => i && /^\d/.test(s));
   if (from > 0) unit = parts.splice(from).join(' ') + unit;
   const post = parts.length > 1 && directions[parts.at(-1)] || null;
   if (post) parts.pop();
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] || null;
   if (suffix) parts.pop();
-  if (!suffix && !/[A-Z]/.test(parts.join())) return null;
+  const name = parts.join(' ');
+  if (/^[^A-Z\d]/.test(name) || !suffix && !/[A-Z]/.test(name)) return null;
   const postal = /^(\d{5})(?:-(\d{4}))?$/.exec(zip);
   return {
-    street_number: number, street_pre_directional_text: pre, street_name: parts.join(' '),
+    street_number: number, street_pre_directional_text: pre, street_name: name,
     street_suffix_type: suffix, street_post_directional_text: post,
     unit_identifier: unit.replace(/#/g, ' ').replace(/^ *(?:UNIT|APT|APARTMENT|STE|SUITE)(?![A-Z])[ -]*/, '')
       .replace(/\s+/g, ' ').trim() || null,
@@ -39,11 +44,9 @@ function address(line, zip) {
   };
 }
 
-function category(row) {
-  const type = row.permit_type || '';
-  if (/solar/i.test(type) || row.solar === 'Y') return 'Solar';
-  if (/re-?roof|roofing/i.test(row.work_desc)) return 'Roofing';
-  if (/replace\b.*\b(?:windows?|doors?)\b/i.test(row.work_desc)) return 'ExteriorOpeningsAndFinishes';
+// The trade decides. Only a building permit for work on an existing building gets its type from the description.
+function category({ permit_type: type = '', permit_group: group, work_desc: work, solar }) {
+  if (/solar/i.test(type) || solar === 'Y') return 'Solar';
   if (/pool|spa\b/i.test(type)) return 'PoolSpaInstallation';
   if (/addition/i.test(type)) return 'BuildingAddition';
   if (/demolition/i.test(type)) return 'Demolition';
@@ -52,7 +55,10 @@ function category(row) {
   if (/mechanical|hvac/i.test(type)) return 'MechanicalHVAC';
   if (/fire sprinkler/i.test(type)) return 'FireProtectionSystem';
   if (/grading/i.test(type)) return 'SiteDevelopment';
-  return row.permit_group === 'Building' ? 'GeneralBuilding' : null;
+  if (group !== 'Building') return null;
+  if (/alter|repair/i.test(type) && /\b(?:re-?roof|roofing)/i.test(work)) return 'Roofing';
+  if (/alter|repair/i.test(type) && /replace\b.*\b(?:windows?|doors?)\b/i.test(work)) return 'ExteriorOpeningsAndFinishes';
+  return 'GeneralBuilding';
 }
 
 function action(row) {
@@ -67,14 +73,16 @@ function action(row) {
 
 const today = new Date().toISOString().slice(0, 10);
 // A date that is before the issue date or in the future is left out.
-const day = (value, from = '') => {
+const day = (value = '', from = '') => {
   const date = value.slice(0, 10);
   return date && date >= from && date <= today ? date : null;
 };
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
   const capture = input.captures.captures[0];
-  const row = JSON.parse(await readCapture(capture.name));
+  // The list saves the city's answer for one permit, an array. The pages give the row itself.
+  const [row, ...others] = [JSON.parse(await readCapture(capture.name))].flat();
+  if (!row?.permit_nbr || others.length) return reject('INVALID_PERMIT_RECORD');
   // LADBS gives a primary street and ZIP. Planning districts do not establish a postal city.
   const normalized = address(row.primary_address, row.zip_code);
   if (!normalized) return reject('INVALID_PERMIT_ADDRESS');

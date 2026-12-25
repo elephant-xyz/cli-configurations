@@ -15,20 +15,21 @@ function* rows(text) {
 
 export async function assemble({ sources, tools, emit }) {
   const captures = sources.permit_pages?.[0]?.captures ?? [];
-  let expected = 0, records = 0;
+  const counts = {};
   for (const from of captures) {
     const [, dataset, part] = /^(\w{4}-\w{4})-(start|end|page)/.exec(from.name);
     if (from.request?.url !== 'https://data.lacity.org/resource/' + dataset + '.csv') throw Error('Unexpected LADBS request');
-    if (part === 'start') expected += Number([...rows(tools.readText(from))][0].count);
-    if (part !== 'page') continue;
+    const count = counts[dataset] ??= { page: 0 };
     for (const row of rows(tools.readText(from))) {
-      records++;
+      if (part !== 'page') { count[part] = Number(row.count); continue; }
+      count.page++;
       await emit({
         record_key: row.permit_nbr,
         captures: [{ name: 'permit-' + dataset, type: 'json', json: row, provenance: { from, row: row.permit_nbr } }],
       });
     }
   }
-  if (!records || records !== expected) throw Error('Expected ' + expected + ' permits, got ' + records);
-  console.log(JSON.stringify({ records }));
+  for (const [dataset, { start, page, end }] of Object.entries(counts))
+    if (start !== page || end !== page) throw Error(`Expected ${start} permits of ${dataset}, got ${page}`);
+  if (Object.keys(counts).length !== 9) throw Error('Expected nine permit datasets');
 }
