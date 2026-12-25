@@ -1,7 +1,7 @@
 version: 1
 sources:
-  services1:
-    mode: direct
+  patriot_pages:
+    mode: bulk
     host: services1.arcgis.com
   services1_property_improvement:
     mode: list
@@ -10,9 +10,9 @@ sources:
     mode: direct
     host: www.secured-server.biz
 datasets:
-  services1:
-    sources:
-    - services1
+  parcel_accounts:
+    sources: [patriot_pages]
+    assemble: by_account
   services1_property_improvement:
     sources:
     - services1_property_improvement
@@ -21,9 +21,9 @@ datasets:
     - secured_server
 transforms:
   county_services1:
-    dataset: services1
+    dataset: parcel_accounts
   sales_history_services1:
-    dataset: services1
+    dataset: parcel_accounts
   property_improvement_services1_property_improvement:
     dataset: services1_property_improvement
   tax_secured_server:
