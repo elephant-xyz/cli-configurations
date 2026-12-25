@@ -58,14 +58,16 @@ function agreed(values) {
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
-  const { captures, request_identifier: number } = input.captures
+  const { captures, request_identifier } = input.captures
+  // The city and the number.
+  const [, city, number] = /^(.+) (\S*\d\S*)$/.exec(request_identifier) ?? []
   const rows = []
   for (const { name, request } of captures) {
     if (!request?.url.startsWith('https://data.ca.gov/api/3/action/datastore_search')) return reject('INVALID_PERMIT_REQUEST')
     rows.push(...JSON.parse(await readCapture(name)))
   }
   const numbers = (value) => String(value ?? '').toUpperCase().replaceAll('-', '').split(/[^A-Z0-9]+/)
-  if (rows.some((row) => row.CNTY_NAME !== 'Riverside' || !/\d/.test(number) || !numbers(row.JURS_TRACKING_ID).includes(numbers(number).join(' ')))) return reject('PERMIT_NUMBER_MISMATCH')
+  if (rows.some((row) => row.CNTY_NAME !== 'Riverside' || row.JURIS_NAME !== city || !numbers(row.JURS_TRACKING_ID).includes(number.replaceAll('-', '')))) return reject('PERMIT_NUMBER_MISMATCH')
   // Another year's row can lack the address.
   const addresses = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim())).map(parseAddress)
   if (!addresses.length || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
@@ -74,7 +76,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (issues.some((row) => row.NO_BUILDING_PERMITS !== 1)) return reject('SEVERAL_UNITS')
   let address, issued, completed, apn
   try {
-    agreed(rows.map((row) => row.JURIS_NAME))
     address = Object.fromEntries(Object.keys(addresses[0]).map((key) => [key, agreed(addresses.map((entry) => entry[key]))]))
     issued = agreed(issues.map((row) => row.BP_ISSUE_DT1))
     completed = agreed(rows.map((row) => row.CO_ISSUE_DT1 || null))
