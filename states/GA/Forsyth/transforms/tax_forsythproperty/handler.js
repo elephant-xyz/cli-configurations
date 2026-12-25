@@ -105,6 +105,7 @@ async function assessment(ctx, c) {
     settled = records.find((r) => r.BalanceDue === 0)
   if (
     !settled ||
+    !current.ParcelID || current.PhysAddress === c.id ||
     records.length !== Number(m[2]) ||
     records.some(
       (r) =>
@@ -112,7 +113,9 @@ async function assessment(ctx, c) {
         r.PropertyType !== 'Real' ||
         r.ParcelID !== current.ParcelID ||
         !Number.isInteger(r.tyYEAR) ||
-        (/^\d+ /.test(text(r.PhysAddress)) &&
+        // The older grid sometimes prints the parcel number itself instead
+        // of a situs. Require both stable identifiers and a verified current situs.
+        (r.PhysAddress !== c.id && /^\d+ /.test(text(r.PhysAddress)) &&
           streetKey(r.PhysAddress) !== streetKey(current.PhysAddress)),
     ) ||
     text(c.id) !== facts.PARCEL ||
