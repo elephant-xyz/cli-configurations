@@ -1,7 +1,7 @@
 const site = 'https://aca-prod.accela.com/PASCO/Cap/CapDetail.aspx'
 
 // What the county's type, and after ":" the applicant's answers on its form, say about the work. The first match counts.
-// Cell towers, signs, water features and security alarms have no kind of work.
+// Cell towers, signs, water features, security alarms and storm water of a building site have no kind of work.
 const kinds = [
   [/Water Feature|^Sign|Fuel Tank|^Security/, null, null],
   [/^Demo\b|Demolition/, 'Demolition', 'Remove'],

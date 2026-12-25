@@ -66,7 +66,8 @@ test('Pasco County permits: a list that differs from the count of the site fails
   await assert.rejects(run(5), /Incomplete/)
   await assert.rejects(run(['100+', '100+']), /Incomplete/)
   await assert.rejects(run([6, 4]), /result changed/)
-  assert.equal((await run(['100+', 4])).length, 3)
+  await assert.rejects(run(['100+', 4]), /result changed/)
+  assert.equal((await run(['3+', 4])).length, 3)
   const hidden = records.map(record => ({ ...record, link: false }))
   await assert.rejects(list({ from: '2026-12-08', to: '2026-12-08', tools: tools(hidden) }), /No link to the permit RESELE-2026-000001/)
 })
@@ -121,7 +122,7 @@ test('Pasco County permits: a record has the permit, its dates, site, parcel and
   const companies = async (...licensed) => Object.entries((await run({ licensed })).files).filter(([name]) => name.startsWith('company')).map(([, { name }]) => name)
   assert.deepEqual(await companies(professional, professional, 'A PERSON <br/> 7 SAMPLE BUILDERS INC<br/> 1 PRIVATE ST<br/>CERT Building CBC1'), ['SAMPLE ROOFING & SONS LLC', '7 SAMPLE BUILDERS INC'])
   assert.deepEqual(await companies('A PERSON <br/> 1 AIR PARK RD<br/> HUDSON, FL, 34667<br/>', 'A PERSON <br/> ANOTHER PERSON<br/>', 'A PERSON <br/> FL, United States<br/>',
-    'A PERSON <br/> SAMPLE AIR INC person@example.com<br/>', 'A PERSON <br/> SAMPLE AIR INC (813) 555 - 0100<br/>', 'A PERSON <br/> SAMPLE AIR INC ATTN: ANOTHER PERSON<br/>', 'A PERSON <br/> SAMPLE AIR INC person&#x40;example.com<br/>', 'A PERSON <br/> SAMPLE INSPECTIONS LLC<br/>PRIVATE PROVIDER LP PPBU1'), [])
+    'A PERSON <br/> SAMPLE AIR INC person@example.com<br/>', 'A PERSON <br/> SAMPLE AIR INC (813) 555 - 0100<br/>', 'A PERSON <br/> SAMPLE AIR INC ATTN: ANOTHER PERSON<br/>', 'A PERSON <br/> SAMPLE AIR INC person&#x40;example.com<br/>', 'A PERSON <br/> SAMPLE AIR INC C/O ANOTHER PERSON<br/>', 'A PERSON <br/> SAMPLE INSPECTIONS LLC<br/>PRIVATE PROVIDER LP PPBU1'), [])
 })
 
 test('Pasco County permits: a closed permit is complete with its final inspection only', async () => {

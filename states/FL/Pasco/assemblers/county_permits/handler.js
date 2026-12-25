@@ -16,13 +16,13 @@ export function facts(html) {
   const professionals = html.split("id='tbl_licensedps'")[1]?.split('<h1')[0] ?? ''
   const companies = Array.from(professionals.matchAll(/<td class='td_child_left'>[^<]*<\/td><td>[^<]*<br\/>([^<]*)<br\/>([\s\S]*?)(?=<td class='td_child_left'|$)/g))
     .filter(([, , rest]) => !/PRIVATE PROVIDER|ARCHITECT|ENGINEER/.test(rest)).map(([, name]) => clean(name).toUpperCase())
-    .filter(name => business.test(name) && !/@|&#|\bATTN\b|(?:\d[^A-Z\d]*){7}/.test(name) && (!/^\d+ /.test(name) || /\b(?:LLC|INC|CORP|LTD)\b/.test(name)))
+    .filter(name => business.test(name) && !/@|&#?\w+;|\b(?:ATTN|C\/O|CONTACT)\b|(?:\d[^A-Z\d]*){7}/.test(name) && (!/^\d+ /.test(name) || /\b(?:LLC|INC|CORP|LTD)\b/.test(name)))
   return {
     number: label('PermitNumber'), type: label('PermitType'), status: label('RecordStatus'),
     street: site[0], unit: site.slice(1, -1).find(line => !/^LATITUDE|^LONGITUDE|\bFL\b/.test(line)), place: site.find(line => /\bFL\b/.test(line)),
     parcels: [...new Set(Array.from(html.matchAll(/>Parcel Number:\s*([\w ]*\w)/g), m => m[1]))],
     work: field('Type of Work'), residence: field('Type of Residence'), group: field('Group Type'),
-    change: field('(?:New Installation or Reinstallation|Is this a New or Existing Fire System|New or Existing|New or Replacement Refrigeration)\\??'),
+    change: field('(?:Installation Type|New Installation or Reinstallation|Is this a New or Existing Fire System|New or Existing|New or Replacement Refrigeration)\\??'),
     storm: field('Is this Permit for Reconstruction as a Result of Storm Damage\\?'),
     replacement: field('Is this a [Rr]eplacement [Ss]tructure\\?'),
     outsourced_inspections: field('Inspections (?:Outsourced|- Private Provider)'), outsourced_review: field('Plans Review(?:ed Outsourced| - Private Provider)'),

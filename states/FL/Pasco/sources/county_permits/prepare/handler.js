@@ -7,7 +7,7 @@ const detail = (module, key) => site + 'CapDetail.aspx?Module=' + module + '&Tab
   key.split('-').map((part, i) => 'capID' + (i + 1) + '=' + part).join('&') + '&agencyCode=PASCO'
 
 // Records of the building department that permit no work: requests for a permit that has its own record, reviews and events.
-const skipped = /^(?:Add (?:Contractor|Field Contact) to a Permit.*|Request CO\/TCO\/CC|.* Plans Revisions|Plans on File|Storm Water.*|Temporary Event|Non Construction - (?!Dock).*|Zoning Intake|Security Alarm Label|Converted Receipts)$/
+const skipped = /^(?:Add (?:Contractor|Field Contact) to a Permit.*|Request CO\/TCO\/CC|.* Plans Revisions|Plans on File|Temporary Event|Non Construction - (?!Dock).*|Zoning Intake|Security Alarm Label|Converted Receipts)$/
 
 async function open(tools, request) {
   const response = await tools.http.request(request)
@@ -59,8 +59,8 @@ async function search(tools, module, day) {
     }
     // "100+" on the first pages of a long list
     const total = /Showing \d+-\d+ of (\d+\+?)/.exec($.text())?.[1]
-    if (known && known !== total) throw Error('The Accela result changed for ' + module + ' ' + day)
-    if (/^\d+$/.test(total)) known = total
+    if (known && (known.endsWith('+') ? parseInt(total) < parseInt(known) : total !== known)) throw Error('The Accela result changed for ' + module + ' ' + day)
+    known = total
     const next = $('a').get().find(el => /^Next\b/.test($(el).text().trim()))
     const post = /__doPostBack\('([^']+)','([^']*)'\)/.exec($(next).attr('href') ?? '')
     if (!rows.length || !post) {
