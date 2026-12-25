@@ -1,17 +1,35 @@
 version: 1
 sources:
-  gis: {mode: direct, host: map.polkflpa.gov}
+  gis_pages: {mode: bulk, host: map.polkflpa.gov}
   clerk: {mode: list, host: apps.polkcountyclerk.net}
+  permits: {mode: list, host: services1.arcgis.com}
+  permit_file: {mode: bulk, host: www.polkflpa.gov}
 datasets:
-  parcels: {sources: [gis]}
+  parcel_history: {sources: [gis_pages], assemble: group_parcels}
   instruments: {sources: [clerk]}
+  issued_permits: {sources: [permits]}
+  filed_permits: {sources: [permit_file], assemble: permit_rows}
 transforms:
-  county: {dataset: parcels}
-  tax: {dataset: parcels}
-  sales_history: {dataset: parcels}
+  county_bulk: {dataset: parcel_history}
+  tax_bulk: {dataset: parcel_history}
+  sales_history_bulk: {dataset: parcel_history}
   mortgage: {dataset: instruments}
+  permit: {dataset: issued_permits}
+  permit_file: {dataset: filed_permits}
 publications:
-  County: [county]
-  Tax: [tax]
-  Sales History: [sales_history]
+  County: [county_bulk]
+  Tax: [tax_bulk]
+  Sales History: [sales_history_bulk]
   Mortgage: [mortgage]
+  Property Improvement: [permit, permit_file]
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Mortgage: [loan_identifier]
+  # `name` is the source document's: the appraiser's parcel and line number of a permit, since agencies reuse permit
+  # numbers. It is `permit` for a Lakeland number that both sources can hold, so that one of the two is published.
+  Property Improvement: [permit_number, name]
+publication_priority:
+  Property Improvement:
+    - {transform: permit_file, hosts: [www.polkflpa.gov]}
+    - {transform: permit, hosts: [services1.arcgis.com]}

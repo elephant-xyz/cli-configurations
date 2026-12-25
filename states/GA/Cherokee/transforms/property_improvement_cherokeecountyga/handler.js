@@ -94,11 +94,17 @@ function detail(html, load) {
   if (!html.includes('end subapplications') || /Fatal error/i.test(html.split('end subapplications')[0]))
     throw Error('Incomplete permit');
   const $ = load(html);
+  // Index label nodes once. Read only requested values and preserve duplicates for conflict checks.
+  const labels = new Map();
+  for (const e of $('.container span.label').toArray()) {
+    const key = clean($(e).text());
+    if (!labels.has(key)) labels.set(key, []);
+    labels.get(key).push(e);
+  }
   function values(label) {
-    return $('.container span.label')
-      .filter((_, e) => clean($(e).text()) === label)
-      .toArray()
-      .map((e) => clean($(e).parent().clone().find('span.label').remove().end().text()));
+    return (labels.get(label) ?? []).map((e) =>
+      clean($(e).parent().clone().find('span.label').remove().end().text()),
+    );
   }
   function one(k) {
     const v = values(k);

@@ -37,3 +37,5 @@ publications:
   - property_improvement_cherokeecountyga
   Tax:
   - tax_services6
+publication_identities:
+  County: [parcel_identifier]

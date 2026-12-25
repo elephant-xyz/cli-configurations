@@ -1,13 +1,62 @@
 version: 1
 sources:
+  coastal: {mode: list, host: ca.dep.state.fl.us}
   clerk:
     mode: list
     host: app02.clerk.org
+  ownership_pages:
+    mode: bulk
+    host: maps5.vcgov.org
+  vcpa:
+    mode: direct
+    host: vcpa.vcgov.org
+  cama_export:
+    mode: bulk
+    host: vcpa.vcgov.org
+  state_roll:
+    mode: direct
+    host: services9.arcgis.com
 datasets:
+  coastal_permits: {sources: [coastal]}
+  ownership_records:
+    sources: [ownership_pages]
+    assemble: split_ownership
+  working_roll:
+    sources: [vcpa]
   instruments:
     sources: [clerk]
+  county_permits:
+    sources: [cama_export]
+    assemble: permits_by_parcel
+  state_roll:
+    sources: [state_roll]
 transforms:
+  permit: {dataset: coastal_permits}
+  county_permits:
+    dataset: county_permits
   mortgage:
     dataset: instruments
+  property_roll:
+    dataset: ownership_records
+  state_roll:
+    dataset: state_roll
+  transfers_roll:
+    dataset: ownership_records
+  tax:
+    dataset: working_roll
 publications:
+  Property Improvement: [permit, county_permits]
+  County: [property_roll, state_roll]
+  Sales History: [transfers_roll]
+  Tax: [tax]
   Mortgage: [mortgage]
+publication_identities:
+  County: [parcel_identifier]
+  Tax: [parcel_identifier, tax_year]
+  Mortgage: [loan_identifier]
+publication_priority:
+  County:
+    - transform: property_roll
+      hosts: [maps5.vcgov.org]
+    - transform: state_roll
+      hosts: [services9.arcgis.com]

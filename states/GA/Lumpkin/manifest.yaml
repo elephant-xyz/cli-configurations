@@ -1,0 +1,11 @@
+version: 1
+sources:
+  gis: {mode: direct, host: services6.arcgis.com}
+datasets:
+  boundaries: {sources: [gis]}
+transforms:
+  parcel: {dataset: boundaries}
+publications:
+  County: [parcel]
+publication_identities:
+  County: [parcel_identifier]

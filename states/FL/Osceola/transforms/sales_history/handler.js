@@ -133,10 +133,13 @@ function address(row) {
   if (typeof row.SitusStreet !== 'string' || typeof row.situsCity !== 'string') return null
   const street = row.SitusStreet?.trim().toUpperCase().replace(/\./g, '').replace(/\s+/g, ' ') || ''
   const city = row.situsCity?.trim().toUpperCase().replace(/\./g, '').replace(/\s+/g, ' ').replace(/^ST CLOUD$/, 'SAINT CLOUD')
-  const zip = /^(3\d{4})(?:-?(\d{4}))?$/.exec(String(row.situsZip || '').trim())
+  const zip = /^(3\d{4})-?(\d{4})?$/.exec(String(row.situsZip || '').trim())
   const parts = street.replace(/\s*#\s*/g, ' # ').trim().split(/\s+/)
   const number = parts.shift()
-  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !zip || !city || !/^[A-Z][A-Z '-]+$/.test(city) ||
+  // "0 OAK ST" is land without a house number. The lexicon accepts that for a LandParcel only.
+  const numberless = number === '0' && row.numofbuildings === 0 && row.dorDesc?.trim() &&
+    /^(?:VacantLand|LandParcel)$/.test(propertyType(row))
+  if (!(numberless || /^[1-9]\d*[A-Z]?$/.test(number)) || !zip || !city || !/^[A-Z][A-Z '-]+$/.test(city) || city === 'OSCEOLA COUNTY' ||
       /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|TBD|NONE|NULL|UNADDRESSED)\b/.test(street + ' ' + city)) {
     return null
   }
@@ -159,13 +162,13 @@ function address(row) {
   if (suffix) parts.pop()
   const pre = parts.length > 1 && dir(parts[0]) ? dir(parts.shift()) : null
   const name = parts.join(' ')
-  if (!/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s)) ||
+  if ((numberless && (!suffix || unit || /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || !/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s)) ||
       /^(?:NA|N A|NO ADDRESS|NOT ASSIGNED|VACANT|UNNAMED)$/.test(name) ||
       (!suffix && parts.length > 1 && suffixOf(parts.at(-2)) && !/^(?:HWY|HIGHWAY|ROUTE|RTE|ROAD|RD)$/.test(parts.at(-2)))) {
     return null
   }
   return {
-    street_number: number, street_name: name,
+    street_number: numberless ? null : number, street_name: name,
     street_pre_directional_text: pre, street_post_directional_text: post,
     street_suffix_type: suffix, unit_identifier: unit, route_number: null,
     city_name: city, postal_code: zip[1], plus_four_postal_code: zip[2] || null,
@@ -265,7 +268,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('source_http_request', request)
   await writeJson('property', {
     parcel_identifier: id,
-    property_type: type,
+    property_type: situs.street_number ? type : 'LandParcel',
     ...(type === 'VacantLand' && row.numofbuildings === 0 ? { build_status: 'VacantLand' } : {}),
     property_legal_description_text: row.Legals?.trim() || null,
     subdivision: row.subName?.trim() || null,
