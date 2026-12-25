@@ -40,6 +40,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (cells.length !== 5) return reject('INVALID_SALE_ROW');
     const date = $(row).children('th').text().trim();
     const type = cells.eq(1).text().trim();
+    // Rows of the 1970s and 1980s often name no instrument, so nothing shows that they are a deed.
+    if (!type) continue;
     const amount = cells.last().text().trim();
     const href = cells.first().find('a').attr('href') || '';
     // Keep only references that appear on the appraiser's card. Never follow them.
@@ -58,7 +60,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       file = 'file_' + records.size;
       files.push({ file, name: 'Pasco ' + type + ' ' + number + ' (' + date + ')', original_url: href });
     }
-    if (!type) return reject('INVALID_SALE_ROW');
     if (!/\bdeed$/i.test(type)) continue;
     if (!/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(amount)) return reject('INVALID_SALE_PRICE');
     const price = Number(amount.replace(/[$,]/g, ''));
@@ -173,7 +174,9 @@ function situs(card) {
   const lines = (fields.html() || '').split(/<br\s*\/?\s*>/i)
     .map(line => cheerio.load(line).text().replace(/\s+/g, ' ').trim().toUpperCase()).filter(Boolean);
   if (fields.length !== 1 || lines.length !== 1) return null;
-  const match = /^(.+?),\s*([^,]+),?\s+FL\s+(\d{5}(?:-\d{4})?)$/.exec(lines[0]);
+  // "100 SAMPLE ROAD, UNIT 5 DADE CITY, FL 33525" has no comma between the unit and the city.
+  const line = lines[0].replace(/(, UNIT (?=[A-Z-]*\d)[A-Z0-9-]+) (?=(?!BLDG|LOT|APT|STE|SUITE)[A-Z]{2})/, '$1, ');
+  const match = /^(.+?),\s*((?!UNIT\b)[^,]+),?\s+FL\s+(\d{5}(?:-\d{4})?)$/.exec(line);
   if (!match) return null;
   return address(match[1], match[2].trim() + ' FL ' + match[3]);
 }
