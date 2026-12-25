@@ -44,7 +44,7 @@ function tools(records, { total = {}, dates = '<table>' } = {}) {
       if (!rows.length) return answer({ text: 'Your search returned no results. Please modify' })
       if (rows.length === 1) return answer({}, 302, { location: '/PASCO/Cap/CapDetail.aspx?Module=Building&capID1=' + rows[0].key.replace('-', '&capID2=').replace('-', '&capID3=') + '&agencyCode=PASCO' })
       const at = Number(form.__EVENTARGUMENT)
-      return answer({ rows: rows.slice(at, at + 2), next: at + 2 < rows.length ? String(at + 2) : null, text: `Showing ${at + 1}-${at + 2} of ${total[day] ?? rows.length} ` })
+      return answer({ rows: rows.slice(at, at + 2), next: at + 2 < rows.length ? String(at + 2) : null, text: `Showing ${at + 1}-${at + 2} of ${total[day]?.[at / 2] ?? total[day] ?? rows.length} ` })
     } },
   }
 }
@@ -64,7 +64,9 @@ test('Pasco County permits: lists the permits of each day in both modules, witho
 test('Pasco County permits: a list that differs from the count of the site fails', async () => {
   const run = total => list({ from: '2026-12-08', to: '2026-12-08', tools: tools(records, { total: { '12/08/2026': total } }) })
   await assert.rejects(run(5), /Incomplete/)
-  await assert.rejects(run('100+'), /Incomplete/)
+  await assert.rejects(run(['100+', '100+']), /Incomplete/)
+  await assert.rejects(run([6, 4]), /result changed/)
+  assert.equal((await run(['100+', 4])).length, 3)
   const hidden = records.map(record => ({ ...record, link: false }))
   await assert.rejects(list({ from: '2026-12-08', to: '2026-12-08', tools: tools(hidden) }), /No link to the permit RESELE-2026-000001/)
 })
@@ -119,7 +121,7 @@ test('Pasco County permits: a record has the permit, its dates, site, parcel and
   const companies = async (...licensed) => Object.entries((await run({ licensed })).files).filter(([name]) => name.startsWith('company')).map(([, { name }]) => name)
   assert.deepEqual(await companies(professional, professional, 'A PERSON <br/> 7 SAMPLE BUILDERS INC<br/> 1 PRIVATE ST<br/>CERT Building CBC1'), ['SAMPLE ROOFING & SONS LLC', '7 SAMPLE BUILDERS INC'])
   assert.deepEqual(await companies('A PERSON <br/> 1 AIR PARK RD<br/> HUDSON, FL, 34667<br/>', 'A PERSON <br/> ANOTHER PERSON<br/>', 'A PERSON <br/> FL, United States<br/>',
-    'A PERSON <br/> SAMPLE AIR INC person@example.com<br/>', 'A PERSON <br/> SAMPLE AIR INC (813) 555 - 0100<br/>', 'A PERSON <br/> SAMPLE INSPECTIONS LLC<br/>PRIVATE PROVIDER LP PPBU1'), [])
+    'A PERSON <br/> SAMPLE AIR INC person@example.com<br/>', 'A PERSON <br/> SAMPLE AIR INC (813) 555 - 0100<br/>', 'A PERSON <br/> SAMPLE AIR INC ATTN: ANOTHER PERSON<br/>', 'A PERSON <br/> SAMPLE AIR INC person&#x40;example.com<br/>', 'A PERSON <br/> SAMPLE INSPECTIONS LLC<br/>PRIVATE PROVIDER LP PPBU1'), [])
 })
 
 test('Pasco County permits: a closed permit is complete with its final inspection only', async () => {
@@ -131,6 +133,7 @@ test('Pasco County permits: a closed permit is complete with its final inspectio
   assert.deepEqual(await dates({ steps: stage('Application Submittal', step('Permit Issued', '05/10/2024')) + inspected }), ['2024-05-10', '2024-05-17', 'Completed'])
   assert.deepEqual(await dates({ steps: stage('Permit Issuance', step('Permit Issued', '05/02/2023'), step('Permit Issued', '05/01/2024')) + inspected }), ['2023-05-02', '2024-05-17', 'Completed'])
   assert.deepEqual(await dates({ steps: issued + stage('Inspection', step('Final Inspection Complete', '05/17/2024'), step('Final Inspection Complete', '05/20/2024')) }), ['2024-05-14', null, null])
+  assert.deepEqual(await dates({ steps: issued + inspected + stage('Closed', step('Closed', '05/16/2024')) }), ['2024-05-14', null, 'Completed'])
   assert.deepEqual(await dates({ status: 'Expired Permit' }), ['2024-05-14', null, null])
   assert.deepEqual(await dates({ status: 'Awaiting Revisions', steps: '' }), [null, null, 'Planned'])
   assert.deepEqual(await dates({ status: 'Awaiting Revisions', steps: issued }), ['2024-05-14', null, 'Permitted'])
@@ -156,6 +159,8 @@ test('Pasco County permits: kind of work from the type and the form', async () =
   assert.equal(await kind('Sign - Wall'), ' ')
   assert.equal(await kind('Residential Addition', work('Addition - Aluminum Structure with Screen Roof')), 'ScreenEnclosure Addition')
   assert.equal(await kind('Residential Gas', work('New Tank')), 'GasInstallation New')
+  assert.equal(await kind('Residential Alternative Energy Source', { ...work('Generator'), 'New Installation or Reinstallation': 'New Installation' }), 'Electrical New')
+  assert.equal(await kind('Fire', { 'Is this a New or Existing Fire System?': 'Alteration to Existing System' }), 'FireProtectionSystem Alteration')
   const { property_improvement: home } = (await run({ type: 'Residential New', licensed: 'A PERSON <br/> <br/>OIC Owner is Contractor 1', steps: issued + inspected + stage('Closed', step('Closed', '05/20/2024')), form: {
     'Is this a Replacement Structure?': 'Yes', 'Inspections Outsourced': 'Yes', 'Plans Review - Private Provider': 'No' } })).files
   assert.deepEqual([home.improvement_action, home.private_provider_inspections, home.private_provider_plan_review, home.is_owner_builder, home.permit_close_date],

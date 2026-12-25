@@ -26,6 +26,7 @@ function head($) {
 async function search(tools, module, day) {
   const home = homeOf(module)
   const records = new Map()
+  let known
   let $ = tools.cheerio.load((await open(tools, { method: 'GET', url: home })).text())
   for (let target = 'ctl00$PlaceHolderMain$btnNewSearch', argument = ''; ;) {
     const fields = Object.fromEntries($('input[type="hidden"][name]').get().map(el => [$(el).attr('name'), $(el).attr('value') ?? '']))
@@ -56,10 +57,14 @@ async function search(tools, module, day) {
       if (!linked && !/^\d+TMP-/.test(cell('PermitNumber'))) throw Error('No link to the permit ' + cell('PermitNumber'))
       records.set(key, linked ? { key, number: cell('PermitNumber1'), type: cell('Type') } : null)
     }
+    // "100+" on the first pages of a long list
+    const total = /Showing \d+-\d+ of (\d+\+?)/.exec($.text())?.[1]
+    if (known && known !== total) throw Error('The Accela result changed for ' + module + ' ' + day)
+    if (/^\d+$/.test(total)) known = total
     const next = $('a').get().find(el => /^Next\b/.test($(el).text().trim()))
     const post = /__doPostBack\('([^']+)','([^']*)'\)/.exec($(next).attr('href') ?? '')
     if (!rows.length || !post) {
-      if (String(records.size) !== /Showing \d+-\d+ of (\d+\+?)/.exec($.text())?.[1]) throw Error('Incomplete Accela result for ' + module + ' ' + day)
+      if (String(records.size) !== total) throw Error('Incomplete Accela result for ' + module + ' ' + day)
       return [...records.values()].filter(Boolean)
     }
     [, target, argument] = post

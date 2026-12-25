@@ -97,16 +97,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const { issued, finaled, closed } = progress
   const work = permit.type + ': ' + [permit.work, permit.residence, permit.group].filter(Boolean).join(', ')
   const [, kind, action] = kinds.find(([text]) => text.test(work)) ?? []
-  // "Residential Addition: Addition - Aluminum Structure with Screen Roof", "Residential Gas: New Tank"
-  const [, own] = /: (?:Standard )?(Addition|New)\b/.exec(work) ?? []
+  // "Addition - Aluminum Structure with Screen Roof", "New Tank", "Alteration to Existing System"
+  const [own] = [permit.work, permit.change].flatMap(answer => /^(?:Standard )?(Addition|Alteration|New)\b/.exec(answer)?.[1] ?? [])
   const status = Object.keys(statuses).find(key => statuses[key].includes(permit.status)) ?? null
   // Without a site on the page this says the county only. The lexicon demands an address.
   await writeJson('address', location)
   await writeJson('property_improvement', {
     permit_number: permit.number,
     permit_issue_date: issued,
-    // A completion before the issue date contradicts itself.
-    completion_date: status === 'Completed' && finaled && !(finaled < issued) ? finaled : null,
+    // A completion before the issue date or after the closing contradicts itself.
+    completion_date: status === 'Completed' && finaled && !(finaled < issued) && !(closed < finaled) ? finaled : null,
     improvement_type: kind ?? null,
     // Plans can change after the permit was issued.
     improvement_status: status === 'Planned' && issued ? 'Permitted' : permit.status === 'Closed' && !finaled ? null : status,
