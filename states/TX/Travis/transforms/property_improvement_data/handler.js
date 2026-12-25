@@ -141,7 +141,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   const line = clean(p.original_address1)
-  const secondary = line.match(/\s+(?:APT |UNIT |STE |SUITE |#\s*)([A-Z0-9-]+)$/)
+  // Keep both qualifiers. Unit numbers can repeat across buildings at a site.
+  const compound = line.match(/ (BLDG ([A-Z0-9-]+) UNIT ([A-Z0-9-]+))$/)
+  if (compound && compound.slice(2).some(v => /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/.test(v)))
+    throw invalidSourceRecord
+  const secondary = compound ?? line.match(/\s+(?:APT |UNIT |STE |SUITE |#\s*)([A-Z0-9-]+)$/)
   const situs = address(
     secondary ? line.slice(0, secondary.index) : line,
     p.original_city,
