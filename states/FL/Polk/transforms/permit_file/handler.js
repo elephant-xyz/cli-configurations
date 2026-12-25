@@ -79,6 +79,7 @@ for (const code of Object.values(suffixes)) suffixes[code.toUpperCase()] = code
 const shorter = { AV: 'AVE', BL: 'BLVD', BLV: 'BLVD', LP: 'LOOP', TR: 'TRL', TERR: 'TER', WY: 'WAY' }
 const isDirection = word => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(word)
 
+const inlineUnit = / (?:(?:APT|UNIT|SUITE|STE|LOT|BLDG) #?|# ?)([A-Z0-9-]+)$/i
 const unitOf = text => text.toUpperCase().replace(/^(?:#|APT|UNIT|STE\.?|LOT)\s*#?/, '').trim()
 
 function siteAddress({ STR_NUM, STR_NUM_SFX, STR_PFX, STR, STR_SFX, STR_SFX_DIR, STR_UNIT, CITY, ZIP }, unit) {
@@ -87,17 +88,19 @@ function siteAddress({ STR_NUM, STR_NUM_SFX, STR_PFX, STR, STR_SFX, STR_SFX_DIR,
 }
 
 function ownAddress({ SITE_NUM, SITE_PFX, SITE_STR, SITE_TP, SITE_APT }, unit) {
-  const line = Number(SITE_NUM) ? null : /^([1-9]\d*) (.+)$/.exec(SITE_STR)
-  const number = line ? line[1] : /^[1-9]\d{0,5}[A-Z]?(?:[- ]\d+(?:\/\d+)?)?$/i.exec(SITE_NUM)?.[0]
+  const own = /^[1-9]\d{0,5}(?:[ -]?[A-Z])?(?:[- ]\d+(?:\/\d+)?)?$/i.exec(SITE_NUM)?.[0]
+  const line = /^([1-9]\d*) (.+)$/.exec(SITE_STR)
+  const number = own ?? line?.[1]
+  const street = (own ? SITE_STR : line?.[2])?.replace(inlineUnit, '')
   const end = [SITE_TP, SITE_APT.toUpperCase()].map(word => shorter[word] ?? word)
   if (!suffixes[end[1]] && !isDirection(end[1])) end.pop()
-  return number ? address(number, [SITE_PFX, line ? line[2] : SITE_STR, ...end], unit) : null
+  return number ? address(number, [SITE_PFX, street, ...end], unit) : null
 }
 
 // Same parts as the County group, so that a shared address gets one CID.
 function address(number, street, unit, city, zip) {
   const line = street.join(' ').toUpperCase().replace(/[.,']/g, '').replace(/\s+/g, ' ').trim()
-  const inline = / (?:(?:APT|UNIT|SUITE|STE|LOT|BLDG) #?|# ?)([A-Z0-9-]+)$/.exec(line)
+  const inline = inlineUnit.exec(line)
   const parts = line.slice(0, inline?.index).split(' ')
   const post = parts.length > 1 && isDirection(parts.at(-1)) && !/^AVE(?:NUE)? [A-Z]$/.test(line) ? parts.pop() : null
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
@@ -107,7 +110,7 @@ function address(number, street, unit, city, zip) {
   if (!/[A-Z\d]/.test(name) || /\b(?:NE|NW|SE|SW)\b|^[NESW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[NESW]$/.test(name) || /\b(?:UNKNOWN|NONE|UNASSIGNED|TBD|UNNAMED|CONFIDENTIAL)\b/.test(name)) return null
   return {
     county_name: 'Polk', state_code: 'FL', country_code: 'US',
-    city_name: city?.toUpperCase() || null, postal_code: /^\d{5}/.exec(zip)?.[0] ?? null, plus_four_postal_code: null,
+    city_name: city?.toUpperCase() || null, postal_code: /^\d{5}/.exec(zip)?.[0] ?? null, plus_four_postal_code: /^\d{5}-(\d{4})$/.exec(zip)?.[1] ?? null,
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
     street_name: name, street_suffix_type: suffix,
     unit_identifier: unit ?? inline?.[1] ?? null, route_number: null,
