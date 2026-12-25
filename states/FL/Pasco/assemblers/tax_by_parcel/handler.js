@@ -9,10 +9,9 @@ const valid = id => typeof id === 'string' && /^\d{2}-\d{2}-\d{2}-[A-Z\d]{4}-[A-
 
 // All fields are quoted, including empty cells. A shifted column must never become evidence.
 function parse(text, columns) {
-  const cells = text.slice(1, -1).split('","')
-  if (!/^".*"$/.test(text) || cells.length !== columns.length || cells.some(c => c.replace(/""/g, '').includes('"')))
-    throw Error('Invalid Pasco row')
-  return Object.fromEntries(columns.map((c, i) => [c, cells[i].replace(/""/g, '"')]))
+  const cells = text.match(/"(?:[^"]|"")*"/g) || []
+  if (cells.length !== columns.length || cells.join() !== text) throw Error('Invalid Pasco row')
+  return Object.fromEntries(columns.map((c, i) => [c, cells[i].slice(1, -1).replace(/""/g, '"')]))
 }
 
 export async function assemble({ sources, params, tools, emit }) {
@@ -32,9 +31,11 @@ export async function assemble({ sources, params, tools, emit }) {
       if (from?.request?.url !== 'https://ftp01.pascopa.com/real_estate/' + name + '.zip' ||
           tools.listZipMembers(from).filter(f => f.name === member).length !== 1) throw Error('Missing Pasco ' + member)
       refs[name] = { from, member }
+      let last = 0
       const reader = tools.openLines({ capture: from, member }, { encoding: 'latin1' })
       try {
         for (const { line, text } of reader) {
+          last = line
           if (line === 1) {
             if (text !== '"' + columns.join('","') + '"') throw Error('Changed Pasco header for ' + member)
             continue
@@ -46,6 +47,7 @@ export async function assemble({ sources, params, tools, emit }) {
           if (!wanted || wanted.has(id)) store.put(id, { name, row, line })
         }
       } finally { reader.close() }
+      if (last < 2) throw Error('Empty Pasco ' + member)
     }
     const [, catalog, ...pages] = sources.state_roll[0].captures
     const { objectIds } = JSON.parse(tools.readText(catalog))
@@ -74,7 +76,7 @@ export async function assemble({ sources, params, tools, emit }) {
         if (!roll.length) { stats.not_in_roll++; continue }
         if (sites.length !== 1) { stats[sites.length ? 'several_addresses' : 'no_address']++; continue }
         // A parcel of several polygons has one row each. They must state the same facts.
-        if (roll.some(r => JSON.stringify(r.facts) !== JSON.stringify(roll[0].facts))) { stats.conflicting_roll++; continue }
+        if (roll.slice(1).some(r => JSON.stringify(r.facts) !== JSON.stringify(roll[0].facts))) { stats.conflicting_roll++; continue }
         const csv = (name, table, [{ row, line }]) => ({ name, type: 'json', json: row, provenance: { ...refs[table], lines: [line] } })
         await emit({
           record_key: id, parcel: { parcel_identifier: id },

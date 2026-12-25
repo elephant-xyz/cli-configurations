@@ -109,6 +109,12 @@ test('refuses an incomplete roll and a changed county file', async () => {
   await assert.rejects(join([roll], [site], [legal], {}, c => c.slice(0, 2)), /Incomplete/)
   await assert.rejects(join([roll], [site], [legal], {}, c => [...c, c.at(-1)]), /Invalid row/)
   await assert.rejects(join([roll], [site.slice(1)]), /Invalid Pasco row/)
+  await assert.rejects(join([roll], [site], []), /Empty Pasco/)
+})
+
+test('reads quotes and commas inside a legal description', async () => {
+  const [record] = await join([roll], [site], [[id, 'LOTS ""A"",""B""']])
+  assert.equal(record.captures.find(c => c.name === 'legal').json.Legal_Desc, 'LOTS "A","B"')
 })
 
 test('states no tax record without a usable address or value', async () => {
