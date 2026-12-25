@@ -121,14 +121,17 @@ function parcelProperty(row) {
   if (plat) property.subdivision = plat[1];
   if (row.ZONING.trim()) property.zoning = row.ZONING.trim();
   if (row.IMPCOUNT.trim() === '1') {
-    if (/^[1-9]\d{3}$/.test(row.YearBlt.trim())) {
+    // The roll can name a future year for a planned building.
+    if (/^[1-9]\d{3}$/.test(row.YearBlt.trim()) && row.YearBlt.trim() <= row.LastUpdate.slice(-4)) {
       property.property_structure_built_year = Number(row.YearBlt);
       property.build_status = 'Improved';
     }
     if (/^[1-9]\d*$/.test(row.UNITS.trim())) property.number_of_units = Number(row.UNITS);
     if (row.RESSTYLE.trim() === 'MODULAR') property.structure_form = 'Modular';
   }
-  if (/^(SINGLE FAMILY RESIDENTIAL|VACANT RESIDENTIAL LOTS)$/.test(row.LANDCODEDESCR.trim()))
+  // The roll names only the first land use and building of a parcel, so several buildings can hide another use.
+  if (/^1?$/.test(row.IMPCOUNT.trim()) && /^(SINGLE FAMILY RESIDENTIAL)?$/.test(row.IMPSTATEDESCR.trim()) &&
+      /^(SINGLE FAMILY RESIDENTIAL|VACANT RESIDENTIAL LOTS)$/.test(row.LANDCODEDESCR.trim()))
     property.property_usage_type = 'Residential';
   return property;
 }
@@ -144,7 +147,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const row = parseJson(await readCapture('roll'));
   const id = row?.PARCEL;
   const fields = ['LastUpdate', 'LOCATION', 'PARTIALLEGAL', 'ZONING', 'LANDCODEDESCR',
-    'IMPCOUNT', 'YearBlt', 'UNITS', 'RESSTYLE'];
+    'IMPCOUNT', 'IMPSTATEDESCR', 'YearBlt', 'UNITS', 'RESSTYLE'];
   if (typeof id !== 'string' || !/^\d{10}$/.test(id) || input.parcel?.parcel_identifier !== id ||
       input.captures.request_identifier !== id || !fields.every((k) => typeof row[k] === 'string'))
     return reject('INVALID_ROLL_ROW');
