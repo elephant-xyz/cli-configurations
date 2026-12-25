@@ -128,9 +128,27 @@ test('roll_taxes supplies the roll year of the property file', async () => {
   const [blank] = await split([{ ...parcel, CNTY_TAXABLE_VALUE: '' }], csv(salesColumns, [sale]))
   assert.equal((await run(taxes, blank)).outcome, 'reject INVALID_ASSESSMENT')
   const condo = { ...parcel, PARCEL_TYPE: 'Condo', PROPERTY_USE: '0430 Condominium' }
-  const [common, unit] = await split([condo, { ...condo, ...other, SITE_ADDRESS: '100 SAMPLE OAK DR # 7', STR_UNIT: '# 7' }], csv(salesColumns, [sale]))
+  const [common, unit] = await split([{ ...condo, TOTAL_GROSS_SQFT: '' }, { ...condo, ...other, SITE_ADDRESS: '100 SAMPLE OAK DR # 7', STR_UNIT: '# 7' }], csv(salesColumns, [sale]))
   assert.equal((await run(taxes, common)).outcome, 'reject MISSING_CONDO_UNIT')
   assert.equal((await run(taxes, unit)).files.normalized_address.unit_identifier, '7')
+})
+
+test('roll_taxes and roll_sales publish a condominium villa without a unit and names with an apostrophe', async () => {
+  const villa = { ...parcel, PARCEL_TYPE: 'Condo', PROPERTY_USE: '0430 Condominium' }
+  for (const handler of [taxes, sales]) {
+    const go = async fields => {
+      const row = { ...villa, ...fields }
+      row.SITE_ADDRESS = [row.STR_NUM, row.STR_NAME, row.STR_SFX, row.STR_UNIT].filter(Boolean).join(' ')
+      const { files, outcome } = await run(handler, (await split([row], csv(salesColumns, [sale])))[0])
+      return outcome ?? [files.normalized_address.street_name, files.normalized_address.unit_identifier, files.property.property_type, files.property.ownership_estate_type]
+    }
+    assert.deepEqual(await go({}), ['SAMPLE OAK', null, 'Building', undefined])
+    assert.deepEqual(await go({ STR_UNIT: '# 7' }), ['SAMPLE OAK', '7', 'Unit', 'Condominium'])
+    assert.deepEqual(await go({ STR_NAME: "SAMPLE'S OAK" }), ["SAMPLE'S OAK", null, 'Building', undefined])
+    for (const fields of [{ TOTAL_GROSS_SQFT: '' }, { STR_NAME: 'SAMPLE OAK DR 5B', STR_SFX: '' }, { STR_NAME: 'A SAMPLE OAK' }])
+      assert.equal(await go(fields), 'reject MISSING_CONDO_UNIT', JSON.stringify(fields))
+    assert.equal(await go({ STR_NAME: 'S SAMPLE' }), 'reject INVALID_PROPERTY_SITUS')
+  }
 })
 
 test('roll_sales links the latest priced sale and keeps the others', async () => {
