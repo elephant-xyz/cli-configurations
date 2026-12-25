@@ -23,6 +23,8 @@ for (const transform of Object.keys(GROUPS)) {
       ['100 N SAMPLE RUN RD QUEEN CREEK, AZ 85144', 'SAMPLE RUN', 'Rd', 'QUEEN CREEK'],
       ['100 N SAMPLE COVE OAK DR ELOY, AZ 85131', 'SAMPLE COVE OAK', 'Dr', 'ELOY'],
       ['100 N SAMPLE OAK  AVE MARICOPA, AZ 85138', 'SAMPLE OAK', 'Ave', 'MARICOPA'],
+      ['100 N SAMPLE TRAIL VIEW RD, ELOY, AZ 85131', 'SAMPLE TRAIL VIEW', 'Rd', 'ELOY'],
+      ['100 EAST AVENIDA SAMPLE  CASA GRANDE, AZ 85122', 'AVENIDA SAMPLE', null, 'CASA GRANDE'],
       ['100 N OLD HWY 84 RD ELOY, AZ 85131', 'OLD HWY 84', 'Rd', 'ELOY'],
     ]) {
       const { files } = run(transform, situs)
@@ -30,7 +32,8 @@ for (const transform of Object.keys(GROUPS)) {
       assert.deepEqual([address?.street_name, address?.street_suffix_type, address?.city_name], [name, type, city], situs)
     }
     for (const situs of ['100 E AVENIDA SAMPLE CASA GRANDE, AZ 85122', '100 E SAMPLE  XING MARICOPA, AZ 85138', '100 E SAMPLE UNIT B  CASA GRANDE, AZ 85122',
-      '100 E SAMPLE 5  CASA GRANDE, AZ 85122', '100 N SAMPLE RD OAK LN ELOY, AZ 85131', '100 N SAMPLE RD AND OAK LN ELOY, AZ 85131'])
+      '100 E SAMPLE 5  CASA GRANDE, AZ 85122', '100 N SAMPLE RD OAK LN ELOY, AZ 85131', '100 N SAMPLE RD AND OAK LN ELOY, AZ 85131',
+      '100 N SAMPLE COVE AND OAK TRCE ELOY, AZ 85131', '100 E SAMPLE COVE OAK  ELOY, AZ 85131', '100 E SAMPLE COVE OAK ELOY, AZ 85131'])
       assert.equal(run(transform, situs).reason, 'INVALID_SITUS_ADDRESS', situs)
   })
 }
