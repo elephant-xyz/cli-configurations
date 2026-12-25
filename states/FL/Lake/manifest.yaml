@@ -12,6 +12,9 @@ sources:
   gis_pages:
     mode: bulk
     host: services9.arcgis.com
+  roll_history:
+    mode: bulk
+    host: services9.arcgis.com
 datasets:
   parcels:
     sources: [appraiser]
@@ -22,6 +25,9 @@ datasets:
   roll_parcels:
     sources: [gis_pages]
     assemble: roll_by_parcel
+  history_parcels:
+    sources: [roll_history]
+    assemble: history_by_parcel
 transforms:
   property:
     dataset: parcels
@@ -35,14 +41,19 @@ transforms:
     dataset: issued_permits
   roll_property:
     dataset: roll_parcels
+  roll_taxes:
+    dataset: history_parcels
+  roll_sales:
+    dataset: history_parcels
 publications:
   County: [property, roll_property]
-  Tax: [taxes]
-  Sales History: [sales]
+  Tax: [taxes, roll_taxes]
+  Sales History: [sales, roll_sales]
   Mortgage: [mortgage]
   Property Improvement: [permit]
 publication_identities:
   County: [parcel_identifier]
+  Tax: [parcel_identifier, tax_year]
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
   Property Improvement: [parcel_identifier, permit_number, permit_issue_date]
@@ -51,4 +62,14 @@ publication_priority:
     - transform: property
       hosts: [www.lakecopropappr.com]
     - transform: roll_property
+      hosts: [services9.arcgis.com]
+  Tax:
+    - transform: taxes
+      hosts: [www.lakecopropappr.com]
+    - transform: roll_taxes
+      hosts: [services9.arcgis.com]
+  Sales History:
+    - transform: sales
+      hosts: [www.lakecopropappr.com]
+    - transform: roll_sales
       hosts: [services9.arcgis.com]
