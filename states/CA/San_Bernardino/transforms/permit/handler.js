@@ -61,7 +61,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const a = data.features[0]?.attributes
   if (!Number.isSafeInteger(a?.FID) || String(a.FID) !== id || a.NO_BUILDING_PERMITS !== 1 ||
       a.CNTY_NAME !== 'San Bernardino' || a.JURIS_NAME !== 'ADELANTO' || !date(a.BP_ISSUE_DT1) ||
-      typeof a.JURS_TRACKING_ID !== 'string' || !/^[A-Za-z0-9-]+$/.test(a.JURS_TRACKING_ID) ||
+      typeof a.JURS_TRACKING_ID !== 'string' || !/^(?:Â\xa0)?[A-Za-z0-9-]+$/.test(a.JURS_TRACKING_ID) ||
       Object.keys(a).some(key => !fields.split(',').includes(key)))
     return reject('INVALID_PERMIT_RECORD')
   const where = scope + ' AND FID = ' + id +
@@ -76,7 +76,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await writeJson('address', site)
   await writeJson('property_improvement', {
-    permit_number: a.JURS_TRACKING_ID, permit_issue_date: a.BP_ISSUE_DT1,
+    // Four rows begin with a broken space.
+    permit_number: a.JURS_TRACKING_ID.replace('Â\xa0', ''), permit_issue_date: a.BP_ISSUE_DT1,
     improvement_status: 'Permitted', improvement_type: 'ResidentialConstruction',
     completion_date: null, contractor_type: null,
   })

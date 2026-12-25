@@ -1,0 +1,102 @@
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+const suffixes = { ST: 'St', STREET: 'St', AVE: 'Ave', AV: 'Ave', AVENUE: 'Ave', RD: 'Rd', ROAD: 'Rd', BLVD: 'Blvd', BLV: 'Blvd', BL: 'Blvd', BOULEVARD: 'Blvd',
+  DR: 'Dr', DRIVE: 'Dr', PL: 'Pl', PLACE: 'Pl', CT: 'Ct', COURT: 'Ct', LN: 'Ln', LANE: 'Ln', CIR: 'Cir', CI: 'Cir', CIRCLE: 'Cir', WAY: 'Way', WY: 'Way', WA: 'Way',
+  TER: 'Ter', TERRACE: 'Ter', TRL: 'Trl', TRAIL: 'Trl', PKWY: 'Pkwy', PARKWAY: 'Pkwy', HWY: 'Hwy', HIGHWAY: 'Hwy', LOOP: 'Loop', LP: 'Loop', CV: 'Cv', COVE: 'Cv' }
+
+// "30286 CHAMONIX CIR\nMENIFEE, CA 92585", "17174 VITA WAY   RIVERSIDE 92503" or "45666 CORTE LINDO TR 37341-4:17".
+function parseAddress(row) {
+  const lots = /,? #?(?:UNIT:? )?LOT:? ?(?:LOT )?\d+\b| (?:TR|PM|TM) ?\d{4}[\d-]*(?:[:;]\d+)?| [\d-]*:\d+/g
+  const city = new RegExp(' +(?=' + row.JURIS_NAME + '(?:,? CA)?(?:,? 9\\d{4}(?:-\\d{4})?)?[ ,]*$)')
+  const [first, ...rest] = String(row.STREET_ADDRESS ?? '').toUpperCase().replace(lots, ',').replace(city, ', ').split(/\s*[\n,]\s*|\s{3,}/)
+    .map((part) => part.replace(/\s+/g, ' ').replace(/\.$/, '').trim()).filter(Boolean)
+  if (!first) return null
+  const [, street, inline] = /^(.*?)(?: (?:(?:UNIT:?|APT|#) ?)+(.*))?$/.exec(first)
+  let unit = inline ?? null, town = null, zip = null, plus4 = null, complete = false
+  for (const part of rest) {
+    const [place, name, state, five, four] = /^((?!CA\b|.*OUTSIDE)[A-Z][A-Z '-]*?)?(?: ?\b(CA|CALIFORNIA))?(?: ?\b(9[0-6]\d{3})(?:-?(\d{4}))?)?$/.exec(part) ?? []
+    const extra = /^(?:(?:UNIT:?|APT|#) ?)+(.*)$/.exec(part)
+    if (extra ? unit !== null : !place || (name && town) || (five && zip)) return null
+    if (extra) unit = extra[1]
+    // Long lines are cut off, so a town needs the state or the ZIP behind it.
+    else [town, zip, plus4] = [town ?? name ?? null, zip ?? five ?? null, plus4 ?? (four === '0000' ? null : four) ?? null]
+    complete ||= Boolean(state || five)
+  }
+  if (unit !== null && !/^(?:\d+[A-Z]?|[A-Z]\d*)$/.test(unit)) return null
+  const [, number, line] = /^([1-9]\d{0,4}[A-Z]?(?: 1\/2)?|1\d{5}) ([A-Z0-9 .'-]+)$/.exec(street) ?? []
+  if (!number || number === '99999' || street.startsWith('29 PALMS')) return null
+  const words = line.replaceAll('.', ' ').trim().split(/ +/)
+  const end = () => (words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null)
+  let post = end()
+  const suffix = words.length > 1 && Object.hasOwn(suffixes, words.at(-1)) ? suffixes[words.pop()] : null
+  post ??= end()
+  const pre = words.length > 1 && direction.test(words[0]) ? words.shift() : null
+  const name = words.join(' ')
+  // A second number, a tract, a unit or a remark behind the street is not part of its name.
+  if (!/^(?:\d+(?:ST|ND|RD|TH)|[A-Z][A-Z'-]*)(?: [A-Z][A-Z'-]*)*$/.test(name) || words.some((word) => direction.test(word)) ||
+      /\b(?:TR|TRACT|LOT|BLDG|BUILDING|UNIT|APT|PHASE|ADU|JADU|SFR|SEE|TBD|UNKNOWN|UNASSIGNED|VACANT)\b| [A-Z]$/.test(name) ||
+      Object.hasOwn(suffixes, name) || words.slice(1, -1).some((word) => Object.hasOwn(suffixes, word))) return null
+  return {
+    street_number: number, street_pre_directional_text: pre, street_name: name, street_suffix_type: suffix,
+    street_post_directional_text: post, route_number: null, city_name: complete ? town : null,
+    // The "unit" of a detached house is its lot.
+    unit_identifier: row.UNIT_CAT === 'SFD' ? null : unit, county_name: 'San Bernardino',
+    state_code: 'CA', country_code: 'US', postal_code: zip, plus_four_postal_code: plus4,
+  }
+}
+
+// The value that all rows agree on. Rows of different years can leave some of them empty.
+function agreed(values) {
+  const [value = null, ...others] = new Set(values.filter((entry) => entry !== null))
+  if (others.length) throw new RangeError('conflict')
+  return value
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+  const { captures, request_identifier: number } = input.captures
+  const rows = []
+  for (const { name, request } of captures) {
+    if (!request?.url.startsWith('https://data.ca.gov/api/3/action/datastore_search')) return reject('INVALID_PERMIT_REQUEST')
+    rows.push(...JSON.parse(await readCapture(name)))
+  }
+  // Another year's row can lack the address.
+  const addresses = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim())).map(parseAddress)
+  if (!addresses.length || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
+  const issues = rows.filter((row) => row.BP_ISSUE_DT1)
+  // More units than one can stand for several permits.
+  if (issues.some((row) => row.NO_BUILDING_PERMITS !== 1)) return reject('SEVERAL_UNITS')
+  let address, issued, completed, apn
+  try {
+    agreed(rows.map((row) => row.JURIS_NAME))
+    address = Object.fromEntries(Object.keys(addresses[0]).map((key) => [key, agreed(addresses.map((entry) => entry[key]))]))
+    issued = agreed(issues.map((row) => row.BP_ISSUE_DT1))
+    completed = agreed(rows.map((row) => row.CO_ISSUE_DT1 || null))
+    // The table has lost the leading zero of many parcel numbers. Those are left out.
+    apn = agreed(rows.map((row) => /^(\d{4})(-?)(\d{3})\2(\d{2})(?:-?0000)?$/.exec(row.APN?.trim())?.filter((_, i) => i !== 0 && i !== 2).join('') ?? null))
+  } catch (error) {
+    if (error instanceof RangeError) return reject('CONFLICTING_PERMIT_RECORDS')
+    throw error
+  }
+  const year = Math.min(...issues.map((row) => Number(row.YEAR)))
+  const day = (value) => /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value)
+  if (!day(issued) || Number(issued.slice(0, 4)) > year || Number(issued.slice(0, 4)) < year - 5 || (completed && (!day(completed) || completed < issued)))
+    return reject('INCONSISTENT_PERMIT_DATES')
+
+  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  await writeJson('normalized_address', address)
+  await writeJson('property_improvement', {
+    permit_number: number, permit_issue_date: issued, completion_date: completed,
+    improvement_type: 'ResidentialConstruction', improvement_status: completed ? 'Completed' : 'Permitted', contractor_type: null,
+  })
+  await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
+  const parcel = apn && !apn.startsWith('0000')
+  if (parcel) {
+    await writeJson('parcel', { parcel_identifier: apn })
+    await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
+  }
+  for (const [i, { name, request }] of captures.entries()) {
+    const source = 'source_http_request_' + (i + 1)
+    await writeJson(source, request)
+    await link('source_http_request_has_source_document', source, input.capture_documents[name])
+    for (const entity of ['normalized_address', 'property_improvement', ...(parcel ? ['parcel'] : [])]) await link(entity + '_has_source_http_request', entity, source)
+  }
+}
