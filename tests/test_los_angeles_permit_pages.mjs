@@ -1,0 +1,150 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as list from '../states/CA/Los_Angeles/sources/permits/prepare/handler.js'
+import { fetch } from '../states/CA/Los_Angeles/sources/permit_pages/prepare/handler.js'
+import { assemble } from '../states/CA/Los_Angeles/assemblers/permit_rows/handler.js'
+import { handler } from '../states/CA/Los_Angeles/transforms/permit_rows/handler.js'
+
+const columns = 'permit_nbr,primary_address,zip_code,apn,permit_group,permit_type,submitted_date,issue_date,status_desc,status_date,work_desc,solar'.split(',')
+const permit = extra => ({
+  permit_nbr: '01234-56789-01234', primary_address: '100 N SAMPLE AVE', zip_code: '90001', apn: '9900000010', permit_group: 'Building',
+  permit_type: 'Bldg-Alter/Repair', submitted_date: '2005-01-02T00:00:00.000', issue_date: '2005-01-03T00:00:00.000',
+  status_desc: 'Permit Finaled', status_date: '2005-02-01T00:00:00.000', work_desc: 'Re-roof "A"\nwith comp', solar: '', ...extra })
+const cell = value => !value || /^\d{4}-\d\d-\d\dT/.test(value) ? value : '"' + value.replaceAll('"', '""') + '"'
+const csv = rows => [columns.map(c => `"${c}"`), ...rows.map(r => columns.map(c => cell(r[c])))].map(r => r.join()).join('\n') + '\n'
+
+// The CLI fetches the pages, calls the assembler, then the transform once for every emitted record.
+async function download(answer) {
+  const captures = []
+  await fetch({ params: {}, tools: {
+    http: { request: async request => {
+      const query = Object.fromEntries(Object.entries(request.multiValueQueryString).map(([k, [v]]) => [k, v]))
+      const text = answer(/resource\/(.{9})\.csv/.exec(request.url)[1], query)
+      return { status: 200, request, text: () => text }
+    } },
+    capture: { save: async (name, response) => { captures.push({ name, request: response.request, text: response.text() }) } },
+  } })
+  return captures
+}
+const count = n => `"count"\n"${n}"\n`
+// Every dataset has at least one permit. The tests look at the ones of the first dataset.
+const others = d => [permit({ permit_nbr: '00000-00000-' + parseInt(d.slice(0, 3), 36).toString().padStart(5, '0') })]
+const pages = (rows, total = rows.length) => (d, q) => {
+  const mine = d === 'e67z-kt2n'
+  return /count/.test(q.$select) ? count(mine ? total : 1) : csv(mine ? rows : others(d))
+}
+async function run(rows, total) {
+  const captures = await download(pages(rows, total))
+  const results = []
+  await assemble({ sources: { permit_pages: [{ captures }] }, tools: { readText: c => c.text }, emit: async record => {
+    const [capture] = record.captures
+    const out = { key: record.record_key, capture: capture.name, links: [] }
+    await handler({
+      input: { captures: { captures: [{ name: capture.name, request: capture.provenance.from.request }] }, capture_documents: { [capture.name]: 'document' } },
+      readCapture: async () => JSON.stringify(capture.json),
+      writeJson: async (name, value) => { out[name] = value },
+      writeRelationship: async ({ type, from, to }) => { out.links.push([type, from, to].join(' ')) },
+      reject: reason => { out.rejected = reason },
+    })
+    results.push(out)
+  } })
+  assert.equal(results.length, rows.length + 8)
+  return results.filter(r => r.capture === 'permit-e67z-kt2n')
+}
+const one = async extra => (await run([permit(extra)]))[0]
+
+test('a permit keeps its number, dates, parcel and address', async () => {
+  const r = await one()
+  assert.equal(r.key, '01234-56789-01234')
+  assert.equal(r.capture, 'permit-e67z-kt2n')
+  assert.deepEqual(r.property_improvement, {
+    permit_number: '01234-56789-01234', permit_issue_date: '2005-01-03', application_received_date: '2005-01-02',
+    improvement_type: 'Roofing', improvement_action: 'Replacement', improvement_status: 'Completed',
+    permit_close_date: '2005-02-01', completion_date: null, contractor_type: null })
+  assert.equal(r.parcel.parcel_identifier, '9900000010')
+  assert.ok(r.links.includes('parcel_has_property_improvement parcel property_improvement'))
+  assert.equal((await one({ apn: '9999999***' })).parcel, undefined)
+})
+
+test('dates that contradict the issue date are left out', async () => {
+  const p = (await one({ submitted_date: '2005-01-04T00:00:00.000', status_date: '2004-01-01T00:00:00.000' })).property_improvement
+  assert.deepEqual([p.application_received_date, p.permit_issue_date, p.permit_close_date], [null, '2005-01-03', null])
+})
+
+test('a certificate of occupancy completes a permit, an expired permit has no status', async () => {
+  const status = async status_desc => (await one({ status_desc })).property_improvement.improvement_status
+  assert.equal(await status('CofO Issued'), 'Completed')
+  assert.equal(await status('Issued'), 'Permitted')
+  assert.equal(await status('Permit Expired'), null)
+})
+
+test('units, ranges and names without a suffix are read as the city prints them', async () => {
+  for (const [line, ...parts] of [
+    ['100 1/2 N SAMPLE AVE', '100 1/2', 'N', 'SAMPLE', 'Ave', null, null],
+    ['100 1/4-1/2 N SAMPLE ST', '100 1/4-1/2', 'N', 'SAMPLE', 'St', null, null],
+    ['100-102 S SAMPLE ROAD 1-4', '100-102', 'S', 'SAMPLE', 'Rd', null, '1-4'],
+    ['100 W SAMPLE BLVD 201,210', '100', 'W', 'SAMPLE', 'Blvd', null, '201 210'],
+    ['100 W SAMPLE ST UNIT#8', '100', 'W', 'SAMPLE', 'St', null, '8'],
+    ['100 W SAMPLE ST 12TH FLOOR', '100', 'W', 'SAMPLE', 'St', null, '12TH FLOOR'],
+    ['100 W SAMPLE ST BLDG. D', '100', 'W', 'SAMPLE', 'St', null, 'BLDG D'],
+    ['100 W SAMPLE ST TEMP', '100', 'W', 'SAMPLE', 'St', null, 'TEMP'],
+    ['100 N AVENUE 99', '100', 'N', 'AVENUE 99', null, null, null],
+    ['100 S AVENUE OF THE STARS # 500', '100', 'S', 'AVENUE OF THE STARS', null, null, '500'],
+    ['100 S CENTURY PARK EAST 1200', '100', 'S', 'CENTURY PARK', null, 'E', '1200'],
+    ['100 E 111 PL', '100', 'E', '111', 'Pl', null, null],
+  ]) {
+    const a = (await one({ primary_address: line })).normalized_address
+    assert.deepEqual([a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type,
+      a.street_post_directional_text, a.unit_identifier], parts, line)
+  }
+  for (const line of ['', 'N SAMPLE AVE', '100 200', 'No Primary ADDRESS for: 1'])
+    assert.equal((await one({ primary_address: line })).rejected, 'INVALID_PERMIT_ADDRESS', line)
+})
+
+test('the pages follow the count, a change during the download fails and a missing row too', async () => {
+  const offsets = []
+  await download((d, q) => /count/.test(q.$select) ? count(d === 'e67z-kt2n' ? 100001 : 1) :
+    (offsets.push(d + ' ' + q.$offset), csv([])))
+  assert.deepEqual(offsets.filter(o => o.startsWith('e67z')), ['e67z-kt2n 0', 'e67z-kt2n 50000', 'e67z-kt2n 100000'])
+  let n = 0
+  await assert.rejects(download((d, q) => /count/.test(q.$select) ? count(++n) : csv([])), /changed/)
+  await assert.rejects(run([permit()], 2), /Expected 10 permits, got 9/)
+})
+
+// Both producers publish the same permit numbers, so every issue date must belong to exactly one of them.
+test('the date list and the pages never return the same permit', async () => {
+  const windows = {}
+  await download((d, q) => { windows[d] = q.$where; return count(1) })
+  const inside = (where, date) => where.match(/issue_date [<>]=? '[^']+'/g).every(c => {
+    const [, op, value] = /([<>]=?) '([^']+)'/.exec(c)
+    const [a, b] = [date + 'T00:00:00', value.padEnd(19, 'T00:00:00')]
+    return op === '<' ? a < b : op === '>' ? a > b : op === '>=' ? a >= b : a <= b
+  })
+  const years = { 'e67z-kt2n': 1990, 'mcip-sa6g': 1990, 'h8me-eag6': 1990, 'dyxf-7hc4': 2010, 'yaaf-cyfa': 2010, '5m3t-xjex': 2010,
+    'pi9x-tg5x': 2020, 'ysqd-apz7': 2020, '67is-svtd': 2020 }
+  assert.deepEqual(Object.keys(windows).sort(), Object.keys(years).sort())
+  const listed = async date => {
+    const found = []
+    await list.list({ from: date, to: date, tools: { http: { get: async url => {
+      if (inside(new URL(url).searchParams.get('$where'), date)) found.push(/resource\/(.{9})/.exec(url)[1])
+      return { status: 200, json: () => [] }
+    } } } })
+    return found
+  }
+  for (const date of ['1995-06-01', '2009-12-31', '2010-01-01', '2018-12-31', '2019-01-01', '2019-12-31', '2020-01-01', '2024-01-23',
+    '2024-01-24', '2026-12-11', '2026-12-12', '2027-03-01']) {
+    const era = date < '2010' ? 1990 : date < '2020' ? 2010 : 2020
+    const paged = Object.keys(windows).filter(d => years[d] === era && inside(windows[d], date))
+    // Electrical and mechanical permits issued from 2019-01-01 to 2024-01-23 come from the pages, building permits from the list.
+    assert.deepEqual([...paged, ...await listed(date)].sort(), Object.keys(years).filter(d => years[d] === era).sort(), date)
+  }
+})
+
+test('the list returns a permit of a period once, also when the interval crosses a period', async () => {
+  const rows = { 'dyxf-7hc4': '2019-12-31', 'pi9x-tg5x': '2020-01-01' }
+  const found = await list.list({ from: '2019-12-31', to: '2020-01-01', tools: { http: { get: async url => ({ status: 200, json: () => {
+    const d = /resource\/(.{9})/.exec(url)[1]
+    return [{ permit_nbr: '00000-00000-0000' + (d === 'dyxf-7hc4' ? 1 : 2), issue_date: rows[d] + 'T00:00:00.000' }]
+  } }) } } })
+  assert.deepEqual(found.map(r => [r.dataset, r.issue_date]).sort(), Object.entries(rows).sort())
+})

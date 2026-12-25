@@ -1,0 +1,163 @@
+const suffixes = Object.fromEntries(
+  ('AVE Ave,AV Ave,AVENUE Ave,ST St,STREET St,BLVD Blvd,BOULEVARD Blvd,DR Dr,DRIVE Dr,RD Rd,ROAD Rd,CT Ct,COURT Ct,' +
+    'WAY Way,WY Way,PL Pl,PLACE Pl,LN Ln,LANE Ln,CIR Cir,CIRCLE Cir,TER Ter,TERRACE Ter,HWY Hwy,HIGHWAY Hwy,' +
+    'PKWY Pkwy,PARKWAY Pkwy,TRL Trl,TRAIL Trl,SQ Sq,SQUARE Sq,PLZ Plz,PLAZA Plz,ALY Aly,ALLEY Aly,LOOP Loop,WALK Walk')
+    .split(',').map(s => s.split(' ')));
+const directions = { N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
+  NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
+
+// The same form as transform `permits`. It also reads every unit that the city prints.
+function address(line, zip) {
+  // "100", "100 1/2", "100-102", "100-100 1/2" and "100 1/4-1/2" are house numbers as the city prints them.
+  const [, number, street] = /^([1-9]\d*[A-Z]?(?: \d\/\d)?(?:-(?:\d+[A-Z]?(?: \d\/\d)?|\d\/\d))?) (.+)$/
+    .exec(line.toUpperCase().replace(/[."()]/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim()) ?? [];
+  if (!number) return null;
+  const label = street.search(/ (?:UNIT|APT|APARTMENT|STE|SUITE|BLDG|BUILDING|SPACE|LOT|FLOOR|FLR|LEVEL|NO(?= \d))(?![A-Z])| ?#/);
+  let unit = label < 0 ? '' : street.slice(label);
+  const parts = (label < 0 ? street : street.slice(0, label)).split(' ');
+  const pre = parts.length > 1 && directions[parts[0]] || null;
+  if (pre) parts.shift();
+  // The unit follows the suffix and its direction. "9 ST" in "GRAND AVE 9 ST FL" is not a street with a suffix.
+  const end = parts.findLastIndex((s, i) => i && suffixes[s] && !/^\d+$/.test(parts[i - 1]));
+  // Without a suffix, a unit starts with a digit ("CENTURY PARK EAST 1200"). "AVENUE 66" is a street name.
+  const from = end > 0 ? end + 1 + (parts[end + 1] in directions) :
+    parts.findIndex((s, i) => /^\d/.test(s) && i > (parts[0] === 'AVENUE' ? 1 : 0));
+  if (from > 0) unit = parts.splice(from).join(' ') + unit;
+  const post = parts.length > 1 && directions[parts.at(-1)] || null;
+  if (post) parts.pop();
+  const suffix = parts.length > 1 && suffixes[parts.at(-1)] || null;
+  if (suffix) parts.pop();
+  if (!suffix && !/[A-Z]/.test(parts.join())) return null;
+  const postal = /^(\d{5})(?:-(\d{4}))?$/.exec(zip);
+  return {
+    street_number: number, street_pre_directional_text: pre, street_name: parts.join(' '),
+    street_suffix_type: suffix, street_post_directional_text: post,
+    unit_identifier: unit.replace(/#/g, ' ').replace(/^ *(?:UNIT|APT|APARTMENT|STE|SUITE)(?![A-Z])[ -]*/, '')
+      .replace(/\s+/g, ' ').trim() || null,
+    route_number: null, city_name: null, county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
+    postal_code: postal?.[1] ?? null, plus_four_postal_code: postal?.[2] ?? null,
+  };
+}
+
+function category(row) {
+  const type = row.permit_type || '';
+  if (/solar/i.test(type) || row.solar === 'Y') return 'Solar';
+  if (/re-?roof|roofing/i.test(row.work_desc)) return 'Roofing';
+  if (/replace\b.*\b(?:windows?|doors?)\b/i.test(row.work_desc)) return 'ExteriorOpeningsAndFinishes';
+  if (/pool|spa\b/i.test(type)) return 'PoolSpaInstallation';
+  if (/addition/i.test(type)) return 'BuildingAddition';
+  if (/demolition/i.test(type)) return 'Demolition';
+  if (/plumb/i.test(type)) return 'Plumbing';
+  if (/electrical/i.test(type)) return 'Electrical';
+  if (/mechanical|hvac/i.test(type)) return 'MechanicalHVAC';
+  if (/fire sprinkler/i.test(type)) return 'FireProtectionSystem';
+  if (/grading/i.test(type)) return 'SiteDevelopment';
+  return row.permit_group === 'Building' ? 'GeneralBuilding' : null;
+}
+
+function action(row) {
+  if (/\bnew\b/i.test(row.permit_type)) return 'New';
+  if (/addition/i.test(row.permit_type)) return 'Addition';
+  if (/demolition/i.test(row.permit_type)) return 'Remove';
+  if (/re-?plaster|repair/i.test(row.work_desc)) return 'Repair';
+  if (/replace|re-?roof/i.test(row.work_desc)) return 'Replacement';
+  if (/alteration|remodel|revise/i.test(row.work_desc)) return 'Alteration';
+  return null;
+}
+
+const today = new Date().toISOString().slice(0, 10);
+// A date that is before the issue date or in the future is left out.
+const day = (value, from = '') => {
+  const date = value.slice(0, 10);
+  return date && date >= from && date <= today ? date : null;
+};
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+  const capture = input.captures.captures[0];
+  const row = JSON.parse(await readCapture(capture.name));
+  // LADBS gives a primary street and ZIP. Planning districts do not establish a postal city.
+  const normalized = address(row.primary_address, row.zip_code);
+  if (!normalized) return reject('INVALID_PERMIT_ADDRESS');
+  const issued = day(row.issue_date);
+  const submitted = day(row.submitted_date);
+  const finaled = row.status_desc === 'Permit Finaled';
+  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
+  const name = 'property_improvement';
+  const source = 'source_http_request';
+  await writeJson(source, capture.request);
+  await link('source_http_request_has_source_document', source, input.capture_documents[capture.name]);
+  await writeJson('normalized_address', normalized);
+  await link('normalized_address_has_source_http_request', 'normalized_address', source);
+  await writeJson(name, {
+    permit_number: row.permit_nbr, permit_issue_date: issued,
+    application_received_date: submitted && submitted <= issued ? submitted : null,
+    improvement_type: category(row), improvement_action: action(row),
+    improvement_status: finaled || /^Cof[CO] (?:Issued|Corrected)$/.test(row.status_desc) ? 'Completed' :
+      row.status_desc === 'Issued' ? 'Permitted' : null,
+    permit_close_date: finaled ? day(row.status_date, issued) : null,
+    completion_date: null, contractor_type: null,
+  });
+  await link('property_improvement_has_source_http_request', name, source);
+  await link('property_improvement_has_address', name, 'normalized_address');
+  if (/^\d{10}$/.test(row.apn)) {
+    await writeJson('parcel', { parcel_identifier: row.apn });
+    await link('parcel_has_property_improvement', 'parcel', name);
+    await link('parcel_has_source_http_request', 'parcel', source);
+  }
+  // Scope construction facts to the work described by this permit.
+  const stories = /\b(\d+)[- ]story dwelling\b/i.exec(row.work_desc)?.[1];
+  const composition = /composition shingles/i.test(row.work_desc);
+  if (stories || composition) {
+    const structure = {
+      architectural_style_type: null,
+      attachment_type: null,
+      exterior_wall_material_primary: null,
+      exterior_wall_material_secondary: null,
+      exterior_wall_condition: null,
+      exterior_wall_insulation_type: null,
+      flooring_material_primary: null,
+      flooring_material_secondary: null,
+      subfloor_material: null,
+      flooring_condition: null,
+      interior_wall_structure_material: null,
+      interior_wall_surface_material_primary: null,
+      interior_wall_surface_material_secondary: null,
+      interior_wall_finish_primary: null,
+      interior_wall_finish_secondary: null,
+      interior_wall_condition: null,
+      roof_covering_material: null,
+      roof_underlayment_type: null,
+      roof_structure_material: null,
+      roof_design_type: null,
+      roof_condition: null,
+      roof_age_years: null,
+      gutters_material: null,
+      gutters_condition: null,
+      roof_material_type: null,
+      foundation_type: null,
+      foundation_material: null,
+      foundation_waterproofing: null,
+      foundation_condition: null,
+      ceiling_structure_material: null,
+      ceiling_surface_material: null,
+      ceiling_insulation_type: null,
+      ceiling_height_average: null,
+      ceiling_condition: null,
+      exterior_door_material: null,
+      interior_door_material: null,
+      window_frame_material: null,
+      window_glazing_type: null,
+      window_operation_type: null,
+      window_screen_material: null,
+      primary_framing_material: null,
+      secondary_framing_material: null,
+      structural_damage_indicators: null,
+    };
+    if (stories) structure.number_of_stories = Number(stories);
+    if (composition) structure.roof_material_type = 'Composition';
+    const building = 'structure';
+    await writeJson(building, structure);
+    await link('property_improvement_has_structure', name, building);
+    await link('structure_has_source_http_request', building, source);
+  }
+}

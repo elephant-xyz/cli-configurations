@@ -91,7 +91,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const { captures, request_identifier: number } = input.captures;
   const capture = captures[0];
   const request = capture?.request;
-  const dataset = /^permit-(pi9x-tg5x|dyxf-7hc4|e67z-kt2n)$/.exec(capture?.name)?.[1];
+  const dataset = /^permit-(pi9x-tg5x|dyxf-7hc4|e67z-kt2n|ysqd-apz7|67is-svtd)$/.exec(capture?.name)?.[1];
   const query = request?.multiValueQueryString?.permit_nbr;
   if (captures.length !== 1 || !dataset || request?.method !== 'GET' ||
       request.url !== 'https://data.lacity.org/resource/' + dataset + '.json' ||

@@ -6,6 +6,9 @@ sources:
   permits:
     mode: list
     host: data.lacity.org
+  permit_pages:
+    mode: bulk
+    host: data.lacity.org
   roll_2006_2010:
     mode: bulk
     host: apps.gis.lacounty.gov
@@ -26,6 +29,9 @@ datasets:
     sources: [assessor]
   permits:
     sources: [permits]
+  all_permits:
+    sources: [permit_pages]
+    assemble: permit_rows
   current_parcels:
     sources: [roll_2021_2025]
     assemble: latest_by_ain
@@ -45,11 +51,13 @@ transforms:
     dataset: parcels
   permits:
     dataset: permits
+  permit_rows:
+    dataset: all_permits
 publications:
   County: [county, county_roll]
   Tax: [tax, tax_roll]
   Sales History: [sales_history]
-  Property Improvement: [permits]
+  Property Improvement: [permits, permit_rows]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
