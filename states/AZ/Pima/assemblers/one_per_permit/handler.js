@@ -1,12 +1,11 @@
 // Splits the Tucson permit layers into exactly one record per permit number, offline.
-// "history" and "current" (a residential or commercial row) stay separate captures.
 export async function assemble({ sources, tools, emit }) {
   const inputs = sources.tucson
   if (inputs?.length !== 1) throw Error('Expected one Tucson permit download')
-  const pages = { history: [], residential: [], commercial: [] }
+  const pages = { history: [], commercial: [] }
   const counts = {}
   for (const capture of inputs[0].captures) {
-    const [, layer, part] = /^(history|residential|commercial)-(count|\d{6})$/.exec(capture.name) ?? []
+    const [, layer, part] = /^(history|commercial)-(count|\d{6})$/.exec(capture.name) ?? []
     if (!layer) throw Error('Unexpected Tucson capture ' + capture.name)
     if (part === 'count') counts[layer] = JSON.parse(tools.readText(capture)).count
     else pages[layer].push(capture)
@@ -26,35 +25,34 @@ export async function assemble({ sources, tools, emit }) {
     if (total !== counts[layer]) throw Error('Incomplete Tucson permit layer ' + layer)
   }
 
-  const current = new Map()
-  for (const layer of ['residential', 'commercial'])
-    for (const entry of rows(layer)) {
-      if (current.has(entry.number)) throw Error('Permit number repeated in the current Tucson layers')
-      current.set(entry.number, entry)
-    }
+  const refreshed = new Map()
+  for (const entry of rows('commercial')) {
+    if (refreshed.has(entry.number)) throw Error('Permit number repeated in the commercial layer')
+    refreshed.set(entry.number, entry)
+  }
   const repeats = new Map()
   for (const { number } of rows('history')) repeats.set(number, (repeats.get(number) ?? 0) + 1)
 
-  const stats = { records: 0, current_only: 0, ambiguous: 0 }
-  const send = async (number, history) => {
-    const now = current.get(number)
-    // An older row for another address, unit or parcel does not support the current one.
-    if (now && history && ['ADDRESS', 'UNITORSUITE', 'PARCEL'].some((key) => history.attributes[key] !== now.attributes[key]))
-      history = null
-    const captures = []
-    for (const [name, entry] of [['history', history], ['current', now]])
-      if (entry) captures.push({ name, type: 'json', json: entry.attributes, provenance: entry.provenance })
-    if (!captures.length) return stats.ambiguous++
-    stats.records++
-    await emit({ record_key: number, captures })
-  }
+  const stats = { records: 0, commercial: 0, ambiguous: 0 }
   // One permit can cover several addresses. Take the one the city marks as the main address.
-  // Without that mark no address is more right than the others, so the history row is left out.
+  // Without that mark no address is more right than the others, so the permit is left out.
   const facts = ({ attributes: { OBJECTID, MAINADDRESS, ...row } }) => JSON.stringify(Object.entries(row).sort())
-  const choose = (group) => {
+  const site = ({ attributes: row }) => JSON.stringify([row.ADDRESS, row.UNITORSUITE, row.PARCEL])
+  const marked = (group, mark) => group.filter((entry) => String(entry.attributes.MAINADDRESS) === mark)
+  function choose(group, now) {
+    const main = marked(group, '1')
+    // The refreshed row wins unless it names an address the city marks as a secondary one.
+    const at = (entries) => entries.some((entry) => site(entry) === site(now))
+    if (now && (at(main) || !at(marked(group, '0')))) return now
     if (group.length === 1 || new Set(group.map(facts)).size === 1) return group[0]
-    const main = group.filter(({ attributes }) => Number(attributes.MAINADDRESS) === 1)
     return main.length === 1 ? main[0] : null
+  }
+  async function send(entry) {
+    if (!entry) return stats.ambiguous++
+    const { number, attributes, provenance } = entry
+    stats.records++
+    if (entry === refreshed.get(number)) stats.commercial++
+    await emit({ record_key: number, captures: [{ name: 'permit', type: 'json', json: attributes, provenance }] })
   }
   const groups = new Map()
   for (const entry of rows('history')) {
@@ -66,13 +64,9 @@ export async function assemble({ sources, tools, emit }) {
       continue
     }
     groups.delete(number)
-    await send(number, choose(group))
+    await send(choose(group, refreshed.get(number)))
   }
-  for (const number of current.keys())
-    if (!repeats.has(number)) {
-      stats.current_only++
-      await send(number)
-    }
+  for (const [number, entry] of refreshed) if (!repeats.has(number)) await send(entry)
   if (!stats.records) throw Error('No Tucson permits')
   console.log(JSON.stringify(stats))
 }
