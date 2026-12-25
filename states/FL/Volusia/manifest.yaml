@@ -38,4 +38,5 @@ publications:
 publication_identities:
   Property Improvement: [permit_number]
   County: [parcel_identifier]
+  Tax: [parcel_identifier, tax_year]
   Mortgage: [loan_identifier]
