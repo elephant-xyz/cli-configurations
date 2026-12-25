@@ -27,7 +27,9 @@ function address(r) {
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
   if (
     !a ||
-    a.AddressProtected ||
+    a.AddressProtected !== false ||
+    a.IsDeleted ||
+    a.GeneralDelivery ||
     upper(a.AddressType) !== 'PROPERTY LOCATION' ||
     a.POBox ||
     a.RuralRoute ||
@@ -54,7 +56,7 @@ function address(r) {
     a.State,
     a.PostalCode,
   ].join(' ')
-  if (norm(r.MainAddress) !== norm(line)) throw Error('Conflicting street, unit or locality')
+  if (norm(r.MainAddress) !== norm(line)) throw invalidSourceRecord
   const [postal_code, plus] = a.PostalCode.split('-')
   return {
     street_number: upper(a.AddressLine1),
@@ -160,7 +162,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const { permit: r, contacts, inspections } = data
   if (
     r.PermitId?.toLowerCase() !== id.toLowerCase() ||
-    !r.Issued ||
+    r.Issued !== true ||
     !/^[-A-Z0-9.]+$/i.test(r.PermitNumber || '') ||
     !r.IssueDate
   )
@@ -172,7 +174,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     TotalFee < 0 ||
     Math.round(TotalFee * 100) !== Math.round((TotalPaidFee + TotalUnpaidFee) * 100)
   )
-    throw Error('Missing or conflicting permit fees')
+    throw invalidSourceRecord
   const site = address(r)
   const pin = clean(r.MainParcelNumber)
   if (
