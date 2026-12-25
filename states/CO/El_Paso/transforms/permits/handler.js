@@ -13,18 +13,23 @@ function issueDate(ms) {
   return new Date(ms - offset * 3600000).toISOString().slice(0, 10);
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
   const { captures, request_identifier: number } = input.captures;
   const capture = captures[0];
   const request = capture?.request;
   const query = request?.multiValueQueryString?.where;
-  if (captures.length !== 1 || capture.name !== 'permit' || request?.method !== 'GET' ||
+  if (captures.length !== 1 || !['permit', 'repeat'].includes(capture.name) || request?.method !== 'GET' ||
       request.url !== 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query' ||
       typeof number !== 'string' || !/^[A-Z0-9]+$/.test(number) || query?.length !== 1 ||
       query[0] !== "PermitNum='" + number + "'") throw Error('Expected one PPRBD permit request');
+  if (capture.name === 'repeat') return skip('REPEATED_PERMIT');
   const data = JSON.parse(await readCapture('permit'));
-  const p = data.features?.[0]?.attributes;
-  if (data.error || data.exceededTransferLimit || data.features?.length !== 1 ||
+  // The layer repeats some permits with a later date. The first entry is the permit.
+  const entries = (data.features ?? []).map(f => f.attributes).sort((a, b) => a.PermitDate - b.PermitDate);
+  const p = entries[0];
+  const facts = ({ OBJECTID, PermitDate, ...rest }) => JSON.stringify(rest);
+  if (entries.some(entry => facts(entry) !== facts(p))) return reject('CONFLICTING_PERMIT_RECORDS');
+  if (data.error || data.exceededTransferLimit ||
       !Number.isInteger(p?.OBJECTID) || p.PermitNum !== number || p.PermitDept !== 'B' ||
       !(p.EPC_BOCC_DistrictNum > 0) || p.StreetState !== 'CO')
     return reject('INVALID_PERMIT_RECORD');
