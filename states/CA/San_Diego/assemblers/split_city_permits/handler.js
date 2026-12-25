@@ -13,10 +13,13 @@ function* rows(lines) {
     start ??= line
     if ((text.split('"').length - 1) % 2) continue
     const cells = []
+    let more
     for (const [, quoted, plain, end] of text.matchAll(/(?:"((?:[^"]|"")*)"|([^",]*))(,|$)/gy)) {
       cells.push(quoted?.replaceAll('""', '"') ?? plain)
+      more = end
       if (!end) break
     }
+    if (more !== '') throw Error('Broken row in the San Diego permits at line ' + start)
     yield { line: start, cells }
     start = undefined
   }
@@ -45,6 +48,14 @@ export async function assemble({ sources, tools, emit }) {
     const facts = JSON.stringify(row)
     if (known === undefined) permits.set(id, { line, facts })
     else if (known?.facts !== facts) permits.set(id, null)
+  }
+  // The city entered some permits of its former system again: 2346625 is also PMT-2346625.
+  for (const [id, permit] of permits) {
+    const former = id.replace('PMT-', '')
+    if (former === id || !permits.has(former)) continue
+    const issued = (entry) => entry && JSON.parse(entry.facts)[4]
+    if (!permit || issued(permit) !== issued(permits.get(former))) permits.set(id, null)
+    permits.delete(former)
   }
   const stats = { records: 0, ambiguous: 0 }
   for (const [id, permit] of permits) {

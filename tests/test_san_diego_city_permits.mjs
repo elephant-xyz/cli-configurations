@@ -56,9 +56,17 @@ test('San Diego city: one record per construction permit, without the holder', a
   assert.equal(records[0].captures[0].provenance.row, 2)
 })
 
+test('San Diego city: a permit entered again in the new system is one permit', async () => {
+  const pair = (former, current) => split(csv([permit({ APPROVAL_ID: '7', ...former }), permit({ APPROVAL_ID: 'PMT-7', APPROVAL_STATUS: 'Closed', ...current })]))
+  const records = await pair()
+  assert.deepEqual(records.map((r) => [r.record_key, r.captures[0].json.APPROVAL_STATUS]), [['PMT-7', 'Closed']])
+  await assert.rejects(pair({}, { APPROVAL_ISSUE_DATE: '2024-06-03' }), /No San Diego/)
+})
+
 test('San Diego city: a cut off or changed file fails', async () => {
   await assert.rejects(split(csv([permit(), permit({ APPROVAL_ID: '2' })]).slice(0, -40)), /Broken/)
   await assert.rejects(split(csv([permit({ APPROVAL_SCOPE: 'a "b"' })]).slice(0, -90)), /Broken/)
+  await assert.rejects(split(csv([permit()]).replace('SAMPLE HOLDER', 'SAMPLE HOLDER,x"y"')), /Broken/)
   await assert.rejects(split(csv([permit()]).replace('GIS_ADDRESS', 'ADDRESS')), /Missing/)
   await assert.rejects(split(csv([])), /No San Diego/)
 })
@@ -68,7 +76,7 @@ test('San Diego city: publishes the permit, its address and its parcel', async (
   assert.deepEqual(files.property_improvement, {
     permit_number: 'PMT-1', improvement_type: 'GeneralBuilding', improvement_status: 'Completed',
     application_received_date: '2020-01-02', permit_issue_date: '2020-02-03', permit_close_date: '2020-05-06',
-    completion_date: '2020-05-06', contractor_type: null,
+    completion_date: null, contractor_type: null,
   })
   const { street_number, street_name, street_suffix_type, city_name, postal_code } = files.normalized_address
   assert.deepEqual([street_number, street_name, street_suffix_type, city_name, postal_code], ['100', 'SAMPLE OAK', 'Ave', 'SAN DIEGO', '92101'])
@@ -78,7 +86,7 @@ test('San Diego city: publishes the permit, its address and its parcel', async (
 })
 
 test('San Diego city: closing a permit is not completing the work', async () => {
-  for (const [APPROVAL_STATUS, status] of [['Closed', null], ['Cancelled', 'Cancelled'], ['Cancelled Utilization Not Met', 'Cancelled'], ['Issued', 'Permitted']]) {
+  for (const [APPROVAL_STATUS, status] of [['Closed', null], ['Cancelled', 'Cancelled'], ['Cancelled Utilization Not Met', 'Cancelled'], ['Issued', 'Permitted'], ['Completed', 'Completed']]) {
     const { property_improvement: p } = (await run({ APPROVAL_STATUS })).files
     assert.deepEqual([p.improvement_status, p.permit_close_date, p.completion_date], [status, '2020-05-06', null], APPROVAL_STATUS)
   }
@@ -91,7 +99,7 @@ test('San Diego city: improvement types', async () => {
     ['Approval - Construction - Electrical Pmt - PV Combo', 'Solar'], ['Photovoltaic - SB 379', 'Solar'], ['Electrical Pmt', 'Electrical'],
     ['No-Plan - Nonresidential/Multifamily - Mechanical', 'MechanicalHVAC'], ['No-Plan - Residential - Combination Mech/Elec/Plum', null],
     ['Fire Permit - Alarm', 'FireProtectionSystem'], ['Demolition Permit', 'Demolition'], ['Sign Permit', null],
-    ['Building Permit', 'PoolSpaInstallation', 'Pool or Spa/1 or 2 Family'], ['Combination Building Permit', 'ResidentialConstruction', 'One Family Detached'],
+    ['Building Permit', 'GeneralBuilding', 'Pool or Spa/1 or 2 Family'], ['Combination Building Permit', 'ResidentialConstruction', 'One Family Detached'],
     ['Building Permit', 'Demolition', 'Demo of 1 Family Houses'], ['Plumbing Permit ', 'Plumbing', 'One Family Detached'],
     ['Grading Permit', 'SiteDevelopment'], ['Building Permit', 'GeneralBuilding', 'Add/Alt 1 or 2 Fam, No Chg DU'],
   ]) assert.equal((await run({ APPROVAL_TYPE, JOB_BC_CODE_DESCRIPTION: JOB_BC_CODE_DESCRIPTION ?? '' })).files.property_improvement.improvement_type, expected, APPROVAL_TYPE)
@@ -114,7 +122,12 @@ test('San Diego city: addresses', async () => {
   assert.deepEqual(await read('4365 Sample Oak Dr, Suite 925, San Diego, CA'), ['4365', null, 'SAMPLE OAK', 'Dr', null, '925', 'SAN DIEGO', null])
   assert.deepEqual(await read("628 O'MEARA ST"), ['628', null, "O'MEARA", 'St', null, null, null, null])
   assert.deepEqual(await read('1122 BROADWAY Unit 2nd flr. '), ['1122', null, 'BROADWAY', null, null, '2ND FLR', null, null])
-  for (const line of ['', '  ', 'TEXAS 92116', ', San Diego, CA', '1381 PALM (SB) AV', '0 OAK ST', '100 E ST', '100 ST', '100 OAK ST Unit 7 & 8', '100 OAK ST Unit & 102',
+  assert.deepEqual(await read('5106 Sample Oak Dr 92114 [Pending]'), ['5106', null, 'SAMPLE OAK', 'Dr', null, null, null, '92114'])
+  assert.deepEqual(await read('5106 Sample Oak Dr, Unit 3B 92109'), ['5106', null, 'SAMPLE OAK', 'Dr', null, '3B', null, '92109'])
+  assert.deepEqual(await read('600 8TH AVENUE Unit Ste1'), ['600', null, '8TH', 'Ave', null, '1', null, null])
+  assert.deepEqual(await read('5106 Sample Oak Dr, #H27, San Diego, CA 92109'), ['5106', null, 'SAMPLE OAK', 'Dr', null, 'H27', 'SAN DIEGO', '92109'])
+  for (const line of ['', '  ', '100 OAK ST Unit P9-P11', '100 Oak St, #45/47, San Diego, CA 92109', '77117717 OAK ST', '100 HOA OAK ST', '100 tp1 OAK ST', '5726 7 OAK ST', '100 OAK SUITE H', '100 OAK ST Unit 101-320', '100 OAK ST Unit D1-2', '100 OAK ST Unit A-H',
+    '100 OAK ST Unit No suite', '100 OAK ST Unit 1thru 8', '100 OAK ST Unit Flrs 1', '100 OAK ST Unit 9Units', '100 OAK ST Unit TP2', 'TEXAS 92116', ', San Diego, CA', '1381 PALM (SB) AV', '0 OAK ST', '100 E ST', '100 ST', '100 OAK ST Unit 7 & 8', '100 OAK ST Unit & 102',
     '100 OAK ST Unit 105/ 106', '100 OAK ST Unit #101,102', '100 OAK ST, SAN DIEGO 92101', '100 OAK ST/ELM ST', '100 OAK ST Unit #', '100 OAK ST Unit', '100 OAK ST Unit 1 thru 4', '100 OAK ST Unit 8-plex', '100 OAK N E ST', '100 OAK ST Unit 7 [Other]', '100 OAK ST, San Diego, NV 92101'])
     assert.equal(await read(line), 'INVALID_SITUS_ADDRESS', line)
 })

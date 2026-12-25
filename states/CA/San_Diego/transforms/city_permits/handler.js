@@ -1,21 +1,26 @@
 const url = 'https://seshat.datasd.org/development_permits/approvals_issued_datasd.csv'
 
-// The city's own street codes.
+// The city's own street codes, and the full names in some addresses.
 const suffixes = { ST: 'St', AV: 'Ave', DR: 'Dr', RD: 'Rd', CT: 'Ct', WY: 'Way', BL: 'Blvd', PL: 'Pl', LN: 'Ln', CR: 'Cir',
-  TR: 'Ter', TL: 'Trl', PY: 'Pkwy', PT: 'Pt', RW: 'Row', SQ: 'Sq', CV: 'Cv', WK: 'Walk', HY: 'Hwy', ML: 'Mall', PZ: 'Plz', LP: 'Loop' }
+  TR: 'Ter', TL: 'Trl', PY: 'Pkwy', PT: 'Pt', RW: 'Row', SQ: 'Sq', CV: 'Cv', WK: 'Walk', HY: 'Hwy', ML: 'Mall', PZ: 'Plz', LP: 'Loop',
+  AVE: 'Ave', AVENUE: 'Ave', BLVD: 'Blvd', COURT: 'Ct', DRIVE: 'Dr', LANE: 'Ln', PLACE: 'Pl', ROAD: 'Rd', STREET: 'St' }
 const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+
+// Several units ("8-PLEX", "101-320", "FLRS 1 AND 2") or a remark.
+const notOneUnit = /^\d+ \d+$|\d[ .]*-[ .]*[A-Z]?\d|^[A-Z]-[A-Z]$|THRU|PLEX|UNITS|\b(?:TO|AND|ALL|SEE|VOID|CANCEL|NO [A-Z]+|TPP?\d*|HOA|FLRS|FLS|STES|BLDGS)\b/
+// A second number, a remark such as "TP" (temporary power) or a unit inside the street.
+const notOnlyStreet = /^(?:\d+[A-Z]?|TPP?\d*|HOA|PED|EV\d*|TMP|SPK|HM|MON) |\b(?:SUITE|STE|UNIT|APT|BLDG|FLOOR)\b/
 
 // "904 05TH AV Unit #7 [Pending]" or "904 05th Av, Unit 7, San Diego, CA 92101".
 function parseAddress(text) {
   const line = text.toUpperCase().replace(/\s*\[PENDING\]\s*$/, '').replace(/\s+/g, ' ').trim()
-  const [, site, city, zip, plus4] = /^(.*?)(?:, ([A-Z ]+?) ?, CA(?: (\d{5})(?:-(\d{4}))?)?)?$/.exec(line)
-  const [, street, printed] = /^(.*?)(?:,? UNIT\b(.*)|, ((?:SUITE|STE|APT|BLDG|FLOOR)\b.*))?$/.exec(site).flatMap((part) => part ?? [])
-  const unit = printed?.replace(/^(?:(?:STE|SUITE|UNIT|APT)\b|[#. -])+|[ .]+$/g, '').replace(/^BLDG\b[ .#]*/, 'BLDG ')
-  // Several units, or a number of units, are not one unit.
-  if (printed !== undefined && (/^\d+ \d+$|\b(?:THRU|TO|AND|PLEX|UNITS)\b/.test(unit) || !/^[A-Z0-9]+(?:[ .-]+[A-Z0-9]+)*$/.test(unit)))
+  const [, site, city, zip, plus4] = /^(.*?)(?:, ([A-Z ]+?) ?, CA)?(?:,? (9[12]\d{3})(?:-(\d{4}))?)?$/.exec(line)
+  const [, street, printed] = /^(.*?)(?:,? UNIT\b(.*)|, ((?:(?:SUITE|STE|APT|BLDG|FLOOR)\b|#).*))?$/.exec(site).flatMap((part) => part ?? [])
+  const unit = printed?.replace(/^(?:(?:STE|SUITE|UNIT|APT)(?=\b|\d)|[#. -])+|[ .]+$/g, '').replace(/^BLDG\b[ .#]*/, 'BLDG ')
+  if (printed !== undefined && (notOneUnit.test(unit) || !/^[A-Z0-9]+(?:[ .-]+[A-Z0-9]+)*$/.test(unit)))
     return null
-  const [, number, rest] = /^([1-9]\d*[A-Z]?(?: [1-9]\/[1-9])?) ([A-Z0-9 '-]+)$/.exec(street) ?? []
-  if (!number) return null
+  const [, number, rest] = /^([1-9]\d{0,4}[A-Z]?(?: [1-9]\/[1-9])?) ([A-Z0-9 '-]+)$/.exec(street) ?? []
+  if (!number || notOnlyStreet.test(rest)) return null
   const words = rest.split(' ')
   // "SANTALUZ VILLAGE GREEN E" or "EVENING CREEK N DR".
   const last = () => (words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null)
@@ -44,7 +49,6 @@ function permitType(type, job) {
   if (/demolition/i.test(type)) return 'Demolition'
   if (!/building|combination/i.test(type)) return null
   if (/^demo of/i.test(job)) return 'Demolition'
-  if (/^pool or spa/i.test(job)) return 'PoolSpaInstallation'
   if (/mobile home/i.test(job)) return 'MobileHomeRV'
   if (/^(?:one|two|three or four|five or more) family/i.test(job)) return 'ResidentialConstruction'
   return 'GeneralBuilding'
@@ -69,7 +73,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const valid = (day) => /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day)
   if (!valid(applied) || !valid(issued) || (closed && !valid(closed)) || applied > issued || (closed && closed < issued))
     return reject('INCONSISTENT_PERMIT_DATES')
-  const status = statuses[row.APPROVAL_STATUS] ?? null
 
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   await writeJson('source_http_request_permit', request)
@@ -78,12 +81,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property_improvement', {
     permit_number: number,
     improvement_type: permitType(row.APPROVAL_TYPE, row.JOB_BC_CODE_DESCRIPTION),
-    improvement_status: status,
+    improvement_status: statuses[row.APPROVAL_STATUS] ?? null,
     application_received_date: applied,
     permit_issue_date: issued,
     permit_close_date: closed || null,
-    // A permit also closes when it expires or is cancelled.
-    completion_date: status === 'Completed' && closed ? closed : null,
+    completion_date: null, // The file has no date for the finished work or the final inspection.
     contractor_type: null,
   })
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
