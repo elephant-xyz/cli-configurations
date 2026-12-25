@@ -69,15 +69,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     permit_required: permit.permit_required,
     ...(contractor?.name === 'OWNER/BUILDER' && { is_owner_builder: true }),
   })
-  // The captured document is the archive's record. The request that its publisher made is
-  // kept as the permit's origin, without a document, since we did not capture that site.
+  // Only the archive is a source of this record. Its document also has the request that the publisher made, but as a
+  // source here it would make the permit look like one we took from that site, see publication_priority.
   await writeJson('source_http_request', request)
-  await writeJson('original_http_request', origin)
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
   await link('property_improvement_has_source_http_request', 'property_improvement', 'source_http_request')
-  await link('property_improvement_has_source_http_request', 'property_improvement', 'original_http_request')
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permit)
   if (contractor && !/^(?:N\/A|TBD|OWNER\/BUILDER)$/.test(contractor.name)) {
     await writeJson('company', { name: contractor.name, sunbiz_document_number: contractor.sunbiz_document_number })

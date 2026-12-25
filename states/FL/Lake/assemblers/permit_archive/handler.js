@@ -82,7 +82,7 @@ export function* permits(read, from = root) {
 }
 
 export async function assemble({ sources, params, tools, emit }) {
-  const files = sources.atlas_permits
+  const files = sources.permit_archive
   const archive = files?.[0]?.captures?.[0]
   if (files?.length !== 1 || files[0].captures.length !== 1 || archive.name !== 'archive' || Object.keys(params ?? {}).length)
     throw Error('Expected one Lake permit archive')

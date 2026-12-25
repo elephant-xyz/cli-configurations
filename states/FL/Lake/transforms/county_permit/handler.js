@@ -1,0 +1,130 @@
+const url = 'https://c.lakecountyfl.gov/offices/building_services/permit_activity_reports/permits_issued_by_type.aspx'
+
+// The county's permit types. Zoning, signs, tents, towers, plan reviews and changes of use have no type in the lexicon.
+const types = {
+  Roofing: 'RF RFR RFC CRF CRFW ROR ROC ARO',
+  ResidentialConstruction: 'SF SFW SA TF TR FF FFW RA ARSR',
+  CommercialConstruction: 'OB OBW SR SRW SS SSW SC SCW SE SEW HI HIW HM HMW IB IBW PG PGW CR CRW AR ARW ARSC BO BOW CA CAW ASC SBC FDC',
+  BuildingAddition: 'RD GA ADR ADC',
+  GeneralBuilding: 'NR NRW CD OS SB SBR ASR GHR GHC FD FDW FDR CC CCR CCC RW',
+  MechanicalHVAC: 'MC MCR MACR MACC MCC MCCA CMC MKHC MWIC BGMC',
+  Electrical: 'EL ELR ELC ELRA CEL LV LVAS GER GEC BGEL',
+  Plumbing: 'PL PLR PLC CPL BGPL DWTS',
+  GasInstallation: 'GS GSR GSC CGS FT FTW',
+  PoolSpaInstallation: 'RP POR POC CP CPW PAG CPM PMC PMR PR PA',
+  ScreenEnclosure: 'PER PEC ACR ACC',
+  ExteriorOpeningsAndFinishes: 'WD WDR WDC VS VSR VSC BGWD',
+  Solar: 'SL SLVR SLVC SLTR SLTC SLRR BGSL',
+  LandscapeIrrigation: 'IR IRR IRC LS',
+  FireProtectionSystem: 'FS FSR FSC FSA FALR FALC FAAE FAC FE FEPE FMR FMC WT ERCS LL SP AL ALPE',
+  MobileHomeRV: 'MH MHW MK AM PM',
+  StructureMove: 'MV MVW',
+  Demolition: 'DM',
+  DockAndShore: 'MRNR MRNC',
+  Fencing: 'WFR WFC WFRW WFCW',
+  UtilitiesConnection: 'PW',
+  SiteDevelopment: 'SD',
+}
+const actions = {
+  New: 'SF SFW SA TF POR PAG POC MCR',
+  Addition: 'RD GA ADR ADC AM',
+  Alteration: 'RA ARSR ARSC BO BOW CA CAW CPM PMC PMR FSA FAAE',
+  Replacement: 'RF RFR RFC CRF CRFW MACR MACC MCCA ELRA',
+  Repair: 'PR',
+  Remove: 'DM PA',
+}
+// An expired or closed permit does not say what became of the work.
+const statuses = {
+  Completed: 'COED FINAL FINALED', Cancelled: 'CANCEL VOID REVOKE', InProgress: 'INSPECT',
+  Permitted: 'ISSUED RENEWED', Planned: 'APPLY READY', OnHold: 'SUSPEND',
+}
+const find = (map, code) => Object.keys(map).find(key => map[key].split(' ').includes(code)) ?? null
+
+const suffixes = {
+  Ave: 'AV AVE AVENUE', Aly: 'ALLEY ALY', Blvd: 'BV BLVD BOULEVARD', Bnd: 'BEND BND', Cir: 'CR CIR CIRCLE', Ct: 'CT COURT',
+  Cv: 'COVE CV', Dr: 'DR DRIVE', Hwy: 'HY HWY HIGHWAY', Ln: 'LN LANE', Lndg: 'LANDING LNDG', Loop: 'LP LOOP', Pass: 'PASS',
+  Path: 'PATH', Pkwy: 'PY PKWY PARKWAY', Pl: 'PL PLACE', Pt: 'PT', Rd: 'RD ROAD', Run: 'RUN', Sq: 'SQ SQUARE',
+  St: 'ST STREET', Ter: 'TER TERR TERRACE', Trl: 'TL TRL TRAIL', Walk: 'WALK', Way: 'WY WAY',
+}
+const suffixOf = word => find(suffixes, word)
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+
+/** The site as "number direction street suffix  unit". It has no city, and a street that cannot be read stays empty. */
+function site(text) {
+  // The appraiser writes US HIGHWAY and GRACES, the county's list also U.S. HWY. and GRACE'S.
+  const [, number, pre, rest] = /^(\d*) *(?:([NS][EW]?|[EW]) +(?=\S))?(.*?) *$/.exec(text.toUpperCase().replace(/[.']/g, ''))
+  // Two spaces or more come before the unit, and sometimes before the suffix.
+  const [, street, unit] = /^(.*\S) {2,}(\S+(?: \S+)*)$/.exec(rest) ?? [, rest, '']
+  // The county's list writes GRAYS AIRPORT RD as GRAY S AIRPORT RD too, and adds a town in parentheses.
+  const words = street.replace(/\([^)]*\)/g, ' ').replace(/([A-Z]{3}) S (?=[A-Z])/g, '$1S ').trim().split(/ +/)
+  const both = !suffixOf(words.at(-1)) && suffixOf(unit)
+  if (both) words.push(unit)
+  const post = words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null
+  const suffix = words.length > 1 ? suffixOf(words.at(-1)) : null
+  if (suffix) words.pop()
+  const name = words.join(' ')
+  const good = /^[A-Z0-9][A-Z0-9 &\/-]*$/.test(name) && (/[A-Z]/.test(name) || suffix === 'Hwy') &&
+    // The first three are the lexicon's own rule.
+    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|PERMITS|CONFIDENTIAL|RIGHT OF WAY|PO BOX|\b(?:UNKNOWN|UNASSIGNED|VACANT|COMMON AREA|NO ADDRESS|TBD)\b/.test(name)
+  const [, id] = /^(?:(?:UNIT|APT|STE|SUITE|LOT|BLDG|BLD|TRACT)\b)?[ #]*([A-Z]{0,2}-?\d+(?:-?[A-Z])?|[A-Z])$/.exec(both ? '' : unit) ?? []
+  return {
+    street_number: good && Number(number) ? number : null,
+    street_pre_directional_text: (good && pre) || null,
+    street_name: good ? name : null,
+    street_suffix_type: good ? suffix : null,
+    street_post_directional_text: good ? post : null,
+    // The list repeats some house numbers as the lot, and a lone N, S, E or W may be a direction.
+    unit_identifier: good && id && id !== number && !direction.test(id) ? id : null,
+    route_number: null, city_name: null, postal_code: null, plus_four_postal_code: null,
+    county_name: 'Lake', state_code: 'FL', country_code: 'US',
+  }
+}
+
+function day(text) {
+  const parts = /^(\d\d?)\/(\d\d?)\/(\d{4}) /.exec(text)
+  return parts ? [parts[3], parts[1].padStart(2, '0'), parts[2].padStart(2, '0')].join('-') : null
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+  const captures = input.captures.captures
+  const request = captures[0]?.request
+  if (captures.length !== 1 || captures[0].name !== 'permit' || request?.method !== 'POST' || request.url !== url ||
+      !/(?:^|&)__EVENTTARGET=lbExcelExport(?:&|$)/.test(request.body))
+    return reject('INVALID_PERMIT_REQUEST')
+  const row = JSON.parse(await readCapture('permit'))
+  if (!/^\d+$/.test(row.PERMIT_NBR)) return reject('INVALID_PERMIT_NUMBER')
+  let folio = row.FOLIO_NBR.trim().replace(/-/g, '')
+  if (/^\d-/.test(row.FOLIO_NBR) && row.SECTION.trim() === '0' + folio[0]) folio = '0' + folio
+  if (!/^\d{6}[A-Z0-9]{12}$/.test(folio) || /^0+$/.test(folio)) return reject('INVALID_PARCEL_IDENTIFIER')
+
+  const type = row.TYPE.trim()
+  const status = find(statuses, row.STATUS.trim())
+  const [applied, issued, final] = [row.APPL_DATE, row.ISSD_DATE, row.FINL_DATE].map(day)
+  await writeJson('address', site(row.ADDR))
+  await writeJson('parcel', { parcel_identifier: folio })
+  await writeJson('property_improvement', {
+    permit_number: row.PERMIT_NBR,
+    application_received_date: applied,
+    permit_issue_date: issued,
+    // A completion before the issue date contradicts itself.
+    completion_date: status === 'Completed' && final && !(final < issued) ? final : null,
+    improvement_type: find(types, type),
+    improvement_status: status,
+    improvement_action: find(actions, type),
+    contractor_type: null,
+    is_owner_builder: row.APPL_TYPE === 'OW' || null,
+  })
+  // The state fields of the form, 30 kB long, stay in the prepared archive.
+  await writeJson('source_http_request', {
+    ...request, body: request.body.split('&').filter(field => !/^__(?!EVENTTARGET)/.test(field)).join('&'),
+  })
+  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
+  await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
+  await link('property_improvement_has_address', 'property_improvement', 'address')
+  await link('property_improvement_has_source_http_request', 'property_improvement', 'source_http_request')
+  await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permit)
+  if (row.DBA && row.APPL_TYPE !== 'OW') {
+    await writeJson('company', { name: row.DBA.trim(), sunbiz_document_number: null })
+    await link('property_improvement_has_contractor', 'property_improvement', 'company')
+  }
+}
