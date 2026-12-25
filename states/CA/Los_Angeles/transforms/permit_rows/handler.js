@@ -10,7 +10,8 @@ const directions = { N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE
 function address(line, zip) {
   // "100", "100 1/2", "100-102", "100-100 1/2" and "100 1/4-1/2" are house numbers as the city prints them.
   const [, number, rest] = /^([1-9]\d*[A-Z]?(?: \d\/\d)?(?:-(?:\d+[A-Z]?(?: \d\/\d)?|\d\/\d))?) (.+)$/
-    .exec((line ?? '').toUpperCase().replace(/[."()]/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim()) ?? [];
+    .exec((line ?? '').toUpperCase().replace(/[."()]/g, '').replace(/'(\w)'|'(?=S\b)/g, '$1').replace(/,/g, ' ')
+      .replace(/\s+/g, ' ').trim().replace(/^(\d+) -+(?=\d)/, '$1-')) ?? [];
   if (!number) return null;
   // "100 #4 N SAMPLE PL" and "100 1-5 W SAMPLE AVE" have the unit before the street. "AVE 41" is Avenue 41.
   const street = rest.replace(/^(#\S+|\d\S*(?= [NSEW] )) (.+)$/, '$2 $1').replace(/^((?:[NSEW] )?)AVE? (?=\d)/, '$1AVENUE ');
@@ -23,9 +24,10 @@ function address(line, zip) {
   // The unit follows the suffix and its direction. One letter after "N SAMPLE AVE" is a unit, not a second direction.
   // "9 ST" in "GRAND AVE 9 ST FL" is not a street with a suffix.
   const end = parts.findLastIndex((s, i) => i && suffixes[s] && !/^\d+$/.test(parts[i - 1]));
-  // Without a suffix, a unit starts with a digit ("CENTURY PARK EAST 1200"). "AVENUE 66" is a street name.
+  const named = /^(?:AVENUE (?:\d+|OF THE STARS)|BROADWAY)(?= |$)/.exec(parts.join(' '))?.[0].split(' ').length;
+  // Without a suffix, a unit starts with a digit ("CENTURY PARK EAST 1200").
   const from = end > 0 ? end + 1 + (parts[end + 1] in directions && parts[end + 1].length > (pre ? 1 : 0)) :
-    /^AVENUE \d+( |$)/.test(parts.join(' ')) ? 2 : parts.findIndex((s, i) => i && /^\d/.test(s));
+    named ?? parts.findIndex((s, i) => i && /^\d/.test(s));
   if (from > 0) unit = parts.splice(from).join(' ') + unit;
   const post = parts.length > 1 && directions[parts.at(-1)] || null;
   if (post) parts.pop();
@@ -33,12 +35,15 @@ function address(line, zip) {
   if (suffix) parts.pop();
   const name = parts.join(' ');
   if (/^[^A-Z\d]/.test(name) || !suffix && !/[A-Z]/.test(name)) return null;
+  unit = unit.replace(/#/g, ' ').replace(/^ *(?:UNIT|APT|APARTMENT|STE|SUITE)(?![A-Z])[ -]*/, '').replace(/\s+/g, ' ').trim();
   const postal = /^(\d{5})(?:-(\d{4}))?$/.exec(zip);
   return {
-    street_number: number, street_pre_directional_text: pre, street_name: name,
+    street_number: number, street_pre_directional_text: pre,
+    // The schema refuses a street that is named like a direction, such as "E ST".
+    street_name: /\b(?:NE|NW|SE|SW)\b|^[ENSW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[ENSW]$/.test(name) ? null : name,
     street_suffix_type: suffix, street_post_directional_text: post,
-    unit_identifier: unit.replace(/#/g, ' ').replace(/^ *(?:UNIT|APT|APARTMENT|STE|SUITE)(?![A-Z])[ -]*/, '')
-      .replace(/\s+/g, ' ').trim() || null,
+    // "TEMP" is a temporary power pole.
+    unit_identifier: /^(?:TEMP(?: POWER)?|N\/?A|NONE|TBD)?$/.test(unit) ? null : unit,
     route_number: null, city_name: null, county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
     postal_code: postal?.[1] ?? null, plus_four_postal_code: postal?.[2] ?? null,
   };
@@ -48,7 +53,7 @@ function address(line, zip) {
 function category({ permit_type: type = '', permit_group: group, work_desc: work, solar }) {
   if (/solar/i.test(type) || solar === 'Y') return 'Solar';
   if (/pool|spa\b/i.test(type)) return 'PoolSpaInstallation';
-  if (/addition/i.test(type)) return 'BuildingAddition';
+  if (/^Bldg-Addition/i.test(type)) return 'BuildingAddition';
   if (/demolition/i.test(type)) return 'Demolition';
   if (/plumb/i.test(type)) return 'Plumbing';
   if (/electrical/i.test(type)) return 'Electrical';
@@ -56,9 +61,10 @@ function category({ permit_type: type = '', permit_group: group, work_desc: work
   if (/fire sprinkler/i.test(type)) return 'FireProtectionSystem';
   if (/grading/i.test(type)) return 'SiteDevelopment';
   if (group !== 'Building') return null;
-  if (/alter|repair/i.test(type) && /\b(?:re-?roof|roofing)/i.test(work)) return 'Roofing';
-  if (/alter|repair/i.test(type) && /replace\b.*\b(?:windows?|doors?)\b/i.test(work)) return 'ExteriorOpeningsAndFinishes';
-  return 'GeneralBuilding';
+  if (/relocation/i.test(type)) return 'StructureMove';
+  if (!/alter|repair/i.test(type)) return 'GeneralBuilding';
+  if (/\b(?:re-?roof|roofing)/i.test(work)) return 'Roofing';
+  return /replace\b.*\b(?:windows?|doors?)\b/i.test(work) ? 'ExteriorOpeningsAndFinishes' : 'GeneralBuilding';
 }
 
 function action(row) {
@@ -66,7 +72,7 @@ function action(row) {
   if (/addition/i.test(row.permit_type)) return 'Addition';
   if (/demolition/i.test(row.permit_type)) return 'Remove';
   if (/re-?plaster|repair/i.test(row.work_desc)) return 'Repair';
-  if (/replace|re-?roof/i.test(row.work_desc)) return 'Replacement';
+  if (/(?<!not )replace(?!ment (?:cost|value))|re-?roof/i.test(row.work_desc)) return 'Replacement';
   if (/alteration|remodel|revise/i.test(row.work_desc)) return 'Alteration';
   return null;
 }
@@ -93,7 +99,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const name = 'property_improvement';
   const source = 'source_http_request';
   await writeJson(source, capture.request);
-  await link('source_http_request_has_source_document', source, input.capture_documents[capture.name]);
+  const document = input.capture_documents?.[capture.name];
+  if (document) await link('source_http_request_has_source_document', source, document);
   await writeJson('normalized_address', normalized);
   await link('normalized_address_has_source_http_request', 'normalized_address', source);
   await writeJson(name, {
@@ -102,12 +109,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_type: category(row), improvement_action: action(row),
     improvement_status: finaled || /^Cof[CO] (?:Issued|Corrected)$/.test(row.status_desc) ? 'Completed' :
       row.status_desc === 'Issued' ? 'Permitted' : null,
-    permit_close_date: finaled ? day(row.status_date, issued) : null,
+    permit_close_date: finaled || row.status_desc === 'Permit Closed' ? day(row.status_date, issued) : null,
     completion_date: null, contractor_type: null,
   });
   await link('property_improvement_has_source_http_request', name, source);
   await link('property_improvement_has_address', name, 'normalized_address');
-  if (/^\d{10}$/.test(row.apn)) {
+  if (/^(?!(\d)\1{9})\d{10}$/.test(row.apn)) {
     await writeJson('parcel', { parcel_identifier: row.apn });
     await link('parcel_has_property_improvement', 'parcel', name);
     await link('parcel_has_source_http_request', 'parcel', source);

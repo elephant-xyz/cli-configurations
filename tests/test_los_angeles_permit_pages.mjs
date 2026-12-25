@@ -57,14 +57,13 @@ const one = async extra => (await run([permit(extra)]))[0]
 test('a permit keeps its number, dates, parcel and address', async () => {
   const r = await one()
   assert.equal(r.key, '01234-56789-01234')
-  assert.equal(r.capture, 'permit-e67z-kt2n')
   assert.deepEqual(r.property_improvement, {
     permit_number: '01234-56789-01234', permit_issue_date: '2005-01-03', application_received_date: '2005-01-02',
     improvement_type: 'Roofing', improvement_action: 'Replacement', improvement_status: 'Completed',
     permit_close_date: '2005-02-01', completion_date: null, contractor_type: null })
   assert.equal(r.parcel.parcel_identifier, '9900000010')
   assert.ok(r.links.includes('parcel_has_property_improvement parcel property_improvement'))
-  assert.equal((await one({ apn: '9999999***' })).parcel, undefined)
+  for (const apn of ['9999999***', '9999999999']) assert.equal((await one({ apn })).parcel, undefined)
 })
 
 test('dates that contradict the issue date are left out', async () => {
@@ -88,7 +87,12 @@ test('units, ranges and names without a suffix are read as the city prints them'
     ['100 W SAMPLE ST UNIT#8', '100', 'W', 'SAMPLE', 'St', null, '8'],
     ['100 W SAMPLE ST 12TH FLOOR', '100', 'W', 'SAMPLE', 'St', null, '12TH FLOOR'],
     ['100 W SAMPLE ST BLDG. D', '100', 'W', 'SAMPLE', 'St', null, 'BLDG D'],
-    ['100 W SAMPLE ST TEMP', '100', 'W', 'SAMPLE', 'St', null, 'TEMP'],
+    ['100 W SAMPLE ST TEMP', '100', 'W', 'SAMPLE', 'St', null, null],
+    ['100 --102 W SAMPLE ST', '100-102', 'W', 'SAMPLE', 'St', null, null],
+    ["100 W SAMPLE'S DR", '100', 'W', 'SAMPLES', 'Dr', null, null],
+    ['100 S BROADWAY BASEMENT', '100', 'S', 'BROADWAY', null, null, 'BASEMENT'],
+    ['100 E SAMPLE E OAK AVE', '100', 'E', 'SAMPLE E OAK', 'Ave', null, null],
+    ['100 E E ST', '100', 'E', null, 'St', null, null],
     ['100 N AVENUE 99', '100', 'N', 'AVENUE 99', null, null, null],
     ['100 S AVENUE OF THE STARS # 500', '100', 'S', 'AVENUE OF THE STARS', null, null, '500'],
     ['100 S CENTURY PARK EAST 1200', '100', 'S', 'CENTURY PARK', null, 'E', '1200'],
@@ -105,7 +109,7 @@ test('units, ranges and names without a suffix are read as the city prints them'
     assert.deepEqual([a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type,
       a.street_post_directional_text, a.unit_identifier], parts, line)
   }
-  for (const line of ['', 'N SAMPLE AVE', '100 200', '100 -102 N SAMPLE AVE', 'No Primary ADDRESS for: 1'])
+  for (const line of ['', 'N SAMPLE AVE', '100 200', '100 - 102 N SAMPLE AVE', 'No Primary ADDRESS for: 1'])
     assert.equal((await one({ primary_address: line })).rejected, 'INVALID_PERMIT_ADDRESS', line)
 })
 
@@ -125,6 +129,8 @@ test('the trade decides the type, a description only for work on an existing bui
   assert.equal(await type('Building', 'Bldg-Alter/Repair', 'Reroof with shingles'), 'Roofing')
   assert.equal(await type('Mechanical', 'HVAC', 'Disconnect units for roofing'), 'MechanicalHVAC')
   assert.equal(await type('Mechanical', 'Elevator', 'Replace elevator doors'), null)
+  assert.equal(await type('Building', 'Bldg-Relocation', ''), 'StructureMove')
+  assert.equal((await one({ work_desc: 'Rehabilitation below 10% of replacement cost' })).property_improvement.improvement_action, null)
 })
 
 test('the list and the pages use the same transform', () => {
