@@ -29,12 +29,19 @@ const descriptions = [
   [/^(?:NEW |NC[ -]*)?(?:N?SFR|SFRD|SINGLE FAMILY)\b/, 'ResidentialConstruction'],
   [/^(?:TWO|5 OR MORE|3 & 4|2,3,& 4) FAMILY BL/, 'ResidentialConstruction'],
   [/\bMOBILE HOME\b/, 'MobileHomeRV'],
-  [/\bSCREEN|\bPOOL ENCLOSURE/, 'ScreenEnclosure'],
-  [/\bRE-? ?ROOF|\bROOF\b/, 'Roofing'],
+  [/\bSOLAR\b/, 'Solar'],
+  // Not work beside a pool or below a roof, such as POOL FENCE or UNDER EXISTING ROOF
+  [
+    /^(?:(?:NEW|ADD|INSTALL|RES|RESIDENTIAL|CONCRETE|GUNITE|FIBERGLASS|(?:IN|ABOVE)[ -]?GROUND|SWIMMING) )*POOL(?:$| (?:PTO|IN ?GROUND|ABOVE GROUND|PERMIT|AND|WITH|W)\b)/,
+    'PoolSpaInstallation',
+  ],
+  [/\bSCREEN|\bPOOL\b.*\bENCL|\bENCL.*\bPOOL\b/, 'ScreenEnclosure'],
+  [
+    /\bRE-? ?ROOF|^ROOF\b(?! OVER| MOUNT)|\b(?:NEW|REPLACE|REPAIR|SHINGLE|SLOPE) ROOF\b(?! OVER)/,
+    'Roofing',
+  ],
   [/\bWINDOWS?\b|\bDOORS?\b|\bSIDING\b/, 'ExteriorOpeningsAndFinishes'],
   [/\bSHUTTERS?\b|\bAWNINGS?\b/, 'ShutterAwning'],
-  [/\bSOLAR\b/, 'Solar'],
-  [/\bPOOL\b/, 'PoolSpaInstallation'],
   [/\bFENC(?:E|ING)\b/, 'Fencing'],
   [/^WELL\/PUMP/, 'WellPermit'],
   [/^MECHANICAL\b|\bHVAC\b|\bA\/C\b|\bAC (?:CH|SYSTEM|UNIT)|\bHEAT PUMP\b/, 'MechanicalHVAC'],
@@ -53,25 +60,23 @@ const descriptions = [
   ],
 ]
 
-function permitOf(row, year) {
+function permitOf(row, exported) {
   // An unusable date is left out, the permit is kept. 1905-03-14 is the bare number 1900.
-  const date = (value) =>
-    value && value >= '1910' && Number(value.slice(0, 4)) <= year ? value : null
+  const date = (value) => (value && value >= '1910' && value <= exported ? value : null)
   const issued = date(row.PERMDT)
   const completed = date(row.COMPL_DATE)
   // A completion before the issue date contradicts itself.
-  const done = completed && (!issued || completed >= issued) ? completed : null
   const work = clean(row.WORK_DESC).toUpperCase()
-  const type =
-    reasons[row.WHY] ??
-    descriptions.find(([pattern]) => pattern.test(work))?.[1] ??
-    broadReasons[row.WHY] ??
-    null
+  const cancelled = /^\W*(?:CANCEL|VOID)/.test(work)
+  const done = !cancelled && completed && (!issued || completed >= issued) ? completed : null
+  const named = descriptions.find(([pattern]) => pattern.test(work))
+  const type = reasons[row.WHY] ?? (named ? named[1] : (broadReasons[row.WHY] ?? null))
   return {
-    permit_number: clean(row.NUM) || null,
+    // As written: on one parcel " 3491D" and "3491D" are two permits.
+    permit_number: clean(row.NUM) ? row.NUM : null,
     permit_issue_date: issued,
     improvement_type: type,
-    improvement_status: done ? 'Completed' : 'Permitted',
+    improvement_status: cancelled ? 'Cancelled' : done ? 'Completed' : 'Permitted',
     improvement_action: type === 'Demolition' ? 'Remove' : null,
     completion_date: done,
     contractor_type: null,
@@ -83,7 +88,7 @@ const suffixes =
   /^(?:ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|XING|LNDG|BND|PARK|ALY|FWY|STA|VL|LDG)$/
 const noStreet =
   /^$|^NO (?:ST(?:R?E+T|RESET)?|ROAD|SITUS|PHYSICAL ADDRESS)\b| - NO (?:ROAD|NAME)$|\bNOT AVAIL|^VACANT$|^MULTIPLE LOCATIONS$|^ALL (?:SUBDIVISION )?STREETS$|^RIGHT OF WAY$/
-/** Where the parcel is. A street that is missing or malformed stays empty. */
+/** The first address of the parcel, as in the County group. A street that is missing or malformed stays empty. */
 function address(situs) {
   const [number, more, pre, street, suffix, post, unitText, cityText, zip] = [
     'ADRNO',
@@ -160,12 +165,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     provenance.kind !== 'extract'
   )
     return reject('UNEXPECTED_PERMIT_EXPORT')
-  const { parcel, situs, permits } = JSON.parse(await readCapture('permits'))
+  const { exported, parcel, situs, permits } = JSON.parse(await readCapture('permits'))
   const key = permits?.[0]?.PARID
   if (
-    !Number.isSafeInteger(key) ||
-    permits.some((p) => p.PARID !== key) ||
-    (situs && situs.PARID !== key) ||
+    !/^\d+$/.test(key) ||
+    !/^20\d\d-\d\d-\d\d$/.test(exported) ||
+    [...permits, ...situs].some((row) => row.PARID !== key) ||
     (parcel && (parcel.PARID !== key || !/^\d{4}[A-Z0-9]{8}$/.test(parcel.ALT_ID))) ||
     (!parcel && permits.length !== 1)
   )
@@ -183,17 +188,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     'source_http_request',
     input.capture_documents.permits,
   )
-  await emit('normalized_address', address(situs))
-  if (parcel) await emit('property', propertyOf(parcel))
-  // The appraiser no longer lists this parcel; its own key is the only number left.
-  else await emit('parcel', { parcel_identifier: String(key) })
+  await emit('normalized_address', address(situs[0]))
+  // The appraiser no longer lists some parcels; its own key is the only number left.
+  const owner = parcel ? 'property' : 'parcel'
+  await emit(owner, parcel ? propertyOf(parcel) : { parcel_identifier: key })
 
   const companies = new Map()
   for (const [i, row] of permits.entries()) {
     const file = 'property_improvement_' + (i + 1)
-    await emit('property_improvement', permitOf(row, row.TAXYR), file)
-    if (parcel) await link('property_has_property_improvement', 'property', file)
-    else await link('parcel_has_property_improvement', 'parcel', file)
+    await emit('property_improvement', permitOf(row, exported), file)
+    await link(owner + '_has_property_improvement', owner, file)
     // The lexicon allows one address for each group, and all permits here are on the same parcel.
     if (!i) await link('property_improvement_has_address', file, 'normalized_address')
     const contractor = clean(row.CONTRACTOR).toUpperCase()

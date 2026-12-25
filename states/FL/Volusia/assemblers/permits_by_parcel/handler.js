@@ -51,14 +51,17 @@ function definition(page, names) {
   return { columns: names.map((name) => [name, columns[name]]), rows: u32(page, 16), read: 0 }
 }
 
+function check(valid) {
+  if (!valid) throw Error('The export has a damaged row')
+}
+
 function bounds(page, row) {
   const start = u16(page, 14 + row * 2)
   if (start & 0x4000) throw Error('A row was moved to another page')
-  return {
-    deleted: !!(start & 0x8000),
-    from: start & 0x1fff,
-    end: row ? u16(page, 12 + row * 2) & 0x1fff : PAGE,
-  }
+  const from = start & 0x1fff
+  const end = row ? u16(page, 12 + row * 2) & 0x1fff : PAGE
+  check(row < u16(page, 12) && from >= 14 + u16(page, 12) * 2 && from <= end && end <= PAGE)
+  return { deleted: !!(start & 0x8000), from, end }
 }
 
 function read(type, page, from, to, memos) {
@@ -72,12 +75,18 @@ function read(type, page, from, to, memos) {
       .slice(0, 10)
   if (type === 10) return text(page, from, to)
   if (type !== 12) throw Error('Unexpected column type ' + type)
+  check(to - from >= 12)
   const size = u32(page, from)
-  if (size & 0x80000000) return text(page, from + 12, to)
+  const length = size & 0x3fffffff
+  if (size & 0x80000000) {
+    check(length === to - from - 12)
+    return text(page, from + 12, to)
+  }
   const memo = memos.get(u32(page, from + 4) >>> 8)
   if (!(size & 0x40000000) || !memo) throw Error('Unsupported long text')
-  const { from: start } = bounds(memo, page[from + 4])
-  return text(memo, start, start + (size & 0x3fffffff))
+  const { deleted, from: start, end } = bounds(memo, page[from + 4])
+  check(!deleted && length === end - start)
+  return text(memo, start, end)
 }
 
 function* rowsOf(page, table, memos) {
@@ -86,22 +95,29 @@ function* rowsOf(page, table, memos) {
     if (deleted) continue
     const count = u16(page, from)
     const present = end - Math.ceil(count / 8)
+    check(present - 2 >= from + 2)
     const variables = u16(page, present - 2)
+    // The variable values lie between the fixed ones and the list of their offsets.
+    const list = present - 4 - variables * 2
+    check(list >= from + 2)
+    const offset = (i) => from + u16(page, list + (variables - i) * 2)
     const record = {}
     for (const [name, { type, number, variable, fixed }] of table.columns) {
       record[name] = null
       if (number >= count || !(page[present + (number >> 3)] & (1 << (number & 7)))) continue
-      if (variable === null) record[name] = read(type, page, from + 2 + fixed)
-      else if (variable < variables) {
-        const start = from + u16(page, present - 4 - variable * 2)
-        const stop = from + u16(page, present - 6 - variable * 2)
-        record[name] = read(type, page, start, stop, memos)
-      }
+      const start = variable === null ? from + 2 + fixed : offset(variable)
+      const stop = variable === null ? start + (type === 4 ? 4 : 8) : offset(variable + 1)
+      check((variable === null || variable < variables) && start >= from + 2)
+      check(start <= stop && stop <= (variable === null ? offset(0) : list))
+      record[name] = read(type, page, start, stop, memos)
     }
     table.read++
     yield record
   }
 }
+
+const sortKey = ({ PERMDT, NUM }) => (PERMDT ?? '') + ' ' + (NUM ?? '')
+const byDateAndNumber = (a, b) => (sortKey(a) < sortKey(b) ? -1 : Number(sortKey(a) > sortKey(b)))
 
 export async function assemble({ sources, params, tools, emit }) {
   const captures = sources.cama_export?.[0]?.captures
@@ -145,15 +161,22 @@ export async function assemble({ sources, params, tools, emit }) {
     else if (u32(page, 4) === longValues) memos.set(number, page.slice())
     else if (u32(page, 4) === catalogPage) names.push(page.slice())
   }
-  const catalog = definition(definitions.get(catalogPage), ['Id', 'Name'])
+  const catalog = definition(definitions.get(catalogPage), ['Id', 'Name', 'DateCreate'])
   const tables = new Map()
+  let exported
   for (const page of names)
-    for (const { Id, Name } of rowsOf(page, catalog)) {
+    for (const { Id, Name, DateCreate } of rowsOf(page, catalog)) {
       const name = Name.replace(/^VCPA_CAMA_/, '')
-      if (Object.hasOwn(wantedColumns, name) && definitions.has(Id))
-        tables.set(Id, { name, ...definition(definitions.get(Id), wantedColumns[name].split(' ')) })
+      if (!Object.hasOwn(wantedColumns, name) || !definitions.has(Id)) continue
+      tables.set(Id, { name, ...definition(definitions.get(Id), wantedColumns[name].split(' ')) })
+      if (name === 'PERMITS') exported = DateCreate
     }
-  if (tables.size !== Object.keys(wantedColumns).length)
+  if (
+    [...tables.values()]
+      .map(({ name }) => name)
+      .sort()
+      .join() !== 'PARCEL,PERMITS,SITUS'
+  )
     throw Error('Expected one table each of ' + Object.keys(wantedColumns).join(', '))
 
   const wanted = ids && new Set(ids)
@@ -163,9 +186,11 @@ export async function assemble({ sources, params, tools, emit }) {
     for (const [, page] of pages()) {
       const table = page[0] === 1 && tables.get(u32(page, 4))
       if (!table) continue
-      for (const row of rowsOf(page, table, memos))
+      for (const row of rowsOf(page, table, memos)) {
+        row.PARID = String(row.PARID)
         if (table.name !== 'PARCEL' || row.ROLLTYPE === 'REAL')
-          store.put(String(row.PARID), [table.name, row])
+          store.put(row.PARID, [table.name, row])
+      }
     }
     for (const { name, rows, read } of tables.values())
       if (rows !== read) throw Error(`${name} has ${rows} rows, but ${read} were read`)
@@ -180,8 +205,7 @@ export async function assemble({ sources, params, tools, emit }) {
       for (const [PARID, { PERMITS, PARCEL, SITUS }] of groups) {
         if (!PERMITS.length) continue
         if (PARCEL.length > 1) throw Error('A parcel is listed twice')
-        const order = ({ PERMDT, NUM }) => (PERMDT ?? '') + ' ' + (NUM ?? '')
-        PERMITS.sort((a, b) => (order(a) < order(b) ? -1 : 1))
+        PERMITS.sort(byDateAndNumber)
         SITUS.sort((a, b) => a.OWNSEQ - b.OWNSEQ)
         const parcel = PARCEL[0] ?? null
         const save = async (record_key, permits) => {
@@ -193,7 +217,7 @@ export async function assemble({ sources, params, tools, emit }) {
               {
                 name: 'permits',
                 type: 'json',
-                json: { parcel, situs: SITUS[0] ?? null, permits },
+                json: { exported, parcel, situs: SITUS, permits },
                 provenance: { from: file, member, selector: 'PARID = ' + PARID },
               },
             ],
