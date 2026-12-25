@@ -6,8 +6,8 @@ const types = {
   Roofing: 'RF RFR RFC CRF CRFW ROR ROC ARO',
   ResidentialConstruction: 'SF SFW SA TF TR FF FFW RA ARSR',
   CommercialConstruction: 'OB OBW SR SRW SS SSW SC SCW SE SEW HI HIW HM HMW IB IBW PG PGW CR CRW AR ARW ARSC BO BOW CA CAW ASC SBC FDC',
-  BuildingAddition: 'RD GA ADR ADC',
-  GeneralBuilding: 'NR NRW CD OS SB SBR ASR GHR GHC FD FDW FDR CC CCR CCC RW ACR ACC WFR WFC WFRW WFCW',
+  BuildingAddition: 'GA ADR ADC',
+  GeneralBuilding: 'RD NR NRW CD OS SB SBR ASR GHR GHC FD FDW FDR CC CCR CCC RW ACR ACC WFR WFC WFRW WFCW',
   MechanicalHVAC: 'MC MCR MACR MACC MCC MCCA CMC MKHC MWIC BGMC',
   Electrical: 'EL ELR ELC ELRA CEL LV LVAS GER GEC BGEL',
   Plumbing: 'PL PLR PLC CPL BGPL DWTS',
@@ -26,7 +26,7 @@ const types = {
 }
 const actions = {
   New: 'SF SFW SA TF POR PAG POC',
-  Addition: 'RD GA ADR ADC AM',
+  Addition: 'GA ADR ADC AM',
   Alteration: 'RA ARSR ARSC BO BOW CA CAW CPM PMC PMR FSA FAAE',
   Replacement: 'RF RFR RFC CRF CRFW MACR MACC MCCA ELRA',
   Repair: 'PR',
@@ -61,11 +61,12 @@ function site(text) {
   const post = words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null
   const suffix = words.length > 1 ? suffixOf(words.at(-1)) : null
   if (suffix) words.pop()
-  const name = words.join(' ')
+  const [, id] = /^(?:(?:UNIT|APT|STE|SUITE|LOT|BLDG|BLD|TRACT)\b)?[ #]*([A-Z]{0,2}-?\d+(?:-?[A-Z])?|[A-Z])$/.exec(both ? '' : unit) ?? []
+  // The street may repeat the unit, as in US HIGHWAY 27 LOT 153    153.
+  const name = words.join(' ').replace(/ (?:LOT|UNIT|STE|SUITE|APT) (\S+)$/, (all, same) => same === id ? '' : all)
   const good = /^[A-Z0-9][A-Z0-9 &\/-]*$/.test(name) && (/[A-Z]/.test(name) || suffix === 'Hwy') &&
     // The first three are the lexicon's own rule.
     !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|^SEE\b|CONFIDENTIAL|RIGHT OF WAY|PO BOX|\b(?:UNKNOWN|UNASSIGNED|VACANT|COMMON AREA|NO ADDRESS|TBD)\b/.test(name)
-  const [, id] = /^(?:(?:UNIT|APT|STE|SUITE|LOT|BLDG|BLD|TRACT)\b)?[ #]*([A-Z]{0,2}-?\d+(?:-?[A-Z])?|[A-Z])$/.exec(both ? '' : unit) ?? []
   return {
     street_number: good && Number(number) ? number : null,
     street_pre_directional_text: (good && pre) || null,
@@ -98,7 +99,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Section, township and range. The last two are never 00.
   if (!/^\d\d(?!00)\d\d(?!00)\d\d[A-Z0-9]{12}$/.test(folio)) return reject('INVALID_PARCEL_IDENTIFIER')
 
-  const type = row.TYPE.trim()
+  // Some plan reviews have the type of the house or pool in the plan.
+  const type = row.FCC_DESC.trim() === 'MASTER PLAN REVIEW' ? 'MP' : row.TYPE.trim()
   const status = find(statuses, row.STATUS.trim())
   const [applied, issued, final] = [row.APPL_DATE, row.ISSD_DATE, row.FINL_DATE].map(day)
   await writeJson('address', site(row.ADDR))

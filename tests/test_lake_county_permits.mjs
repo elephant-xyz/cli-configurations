@@ -82,6 +82,12 @@ test('Lake County permits: a record has the permit but no private person', async
   assert.doesNotMatch(JSON.stringify([first.captures[0].json, second.captures[0].json]), /PAT|0100"|555/)
 })
 
+test('Lake County permits: the test entries of the county are left out', async () => {
+  const jobs = ['TEST', '***TEST*** SFR', 'Sample permit - test', 'INSTALL CELL COMMUNICATOR AND TEST SYSTEM']
+  const found = await split({ 'permits-2015': csv(...jobs.map((JOB_DESC, i) => ({ JOB_DESC, PERMIT_NBR: String(i + 1) }))) })
+  assert.deepEqual(found.map(r => r.record_key), ['4'])
+})
+
 test('Lake County permits: a permit of January 1 comes from the file of its own year', async () => {
   const day = { PERMIT_NBR: '7', APPL_DATE: '1/1/2016 12:00:00 AM' }
   const found = await split({ 'permits-2015': csv({}, day), 'permits-2016': csv(day) })
@@ -142,6 +148,8 @@ test('Lake County permit: owners, permits never issued and unknown codes', async
   const { files } = await run({ TYPE: 'ZPS', STATUS: 'EXPIRED', ISSD_DATE: '', DBA: '' })
   assert.deepEqual([files.property_improvement.permit_issue_date, files.property_improvement.completion_date,
     files.property_improvement.improvement_type, files.property_improvement.improvement_status], [null, null, null, null])
+  const plan = (await run({ TYPE: 'SF', FCC_DESC: 'MASTER PLAN REVIEW' })).files.property_improvement
+  assert.deepEqual([plan.improvement_type, plan.improvement_action], [null, null])
   const odd = await run({ FINL_DATE: '6/3/2015 12:00:00 AM' })
   assert.equal(odd.files.property_improvement.completion_date, null)
   const early = await run({ ISSD_DATE: '6/3/2015 12:00:00 AM' })
@@ -172,6 +180,7 @@ test('Lake County permit: site addresses', async () => {
     '4845  CAPE HATTERAS  DR  199': ['4845', null, 'CAPE HATTERAS', 'Dr', null, '199'],
     '77  LONGSPINE TR  77': ['77', null, 'LONGSPINE TR', null, null, null],
     '2934  GRIFFIN VIEW DR  LOT 118': ['2934', null, 'GRIFFIN VIEW', 'Dr', null, '118'],
+    '20005  US HIGHWAY 27 LOT 153    153': ['20005', null, 'US HIGHWAY 27', null, null, '153'],
     '5028  PLANTATION BV  CLUBHOUSE': ['5028', null, 'PLANTATION', 'Blvd', null, null],
     '36546  JEAN (EUSTIS) DR  ': ['36546', null, 'JEAN', 'Dr', null, null],
     '40017  GRAY S AIRPORT RD  ': ['40017', null, 'GRAYS AIRPORT', 'Rd', null, null],
