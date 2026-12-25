@@ -77,7 +77,7 @@ function situs(card) {
       !Array.isArray(buildings) || !buildings.every((list) => Array.isArray(list) && !list.length) ||
       !(address.street_suffix_type || /^(?:(?:US|STATE|COUNTY) )?(?:HIGHWAY|HWY) \d+[A-Z]?$/.test(address.street_name)) ||
       !/^[A-Z0-9 ']+$/.test(address.street_name) ||
-      /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|PRIVATE|PUBLIC|COR|CORNER|[NS][EW]C|NOT|SIDE|TRACT|TR)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|OR|AT|TO|THRU|THROUGH|OFF?|NEAR)(?: |$))/.test(address.street_name))
+      /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|PRIVATE|PUBLIC|[NS][EW]C|NOT)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO|TRACT|TR|PARCEL|BLOCK|BLK)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:SIDE|COR|CORNER|AND|OR|AKA|AT|TO|THRU|THROUGH|OFF?|NEAR)(?: |$))/.test(address.street_name))
   )
     return { reason: 'NO_HOUSE_NUMBER' };
   return address;
