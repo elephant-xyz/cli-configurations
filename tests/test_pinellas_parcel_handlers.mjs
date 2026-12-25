@@ -29,7 +29,7 @@ for (const [transform, group] of groups) {
     assert.deepEqual(found(run(transform, group, { situs: 'N SAMPLE OAK AVE' })), [null, 'SAMPLE OAK', null, 'LandParcel', undefined])
     for (const fields of [
       { buildings: 1 }, { use: '9546 Marina Condo - Wet Slip (Individually Owned)' }, { use: '0974 Condo Common Area Assn Own - w/improvement' },
-      { situs: 'SAMPLE AVE # 5' }, { situs: 'ALT 19' }, { situs: 'SAMPLE BOAT SLIP AVE' }, { situs: 'UNNAMED RD' }, { situs: 'SAMPLE DR - OAK ST' }, { situs: '5TH AVE-6TH ST' }, { situs: 'NW COR 4TH ST N' },
+      { situs: 'SAMPLE AVE # 5' }, { situs: 'ALT 19' }, { situs: 'SAMPLE BOAT SLIP AVE' }, { situs: 'UNNAMED RD' }, { situs: 'SAMPLE DR - OAK ST' }, { situs: '5TH AVE-6TH ST' }, { situs: 'NW COR 4TH ST N' }, { situs: 'SAMPLE DR TO ELM ST' }, { situs: 'PUBLIC WAY' },
       { situs: '0 SAMPLE AVE' }, { situs: 'SAMPLE AND OAK ST' },
     ]) assert.equal(found(run(transform, group, { situs: 'SAMPLE OAK AVE', ...fields })), 'INVALID_PROPERTY_SITUS', JSON.stringify(fields))
   })

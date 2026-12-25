@@ -35,7 +35,7 @@ function situs($) {
   // Land without a building may have a clear street and no house number. A boat slip is not land.
   const numberless = !number && !unit && suffix && $('#tbs').text().trim() === '0' &&
     !/w\/\s*improvement|\bslip\b/i.test($('#property_use').text()) &&
-    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|COR|CORNER)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR|SLIP)(?: |$)|.*[.-])/.test(name)
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|COR|CORNER)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|TO|OFF?|NEAR|SLIP)(?: |$)|.*[.-])/.test(name)
   if ((!number && !numberless) || !parts.length || !/[A-Z]/.test(name) ||
       /^(?:UNKNOWN|UNASSIGNED|NONE|VACANT|NO ADDRESS|NO SITE ADDRESS|N A|TBD)$/.test(name) ||
       (parts.length === 1 && suffixes.some(s => s.toUpperCase() === parts[0]))) return null
