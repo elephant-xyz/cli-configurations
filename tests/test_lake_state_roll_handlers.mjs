@@ -89,7 +89,7 @@ test('roll_sales states the price and month of a sale but no invented day', asyn
   const { files, links } = await run(sales, second)
   assert.deepEqual(files.sales_history_1, { ownership_transfer_date: null, purchase_price_amount: 90000 })
   assert.deepEqual(files.sales_history_2, { ownership_transfer_date: null, purchase_price_amount: 385100 })
-  assert.match(files.file.name, /sales 2026-02 OR 6683\/1056, 2025-10 OR 6618\/2206$/)
+  assert.match(files.file.name, /sales 2026-02 OR 6683\/1056 \$90000, 2025-10 OR 6618\/2206 \$385100$/)
   assert.deepEqual(links.filter(l => l.startsWith('property_has_sales')), ['property_has_sales_history property sales_history_1'])
   assert.equal((await run(sales, { ...second, M_PAR_SAL2: 'D' })).files.sales_history_1.purchase_price_amount, 385100, 'an amount for several parcels is not a price')
   assert.equal((await run(sales, { ...second, M_PAR_SAL2: 'D', OR_BOOK2: ' ' })).files.sales_history_1.purchase_price_amount, 385100, 'a sale left out needs no reference')

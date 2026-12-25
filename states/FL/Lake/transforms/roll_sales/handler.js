@@ -50,7 +50,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await link('property_has_location', 'property', 'location')
   await emit('file', 'file', {
-    name: 'Florida Statewide Parcels 2026 real property roll, sales ' + sales.map(s => s.when + ' ' + s.ref).join(', '), original_url: layer,
+    name: 'Florida Statewide Parcels 2026 real property roll, sales ' + sales.map(s => s.when + ' ' + s.ref + ' $' + s.price).join(', '), original_url: layer,
   })
   await link('property_has_file', 'property', 'file')
   // The roll gives the month, not the day. Only one direct property link is allowed, so it names the latest sale.
