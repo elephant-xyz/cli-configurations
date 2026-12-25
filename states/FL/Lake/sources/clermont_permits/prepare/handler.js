@@ -67,5 +67,7 @@ export async function fetch({ input, params, tools }) {
   // Only the search shows the parcel number of a permit without a link to its parcel, as most have until 2014.
   const { file, rows } = await (await searcher(tools))('PERMIT_NO', 'EQUALS', number) ?? { rows: [] }
   if (rows.length !== 1 || rows[0].number !== number) throw Error('The search did not find the permit ' + number)
-  await tools.capture.save('search', file)
+  // The hidden fields of the page (320 KB) are of no use later, and the assembler would hold them all in memory.
+  const body = file.request.body.split('&').filter(field => /^ctl00%24cplMain%24(?:dd|txt|btn)/.test(field)).join('&')
+  await tools.capture.save('search', { ...file, request: { ...file.request, body } })
 }

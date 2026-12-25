@@ -150,9 +150,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   await link('property_improvement_has_address', 'property_improvement', 'address')
   for (const name of Object.keys(requests)) {
-    // The hidden fields of the page stay in the prepared archive.
-    const { body, ...request } = requests[name]
-    await writeJson(name + '_request', { ...request, ...(body && { body: body.split('&').filter(field => /^ctl00%24cplMain%24(?:dd|txt|btn)/.test(field)).join('&') }) })
+    await writeJson(name + '_request', requests[name])
     await link('property_improvement_has_source_http_request', 'property_improvement', name + '_request')
     await link('source_http_request_has_source_document', name + '_request', input.capture_documents[name])
   }

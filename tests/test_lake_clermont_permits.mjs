@@ -27,17 +27,18 @@ function tools(permits, { count, lost, pages = {} } = {}) {
   const saved = {}
   let last
   const load = html => selector => {
-    if (selector === 'input[type=hidden]') return { get: () => [] }
+    if (selector === 'input[type=hidden]') return { get: () => ['__VIEWSTATE'] }
+    if (selector === '__VIEWSTATE') return { attr: () => selector }
     if (selector === '#cplMain_lblPermitNo') return { text: () => /lblPermitNo">([^<]*)/.exec(html)?.[1] ?? '' }
     return { length: Number(selector.startsWith('a[') ? html.includes('href="parcel.aspx?') : html.includes('_lblPermitType"')) }
   }
   return {
-    saved, cheerio: { load }, capture: { save: async (name, response) => { saved[name] = response.text() } },
+    saved, cheerio: { load }, capture: { save: async (name, response) => { saved[name] = response.request?.body ?? '' } },
     http: { request: async ({ method, body, multiValueQueryString: query }) => {
       const answer = text => ({ status: 200, text: () => text })
       if (method === 'GET') return answer(query ? pages[query.activityNo[0]] ?? '' : '')
       const form = Object.fromEntries(body.split('&').map(pair => pair.split('=').map(decodeURIComponent)))
-      if (form['ctl00$cplMain$btnExportToExcel']) return answer(csv(last.filter(([number]) => number !== lost)))
+      if (form['ctl00$cplMain$btnExportToExcel']) return { request: { body }, ...answer(csv(last.filter(([number]) => number !== lost))) }
       const [by, how, value] = ['ddSearchBy', 'ddSearchOper', 'txtSearchString'].map(name => form['ctl00$cplMain$' + name])
       last = permits.filter(([number, issued]) => by === 'Permit_Main.ISSUED' ? issued === value
         : how === 'AT LEAST' ? number >= value : number === value).sort().slice(0, 100)
@@ -71,10 +72,13 @@ test('Clermont: a permit without a link to its parcel is searched for too', asyn
   const run = async number => {
     const site = tools([['200800501', '03/28/2008', '282226000400001900']], { pages })
     await fetch({ input: { request_identifier: number }, tools: site })
-    return Object.keys(site.saved)
+    return site.saved
   }
-  assert.deepEqual(await run('26-0001'), ['permit'])
-  assert.deepEqual(await run('200800501'), ['permit', 'search'])
+  assert.deepEqual(await run('26-0001'), { permit: '' })
+  const { search } = await run('200800501')
+  assert.match(search, /txtSearchString=200800501&/)
+  // It has 320 KB on the real site.
+  assert.doesNotMatch(search, /VIEWSTATE/)
   await assert.rejects(run('26-0009'), /did not return/)
   await assert.rejects(run('26-0002'), /did not return/)
 })
@@ -97,7 +101,7 @@ async function run(values, search) {
   const files = {}
   const requests = {
     permit: { method: 'GET', url: site, multiValueQueryString: { activityNo: [number] } },
-    parcel: search ? { method: 'POST', url: site, body: '__VIEWSTATE=long&ctl00%24ucLogin%24hfHost=x&ctl00%24cplMain%24txtSearchString=1' } : { method: 'GET', url: roll },
+    parcel: search ? { method: 'POST', url: site, body: 'txtSearchString=1' } : { method: 'GET', url: roll },
   }
   const result = await handler({
     input: {
@@ -127,7 +131,7 @@ test('Clermont: a record has the permit, its parcel and the company', async () =
 test('Clermont: the parcel number comes from the search when the page has none', async () => {
   const { files } = await run({ number: '200800501', parcel: '' }, csv([['200800501', '03/28/2008', '282226000400001800']]))
   assert.equal(files.parcel.parcel_identifier, '282226000400001800')
-  assert.equal(files.parcel_request.body, 'ctl00%24cplMain%24txtSearchString=1')
+  assert.equal(files.parcel_request.body, 'txtSearchString=1')
   assert.equal((await run({ parcel: '' }, csv([['26-0001', '06/02/2026']]))).reason, 'NO_PARCEL_IDENTIFIER')
   assert.equal((await run({ parcel: '3999999' })).reason, 'NO_PARCEL_IDENTIFIER')
   await assert.rejects(run({}, csv([['26-0002', '06/02/2026']])), /another permit/)
