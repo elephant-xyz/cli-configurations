@@ -122,9 +122,33 @@ async function mapPreparedRecord({
       throw invalidSourceRecord;
     return data.features
   }
-  const id = requests.parcels.multiValueQueryString.where[0].match(
-    /^TAXMAPID='(\d{10})'$/,
-  )?.[1]
+  const where = requests.parcels.multiValueQueryString.where[0]
+  const direct = /^TAXMAPID='(\d{10})'$/.exec(where)
+  const id = direct ? direct[1] : input.parcel?.parcel_identifier
+  function verifyPage(table, field, account) {
+    const request = requests[table.toLowerCase()]
+    const q = request.multiValueQueryString
+    const layer = table === 'Parcels' ? table : 'Patriot_YCGIS_' + table
+    if (request.method !== 'GET' || request.url !==
+        'https://services1.arcgis.com/2AGLxyiJoNiVHKwq/arcgis/rest/services/' + layer + '/FeatureServer/0/query' ||
+        q.orderByFields?.[0] !== field + ' ASC,OBJECTID ASC' ||
+        q.where?.length !== 1 || q.outFields?.[0] !== '*')
+      throw invalidSourceRecord
+    const [filter, lower, ...extra] = q.where[0].split(' AND ')
+    if (extra.length || (lower !== undefined && (!lower.startsWith(field + ' >= ') ||
+        !/^[1-9]\d*$/.test(lower.slice(field.length + 4)) || Number(lower.slice(field.length + 4)) > account)))
+      throw invalidSourceRecord
+    if (!where.startsWith('TAXMAPID IN (')) {
+      if (filter !== field + ' > 0') throw invalidSourceRecord
+    } else if (table === 'Parcels') {
+      if (!/^TAXMAPID IN \('\d{10}'(?:,'\d{10}'){0,49}\)$/.test(filter) || !filter.includes("'" + id + "'"))
+        throw invalidSourceRecord
+    } else if (!filter.startsWith(field + ' IN (') ||
+        !/^\d+(?:,\d+){0,49}\)$/.test(filter.slice(field.length + 5)) ||
+        !filter.slice(field.length + 5, -1).split(',').includes(String(account)))
+      throw invalidSourceRecord
+  }
+  if (!direct && (typeof id !== 'string' || !/^(?!0+$)\d{10}$/.test(id))) throw invalidSourceRecord
   if (
     !id ||
     [input.captures.request_identifier, input.parcel?.parcel_identifier].some(
@@ -142,6 +166,7 @@ async function mapPreparedRecord({
     p.AprAccNum <= 0
   )
     throw invalidSourceRecord;
+  if (!direct) verifyPage('Parcels', 'AprAccNum', p.AprAccNum)
   const a = siteAddress(p.PropertyAddress)
   const legalUnit = norm(p.LegalDescription).match(
     /^UNIT #?([A-Z0-9-]+)\b/,
@@ -166,11 +191,14 @@ async function mapPreparedRecord({
     'DeedHistory',
   ]) {
     const key = table.toLowerCase()
-    if (
-      requests[key].multiValueQueryString.where[0] !==
-      'PropertyID=' + p.AprAccNum
-    )
-      throw Error('Wrong assessor request')
+    if (direct) {
+      if (requests[key].multiValueQueryString.where[0] !== 'PropertyID=' + p.AprAccNum)
+        throw invalidSourceRecord
+    } else {
+      const field = table === 'DeedHistory' ? 'propertyid' :
+        table === 'BuildingSketchArea' ? 'Propertyid' : 'PropertyID'
+      verifyPage(table, field, p.AprAccNum)
+    }
     rows[table] = (await features(key)).map((f) => f.attributes)
     if (
       rows[table].some(
