@@ -6,7 +6,10 @@ import { assemble } from '../states/CA/Los_Angeles/assemblers/permit_rows/handle
 import { handler } from '../states/CA/Los_Angeles/transforms/building_permit_rows/handler.js'
 
 // Each trade has its own source, dataset and transform, and three datasets of the city: until 2009, until 2019, since 2020.
-const trades = { building: ['e67z-kt2n', 'dyxf-7hc4', 'pi9x-tg5x'] }
+const trades = {
+  building: ['e67z-kt2n', 'dyxf-7hc4', 'pi9x-tg5x'],
+  electrical: ['h8me-eag6', 'yaaf-cyfa', 'ysqd-apz7'],
+}
 const sources = Object.fromEntries(await Promise.all(Object.keys(trades).map(async trade =>
   [trade, (await import(`../states/CA/Los_Angeles/sources/${trade}_permit_pages/prepare/handler.js`)).fetch])))
 
