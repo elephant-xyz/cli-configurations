@@ -119,6 +119,7 @@ test('San Bernardino County: only a final permit is complete, and only after its
     return [permit_issue_date, completion_date, improvement_status]
   }
   assert.deepEqual(await dates({ status: 'Expired' }), ['2019-05-14', null, null])
+  assert.deepEqual(await dates({ steps: stage('Permit Issuance', step('Issued', '05/14/2019'), step('Issued', '05/16/2019')) + inspected }), [null, '2019-05-17', 'Completed'])
   assert.deepEqual(await dates({ steps: issued }), ['2019-05-14', null, 'Completed'])
   assert.deepEqual(await dates({ status: 'Withdrawn', steps: stage('Plans Distribution', step('Issued', '05/01/2019')) }), [null, null, 'Cancelled'])
   assert.deepEqual(await dates({ steps: issued + stage('Inspections', step('Final', '05/02/2019')) }), ['2019-05-14', null, 'Completed'])
@@ -160,5 +161,10 @@ test('San Bernardino County: the description only corrects the kind of work', as
   assert.equal(await kind('Wall and Fence', "30 LF OF 6' FENCE"), 'Fencing')
   assert.equal(await kind('Mechanical', 'New hydraulic elevator'), null)
   assert.equal(await kind('Mechanical', 'NEW HVAC'), 'MechanicalHVAC')
-  assert.equal((await run({ description: 'FIELD INVESTIGATION **THIS IS NOT A PERMIT**' })).reason, 'NOT_A_PERMIT')
+  const action = async description => (await run({ type: 'Residential New Construction', description })).files.property_improvement.improvement_action
+  assert.equal(await action('ONE STORY HOUSE (Approved Stock Plan: SFR-2024-00074)'), 'New')
+  for (const text of ['CONVERT EXISTING GARAGE', 'Conversion of Recreational Cabin', 'LEGALIZE GUEST HOUSE', 'FINAL INSPECTION ONLY FOR EXPIRED: B1'])
+    assert.equal(await action(text), null, text)
+  for (const description of ['THIS IS NOT A PERMIT', 'FIELD INVESTIGATION FOR CABIN', 'garage plans to be used as a stock plan', 'ESTABLISH STANDARD PLAN', 'STOCK PLAN - One Story'])
+    assert.equal((await run({ description })).reason, 'NOT_A_PERMIT', description)
 })

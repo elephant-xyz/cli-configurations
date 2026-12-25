@@ -80,7 +80,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // Most of "Wall and Fence" are retaining walls.
     improvement_type: permit.type === 'Wall and Fence' && !permit.fence || permit.type === 'Mechanical' && permit.elevator ? null : find(types, permit.type),
     improvement_status: status,
-    improvement_action: find(actions, permit.type),
+    // A conversion, a legalization or a renewed permit is no new building.
+    improvement_action: permit.existing && find(actions, permit.type) === 'New' ? null : find(actions, permit.type),
     contractor_type: null,
   })
   await link('property_improvement_has_address', 'property_improvement', 'address')

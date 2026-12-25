@@ -5,13 +5,15 @@ const clean = text => text?.replace(/&(?:#(\d+)|(amp|lt|gt|quot|nbsp));/g, (_, c
 export function facts(html) {
   const label = id => clean(RegExp('<span id="ctl00_PlaceHolderMain_lbl' + id + '"[^>]*>([^<]*)<').exec(html)?.[1])
   const [, street, place] = /<td class='NotBreakWord'><span class='fontbold'>([^<]*)<\/span>(?:<br\/>)?([^<]*)</.exec(html) ?? []
-  const description = clean(/Project Description:<\/span>[\s\S]*?<\/table>/.exec(html)?.[0].replace(/<[^>]*>/g, ' ')) ?? ''
+  // A title and, after "|", the text
+  const description = clean(/Project Description:<\/span>[\s\S]*?<\/table>/.exec(html)?.[0].replace(/<br\/>/g, ' | ').replace(/<[^>]*>/g, ' ')) ?? ''
   return {
     number: label('PermitNumber'), type: label('PermitType'), status: label('RecordStatus'),
     street: clean(street), place: clean(place),
     parcels: [...new Set(Array.from(html.matchAll(/>Parcel Number:\s*([\w-]+)/g), m => m[1]))],
-    // Field investigations and standard plans have the numbers of permits.
-    no_permit: /NOT A PERMIT|\bESTABLISH\S* (?:A )?STANDARD PLAN/i.test(description),
+    // Field investigations and plans for many houses have the numbers of permits. A house "per approved stock plan" is a permit.
+    no_permit: /NOT A PERMIT|\bFIELD INVESTIGATION|\bESTABLISH\S* (?:A )?(?:STANDARD|STOCK) PLAN|\bAS A (?:STANDARD|STOCK) PLAN|\| (?:STANDARD|STOCK) PLAN\b/i.test(description),
+    existing: /\bCONVER(?:T|SION)|\bLEGALI[SZ]|\bUNPERMITTED|\bAS[- ]BUILT|\bRENEW|\bFINAL INSPECTION|\bTENANT IMPROVEMENT/i.test(description),
     fence: /\bFENC/i.test(description), elevator: /\bELEVATOR|\bLIFT\b/i.test(description),
   }
 }
@@ -25,13 +27,12 @@ export function dates(html) {
     if (title !== undefined) stage = title.trim()
     else steps.push({ stage, result, day: [year, month, day].join('-') })
   }
-  const days = (stage, results) => [...new Set(steps.filter(step => step.stage === stage && results.test(step.result)).map(step => step.day))].sort()
-  const finals = days('Inspections', /^(?:Final|Complete|CO Issued|CO Not Required)$/)
-  return {
-    issued: days('Permit Issuance', /^Issued$/)[0] ?? null,
-    // Of two different days neither is proven.
-    finaled: finals.length === 1 ? finals[0] : null,
+  // Of two different days neither is proven.
+  const day = (stage, results) => {
+    const days = new Set(steps.filter(step => step.stage === stage && results.test(step.result)).map(step => step.day))
+    return days.size === 1 ? [...days][0] : null
   }
+  return { issued: day('Permit Issuance', /^Issued$/), finaled: day('Inspections', /^(?:Final|Complete|CO Issued|CO Not Required)$/) }
 }
 
 export async function assemble({ sources, params, tools, emit }) {
