@@ -95,6 +95,7 @@ test('roll_sales states the price and month of a sale but no invented day', asyn
   assert.equal((await run(sales, { ...second, M_PAR_SAL2: 'D', OR_BOOK2: ' ' })).files.sales_history_1.purchase_price_amount, 385100, 'a sale left out needs no reference')
   assert.equal((await run(sales, { SALE_PRC1: 0 })).outcome, 'skip NO_PRICED_SALE')
   assert.equal((await run(sales, { SALE_YR1: 0, SALE_PRC1: 0 })).outcome, 'skip NO_PRICED_SALE')
-  assert.equal((await run(sales, { SALE_MO1: '13' })).outcome, 'reject INVALID_SALE')
+  for (const change of [{ SALE_MO1: '13' }, { SALE_YR1: 0 }, { SALE_YR1: 2027 }, { ...second, OR_BOOK2: '6618', OR_PAGE2: '2206' }])
+    assert.equal((await run(sales, change)).outcome, 'reject INVALID_SALE', JSON.stringify(change))
   assert.equal((await run(sales, { ASMNT_YR: 2027 })).outcome, 'reject INVALID_LAKE_ROLL_ROW')
 })
