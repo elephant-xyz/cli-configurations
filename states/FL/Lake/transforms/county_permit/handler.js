@@ -16,7 +16,7 @@ const types = {
   ScreenEnclosure: 'PER PEC',
   ExteriorOpeningsAndFinishes: 'WD WDR WDC VS VSR VSC BGWD',
   Solar: 'SL SLVR SLVC SLTR SLTC SLRR BGSL',
-  LandscapeIrrigation: 'IR IRR IRC LS',
+  LandscapeIrrigation: 'IR IRR IRC',
   FireProtectionSystem: 'FS FSR FSC FSA FALR FALC FAAE FAC FE FEPE FMR FMC WT ERCS LL SP',
   MobileHomeRV: 'MH MHW MK AM PM',
   StructureMove: 'MV MVW',
@@ -26,8 +26,8 @@ const types = {
 }
 const actions = {
   New: 'SF SFW SA TF POR PAG POC',
-  Addition: 'GA ADR ADC AM',
-  Alteration: 'RA ARSR ARSC BO BOW CA CAW CPM PMC PMR FSA FAAE',
+  Addition: 'GA ADR ADC',
+  Alteration: 'RA ARSR ARSC BO BOW CPM PMC PMR FSA FAAE',
   Replacement: 'RF RFR RFC CRF CRFW MACR MACC MCCA ELRA',
   Repair: 'PR',
   Remove: 'DM PA',
@@ -55,20 +55,23 @@ function site(text) {
   // Two spaces or more come before the unit, and sometimes before the suffix or a route number.
   const [, street, unit] = /^(.*\S) {2,}(\S+(?: \S+)*)$/.exec(rest.replace(/^((?:(?:US|STATE|COUNTY|OLD) +)*(?:HWY|HIGHWAY|ROAD|CR|SR)) +(?=\d)/, '$1 ')) ?? [, rest, '']
   // The county's list writes GRAYS AIRPORT RD as GRAY S AIRPORT RD too, and adds a town in parentheses.
-  const words = street.replace(/\([^)]*\)/g, ' ').replace(/([A-Z]{3}) S (?=[A-Z])/g, '$1S ').trim().split(/ +/)
+  // The street may have a unit too, as in US HIGHWAY 27 LOT 153    153.
+  let inner = ''
+  const words = street.replace(/\([^)]*\)/g, ' ').replace(/([A-Z]{3}) S (?=[A-Z])/g, '$1S ')
+    .replace(/(?: -)? +(?:LOT|UNIT|STE|SUITE|APT|BLDG)\b(?: +(\S*\d\S*)(?: WEST)?)?/g, (_, found = '') => { inner = found.replace('-', ''); return '' })
+    .trim().split(/ +/)
   const both = !suffixOf(words.at(-1)) && suffixOf(unit)
   if (both) words.push(unit)
-  const [, id] = /^(?:(?:UNIT|APT|STE|SUITE|LOT|BLDG|BLD|TRACT)\b)?[ #]*([A-Z]{0,2}-?\d+(?:-?[A-Z])?|[A-Z])$/.exec(both ? '' : unit) ?? []
-  // The street may repeat the unit, as in US HIGHWAY 27 LOT 153    153.
-  const again = words.findIndex((word, i) => i && id && words[i + 1] === id && /^(?:LOT|UNIT|STE|SUITE|APT)$/.test(word))
-  if (again > 0) words.splice(again, 2)
+  // LOT 3    3C is 3C. Two units that differ are none.
+  const own = both || !unit ? inner : unit
+  const [, id] = /^(?:(?:UNIT|APT|STE|SUITE|LOT|BLDG|BLD|TRACT)\b)?[ #]*([A-Z]{0,2}-?\d+(?:-?[A-Z])?|[A-Z])$/.exec(own) ?? []
   const post = words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null
   const suffix = words.length > 1 ? suffixOf(words.at(-1)) : null
   if (suffix) words.pop()
   const name = words.join(' ')
   const good = /^[A-Z0-9][A-Z0-9 &\/-]*$/.test(name) && (/[A-Z]/.test(name) || suffix === 'Hwy') &&
     // The first three are the lexicon's own rule.
-    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|^SEE\b|CONFIDENTIAL|RIGHT OF WAY|PO BOX|\b(?:UNKNOWN|UNASSIGNED|VACANT|COMMON AREA|NO ADDRESS|TBD)\b/.test(name)
+    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|^SEE\b|CONFIDENTIAL|RIGHT OF WAY|PO BOX|\b(?:UNKNOWN|UNASSIGNED|VACANT|COMMON AREA|NO ADDRESS|LINES|TBD)\b/.test(name)
   return {
     street_number: good && Number(number) ? number : null,
     street_pre_directional_text: (good && pre) || null,
@@ -76,7 +79,7 @@ function site(text) {
     street_suffix_type: good ? suffix : null,
     street_post_directional_text: good ? post : null,
     // The list repeats some house numbers as the lot, and a lone N, S, E or W may be a direction.
-    unit_identifier: good && id && id !== number && !direction.test(id) ? id : null,
+    unit_identifier: good && id?.replace('-', '').startsWith(inner) && id !== number && !direction.test(id) ? id : null,
     route_number: null, city_name: null, postal_code: null, plus_four_postal_code: null,
     county_name: 'Lake', state_code: 'FL', country_code: 'US',
   }
@@ -101,8 +104,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Section, township and range. The last two are never 00.
   if (!/^\d\d(?!00)\d\d(?!00)\d\d[A-Z0-9]{12}$/.test(folio)) return reject('INVALID_PARCEL_IDENTIFIER')
 
-  // Some plan reviews have the type of the house or pool in the plan.
-  const type = row.FCC_DESC.trim() === 'MASTER PLAN REVIEW' ? 'MP' : row.TYPE.trim()
+  const type = row.MASTER_PLAN ? 'MP' : row.TYPE.trim()
   const status = find(statuses, row.STATUS.trim())
   const [applied, issued, final] = [row.APPL_DATE, row.ISSD_DATE, row.FINL_DATE].map(day)
   await writeJson('address', site(row.ADDR))

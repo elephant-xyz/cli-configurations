@@ -86,6 +86,13 @@ test('Lake County permits: the test entries of the county are left out', async (
   const jobs = ['TEST', '***TEST*** SFR', 'Sample permit - test', 'RE-ROOF OF ANY STRUCTURE***SAMPLE PERMIT', 'testing', 'TEMP POWER FOR TESTING', 'INSTALL CELL COMMUNICATOR AND TEST SYSTEM']
   const found = await split({ 'permits-2015': csv(...jobs.map((JOB_DESC, i) => ({ JOB_DESC, PERMIT_NBR: String(i + 1) }))) })
   assert.deepEqual(found.map(r => r.record_key), ['6', '7'])
+  assert.deepEqual(await split({ 'permits-2015': csv({ FCC_DESC: 'NON-PERMIT' }) }), [])
+})
+
+test('Lake County permits: the review of a master plan is marked', async () => {
+  const rows = [{ FCC_DESC: 'MASTER PLAN REVIEW' }, { JOB_DESC: 'POOL MASTER PLAN' }, { JOB_DESC: 'MOVE HOME ON MASTER PLAN' }]
+  const found = await split({ 'permits-2015': csv(...rows.map((row, i) => ({ ...row, PERMIT_NBR: String(i + 1) }))) })
+  assert.deepEqual(found.map(r => r.captures[0].json.MASTER_PLAN), [true, true, false])
 })
 
 test('Lake County permits: a permit of January 1 comes from the file of its own year', async () => {
@@ -183,6 +190,9 @@ test('Lake County permit: site addresses', async () => {
     '20005  US HIGHWAY 27 LOT 153    153': ['20005', null, 'US HIGHWAY 27', null, null, '153'],
     '20005  US HWY 27 N.  LOT 7    7': ['20005', null, 'US HWY 27', null, 'N', '7'],
     '2453  CYPRESS LOT 246 ST  LOT 246': ['2453', null, 'CYPRESS', 'St', null, '246'],
+    '28229  C.R. 33 LOT 329-C    329C': ['28229', null, 'CR 33', null, null, '329C'],
+    '10301  US HWY 27 (ORANGEGROVE) UNIT 3    2': ['10301', null, 'US HWY 27', null, null, null],
+    '10401  US HWY. 441 SUITE 116    ': ['10401', null, 'US HWY 441', null, null, '116'],
     '5028  PLANTATION BV  CLUBHOUSE': ['5028', null, 'PLANTATION', 'Blvd', null, null],
     '36546  JEAN (EUSTIS) DR  ': ['36546', null, 'JEAN', 'Dr', null, null],
     '40017  GRAY S AIRPORT RD  ': ['40017', null, 'GRAYS AIRPORT', 'Rd', null, null],

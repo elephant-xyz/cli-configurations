@@ -4,7 +4,7 @@ const header = 'PERMIT_NBR,TYPE,STATUS,APPL_DATE,ISSD_DATE,FINL_DATE,MASTER_NBR,
   'LOT,BLOCK,SUBDIV_NBR,SUBDIV_NAME,RANGE,TWNSHIP,SECTION,JOB_VALUE,FEES_PAID,TOTAL_PAID'
 const columns = header.split(',')
 // The other columns name persons with their addresses and phone numbers, or are of no use to a permit record.
-const kept = ['PERMIT_NBR', 'TYPE', 'FCC_DESC', 'STATUS', 'APPL_DATE', 'ISSD_DATE', 'FINL_DATE', 'APPL_TYPE', 'ADDR', 'FOLIO_NBR', 'ALT_KEY', 'SECTION']
+const kept = ['PERMIT_NBR', 'TYPE', 'STATUS', 'APPL_DATE', 'ISSD_DATE', 'FINL_DATE', 'APPL_TYPE', 'ADDR', 'FOLIO_NBR', 'ALT_KEY', 'SECTION']
 
 // Only a text with a comma is in quotes. A quote inside it is written \", but a backslash of its own stays single.
 const text = String.raw`("(?:[^"\\]|\\"|\\(?!")|\\(?=",))*"|[^,]*)`
@@ -23,7 +23,7 @@ export async function assemble({ sources, params, tools, emit }) {
   const [file, ...others] = sources.county_permits ?? []
   if (!file?.captures.length || others.length || Object.keys(params ?? {}).length)
     throw Error('Expected one export of the Lake County permits')
-  let tests = 0
+  let left_out = 0
   for (const capture of file.captures) {
     const year = /^permits-(\d{4})$/.exec(capture.name)?.[1]
     if (!year) throw Error('Unexpected capture ' + capture.name)
@@ -39,8 +39,9 @@ export async function assemble({ sources, params, tools, emit }) {
         throw Error('Unreadable permit in ' + capture.name + ' line ' + line)
       // The next file has the permits of January 1 too. The first file has all years up to its own.
       if (permit.APPL_DATE.split(/[/ ]/)[2] > year) continue
-      if (/\bSAMPLE\b|^\W*(?:(?:PERMIT|THIS|IS|JUST|A|ANOTHER)\W+)*(?:TEST(?:ING)?|DUMMY)\b|OF ANY STRUCTURE +TEST|\(TEST/i.test(permit.JOB_DESC)) {
-        tests++
+      if (/\bSAMPLE\b|^\W*(?:(?:PERMIT|THIS|IS|JUST|A|ANOTHER)\W+)*(?:TEST(?:ING)?|DUMMY)\b|OF ANY STRUCTURE +TEST|\(TEST/i.test(permit.JOB_DESC) ||
+          permit.FCC_DESC === 'NON-PERMIT') {
+        left_out++
         continue
       }
       await emit({
@@ -49,6 +50,8 @@ export async function assemble({ sources, params, tools, emit }) {
           name: 'permit', type: 'json',
           json: {
             ...Object.fromEntries(kept.map(name => [name, permit[name]])),
+            // Some plan reviews have the type of the house or pool in the plan.
+            MASTER_PLAN: permit.FCC_DESC === 'MASTER PLAN REVIEW' || /^\W*(?:POOL )?MASTER PLAN\b/i.test(permit.JOB_DESC),
             // Any other name may be a private person: null if there is one, empty if the county has none.
             DBA: !permit.DBA.trim() ? '' : /\b(?:LLC|PLLC|INC|INCORPORATED|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP)\.?$/.test(permit.DBA.trim()) ? permit.DBA : null,
           },
@@ -58,5 +61,5 @@ export async function assemble({ sources, params, tools, emit }) {
     }
     if (first) throw Error('Empty permit file ' + capture.name)
   }
-  console.log(JSON.stringify({ left_out_tests: tests }))
+  console.log(JSON.stringify({ left_out_tests: left_out }))
 }
