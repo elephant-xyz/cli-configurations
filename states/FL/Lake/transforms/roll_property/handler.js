@@ -112,7 +112,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_effective_built_year: year(a.EFF_YR_BLT),
     build_status: positive(a.NO_BULDNG) ? 'Improved' : undefined,
     property_usage_type: /^00[0-9]$/.test(a.DOR_UC) ? 'Residential' : undefined,
-    ownership_estate_type: a.DOR_UC === '004' ? 'Condominium' : a.DOR_UC === '005' ? 'Cooperative' : undefined,
+    // The lexicon asks for a unit with this field. Cooperative homes have their own house number and no unit,
+    // so they go without it. A condominium without a unit stays rejected: the county page knows its unit.
+    ownership_estate_type: a.DOR_UC === '004' ? 'Condominium' : a.DOR_UC === '005' && address.unit_identifier ? 'Cooperative' : undefined,
     number_of_units: positive(a.NO_RES_UNT) ? a.NO_RES_UNT : undefined,
   })
   await emit('parcel', { parcel_identifier: id })
