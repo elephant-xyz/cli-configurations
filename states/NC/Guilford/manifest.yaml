@@ -14,6 +14,8 @@ datasets:
     sources:
     - gcgis
 transforms:
+  tax_lrcpwa:
+    dataset: lrcpwa
   county_lrcpwa:
     dataset: lrcpwa
   sales_history_lrcpwa:
@@ -21,6 +23,8 @@ transforms:
   property_improvement_gcgis:
     dataset: gcgis
 publications:
+  Tax:
+  - tax_lrcpwa
   County:
   - county_lrcpwa
   Sales History:
@@ -28,6 +32,7 @@ publications:
   Property Improvement:
   - property_improvement_gcgis
 publication_identities:
+  Tax: [parcel_identifier]
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
