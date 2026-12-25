@@ -30,14 +30,14 @@ for (const [transform, group] of groups) {
     for (const fields of [
       { buildings: 1 }, { use: '9546 Marina Condo - Wet Slip (Individually Owned)' }, { use: '0974 Condo Common Area Assn Own - w/improvement' },
       { situs: 'SAMPLE AVE # 5' }, { situs: 'ALT 19' }, { situs: 'SAMPLE BOAT SLIP AVE' }, { situs: 'UNNAMED RD' }, { situs: 'SAMPLE DR - OAK ST' }, { situs: '5TH AVE-6TH ST' }, { situs: 'NW COR 4TH ST N' }, { situs: 'SAMPLE DR TO ELM ST' }, { situs: 'PUBLIC WAY' },
-      { situs: '0 SAMPLE AVE' }, { situs: 'SAMPLE AND OAK ST' },
+      { situs: '0 SAMPLE AVE' }, { situs: 'SAMPLE AND OAK ST' }, { situs: 'N SIDE 4TH ST N' }, { situs: 'NEC 4TH ST N' }, { situs: '4TH ST THRU 6TH ST N' }, { use: 'Marina - Boat Slips' },
     ]) assert.equal(found(run(transform, group, { situs: 'SAMPLE OAK AVE', ...fields })), 'INVALID_PROPERTY_SITUS', JSON.stringify(fields))
   })
   test('Pinellas ' + transform + ': a condominium villa with its own house number has no unit', () => {
     const villa = { situs: '100 SAMPLE OAK AVE', use: '0430 Condominium', buildings: 1 }
     assert.deepEqual(found(run(transform, group, villa)), ['100', 'SAMPLE OAK', null, 'Building', undefined])
     assert.deepEqual(found(run(transform, group, { ...villa, situs: '100 SAMPLE OAK AVE # 5' })), ['100', 'SAMPLE OAK', '5', 'Unit', 'Condominium'])
-    for (const fields of [{ buildings: 0 }, { situs: '100 SAMPLE OAK AVE UNIT 5' }])
+    for (const fields of [{ buildings: 0 }, { situs: '100 SAMPLE OAK AVE UNIT 5' }, { situs: '100 SAMPLE OAK AVE UNIT5' }, { situs: '100 SAMPLE OAK AVE APARTMENT 5' }])
       assert.throws(() => run(transform, group, { ...villa, ...fields }), /unit_identifier/)
   })
 }

@@ -34,8 +34,8 @@ function situs($) {
   const name = parts.join(' ')
   // Land without a building may have a clear street and no house number. A boat slip is not land.
   const numberless = !number && !unit && suffix && $('#tbs').text().trim() === '0' &&
-    !/w\/\s*improvement|\bslip\b/i.test($('#property_use').text()) &&
-    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|COR|CORNER)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|TO|OFF?|NEAR|SLIP)(?: |$)|.*[.-])/.test(name)
+    !/w\/\s*improvement|\bslips?\b/i.test($('#property_use').text()) &&
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|COR|CORNER|[NS][EW]C|NOT|SIDE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|OR|AT|TO|THRU|THROUGH|OFF?|NEAR|SLIPS?)(?: |$)|.*[.-])/.test(name)
   if ((!number && !numberless) || !parts.length || !/[A-Z]/.test(name) ||
       /^(?:UNKNOWN|UNASSIGNED|NONE|VACANT|NO ADDRESS|NO SITE ADDRESS|N A|TBD)$/.test(name) ||
       (parts.length === 1 && suffixes.some(s => s.toUpperCase() === parts[0]))) return null
@@ -86,7 +86,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const built = Number(buildings) > 0
   // Many condominium villas have their own house number and no unit: publish the building and leave out the estate type.
   const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use) &&
-    !(built && !address.unit_identifier && !/\b(?:UNIT|APT|SUITE|STE|BLDG)\b/.test(address.street_name))
+    !(built && !address.unit_identifier && !/\b(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG)(?![A-Z])/.test(address.street_name))
   const property = {
     parcel_identifier,
     property_type: condo ? 'Unit' : built ? 'Building' : 'LandParcel',
