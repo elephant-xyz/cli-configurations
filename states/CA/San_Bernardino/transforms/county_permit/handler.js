@@ -71,7 +71,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const { issued, finaled } = progress
   const status = find(statuses, permit.status)
-  await writeJson('address', location)
   await writeJson('property_improvement', {
     permit_number: permit.number,
     permit_issue_date: issued,
@@ -80,10 +79,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // Most of "Wall and Fence" are retaining walls.
     improvement_type: permit.type === 'Wall and Fence' && !permit.fence || permit.type === 'Mechanical' && permit.elevator ? null : find(types, permit.type),
     improvement_status: status,
-    // A conversion, a legalization or a renewed permit is no new building.
+    // An addition, a conversion, a legalization or a renewed permit is no new building.
     improvement_action: permit.existing && find(actions, permit.type) === 'New' ? null : find(actions, permit.type),
     contractor_type: null,
   })
+  // Without a site on the page this says the county only. The lexicon demands an address.
+  await writeJson('address', location)
   await link('property_improvement_has_address', 'property_improvement', 'address')
   for (const [i, parcel_identifier] of parcels.entries()) {
     await writeJson('parcel_' + (i + 1), { parcel_identifier })

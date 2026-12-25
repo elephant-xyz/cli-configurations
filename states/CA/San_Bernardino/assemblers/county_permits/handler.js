@@ -11,9 +11,10 @@ export function facts(html) {
     number: label('PermitNumber'), type: label('PermitType'), status: label('RecordStatus'),
     street: clean(street), place: clean(place),
     parcels: [...new Set(Array.from(html.matchAll(/>Parcel Number:\s*([\w-]+)/g), m => m[1]))],
-    // Field investigations and plans for many houses have the numbers of permits. A house "per approved stock plan" is a permit.
-    no_permit: /NOT A PERMIT|\bFIELD INVESTIGATION|\bESTABLISH\S* (?:A )?(?:STANDARD|STOCK) PLAN|\bAS A (?:STANDARD|STOCK) PLAN|\| (?:STANDARD|STOCK) PLAN\b/i.test(description),
-    existing: /\bCONVER(?:T|SION)|\bLEGALI[SZ]|\bUNPERMITTED|\bAS[- ]BUILT|\bRENEW|\bFINAL INSPECTION|\bTENANT IMPROVEMENT/i.test(description),
+    // Field investigations, plans for many houses and early revisions of another permit have the numbers of permits.
+    // A house "per approved stock plan" is a permit.
+    no_permit: /NOT A PERMIT|\bFIELD INVESTIGATION|\bESTABLISH\S* (?:A )?(?:STANDARD|STOCK) PLAN|\bAS A (?:STANDARD|STOCK) PLAN|\| (?:(?:STANDARD|STOCK) PLAN\b|(?:1ST |2ND )?REVISIONS? (?:TO|FOR)\b)/i.test(description),
+    existing: /\bCONVER(?:T|SION)|\bLEGALI[SZ]|\bUNPERMITTED|\bAS[- ]BUILT|\bRENEW|\bFINAL INSPECTION|\bTENANT IMPROVEMENT|\bADDITION\b|\bREMODEL|\bCABIN TO\b/i.test(description),
     fence: /\bFENC/i.test(description), elevator: /\bELEVATOR|\bLIFT\b/i.test(description),
   }
 }

@@ -163,8 +163,8 @@ test('San Bernardino County: the description only corrects the kind of work', as
   assert.equal(await kind('Mechanical', 'NEW HVAC'), 'MechanicalHVAC')
   const action = async description => (await run({ type: 'Residential New Construction', description })).files.property_improvement.improvement_action
   assert.equal(await action('ONE STORY HOUSE (Approved Stock Plan: SFR-2024-00074)'), 'New')
-  for (const text of ['CONVERT EXISTING GARAGE', 'Conversion of Recreational Cabin', 'LEGALIZE GUEST HOUSE', 'FINAL INSPECTION ONLY FOR EXPIRED: B1'])
+  for (const text of ['CONVERT EXISTING GARAGE', 'Conversion of Recreational Cabin', 'LEGALIZE GUEST HOUSE', 'Single-story Addition', 'FINAL INSPECTION ONLY FOR EXPIRED: B1'])
     assert.equal(await action(text), null, text)
-  for (const description of ['THIS IS NOT A PERMIT', 'FIELD INVESTIGATION FOR CABIN', 'garage plans to be used as a stock plan', 'ESTABLISH STANDARD PLAN', 'STOCK PLAN - One Story'])
+  for (const description of ['THIS IS NOT A PERMIT', 'FIELD INVESTIGATION FOR CABIN', 'garage plans to be used as a stock plan', 'ESTABLISH STANDARD PLAN', 'STOCK PLAN - One Story', 'REVISIONS TO SOLAR-2018-00015'])
     assert.equal((await run({ description })).reason, 'NOT_A_PERMIT', description)
 })
