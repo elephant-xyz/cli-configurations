@@ -13,7 +13,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   const { roll, site, legal } = data;
   if (roll?.PARCEL_ID !== id || site?.PARCEL !== id || (legal && legal.Parcel_Num !== id)) return reject('PARCEL_MISMATCH');
-  if (roll.FILE_T !== 'R' || !Number.isInteger(roll.ASMNT_YR) || roll.ASMNT_YR < 2026 ||
+  // A record replaces the earlier one of its parcel, so another year needs a transform that keeps 2026.
+  if (roll.FILE_T !== 'R' || roll.ASMNT_YR !== 2026 ||
       ![roll.JV, roll.AV_NSD, roll.TV_NSD, roll.TV_SD, roll.LND_VAL].every(v => Number.isSafeInteger(v) && v >= 0) ||
       roll.TV_NSD > roll.AV_NSD) return reject('INVALID_ASSESSMENT');
   const address = readSite(site);
@@ -44,15 +45,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await entity('location', 'location', {
     section: parts[1], township: parts[2] + 'S', range: parts[3] + 'E', block: plat.block ?? null, lot: plat.lot,
   }, ...evidence);
-  await entity('file', 'file', { name: 'Florida Statewide Parcels ' + roll.ASMNT_YR + ' real property roll', original_url: layer.replace('/query', '') }, 'roll');
-  const tax = 'tax_' + roll.ASMNT_YR;
-  await entity('tax', tax, {
-    tax_year: roll.ASMNT_YR, property_market_value_amount: roll.JV, property_assessed_value_amount: roll.AV_NSD,
+  await entity('file', 'file', { name: 'Florida Statewide Parcels 2026 real property roll', original_url: layer.replace('/query', '') }, 'roll');
+  await entity('tax', 'tax_2026', {
+    tax_year: 2026, property_market_value_amount: roll.JV, property_assessed_value_amount: roll.AV_NSD,
     property_taxable_value_amount: roll.TV_NSD, county_taxable_value_amount: roll.TV_NSD, school_taxable_value_amount: roll.TV_SD,
     property_land_amount: roll.LND_VAL, property_building_amount: null,
     monthly_tax_amount: null, period_start_date: null, period_end_date: null,
   }, 'roll');
-  await link('tax_has_file', tax, 'file');
+  await link('tax_has_file', 'tax_2026', 'file');
 }
 
 function readSite(site) {

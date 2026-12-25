@@ -47,19 +47,20 @@ export async function assemble({ sources, params, tools, emit }) {
         }
       } finally { reader.close() }
     }
-    const [total, , ...pages] = sources.state_roll[0].captures
+    const [, catalog, ...pages] = sources.state_roll[0].captures
+    const { objectIds } = JSON.parse(tools.readText(catalog))
+    objectIds.sort((a, b) => a - b)
     let rows = 0
     for (const [page, capture] of pages.entries()) {
       const { url, multiValueQueryString: q } = capture.request ?? {}
       if (url !== layer || !/^CO_NO = 61 AND OBJECTID BETWEEN \d+ AND \d+$/.test(q?.where?.[0])) throw Error('Unexpected state roll page')
       for (const [row, { attributes }] of JSON.parse(tools.readText(capture)).features.entries()) {
         const id = attributes.PARCEL_ID
-        rows++
-        if (attributes.CO_NO !== 61 || !valid(id) || id !== attributes.PARCELNO) throw Error('Invalid parcel in the state roll')
+        if (attributes.OBJECTID !== objectIds[rows++] || attributes.CO_NO !== 61 || !valid(id)) throw Error('Invalid row in the state roll')
         if (!wanted || wanted.has(id)) store.put(id, { name: 'roll', page, row, attributes })
       }
     }
-    if (total?.name !== 'count' || !rows || rows !== JSON.parse(tools.readText(total)).count) throw Error('Incomplete state roll')
+    if (!rows || rows !== objectIds.length) throw Error('Incomplete state roll')
 
     for (let bucket = 0; bucket < store.bucketCount; bucket++) {
       const parcels = new Map()

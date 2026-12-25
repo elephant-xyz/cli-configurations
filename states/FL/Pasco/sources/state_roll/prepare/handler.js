@@ -1,7 +1,7 @@
 // FloridaGIO publishes the tax roll of every county as one layer. Pasco is Department of Revenue
 // county 61. Request no owner or mailing fields.
 const layer = 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0'
-const fields = 'OBJECTID,PARCELNO,PARCEL_ID,CO_NO,ASMNT_YR,FILE_T,S_LEGAL,PHY_ADDR1,PHY_ADDR2,PHY_CITY,PHY_ZIPCD,DOR_UC,NO_BULDNG,JV,AV_NSD,TV_NSD,TV_SD,LND_VAL,TWN,RNG,SEC,STATE_PAR_'
+const fields = 'OBJECTID,PARCEL_ID,CO_NO,ASMNT_YR,FILE_T,PHY_ADDR1,JV,AV_NSD,TV_NSD,TV_SD,LND_VAL'
 
 export async function fetch({ input, params, tools }) {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||

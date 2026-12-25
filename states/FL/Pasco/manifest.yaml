@@ -36,7 +36,7 @@ publication_priority:
     - transform: tax
       hosts: [search.pascopa.com]
     - transform: roll_tax
-      hosts: [services9.arcgis.com]
+      hosts: [services9.arcgis.com, ftp01.pascopa.com]
   Sales History:
     - transform: sales_history
       hosts: [search.pascopa.com]

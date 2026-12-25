@@ -9,9 +9,8 @@ const ftp = 'https://ftp01.pascopa.com/real_estate/'
 const id = '35-24-16-0090-00000-8270'
 const other = '35-24-16-0090-00000-8280'
 const roll = {
-  OBJECTID: 11, PARCELNO: id, PARCEL_ID: id, CO_NO: 61, ASMNT_YR: 2026, FILE_T: 'R', S_LEGAL: 'BEACON WOODS EAST LOT 827',
-  PHY_ADDR1: '8100 SAMPLE OAK', PHY_ADDR2: ' ', PHY_CITY: 'HUDSON', PHY_ZIPCD: 34667, DOR_UC: '001', NO_BULDNG: 1,
-  JV: 250000, AV_NSD: 130000, TV_NSD: 80000, TV_SD: 105000, LND_VAL: 40000, TWN: '24S', RNG: '16E', SEC: 35, STATE_PAR_: 'C61-001'
+  OBJECTID: 11, PARCEL_ID: id, CO_NO: 61, ASMNT_YR: 2026, FILE_T: 'R', PHY_ADDR1: '8100 SAMPLE OAK',
+  JV: 250000, AV_NSD: 130000, TV_NSD: 80000, TV_SD: 105000, LND_VAL: 40000
 }
 const site = [id, '8100', 'SAMPLE OAK', 'DRIVE', 'HUDSON', '34667', '', '']
 const legal = [id, 'BEACON WOODS EAST PB 20 PG 5 LOT 827']
@@ -73,7 +72,7 @@ async function run(record) {
 }
 
 test('joins the state tax row of a parcel with the county address and legal description', async () => {
-  const [record, ...rest] = await join([roll, { ...roll, OBJECTID: 12, PARCELNO: other, PARCEL_ID: other }], [site])
+  const [record, ...rest] = await join([roll, { ...roll, OBJECTID: 12, PARCEL_ID: other }], [site])
   assert.equal(rest.length, 0, 'a parcel without a county address gives no record')
   assert.equal(record.record_key, id)
   assert.deepEqual(record.captures.map(c => c.name).sort(), ['legal', 'roll', 'site'])
@@ -100,7 +99,7 @@ test('names no parcel twice and leaves out conflicting rows', async () => {
 })
 
 test('verification_ids selects parcels and refuses unknown ones', async () => {
-  const rows = [roll, { ...roll, OBJECTID: 12, PARCELNO: other, PARCEL_ID: other }]
+  const rows = [roll, { ...roll, OBJECTID: 12, PARCEL_ID: other }]
   const sites = [site, [other, ...site.slice(1)]]
   assert.deepEqual((await join(rows, sites, [legal], { verification_ids: [other] })).map(r => r.record_key), [other])
   await assert.rejects(join([roll], [site], [legal], { verification_ids: [other] }), /Missing eligible/)
@@ -108,6 +107,7 @@ test('verification_ids selects parcels and refuses unknown ones', async () => {
 
 test('refuses an incomplete roll and a changed county file', async () => {
   await assert.rejects(join([roll], [site], [legal], {}, c => c.slice(0, 2)), /Incomplete/)
+  await assert.rejects(join([roll], [site], [legal], {}, c => [...c, c.at(-1)]), /Invalid row/)
   await assert.rejects(join([roll], [site.slice(1)]), /Invalid Pasco row/)
 })
 
@@ -117,5 +117,6 @@ test('states no tax record without a usable address or value', async () => {
   assert.equal(await outcome({ PHY_ADDR1: '8200 SAMPLE OAK' }), 'reject CONFLICTING_SITUS')
   assert.equal(await outcome({ PHY_ADDR1: ' ' }), undefined)
   assert.equal(await outcome({ JV: null }), 'reject INVALID_ASSESSMENT')
+  assert.equal(await outcome({ ASMNT_YR: 2027 }), 'reject INVALID_ASSESSMENT')
   assert.equal(await outcome({ JV: 0, AV_NSD: 0, TV_NSD: 0, TV_SD: 0, LND_VAL: 0 }), undefined)
 })
