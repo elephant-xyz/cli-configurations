@@ -80,7 +80,7 @@ function permits(tools, capture, month, title) {
       if (section || !records.length || String(records.length) !== r.G) throw Error('Report total mismatch')
       total = true
     } else {
-      if (!header || !/^[A-Z]+\d{2}-\d+$/.test(r.A) || !r.G?.startsWith('Building/') || !r.T)
+      if (!header || !/^[A-Z]+\d{2}-\d+$/.test(r.A) || !r.G?.startsWith('Building/'))
         throw Error('Invalid detail row ' + row)
       const issued = parseDate(r.C)
       if (!issued.startsWith(month + '-')) throw Error('Issue date outside report period')
