@@ -83,6 +83,7 @@ test('old permits get their type from the work type', async () => {
   assert.equal(await type('Plumbing', 'Irrigation'), 'LandscapeIrrigation')
   assert.equal(await type('Engineering', 'Other'), null)
   assert.equal(await type('Fire Permit', 'FD-TPA'), null)
+  assert.equal(await type('Fire Permit', 'TankRem'), null)
   assert.equal(await type('Fire Permit', 'FA'), 'FireProtectionSystem')
   assert.equal((await one({ application_type: 'New Type' })).rejected, 'INVALID_PERMIT_TYPE')
 })
@@ -121,6 +122,8 @@ test('address forms', async () => {
     ['100 SAMPLE DR\n05-23-31-2000-00-551', '100', null, 'SAMPLE', 'Dr', null, null],
     ['NEW BUILDING\n100 SAMPLE DR', '100', null, 'SAMPLE', 'Dr', null, null],
     ['100   33 RD ST 4', '100', null, '33RD', 'St', null, '4'],
+    ['100 N SAMPLE 17TH FL', '100', 'N', 'SAMPLE', null, null, '17TH FL'],
+    ['100   SAMPLE CR 1', '100', null, 'SAMPLE', 'Cir', null, '1'],
     ['100 36 ST', '100', null, '36', 'St', null, null],
     ['E SAMPLE CENTER RD', null, 'E', 'SAMPLE CENTER', 'Rd', null, null],
     ['100   STATE ROAD 400', '100', null, 'STATE ROAD 400', null, null, null],

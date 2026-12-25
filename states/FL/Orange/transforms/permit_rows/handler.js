@@ -3,7 +3,7 @@ const suffixes = Object.fromEntries(
     .split(' ')
     .map((s) => [s.toUpperCase(), s])
     .concat(
-      'AV Ave,AVENUE Ave,BV Blvd,BOULEVARD Blvd,PY Pkwy,PARKWAY Pkwy,TL Trl,TRAIL Trl,CIRCLE Cir,TERRACE Ter,STREET St,STR St,DRIVE Dr,ROAD Rd,LANE Ln,COURT Ct,PLACE Pl,CROSSING Xing,WY Way,LP Loop,GLEN Gln,PZ Plz,PLAZA Plz,BL Blvd,BLV Blvd,COVE Cv'
+      'AV Ave,AVENUE Ave,BV Blvd,BOULEVARD Blvd,PY Pkwy,PARKWAY Pkwy,TL Trl,TRAIL Trl,CIRCLE Cir,TERRACE Ter,STREET St,STR St,DRIVE Dr,ROAD Rd,LANE Ln,COURT Ct,PLACE Pl,CROSSING Xing,WY Way,LP Loop,GLEN Gln,PZ Plz,PLAZA Plz,BL Blvd,BLV Blvd,COVE Cv,CR Cir,AL Aly,RN Run,RW Row'
         .split(',')
         .map((s) => s.split(' ')),
     ),
@@ -18,7 +18,10 @@ function address(line) {
     .replace(/\.(?= |$)/g, '')
     .replace(/(\d) (ST|ND|RD|TH)(?= (?:ST|AVE?)\b)/, '$1$2');
   let unit = null;
-  text = text.replace(/[ ,]+(?:#|(?:APT|UNIT|STE|SUITE)\b)[\s#-]*(.*)$/, (_, id) => ((unit = id.trim() || null), ''));
+  text = text.replace(
+    /[ ,]+(?:(?:#|(?:APT|UNIT|STE|SUITE)\b)[\s#-]*(.*)|((?:\d+[A-Z]* & )?\d+(?:ST|ND|RD|TH) FL(?:R|OOR)?\b.*))$/,
+    (_, id, floor) => ((unit = (id ?? floor).trim() || null), ''),
+  );
   const [, number = null, street] = /^(?:([1-9]\d*(?:-?[A-Z]| [A-DF-MO-RT-VX-Z](?=  )|\s*[-&/+]\s*\d+| 1\/2)?) +)?(.*)$/.exec(text.replace(/^[^A-Z1-9]+/, '').trim());
   const parts = street.split(/\s+/);
   // What follows the street's suffix and direction is a unit if it has a digit or is one letter.
@@ -86,8 +89,16 @@ const worktypes = {
     Addition: 'BuildingAddition',
     Solar: 'Solar',
   },
-  // Permits of the fire department for events, tents and fireworks.
-  'Fire Permit': { 'FD-TPA': null, 'FD-SEP': null },
+  // Tanks, and the fire department's permits for events, burns and materials.
+  'Fire Permit': {
+    TankIns: null,
+    TankRem: null,
+    'FD-TPA': null,
+    'FD-SEP': null,
+    'FD-DCF': null,
+    'FD-HazMat': null,
+    'FD-OB': null,
+  },
   Electrical: { Solar: 'Solar' },
   Plumbing: { Solar: 'Solar', Irrigation: 'LandscapeIrrigation' },
   History: {

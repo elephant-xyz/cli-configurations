@@ -2,9 +2,9 @@
 const url = 'https://data.cityoforlando.net/resource/ryhf-m453.csv';
 const fields =
   'permit_number,application_type,worktype,application_status,parcel_number,permit_address,issue_permit_date,final_date';
-// The other types are fees, licenses, meetings, reviews and flood certificates.
+// The other types are fees, licenses, meetings, reviews and flood certificates. The city also tests in its live system.
 const permits =
-  "application_type IN ('Building Permit','Demolition Permit','Mechanical Permit','Fire Permit','Electrical','Plumbing','GAS','History','Engineering','Move Permit','Low Voltage Stickers')";
+  "application_type IN ('Building Permit','Demolition Permit','Mechanical Permit','Fire Permit','Electrical','Plumbing','GAS','History','Engineering','Move Permit','Low Voltage Stickers') AND (project_name IS NULL OR upper(project_name) NOT LIKE '%TEST CASE%')";
 const limit = 50000;
 
 export async function fetch({ params, tools }) {
