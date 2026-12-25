@@ -131,7 +131,7 @@ test('Pasco County permits: a closed permit is complete with its final inspectio
     return [permit_issue_date, completion_date, improvement_status]
   }
   assert.deepEqual(await dates({ steps: issued }), ['2024-05-14', null, null])
-  assert.deepEqual(await dates({ steps: stage('Application Submittal', step('Permit Issued', '05/10/2024')) + inspected }), ['2024-05-10', '2024-05-17', 'Completed'])
+  assert.deepEqual(await dates({ steps: stage('Application Submittal', step('Issue Permit', '05/10/2024'), step('Permit Issued', '05/11/2024')) + inspected }), ['2024-05-10', '2024-05-17', 'Completed'])
   assert.deepEqual(await dates({ steps: stage('Permit Issuance', step('Permit Issued', '05/02/2023'), step('Permit Issued', '05/01/2024')) + inspected }), ['2023-05-02', '2024-05-17', 'Completed'])
   assert.deepEqual(await dates({ steps: issued + stage('Inspection', step('Final Inspection Complete', '05/17/2024'), step('Final Inspection Complete', '05/20/2024')) }), ['2024-05-14', null, null])
   assert.deepEqual(await dates({ steps: issued + inspected + stage('Closed', step('Closed', '05/16/2024')) }), ['2024-05-14', null, 'Completed'])

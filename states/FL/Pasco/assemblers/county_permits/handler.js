@@ -45,7 +45,7 @@ export function dates(html) {
   const closed = days(/^Closed$/, /^Closed$/)
   return {
     // A simple permit of 2020 was issued with its application. An expired permit is issued again.
-    issued: days(/^(?:Permit Issuance|Application Submittal)$/, /^Permit Issued/)[0] ?? null,
+    issued: days(/^(?:Permit Issuance|Application Submittal)$/, /^(?:Permit Issued|Issue Permit$)/)[0] ?? null,
     // Of two different days of the others neither is proven.
     finaled: finals.length === 1 ? finals[0] : null,
     closed: closed.length === 1 ? closed[0] : null,
