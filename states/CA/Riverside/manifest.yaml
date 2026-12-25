@@ -47,7 +47,8 @@ publication_identities:
   Property Improvement: [parcel_identifier, permit_number]
 publication_priority:
   County:
+    # Records published by the first scripts of rivcoview also link the parcel layer of the City of Riverside.
     - transform: property
-      hosts: [rivcoview.rivcoacr.org]
+      hosts: [rivcoview.rivcoacr.org, gis.conserveriverside.com]
     - transform: property_open
       hosts: [hub.arcgis.com]
