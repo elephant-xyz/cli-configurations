@@ -1,9 +1,9 @@
 // One record per permit number, offline.
 export async function assemble({ sources, tools, emit }) {
-  if (sources.older_permits?.length !== 1) throw Error('Expected one download of the older permits')
+  if (sources.permit_layer?.length !== 1) throw Error('Expected one download of the permit layer')
   const permits = new Map()
   let unreadable = 0
-  for (const from of sources.older_permits[0].captures) {
+  for (const from of sources.permit_layer[0].captures) {
     for (const { attributes: row } of JSON.parse(tools.readText(from)).features) {
       if (!/^[A-Z0-9]+$/.test(row.PermitNum)) {
         unreadable++
@@ -15,7 +15,7 @@ export async function assemble({ sources, tools, emit }) {
       pages.get(from).push(row)
     }
   }
-  if (!permits.size) throw Error('No older permits')
+  if (!permits.size) throw Error('No permits in the layer')
   for (const [number, pages] of permits) {
     await emit({
       record_key: number,

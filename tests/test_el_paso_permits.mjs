@@ -59,8 +59,8 @@ test('El Paso: keeps the house number range of the source', async () => {
   assert.equal(await number(100, null), 'INVALID_PERMIT_SITUS')
 })
 
-test('El Paso older permits: saves every page and stops at a layer that changes', async () => {
-  const { fetch } = await import('../states/CO/El_Paso/sources/older_permits/prepare/handler.js')
+test('El Paso permit layer: saves every page and stops at a layer that changes', async () => {
+  const { fetch } = await import('../states/CO/El_Paso/sources/permit_layer/prepare/handler.js')
   const [a, b, c] = ['A1', 'A2', 'A3'].map((PermitNum, i) => entry(i + 1, '2010-01-02T18:00:00Z', { PermitNum }))
   const read = async ({ count = 3, pages = [[a, b], [c]], firsts = [a, c] }) => {
     const saved = []
@@ -85,16 +85,16 @@ test('El Paso older permits: saves every page and stops at a layer that changes'
   await assert.rejects(read({ firsts: [a, { ...c, PermitNum: 'A9' }] }), /changed/)
 })
 
-test('El Paso older permits: one record per number, with every entry', async () => {
-  const { assemble } = await import('../states/CO/El_Paso/assemblers/older_permits/handler.js')
+test('El Paso permit layer: one record per number, with every entry', async () => {
+  const { assemble } = await import('../states/CO/El_Paso/assemblers/permit_layer/handler.js')
   const read = async (...pages) => {
     const outcomes = {}
     await assemble({
-      sources: { older_permits: [{ captures: pages.map((rows) => ({ text: JSON.stringify({ features: rows.map((attributes) => ({ attributes })) }) })) }] },
+      sources: { permit_layer: [{ captures: pages.map((rows) => ({ text: JSON.stringify({ features: rows.map((attributes) => ({ attributes })) }) })) }] },
       tools: { readText: ({ text }) => text },
       emit: async ({ record_key, captures }) => {
         const request = { method: 'GET', url: 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query' }
-        outcomes[record_key] = await runHandler('CO/El_Paso/transforms/older_permits', Object.fromEntries(captures.map(({ name, json }) => [name, { request, body: json }])), { captures: { request_identifier: record_key } })
+        outcomes[record_key] = await runHandler('CO/El_Paso/transforms/permit_layer', Object.fromEntries(captures.map(({ name, json }) => [name, { request, body: json }])), { captures: { request_identifier: record_key } })
       },
     })
     return outcomes

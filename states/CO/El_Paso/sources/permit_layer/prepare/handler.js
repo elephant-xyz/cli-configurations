@@ -1,6 +1,8 @@
-// Building permits issued before October 1, 2016. The source permits reads the later ones day by day.
+// The building permits that the source permits does not read day by day: it has October 1, 2016 to May 15, 2024,
+// and everything from December 23, 2026.
 const url = 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query'
-const where = "PermitDept='B' AND EPC_BOCC_DistrictNum>0 AND StreetState='CO' AND PermitDate < DATE '2016-10-01'"
+const where = "PermitDept='B' AND EPC_BOCC_DistrictNum>0 AND StreetState='CO' AND " +
+  "(PermitDate < DATE '2016-10-01' OR (PermitDate >= DATE '2024-05-16' AND PermitDate < DATE '2026-12-23'))"
 const fields = 'OBJECTID,parcel,EPC_BOCC_DistrictNum,AddressLow,AddressHigh,StreetDir,StreetName,StreetType,StreetCity,StreetState,StreetZip,AddressSuite,PermitNum,PermitDate,PermitStatus,PermitDept,ProjectCode,ProjectDesc,IsResidential'
 
 export async function fetch({ tools, params }) {
