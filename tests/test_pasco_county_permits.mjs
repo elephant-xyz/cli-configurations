@@ -89,7 +89,7 @@ async function run({ number = 'RESPLM-2024-000001', type = 'Residential Plumbing
   const page = `<span id="ctl00_PlaceHolderMain_lblPermitNumber" dir="ltr">${number}</span>:<span id="ctl00_PlaceHolderMain_lblPermitType" class="x">${type}</span>
     <span id="ctl00_PlaceHolderMain_lblRecordStatus">${status}</span>
     <td class='NotBreakWord'><span class='fontbold'>${site[0]}</span><br/> ${site.slice(1).join('<br/> ')} <Span style = 'color:blue';>*</Span><br/> </td>
-    <h1>Licensed Professional:</h1><table id='tbl_licensedps' class='x'><tr ><td class='td_child_left'></td><td>${licensed}</td></tr></table>
+    <h1>Licensed Professional:</h1><table id='tbl_licensedps' class='x'><tr ><td class='td_child_left'></td><td>${[].concat(licensed).join("</td></tr><tr tips='x'><td class='td_child_left'>1)</td><td>")}</td></tr></table>
     <h1>Project Description:</h1><table><td>SAMPLE PERSON 813-555-0100<br/></td></table><h1>Owner:</h1><table><td>SAMPLE PERSON</td></table>` +
     parcels.map(parcel => `<div class='x'>Parcel Number:${parcel}<Span style='color:blue';> *</Span></div>`).join('') +
     Object.entries(form).map(([name, value]) => `<div class="MoreDetail_ItemCol MoreDetail_ItemColASI MoreDetail_ItemCol1"><span class="x">${name}: </span></div><div class="MoreDetail_ItemCol MoreDetail_ItemCol2"><span>${value}</span></div>`).join('')
@@ -111,12 +111,15 @@ test('Pasco County permits: a record has the permit, its dates, site, parcel and
   assert.deepEqual(files.property_improvement, {
     permit_number: 'RESPLM-2024-000001', permit_issue_date: '2024-05-14', completion_date: '2024-05-17', improvement_type: 'Plumbing',
     improvement_status: 'Completed', improvement_action: null, contractor_type: null,
+    final_inspection_date: '2024-05-17', permit_close_date: null,
   })
   assert.equal(files.parcel_1.parcel_identifier, '03-25-16-0170-01800-1040')
-  assert.equal(files.company.name, 'SAMPLE ROOFING & SONS LLC')
+  assert.equal(files.company_1.name, 'SAMPLE ROOFING & SONS LLC')
   assert.ok(links.includes('parcel_1 > property_improvement') && links.includes('permit_request > document_permit'))
-  for (const licensed of ['A PERSON <br/> 1 AIR PARK RD<br/> HUDSON, FL, 34667<br/>', 'A PERSON <br/> ANOTHER PERSON<br/>', 'A PERSON <br/> FL, United States<br/>'])
-    assert.equal((await run({ licensed })).files.company, undefined, licensed)
+  const companies = async (...licensed) => Object.entries((await run({ licensed })).files).filter(([name]) => name.startsWith('company')).map(([, { name }]) => name)
+  assert.deepEqual(await companies(professional, professional, 'A PERSON <br/> 7 SAMPLE BUILDERS INC<br/> 1 PRIVATE ST<br/>CERT Building CBC1'), ['SAMPLE ROOFING & SONS LLC', '7 SAMPLE BUILDERS INC'])
+  assert.deepEqual(await companies('A PERSON <br/> 1 AIR PARK RD<br/> HUDSON, FL, 34667<br/>', 'A PERSON <br/> ANOTHER PERSON<br/>', 'A PERSON <br/> FL, United States<br/>',
+    'A PERSON <br/> SAMPLE AIR INC person@example.com<br/>', 'A PERSON <br/> SAMPLE AIR INC (813) 555-0100<br/>', 'A PERSON <br/> SAMPLE INSPECTIONS LLC<br/>PRIVATE PROVIDER LP PPBU1'), [])
 })
 
 test('Pasco County permits: a closed permit is complete with its final inspection only', async () => {
@@ -151,6 +154,10 @@ test('Pasco County permits: kind of work from the type and the form', async () =
   assert.equal(await kind('RES - Solar Water Heaters or Solar Pool Heaters'), 'Solar ')
   assert.equal(await kind('RES - Opening Protection for Windows and Doors'), 'ShutterAwning ')
   assert.equal(await kind('Sign - Wall'), ' ')
+  const { property_improvement: home } = (await run({ type: 'Residential New', licensed: 'A PERSON <br/> <br/>OIC Owner is Contractor 1', steps: issued + inspected + stage('Closed', step('Closed', '05/20/2024')), form: {
+    'Is this a Replacement Structure?': 'Yes', 'Inspections Outsourced': 'Yes', 'Plans Review - Private Provider': 'No' } })).files
+  assert.deepEqual([home.improvement_action, home.private_provider_inspections, home.private_provider_plan_review, home.is_owner_builder, home.permit_close_date],
+    ['Replacement', true, false, true, '2024-05-20'])
   const storm = async answer => (await run({ form: { 'Is this Permit for Reconstruction as a Result of Storm Damage?': answer } })).files.property_improvement.is_disaster_recovery
   assert.deepEqual([await storm('Not Applicable'), await storm('Hurricane Milton'), await storm('')], [false, true, undefined])
 })

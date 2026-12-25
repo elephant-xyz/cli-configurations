@@ -78,6 +78,10 @@ function address(street, unit, place) {
   }
 }
 
+/** What the applicant answered on the form. A storm can be named: "Hurricane Milton". */
+const answers = fields => Object.fromEntries(Object.entries(fields).flatMap(([name, text]) =>
+  /^(?:No|Not Applicable)$/.test(text) ? [[name, false]] : /^(?:Yes|Hurricane|Tropical Storm)\b/.test(text) ? [[name, true]] : []))
+
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
   const [permit, progress] = await Promise.all(['permit', 'progress'].map(async name => JSON.parse(await readCapture(name))))
   const requests = Object.fromEntries(input.captures.captures.map(({ name, request }) => [name, request]))
@@ -90,7 +94,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!parcels.length && !location.street_name) return reject('NO_PARCEL_OR_ADDRESS')
 
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
-  const { issued, finaled } = progress
+  const { issued, finaled, closed } = progress
   const [, kind, action] = kinds.find(([text]) => text.test(permit.type + ': ' + [permit.work, permit.residence, permit.group].filter(Boolean).join(', '))) ?? []
   const status = Object.keys(statuses).find(key => statuses[key].includes(permit.status)) ?? null
   // Without a site on the page this says the county only. The lexicon demands an address.
@@ -103,18 +107,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_type: kind ?? null,
     // Plans can change after the permit was issued.
     improvement_status: status === 'Planned' && issued ? 'Permitted' : permit.status === 'Closed' && !finaled ? null : status,
-    improvement_action: action ?? null,
+    improvement_action: permit.replacement === 'Yes' ? 'Replacement' : action ?? null,
     contractor_type: null,
-    ...(/^(?:No|Not Applicable)$/.test(permit.storm) ? { is_disaster_recovery: false } : /^(?:Yes|Hurricane|Tropical Storm)\b/.test(permit.storm) ? { is_disaster_recovery: true } : {}),
+    final_inspection_date: finaled,
+    permit_close_date: closed,
+    ...answers({ is_disaster_recovery: permit.storm, private_provider_inspections: permit.outsourced_inspections, private_provider_plan_review: permit.outsourced_review }),
+    ...(permit.owner_builder ? { is_owner_builder: true } : {}),
   })
   await link('property_improvement_has_address', 'property_improvement', 'address')
   for (const [i, parcel_identifier] of parcels.entries()) {
     await writeJson('parcel_' + (i + 1), { parcel_identifier })
     await link('parcel_has_property_improvement', 'parcel_' + (i + 1), 'property_improvement')
   }
-  if (permit.company) {
-    await writeJson('company', { name: permit.company, sunbiz_document_number: null })
-    await link('property_improvement_has_contractor', 'property_improvement', 'company')
+  for (const [i, name] of permit.companies.entries()) {
+    await writeJson('company_' + (i + 1), { name, sunbiz_document_number: null })
+    await link('property_improvement_has_contractor', 'property_improvement', 'company_' + (i + 1))
   }
   for (const name of ['permit', 'progress']) {
     await writeJson(name + '_request', requests[name])

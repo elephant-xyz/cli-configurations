@@ -6,21 +6,26 @@ const business = new RegExp('\\b(?:LLC|PLLC|INC|INCORPORATED|CORP|CORPORATION|CO
   'CONTRACTORS|COOLING|DOORS?|ELECTRIC|ENERGY|ENTERPRISES|FENCE|FIRE|GAS|GROUP|HEATING|HOMES|LANDSCAPING|MECHANICAL|PLUMBING|POOLS|PROPANE|' +
   'ROOFING|SCREENS?|SERVICES?|SIGNS?|SOLAR|SOLUTIONS|SYSTEMS|WINDOWS?)\\b')
 
-/** The facts of a permit page. It also has names, phone numbers and emails of private persons, so that only these and a company are kept. */
+/** The facts of a permit page. It also has names, phone numbers and emails of private persons, so that only these and companies are kept. */
 export function facts(html) {
   const label = id => clean(RegExp('<span id="ctl00_PlaceHolderMain_lbl' + id + '"[^>]*>([^<]*)<').exec(html)?.[1])
   const field = name => clean(RegExp('MoreDetail_ItemCol1[^>]*>(?:\\s|<[^>]*>)*' + name + ':?(?:\\s|<[^>]*>)*</div>\\s*<div[^>]*MoreDetail_ItemCol2[^>]*>([\\s\\S]*?)</div>').exec(html)?.[1])
   // Street, a unit for some, city, and the position. Ends with a "*".
   const site = /<td class='NotBreakWord'>([\s\S]*?)<\/td>/.exec(html)?.[1].replace(/<Span[\s\S]*?<\/Span>/g, '').split('<br/>').map(clean) ?? []
-  // The first licensed professional: person and email, company, street
-  const company = clean(/id='tbl_licensedps'[\s\S]*?<td>([\s\S]*?)<\/td>/.exec(html)?.[1].split(/<br\s*\/?>/)[1])?.toUpperCase()
+  // Licensed professionals: person and email, company, street, phones, license. A line that is a street or has a phone or email is no company.
+  const professionals = html.split("id='tbl_licensedps'")[1]?.split('<h1')[0] ?? ''
+  const companies = Array.from(professionals.matchAll(/<td class='td_child_left'>[^<]*<\/td><td>[^<]*<br\/>([^<]*)<br\/>([\s\S]*?)(?=<td class='td_child_left'|$)/g))
+    .filter(([, , rest]) => !/PRIVATE PROVIDER|ARCHITECT|ENGINEER/.test(rest)).map(([, name]) => clean(name).toUpperCase())
+    .filter(name => business.test(name) && !/@|\d{3}\D{0,3}\d{3}\D?\d{4}/.test(name) && (!/^\d+ /.test(name) || /\b(?:LLC|INC|CORP|LTD)\b/.test(name)))
   return {
     number: label('PermitNumber'), type: label('PermitType'), status: label('RecordStatus'),
     street: site[0], unit: site.slice(1, -1).find(line => !/^LATITUDE|^LONGITUDE|\bFL\b/.test(line)), place: site.find(line => /\bFL\b/.test(line)),
     parcels: [...new Set(Array.from(html.matchAll(/>Parcel Number:\s*([\w ]*\w)/g), m => m[1]))],
     work: field('Type of Work'), residence: field('Type of Residence'), group: field('Group Type'),
     storm: field('Is this Permit for Reconstruction as a Result of Storm Damage\\?'),
-    company: business.test(company) && !/^\d+ |\bFL\b.*\b3\d{4}\b/.test(company) ? company : undefined,
+    replacement: field('Is this a [Rr]eplacement [Ss]tructure\\?'),
+    outsourced_inspections: field('Inspections (?:Outsourced|- Private Provider)'), outsourced_review: field('Plans Review(?:ed Outsourced| - Private Provider)'),
+    owner_builder: /OIC Owner is Contractor/.test(professionals), companies: [...new Set(companies)],
   }
 }
 
@@ -36,11 +41,13 @@ export function dates(html) {
   const days = (stages, results) =>
     [...new Set(steps.filter(step => stages.test(step.stage) && results.test(step.result)).map(step => step.day))].sort()
   const finals = days(/^Inspection$/, /^(?:Final )?Inspection Complete$/)
+  const closed = days(/^Closed$/, /^Closed$/)
   return {
     // A simple permit of 2020 was issued with its application. An expired permit is issued again.
     issued: days(/^(?:Permit Issuance|Application Submittal)$/, /^Permit Issued/)[0] ?? null,
-    // Of two different days neither is proven.
+    // Of two different days of the others neither is proven.
     finaled: finals.length === 1 ? finals[0] : null,
+    closed: closed.length === 1 ? closed[0] : null,
   }
 }
 
