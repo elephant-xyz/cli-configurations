@@ -74,12 +74,22 @@ function parseSitus(raw) {
     TRL: 'Trl', TRAIL: 'Trl', HWY: 'Hwy', HIGHWAY: 'Hwy', BLVD: 'Blvd',
     BOULEVARD: 'Blvd', PKWY: 'Pkwy', PARKWAY: 'Pkwy', TER: 'Ter',
     TERRACE: 'Ter', LOOP: 'Loop', PATH: 'Path', RUN: 'Run', SQ: 'Sq', PASS: 'Pass',
+    TRCE: 'Trce', TRACE: 'Trce', COVE: 'Cv',
   };
-  const street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (RD|ROAD|DR|DRIVE|LN|LANE|ST|STREET|AVE|AVENUE|CT|COURT|PL|PLACE|CIR|CIRCLE|WAY|TRL|TRAIL|HWY|HIGHWAY|BLVD|BOULEVARD|PKWY|PARKWAY|TER|TERRACE|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ([A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$/.exec(value);
-  if (!street || /^0+[A-Z]?$/.test(street[1]) || !suffixes[street[4]] ||
+  const types = Object.keys(suffixes).join('|');
+  // The last street type before the city counts: "100 N QUAIL RUN RD CASA GRANDE" is Quail Run, Rd.
+  const place = String.raw`((?!(?:[A-Z'-]+ )*(?:${types})\b)[A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
+  // Two blanks stand for a missing street type: "100 E AVENIDA SAMPLE  CASA GRANDE". Only before a known city,
+  // because they also occur inside a name.
+  const untyped = RegExp(String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?((?!(?:\S+ )*(?:${types})\b)[A-Z']{2,}(?: [A-Z']+)*)()()() {2}` +
+    String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|ELOY|FLORENCE|GOLD CANYON|MARICOPA|QUEEN CREEK|SAN TAN VALLEY),? AZ (8[56]\d{3})(?:-(\d{4}))?$`);
+  const street = RegExp(String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (${types})\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ` + place).exec(value)
+    ?? untyped.exec(raw.trim().toUpperCase());
+  if (!street || /^0+[A-Z]?$/.test(street[1]) ||
       !/[A-Z0-9]/.test(street[3]) ||
-      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3] + ' ' + street[7]) ||
-      street[7].split(' ').some(word => suffixes[word])) {
+      // "SAMPLE RD OAK LN" is two streets; "QUAIL RUN RD" is one.
+      RegExp(String.raw`\S (?!(?:WAY|RUN|PASS|PATH|LOOP|TRAIL)$|(?:COVE|TRACE|TRCE)\b)(?:${types})(?: [A-Z'-]+)*$`).test(street[3]) ||
+      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3] + ' ' + street[7])) {
     if (!/^\d+[A-Z]?(?: |$)/.test(value) || /^0+[A-Z]?(?: |$)/.test(value)) {
       return { ok: false, reason: 'NO_HOUSE_NUMBER' };
     }
@@ -94,7 +104,7 @@ function parseSitus(raw) {
       street_number: street[1],
       street_pre_directional_text: street[2] || null,
       street_name: street[3],
-      street_suffix_type: suffixes[street[4]],
+      street_suffix_type: suffixes[street[4]] || null,
       street_post_directional_text: street[5] || null,
       unit_identifier: street[6] || null,
       city_name: street[7],
@@ -306,10 +316,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (salePrice.kind === 'zero') {
     return skipWith('NO_QUALIFYING_SALE');
   }
-  if (saleDate.kind !== 'valid' || salePrice.kind !== 'positive') {
-    return rejectWith('INCOMPLETE_SALE_RECORD');
-  }
-  const price = salePrice.value;
+  if (saleDate.kind !== 'valid') return rejectWith('INCOMPLETE_SALE_RECORD');
 
   const link = (type, from, to) => writeRelationship({
     type, from, to, name: 'relationship_' + from + '_' + to,
@@ -332,11 +339,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   await link('property_has_file', 'property', 'file');
 
-  await entity('sales_history', {
-    // The assessor gives a recording date, not a transfer date.
-    ownership_transfer_date: null,
-    purchase_price_amount: price,
-  });
+  // The assessor gives a recording date, not a transfer date. A transfer without a price ("Not Given")
+  // has no other fact, so it keeps the recording date like the Pima County ownership records.
+  await entity('sales_history', salePrice.kind === 'positive'
+    ? { ownership_transfer_date: null, purchase_price_amount: salePrice.value }
+    : { ownership_transfer_date: saleDate.value });
   await link('property_has_sales_history', 'property', 'sales_history');
   await link('sales_history_has_file', 'sales_history', 'file');
 }
