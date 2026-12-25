@@ -94,7 +94,7 @@ async function run(values, search) {
   const files = {}
   const requests = {
     permit: { method: 'GET', url: site, multiValueQueryString: { activityNo: [number] } },
-    parcel: search ? { method: 'POST', url: site, body: '__VIEWSTATE=long&txtSearchString=1' } : { method: 'GET', url: roll },
+    parcel: search ? { method: 'POST', url: site, body: '__VIEWSTATE=long&ctl00%24ucLogin%24hfHost=x&ctl00%24cplMain%24txtSearchString=1' } : { method: 'GET', url: roll },
   }
   const result = await handler({
     input: {
@@ -124,7 +124,7 @@ test('Clermont: a record has the permit, its parcel and the company', async () =
 test('Clermont: the parcel number comes from the search when the page has none', async () => {
   const { files } = await run({ number: '200800501', parcel: '' }, csv([['200800501', '03/28/2008', '282226000400001800']]))
   assert.equal(files.parcel.parcel_identifier, '282226000400001800')
-  assert.equal(files.parcel_request.body, 'txtSearchString=1')
+  assert.equal(files.parcel_request.body, 'ctl00%24cplMain%24txtSearchString=1')
   assert.equal((await run({ parcel: '' }, csv([['26-0001', '06/02/2026']]))).reason, 'NO_PARCEL_IDENTIFIER')
   assert.equal((await run({ parcel: '3999999' })).reason, 'NO_PARCEL_IDENTIFIER')
   await assert.rejects(run({}, csv([['26-0002', '06/02/2026']])), /another permit/)
@@ -135,12 +135,14 @@ test('Clermont: unknown words and contradictory dates state nothing', async () =
   assert.deepEqual([odd.improvement_type, odd.improvement_status, odd.completion_date, odd.application_received_date], [null, null, null, null])
 })
 
-test('Clermont: roof repairs and burglar alarms are not replacements and fire protection', async () => {
+test('Clermont: no kind of work is stated that the type does not prove', async () => {
   const kind = async values => {
     const { improvement_type: type, improvement_action: action } = (await run(values)).files.property_improvement
     return [type, action]
   }
   assert.deepEqual(await kind({ description: 'ROOF REPAIR 11 SQ' }), ['Roofing', null])
+  assert.deepEqual(await kind({ type: 'RESIDENTIAL POOL', description: 'POOL REMODEL' }), ['PoolSpaInstallation', null])
+  assert.deepEqual(await kind({ type: 'FUEL TANKS', description: 'REMOVE 2 TANKS' }), [null, null])
   assert.deepEqual(await kind({ type: 'ALARMS', subtype: 'FIRE' }), ['FireProtectionSystem', null])
   assert.deepEqual(await kind({ type: 'ALARMS', subtype: 'FIRE/BURGLAR' }), [null, null])
 })
@@ -164,6 +166,19 @@ test('Clermont: site addresses', async () => {
     ['2443 HWY 27 A', '', ['2443', null, 'HWY 27', null, 'A', null, null]],
     ['2561 STATE ROAD 50', '', ['2561', null, 'STATE ROAD 50', null, null, null, null]],
     ['1200 DISSTON AV 100', '', ['1200', null, 'DISSTON', 'Ave', '100', null, null]],
+    ['17409 CR 455 112', '', ['17409', null, 'CR 455', null, '112', null, null]],
+    ['1330 STATE ROAD 50 112', '', ['1330', null, 'STATE ROAD 50', null, '112', null, null]],
+    // East or the unit E
+    ['3201 SONESTA CT E', '', ['3201', null, 'SONESTA', 'Ct', null, null, null]],
+    ['599 MINNEHAHA AVE EAST', '', ['599', null, 'MINNEHAHA', 'Ave', null, null, null]],
+    ['238 CHESTNUT ST A & B', '', ['238', null, 'CHESTNUT', 'St', null, null, null]],
+    ['16 HIGHWAY 50 F & G', '', ['16', null, 'HIGHWAY 50', null, null, null, null]],
+    ['NW CORNER OF STATE ROAD 50 & 5', '', [null, null, null, null, null, null, null]],
+    ['639 8TH ST SUITES 10 & 11', '', [null, null, null, null, null, null, null]],
+    ['2901 SR 50 0', '', ['2901', null, 'SR 50', null, null, null, null]],
+    ['BACK SIDE OF AIBONITO CIRCLE', '', [null, null, null, null, null, null, null]],
+    ['1600 S US HWY 27 BUILDING 9', '', ['1600', 'S', 'US HWY 27', null, '9', null, null]],
+    ['RIGHT-OF-WAY ADDRESS', '', [null, null, null, null, null, null, null]],
     ['951 EAST AVE', '', ['951', null, 'EAST', 'Ave', null, null, null]],
     ['BEHIND AMPHITHEATER AT 3RD ST', 'CLERMONT, FL, 34711', [null, null, null, null, null, 'CLERMONT', '34711']],
     ['11449 WISHING WELL LN', 'UNINCORPORATED CLERMONT, 34711', ['11449', null, 'WISHING WELL', 'Ln', null, 'CLERMONT', '34711']],

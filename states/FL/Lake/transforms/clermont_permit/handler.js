@@ -1,7 +1,7 @@
 const url = 'https://etrakit.clermontfl.org/eTRAKiT3/Search/permit.aspx'
 const roll = 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0/query'
 
-// The city's permit types with their kind of work. Signs, tents, events, inspections, fees and changes of use have none.
+// The city's permit types with their kind of work. Signs, tents, events, fuel tanks, inspections, fees and changes of use have none.
 const types = {
   Roofing: ['ROOF/REROOF'],
   ResidentialConstruction: ['SINGLE FAMILY DETACHED', 'SINGLE FAMILY DETACHED PP', 'SINGLE FAMILY DETACHED PP2', 'SINGLE FAMILY ATTACHED',
@@ -25,7 +25,7 @@ const types = {
   PoolSpaInstallation: ['RESIDENTIAL POOL', 'COMMERCIAL POOL'],
   FireProtectionSystem: ['FIRE SPRINKLERS', 'ALARMS FIRE', 'FIRE LINES UNDERGROUND', 'FIRE ALARM MONITORING', 'FIRE SUPPRESSION SYSTEM',
     'FIRE ACCESS CONTROL'],
-  GasInstallation: ['GAS/LP OR NATURAL', 'FUEL TANKS'],
+  GasInstallation: ['GAS/LP OR NATURAL'],
   UtilitiesConnection: ['METER ONLY'],
   Demolition: ['DEMOLITION'],
   DockAndShore: ['MARINE STRUCTURES'],
@@ -37,8 +37,7 @@ const types = {
 }
 const actions = {
   New: ['SINGLE FAMILY DETACHED', 'SINGLE FAMILY DETACHED PP', 'SINGLE FAMILY DETACHED PP2', 'SINGLE FAMILY ATTACHED',
-    'SINGLE FAMILY ATTACHED PP', 'SINGLE FAMILY ATTACHED PP2', 'TWO FAMILY BLDG', 'THREE/FOUR FAMILY BLDG', 'FIVE OR MORE FAMILY BLDG',
-    'RESIDENTIAL POOL'],
+    'SINGLE FAMILY ATTACHED PP', 'SINGLE FAMILY ATTACHED PP2', 'TWO FAMILY BLDG', 'THREE/FOUR FAMILY BLDG', 'FIVE OR MORE FAMILY BLDG'],
   Alteration: ['RESIDENTAL ALTERATION', 'BUILD OUT', 'CHANGE OF USE W/ ALTER'],
   Remove: ['TREE REMOVAL', 'DEMOLITION'],
 }
@@ -74,19 +73,23 @@ function site(text, place) {
     break
   }
   let unit = null
-  street = street.replace(/(?:,| -)? (?:(?:UNIT|APT|SUITE|STE|BLDG|BLD|LOT|BAY(?= [A-Z]?-?\d))\b|#)[ #]*(.*)$/, (_, all) => {
+  street = street.replace(/(?:,| -)? (?:(?:UNIT|APT|SUITE|STE|KIOSK|BUILDING|BLDG|BLD|LOT|BAY(?= [A-Z]?-?\d))\b|#)[ #]*(.*)$/, (_, all) => {
     // BLDG 2 UNIT 101 is 101, and so is UNIT 101 BLDG 2.
     const rest = all.replace(/^.*\b(?:UNIT|APT|SUITE|STE) /, '').replace(/ (?:BLDG|BLD) \S+$/, '')
     unit = /^(?:[A-Z]|[A-Z0-9]*\d[A-Z0-9]*)(?:-[A-Z0-9]+)?$/.test(rest) ? rest : null
     return ''
   })
   const words = street.split(' ')
+  const two = / & (?:\d+[A-Z]?|[A-Z])$/.test(street) && words.splice(-2)
   // A last word after the suffix or the route number is a unit too: 1200 DISSTON AVE 100, 2443 HWY 27 A
   const [third, before, last] = words.slice(-3)
-  const [route, kind] = /^\d+$/.test(before) ? [before, third] : [third, before]
-  if (!unit && words.length > 3 && /^(?:\d+[A-Z]?|[A-Z])$/.test(last) && !directionOf(last) &&
-      (suffixOf(kind) === 'Hwy' ? /^\d+$/.test(route) : suffixOf(kind) && kind === before && !/^(?:STATE|COUNTY|OLD)$/.test(third)))
-    unit = words.pop()
+  if (!unit && words.length > 3 && /^(?:\d+[A-Z]?|[A-Z])$/.test(last) &&
+      (/ (?:(?:HWY|HIGHWAY|SR|CR|(?:STATE|COUNTY) (?:ROAD|RD)) \d+|\d+ (?:HWY|HIGHWAY))$/.test(words.slice(0, -1).join(' ')) ||
+       suffixOf(before) && suffixOf(before) !== 'Hwy' && !/^(?:STATE|COUNTY|OLD)$/.test(third))) {
+    words.pop()
+    // E is the unit E or east, A & B are two units, and 0 is none.
+    unit = two || directionOf(last) || /^0+$/.test(last) ? null : last
+  } else if (two) words.push('&')
   const number = /^[1-9]\d*(?:-\d+)?$/.test(words[0]) ? words.shift() : null
   const pre = words.length > 2 || words.length > 1 && !suffixOf(words[1]) ? directionOf(words[0]) : null
   if (pre) words.shift()
@@ -96,8 +99,9 @@ function site(text, place) {
   if (suffix) words.pop()
   const name = words.join(' ')
   const good = /^[A-Z0-9][A-Z0-9 -]*$/.test(name) && (/[A-Z]/.test(name) || suffix === 'Hwy') &&
-    // The first three are the lexicon's own rule.
-    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|\b(?:BEHIND|LOTS?|BLDG|UNKNOWN|UNASSIGNED|TBD|VACANT|NO ADDRESS|PO BOX)\b/.test(name)
+    // The first three are the lexicon's own rule. The words tell of a place and not of a street.
+    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|^NA$| -|- |\b(?:BLDG|UNKNOWN|UNASSIGNED|TBD|VACANT|ADDRESS|PO BOX)\b/.test(name) &&
+    !/\b(?:ALONG|AND|AT|BACKSIDE|BEHIND|BETWEEN|BY|CORNER|ENTRANCE|FOR|FROM|LOTS?|NEAR|NEXT|OF|OFF|ON|PAD|PERIMETER|PHASE|SEE|SIDE|TRACT|UNITS?)\b/.test(name)
   return {
     street_number: good ? number : null, street_pre_directional_text: (good && pre) || null,
     street_name: good ? name : null, street_suffix_type: good ? suffix : null,
@@ -146,9 +150,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   await link('property_improvement_has_address', 'property_improvement', 'address')
   for (const name of Object.keys(requests)) {
-    // The state fields of the search form stay in the prepared archive.
+    // The hidden fields of the page stay in the prepared archive.
     const { body, ...request } = requests[name]
-    await writeJson(name + '_request', { ...request, ...(body && { body: body.split('&').filter(field => !/^__/.test(field)).join('&') }) })
+    await writeJson(name + '_request', { ...request, ...(body && { body: body.split('&').filter(field => /^ctl00%24cplMain%24(?:dd|txt|btn)/.test(field)).join('&') }) })
     await link('property_improvement_has_source_http_request', 'property_improvement', name + '_request')
     await link('source_http_request_has_source_document', name + '_request', input.capture_documents[name])
   }
