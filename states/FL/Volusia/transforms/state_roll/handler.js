@@ -64,11 +64,14 @@ function address(r, propertyType) {
     !/[A-Z]/.test(street) ||
     !lexiconStreet.test(street) ||
     // A note, a second unit, or a word after the number of a road (SR 44 202).
-    / OFF$|\b(?:UNIT|APT|STE|SUITE)\b|\b(?:SR|CR|HWY|RD) \d\S* /.test(street) ||
+    / OFF$|\b(?:UNIT|UT|APT|STE|SUITE)\b|\b(?:SR|CR|HWY|RD|AVE|ST|DR|LN|BLVD|CT|CIR) \d\S* /.test(
+      street,
+    ) ||
+    (number && !suffix && / [A-Z]$/.test(street)) ||
     clean(r.PHY_ADDR2) ||
     (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
     (zip && !/^3[2-4]\d{3}$/.test(zip)) ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NO CITY|NOT (?:ASSIGNED|AVAILABLE|APPLICABLE)|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL|WITHHELD|PROTECTED)\b/.test(
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|NA|TBD|VACANT|NONE|NULL|NO ADDRESS|NO CITY|NOT (?:ASSIGNED|AVAILABLE|APPLICABLE)|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL|WITHHELD|PROTECTED)\b/.test(
       line + ' ' + city,
     )
   )
