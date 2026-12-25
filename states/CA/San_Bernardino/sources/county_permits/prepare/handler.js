@@ -48,8 +48,10 @@ async function search(tools, day) {
     for (const [key, row] of rows) {
       const cell = name => row.find('[id$="_lbl' + name + '"]').text().trim()
       if (records.has(key) || cell('UpdatedTime') !== day) throw Error('Repeated or wrong Accela result for ' + day)
-      // An application that was never sent in has no link.
-      records.set(key, row.find('a[id$="_hlPermitNumber"]').length ? { key, number: cell('PermitNumber1'), type: cell('Type') } : null)
+      const linked = row.find('a[id$="_hlPermitNumber"]').length
+      // An application that was never sent in has a temporary number and no link.
+      if (!linked && !/^\d+TMP-/.test(cell('PermitNumber'))) throw Error('No link to the permit ' + cell('PermitNumber'))
+      records.set(key, linked ? { key, number: cell('PermitNumber1'), type: cell('Type') } : null)
     }
     const next = $('a').get().find(el => /^Next\b/.test($(el).text().trim()))
     const post = /__doPostBack\('([^']+)','([^']*)'\)/.exec($(next).attr('href') ?? '')

@@ -62,6 +62,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (requests.permit?.method !== 'GET' || requests.permit.url !== site || requests.progress?.url !== site + '/GetProcessingData' ||
       permit.number !== input.captures.request_identifier)
     return reject('INVALID_PERMIT_REQUEST')
+  if (permit.no_permit) return reject('NOT_A_PERMIT')
   // Nine digits. After them come four zeros, or a letter and three digits for a right to use that land.
   const parcels = [...new Set(permit.parcels.map(number => /^(?!0000)(\d{9})(?:0000|[A-Z]\d{3})?$/.exec(number)?.[1]).filter(Boolean))]
   const location = address(permit.street ?? '', permit.place ?? '')
@@ -76,7 +77,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     permit_issue_date: issued,
     // A completion before the issue date contradicts itself.
     completion_date: status === 'Completed' && finaled && !(finaled < issued) ? finaled : null,
-    improvement_type: find(types, permit.type),
+    // Most of "Wall and Fence" are retaining walls.
+    improvement_type: permit.type === 'Wall and Fence' && !permit.fence || permit.type === 'Mechanical' && permit.elevator ? null : find(types, permit.type),
     improvement_status: status,
     improvement_action: find(actions, permit.type),
     contractor_type: null,

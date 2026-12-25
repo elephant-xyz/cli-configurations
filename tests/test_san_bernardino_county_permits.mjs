@@ -16,9 +16,10 @@ function load(text) {
   const label = name => '[id$="_lbl' + name + '"]'
   const found = {
     'input[type="hidden"][name]': [node({ name: '__VIEWSTATE', value: 'state' })],
-    'input[id="RecordId"]': (page.rows ?? []).map(({ key, number, type, day }) => node({ value: key }, {
+    'input[id="RecordId"]': (page.rows ?? []).map(({ key, number, type, day, link }) => node({ value: key }, {
       [label('UpdatedTime')]: node({ text: day }), [label('Type')]: node({ text: type }),
-      ...(number && { 'a[id$="_hlPermitNumber"]': node(), [label('PermitNumber1')]: node({ text: number }) }),
+      ...(link === false ? { [label('PermitNumber')]: node({ text: number }) }
+        : { 'a[id$="_hlPermitNumber"]': node(), [label('PermitNumber1')]: node({ text: number }) }),
     })),
     a: page.next ? [node({ text: ' Next > ', href: "javascript:__doPostBack('pager','" + page.next + "')" })] : [],
   }
@@ -50,7 +51,7 @@ function tools(records, { total = {}, dates = '<table>' } = {}) {
 const record = (key, number, type, day) => ({ key: '26CAP-00000-' + key, number, type, day })
 const records = [
   record('001AA', 'ELEC-2026-000001', 'Electrical', '12/08/2026'), record('001AB', 'ADDRN-2026-00001', 'Addressing - New', '12/08/2026'),
-  record('001AC', null, 'Pool and Spa', '12/08/2026'), record('001AD', 'ROOF-2026-00001', 'ReRoof', '12/08/2026'),
+  { ...record('001AC', '26TMP-051091', 'Pool and Spa', '12/08/2026'), link: false }, record('001AD', 'ROOF-2026-00001', 'ReRoof', '12/08/2026'),
   record('001AE', 'SFR-2026-00001', 'Residential New Construction', '12/10/2026'),
 ]
 
@@ -66,6 +67,8 @@ test('San Bernardino County: a list that differs from the count of the site fail
   const run = total => list({ from: '2026-12-08', to: '2026-12-08', tools: tools(records, { total: { '12/08/2026': total } }) })
   await assert.rejects(run(5), /Incomplete/)
   await assert.rejects(run('100+'), /Incomplete/)
+  const hidden = records.map(record => ({ ...record, link: false }))
+  await assert.rejects(list({ from: '2026-12-08', to: '2026-12-08', tools: tools(hidden) }), /No link to the permit ELEC-2026-000001/)
 })
 
 test('San Bernardino County: fetch saves the page and its dates, and refuses another permit', async () => {
@@ -83,9 +86,9 @@ const issued = stage('Permit Issuance', step('Ready to Issue', '05/12/2019'), st
 const inspected = stage('Inspections', step('Final', '05/17/2019'))
 
 async function run({ number = 'PLMB-2019-00001', type = 'Plumbing', status = 'Final', street = '14881 SAMPLE OAK RD', place = 'VICTORVILLE CA 92392',
-  parcels = ['3092051010000'], steps = issued + inspected } = {}) {
+  parcels = ['3092051010000'], steps = issued + inspected, description = 'REPIPE' } = {}) {
   const page = `<span id="ctl00_PlaceHolderMain_lblPermitNumber" dir="ltr">${number}</span>:<span id="ctl00_PlaceHolderMain_lblPermitType" class="x">${type}</span>
-    <span id="ctl00_PlaceHolderMain_lblRecordStatus">${status}</span><td>SAMPLE PERSON 555-0100 person@example.com</td>
+    <span id="ctl00_PlaceHolderMain_lblRecordStatus">${status}</span><span>Project Description:</span></h1><table><td>SAMPLE PERSON 555-0100 person@example.com<br/> ${description}</td></table>
     <td class='NotBreakWord'><span class='fontbold'> ${street}</span><br/> ${place} <Span style = 'color:blue';>*</Span><br/> </td>` +
     parcels.map(parcel => `<div class='x'>Parcel Number:${parcel}<Span style='color:blue';> *</Span></div>`).join('')
   const emitted = []
@@ -119,6 +122,7 @@ test('San Bernardino County: only a final permit is complete, and only after its
   assert.deepEqual(await dates({ steps: issued }), ['2019-05-14', null, 'Completed'])
   assert.deepEqual(await dates({ status: 'Withdrawn', steps: stage('Plans Distribution', step('Issued', '05/01/2019')) }), [null, null, 'Cancelled'])
   assert.deepEqual(await dates({ steps: issued + stage('Inspections', step('Final', '05/02/2019')) }), ['2019-05-14', null, 'Completed'])
+  assert.deepEqual(await dates({ steps: issued + stage('Inspections', step('Final', '05/17/2019'), step('Final', '05/20/2019')) }), ['2019-05-14', null, 'Completed'])
 })
 
 test('San Bernardino County: parcels are the nine digits of the county, and a permit without any place is left out', async () => {
@@ -148,4 +152,13 @@ test('San Bernardino County: reads the forms of an address', async () => {
     const { address: a } = (await run({ place })).files
     assert.equal([a.city_name, a.postal_code, a.plus_four_postal_code].filter(Boolean).join(' '), expected, place)
   }
+})
+
+test('San Bernardino County: the description only corrects the kind of work', async () => {
+  const kind = async (type, description) => (await run({ type, description })).files.property_improvement.improvement_type
+  assert.equal(await kind('Wall and Fence', 'RETAINING WALL'), null)
+  assert.equal(await kind('Wall and Fence', "30 LF OF 6' FENCE"), 'Fencing')
+  assert.equal(await kind('Mechanical', 'New hydraulic elevator'), null)
+  assert.equal(await kind('Mechanical', 'NEW HVAC'), 'MechanicalHVAC')
+  assert.equal((await run({ description: 'FIELD INVESTIGATION **THIS IS NOT A PERMIT**' })).reason, 'NOT_A_PERMIT')
 })
