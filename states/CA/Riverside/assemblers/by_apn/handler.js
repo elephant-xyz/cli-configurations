@@ -2,9 +2,10 @@ const rest = 'MAIL_STREET,MAIL_CITY,SITUS_STREET,SITUS_CITY,STREET_NUMBER,STREET
   'STREET_TYPE,STREET_SUFFIX,UNIT_NUMBER,CITY,ZIP_CODE,CLASS_CODE,MULTIPLE,SUBDIVISION_NAME,ACREAGE,' +
   'RECORDER_MAP_TYPE,BOOK,PAGE,MAP_BOOK_PAGE,COUNTY_CODE,LOT_TYPE,LOT,BLOCK,CAME_FROM,TAX_RATE_AREA,' +
   'LAND,STRUCTURES,SHAPESTArea,SHAPESTLength'
+// The item, the header and the fewest rows of a complete file.
 const files = {
-  parcels: ['47ad3e55e5c94243b1ecf1629d210452_50', 'OBJECTID,APN,FLAG,' + rest],
-  condominiums: ['f7a19782e3c84c6893f3469963283d06_30', 'OBJECTID,APN,CONDO_FLOOR,' + rest],
+  parcels: ['47ad3e55e5c94243b1ecf1629d210452_50', 'OBJECTID,APN,FLAG,' + rest, 800000],
+  condominiums: ['f7a19782e3c84c6893f3469963283d06_30', 'OBJECTID,APN,CONDO_FLOOR,' + rest, 60000],
 }
 // Mailing addresses are personal data. LAND and STRUCTURES carry no roll year:
 // they equal the county's unfinished roll for the next year.
@@ -51,11 +52,15 @@ export async function assemble({ sources, params, tools, emit }) {
   }
   // An APN with several rows, in one file or across both, has no single situs.
   const single = new Map()
-  for (const { apn } of rows()) single.set(apn, !single.has(apn))
-
   const stats = { parcels: 0, condominiums: 0, repeated_apn: 0, no_house_number: 0, records: 0 }
-  for (const { capture, line, text, apn } of rows()) {
+  for (const { capture, apn } of rows()) {
+    single.set(apn, !single.has(apn))
     stats[capture.name]++
+  }
+  for (const [name, [, , fewest]] of Object.entries(files))
+    if (stats[name] < fewest) throw Error('Incomplete ' + name + ' file: ' + stats[name] + ' rows')
+
+  for (const { capture, line, text, apn } of rows()) {
     if (ids && !ids.includes(apn)) continue
     if (!single.get(apn)) { stats.repeated_apn++; continue }
     const columns = files[capture.name][1].split(',')
@@ -71,7 +76,7 @@ export async function assemble({ sources, params, tools, emit }) {
     })
     stats.records++
   }
-  if (!stats.parcels || !stats.condominiums || !stats.records || (ids && stats.records !== ids.length))
+  if (!stats.records || (ids && stats.records !== ids.length))
     throw Error('Missing Riverside parcels ' + JSON.stringify(stats))
   console.log(JSON.stringify(stats))
 }

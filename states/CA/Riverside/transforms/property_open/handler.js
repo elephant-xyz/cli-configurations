@@ -2,10 +2,10 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
-// Lists of lots or blocks and notes such as SEE MAP are not one lot or block.
+// Lists and notes such as SEE MAP or POR do not name one lot or block.
 function single(value) {
   const text = clean(value)
-  return /^[A-Z0-9]+(?:-[A-Z0-9]+)*$/i.test(text ?? ' ') ? text : null
+  return /^(?!(?:POR|NONE|LOT)$)[A-Z0-9]+(?:-[A-Z0-9]+)*$/i.test(text ?? ' ') ? text : null
 }
 
 function parseAddress(line, city, postal, unit) {
@@ -93,9 +93,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: types[use] ?? 'LandParcel',
     property_legal_description_text: null,
   }
-  // A share in the common area is not part of the subdivision's name.
-  const subdivision = clean(row.SUBDIVISION_NAME?.replace(/[ &]*\bINT\.? (?:IN )?COM.*$/, ''))
-  if (subdivision && !/^(?:SEE|INT)\b/.test(subdivision)) property.subdivision = subdivision
+  // A share in the common area is not part of the subdivision's name. Map
+  // references and notes are no name at all.
+  const subdivision = clean(row.SUBDIVISION_NAME?.replace(/[ ,&]*(?:\b(?:INT(?:ERE?ST)?\b|AREAS? IN COMMON|[CM][MB] ?\d+\/).*|\(SEE\b.*|,)$/, ''))
+  if (subdivision && !/^(?:C TR|TR|PM|RS|NONE)$|\b(?:SEE|NAME|IN COM|COMM? LOT)|(?:\(|FOR CM)$/.test(subdivision)) property.subdivision = subdivision
   if (forms[use]) property.structure_form = forms[use]
   if (forms[use] || /^(?:Single Family Dwelling|SFD with Secondary Unit\(s\)|Factory Built SFD|Condo or PUD|Residential Condominium|MH on Foundation \(MF\)|Multiple Living Units \(MH\)|Apartment\b.*|Residential Use Zoned Commercial|Vacant Residential\b.*)$/.test(use))
     property.property_usage_type = 'Residential'
