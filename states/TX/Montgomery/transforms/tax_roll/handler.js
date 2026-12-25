@@ -1,0 +1,174 @@
+function isCertified(request) {
+  const q = request?.multiValueQueryString
+  const exact = (k, value) => Array.isArray(q[k]) && q[k].length === 1 && q[k][0] === value
+  return request?.method === 'GET' && Object.keys(request).length === 3 && request.url === 'https://drive.usercontent.google.com/download' &&
+    q && Object.keys(q).length === 3 && exact('id', '1lEns8GOonlUyrixsq4Wx2DfaslETwD8P') &&
+    exact('export', 'download') && exact('confirm', 't')
+}
+const clean = (value) =>
+  String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+const street = (value) =>
+  clean(value).replace(
+    /\b(DRIVE|LANE|STREET|ROAD|COURT|AVENUE|BOULEVARD|TRAIL)$/,
+    (word) =>
+      ({
+        DRIVE: 'DR',
+        LANE: 'LN',
+        STREET: 'ST',
+        ROAD: 'RD',
+        COURT: 'CT',
+        AVENUE: 'AVE',
+        BOULEVARD: 'BLVD',
+        TRAIL: 'TRL',
+      })[word]
+  )
+
+function address(line, city, zip, county, unit = null) {
+  if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord
+  const words = street(line).split(' ')
+  const number = words.shift()
+  const post = words.length > 2 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words.at(-1)) ? words.pop() : null
+  const suffix = 'Ave Blvd Bnd Br Cir Ct Cv Dr Fwy Grn Hwy Ln Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Sq St Ter Trce Trl Way Xing'
+    .split(' ')
+    .find((x) => x.toUpperCase() === words.at(-1))
+  if (suffix) words.pop()
+  const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !words.length ||
+    !/[A-Z]/.test(words.join(' ')) ||
+    /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
+      clean(line + ' ' + (city ?? ''))
+    ) ||
+    (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
+    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
+  )
+    throw invalidSourceRecord
+  return {
+    street_number: number,
+    street_pre_directional_text: pre,
+    street_name: words.join(' '),
+    street_suffix_type: suffix ?? null,
+    street_post_directional_text: post,
+    route_number: null,
+    unit_identifier: unit,
+    city_name: clean(city) || null,
+    state_code: 'TX',
+    country_code: 'US',
+    postal_code: zip.slice(0, 5),
+    plus_four_postal_code: zip.slice(6) || null,
+    ...(county ? { county_name: county } : {}),
+  }
+}
+
+// Only the allowlisted projection emitted by by_pid may be embedded.
+const fields = [
+  'prop_id', 'prop_type_cd', 'prop_val_yr', 'sup_num',
+  'situs_num', 'situs_street_prefx', 'situs_street', 'situs_street_suffix', 'situs_unit', 'situs_city', 'situs_zip',
+  'legal_desc', 'legal_desc2', 'legal_acreage', 'block', 'tract_or_lot',
+  'land_hstd_val', 'land_non_hstd_val', 'imprv_hstd_val', 'imprv_non_hstd_val', 'appraised_val', 'market_value',
+]
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  const query = captures[0]?.request
+  if (captures.length !== 1 || captures[0].name !== 'certified' ||
+      !isCertified(query))
+    throw invalidSourceRecord
+  let row
+  const raw = await readCapture('certified')
+  try { row = JSON.parse(raw) } catch { throw invalidSourceRecord }
+  if (!row || Object.keys(row).length !== fields.length ||
+      fields.some(k => typeof row[k] !== 'string' || /[\x00-\x1f@]/.test(row[k])) ||
+      !/^\d{12}$/.test(row.prop_id) || row.prop_type_cd !== 'R' || row.prop_val_yr !== '02026' ||
+      !/^0{11}[0-5]$/.test(row.sup_num) || !/^\d{16}$/.test(row.legal_acreage))
+    throw invalidSourceRecord
+  const id = row.prop_id.replace(/^0+/, '')
+  const provenance = captures[0].provenance
+  if (!id || id !== input.parcel?.parcel_identifier || input.captures.request_identifier !== id ||
+      provenance?.kind !== 'extract' || !isCertified(provenance.original_request) ||
+      provenance.source_id !== 'certified_2026' || provenance?.member !== '2026-11-24_2026_APPRAISAL_INFO.TXT' ||
+      provenance.selector !== 'prop_id=' + id ||
+      provenance.lines?.length !== 1 || !Number.isSafeInteger(provenance.lines[0]) ||
+      provenance.lines[0] < 1 || provenance.lines[0] > 406133 ||
+      !/^[1-9]\d*[A-Z]?$/.test(row.situs_num) || !row.situs_street ||
+      (row.situs_unit && !/^[A-Z0-9-]+$/i.test(row.situs_unit)))
+    throw invalidSourceRecord
+  const line = [row.situs_num, row.situs_street_prefx, row.situs_street, row.situs_street_suffix].filter(Boolean).join(' ')
+  const situs = address(line, row.situs_city || null, row.situs_zip, 'Montgomery', clean(row.situs_unit) || null)
+  function amount(value) {
+    if (!/^\d{15}$/.test(value)) throw invalidSourceRecord
+    return Number(value)
+  }
+  const land = amount(row.land_hstd_val) + amount(row.land_non_hstd_val)
+  const building = amount(row.imprv_hstd_val) + amount(row.imprv_non_hstd_val)
+  if (!/^\d{14}$/.test(row.market_value)) throw invalidSourceRecord
+  const market = Number(row.market_value)
+  if (land + building !== market || !Number.isSafeInteger(Number(row.legal_acreage))) throw invalidSourceRecord
+  const legal = [row.legal_desc, row.legal_desc2].filter(Boolean).join(' ')
+  const property = {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: legal || null,
+    zoning: null,
+    subdivision: legal.match(/^(?:S\d+ - )?([^,]+),\s*(?:BLOCK|LOT)\b/i)?.[1] ?? null,
+  }
+  const ref = 'source_http_request_certified'
+  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
+  async function emit(type, value, key = type) {
+    await writeJson(key, value)
+    await link(type + '_has_source_http_request', key, ref)
+  }
+  await writeJson(ref, query)
+  await link('source_http_request_has_source_document', ref, input.capture_documents.certified)
+  await emit('normalized_address', situs)
+  await emit('property', property)
+  await link('property_has_address', 'property', 'normalized_address')
+  await emit('location', { block: row.block || null, lot: row.tract_or_lot || null, township: null, range: null, section: null })
+  await link('property_has_location', 'property', 'location')
+  await emit('file', { name: 'MCAD 2026 certified appraisal roll', original_url: 'https://drive.usercontent.google.com/download?id=1lEns8GOonlUyrixsq4Wx2DfaslETwD8P&export=download&confirm=t' })
+  await link('property_has_file', 'property', 'file')
+  // Map appraised value to the same field as the direct MCAD transform.
+  await emit('tax', {
+    tax_year: 2026,
+    property_land_amount: land,
+    property_building_amount: building,
+    property_market_value_amount: market,
+    property_assessed_value_amount: amount(row.appraised_val),
+    monthly_tax_amount: null,
+    period_start_date: null,
+    period_end_date: null,
+  }, 'tax_2026')
+  await link('property_has_tax', 'property', 'tax_2026')
+  await link('tax_has_file', 'tax_2026', 'file')
+}
+
+const invalidSourceRecord = Symbol('invalidSourceRecord')
+
+export async function handler(context) {
+  const archive = context.input?.captures
+  if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT')
+  if (!archive.captures.length) return context.reject('MISSING_CAPTURE')
+  if (archive.captures.some(c => !c?.name || !c.request) ||
+      new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
+    return context.reject('INVALID_CAPTURE_METADATA')
+  }
+  const input = context.input
+  // Validate the complete record before any host writes. Host failures propagate.
+  const pending = []
+  try {
+    await mapPreparedRecord({
+      ...context, input,
+      writeJson: (...args) => { pending.push(['writeJson', args]) },
+      writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+    })
+  } catch (error) {
+    if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
+    throw error
+  }
+  for (const [method, args] of pending) await context[method](...args)
+}
