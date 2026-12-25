@@ -3,15 +3,38 @@ sources:
   forsythproperty:
     mode: direct
     host: forsythproperty.assurancegov.com
+  resolution:
+    mode: list
+    host: resolution.forsythco.com
+  css:
+    mode: list
+    host: css.forsythco.com
 datasets:
   forsythproperty:
     sources:
     - forsythproperty
+  resolution:
+    sources:
+    - resolution
+  css:
+    sources:
+    - css
 transforms:
   tax_forsythproperty:
     dataset: forsythproperty
+  mortgage_resolution:
+    dataset: resolution
+  property_improvement_css:
+    dataset: css
 publications:
   Tax:
   - tax_forsythproperty
+  Mortgage:
+  - mortgage_resolution
+  Property Improvement:
+  - property_improvement_css
 publication_identities:
-  Tax: [parcel_identifier]
+  Tax:
+  - parcel_identifier
+  Mortgage:
+  - loan_identifier
