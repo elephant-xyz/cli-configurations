@@ -58,11 +58,22 @@ async function mapPreparedRecord(helpers) {
   const feature = gis.features?.[0]
   const a = feature?.attributes
   const id = a?.PARCEL_ID
-  const where = capture?.request?.multiValueQueryString?.where
+  const query = capture?.request?.multiValueQueryString
+  const where = query?.where?.[0]
+  const lower = typeof where === 'string' && /^OBJECTID > ([1-9]\d*)$/.exec(where)
+  const expected = {
+    f: 'json', where, outFields: '*', orderByFields: 'OBJECTID ASC', resultType: 'standard',
+    resultRecordCount: '2000', returnGeometry: 'true', geometryPrecision: '7', outSR: '4326',
+  }
   if (extra || capture?.name !== 'county' || capture.request.url !== 'https://services1.arcgis.com/W8nsWsU3ZKxVPuk7/arcgis/rest/services/HenryCountyParcels/FeatureServer/0/query' ||
       gis.error || gis.exceededTransferLimit || gis.features?.length !== 1 ||
       typeof id !== 'string' || !/^[A-Z0-9]{3}[A-Z0-9-][0-9]{8}$/.test(id) ||
-      where?.length !== 1 || where[0] !== "PARCEL_ID='" + id + "'")
+      capture.request.method !== 'GET' || gis.spatialReference?.wkid !== 4326 ||
+      !Number.isSafeInteger(a.OBJECTID) || a.OBJECTID < 1 ||
+      !(where === '1=1' || (lower && a.OBJECTID > Number(lower[1]))) ||
+      Object.keys(query).length !== Object.keys(expected).length ||
+      !Object.entries(expected).every(([k, v]) => Array.isArray(query[k]) && query[k].length === 1 && query[k][0] === v) ||
+      input.captures.request_identifier !== id || input.parcel?.parcel_identifier !== id)
     throw invalidSourceRecord;
   const number = clean(a.STREET_NUM), name = clean(a.STREET_NAME), type = clean(a.STREET_TYPE)
   if (clean(a.UNIT) || clean(a.STREET_ADDRESS) !== [number, name, type].join(' '))

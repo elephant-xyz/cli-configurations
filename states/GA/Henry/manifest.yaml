@@ -1,17 +1,19 @@
 version: 1
 sources:
-  services1:
-    mode: direct
-    host: services1.arcgis.com
+  gis_pages: {mode: bulk, host: services1.arcgis.com}
+  mcdonough: {mode: list, host: services2.arcgis.com}
+  sales_2025: {mode: bulk, host: content.civicplus.com}
 datasets:
-  services1:
-    sources:
-    - services1
+  parcel_pages: {sources: [gis_pages], assemble: by_parcel}
+  permits_2024: {sources: [mcdonough]}
+  sales_report: {sources: [sales_2025], assemble: sales_by_id}
 transforms:
-  county_services1:
-    dataset: services1
+  county_bulk: {dataset: parcel_pages}
+  mcdonough_permit: {dataset: permits_2024}
+  annual_sales: {dataset: sales_report}
 publications:
-  County:
-  - county_services1
+  County: [county_bulk]
+  Property Improvement: [mcdonough_permit]
+  Sales History: [annual_sales]
 publication_identities:
   County: [parcel_identifier]
