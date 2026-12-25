@@ -48,11 +48,19 @@ test('San Bernardino housing table: saves every page and stops at a table that c
 
 test('San Bernardino housing table: one record per permit number', async () => {
   const numbers = async (...ids) => (await split([row(), ...ids.map((JURS_TRACKING_ID) => row({ JURS_TRACKING_ID }))])).slice(1).map((record) => record.record_key)
-  assert.deepEqual(await numbers('PEN20-0001/BFT21-0002', 'pmt21-01234', '2019-1234'), ['BFT21-0002', 'PMT21-01234', '2019-1234'])
-  assert.deepEqual(await numbers(null, 'N/A', 'SFR', '33048', '20466-1', 'TR 31737', 'Tract 20079', 'PLN20-20001', '2022-33', 'BFT21-0002/BFT21-0003'), [])
+  assert.deepEqual(await numbers('PEN20-0001/BFT21-0002', 'pmt21-01234', '2019-1234', 'Building Permit 2021-248', 'PERMIT NO. B17-1'),
+    ['BFT21-0002', 'PMT21-01234', '2019-1234', '2021-248', 'B17-1'])
+  assert.deepEqual(await numbers(null, 'N/A', 'SFR', '33048', '20466-1', 'TR 31737', 'Tract 20079', 'PLN20-20001', '2022-33', '2024-03-01', 'BFT21-0002/BFT21-0003'), [])
   // Reports of several years belong to one permit. One without an issue date is not a permit yet.
   const records = await split([row({ BP_ISSUE_DT1: null })], [row(), row({ JURS_TRACKING_ID: 'BLD22-0009', BP_ISSUE_DT1: null }), row({ JURS_TRACKING_ID: 'BLD22-0010', JURIS_NAME: 'ADELANTO' })])
   assert.deepEqual(records.map((record) => [record.record_key, record.captures.length]), [['BLD22-0001', 2]])
+  // Some years leave out the hyphens.
+  assert.deepEqual((await split([row(), row({ JURS_TRACKING_ID: 'BLD220001' })])).map((record) => [record.record_key, record.captures[0].json.length]), [['BLD22-0001', 2]])
+  // A number that two cities use is left out, also when the other city has its own source.
+  const shared = { JURS_TRACKING_ID: 'BLD22-0002' }
+  for (const JURIS_NAME of ['BANNING', 'ADELANTO'])
+    assert.deepEqual((await split([row(), row(shared), row({ ...shared, JURIS_NAME })])).map((record) => record.record_key), ['BLD22-0001'])
+  assert.equal((await split([row(), row({ JURS_TRACKING_ID: 'BLD220001', JURIS_NAME: 'BANNING' })])).length, 2)
 })
 
 test('San Bernardino housing table: publishes the permit, its address and its parcel', async () => {
@@ -71,8 +79,12 @@ test('San Bernardino housing table: publishes the permit, its address and its pa
 test('San Bernardino housing table: unclear permits and parcel numbers are left out', async () => {
   const other = async (first, second) => (await run(row(first), ...(second ? [row(second)] : []))).reason
   assert.equal(await other({}, { STREET_ADDRESS: '102 SAMPLE OAK DR' }), 'CONFLICTING_PERMIT_RECORDS')
-  assert.equal(await other({}, { JURIS_NAME: 'BANNING' }), 'CONFLICTING_PERMIT_RECORDS')
   assert.equal(await other({}, { BP_ISSUE_DT1: '2022-02-04' }), 'CONFLICTING_PERMIT_RECORDS')
+  assert.equal(await other({}, { APN: '0405-342-07' }), 'CONFLICTING_PERMIT_RECORDS')
+  // The same parcel number, once without its leading zero.
+  assert.equal((await run(row({ APN: '040534206' }), row({ APN: '405342060000' }))).files.parcel.parcel_identifier, '040534206')
+  const saved = (fields) => runHandler(`CA/${county}/transforms/housing_permits`, { 'permit-1': { request, body: [row(fields)] } }, { captures: { request_identifier: 'BLD22-0001' } })
+  for (const fields of [{ CNTY_NAME: 'Orange' }, { JURS_TRACKING_ID: 'BLD22-0002' }]) assert.equal((await saved(fields)).reason, 'PERMIT_NUMBER_MISMATCH')
   assert.equal(await other({ NO_BUILDING_PERMITS: 12 }), 'SEVERAL_UNITS')
   assert.equal(await other({ CO_ISSUE_DT1: '2021-01-01' }), 'INCONSISTENT_PERMIT_DATES')
   assert.equal(await other({ BP_ISSUE_DT1: '1990-01-01' }), 'INCONSISTENT_PERMIT_DATES')
@@ -96,4 +108,13 @@ test('San Bernardino housing table: addresses', async () => {
   assert.equal((await read('174 VITA DR Unit: UNIT 2', { UNIT_CAT: 'ADU' }))[4], '2')
   for (const line of [null, 'N/A', 'No associated address', 'VITA DR', '0 VITA DR', '999999 SEE DESCRIPTION', '174 VITA DR 2', '174 VITA DR B', '174 VITA CT MURRIETA', '174 VITA DR UNIT 1-4', '174 VITA DR BLDG 3', '174 AVE'])
     assert.equal(await read(line), 'INVALID_SITUS_ADDRESS', line)
+})
+
+test('San Bernardino Adelanto permits: a broken space before the number stays in the list', async () => {
+  const { list } = await import('../states/CA/San_Bernardino/sources/permits/prepare/handler.js')
+  const read = (JURS_TRACKING_ID) => list({ from: '2023-03-28', to: '2023-03-28', tools: { http: { request: async ({ multiValueQueryString: q }) => ({
+    status: 200, json: () => q.returnCountOnly ? { count: 1 } : { features: [{ attributes: { FID: 1, JURS_TRACKING_ID, BP_ISSUE_DT1: '2023-03-28' } }] },
+  }) } } })
+  assert.ok(JSON.stringify(await read('Â\xa0SAMPLE-2022-1')).includes('Â\xa0SAMPLE-2022-1'))
+  await assert.rejects(read('Â SAMPLE-2022-1'))
 })

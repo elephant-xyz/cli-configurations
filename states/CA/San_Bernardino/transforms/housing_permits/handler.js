@@ -44,6 +44,14 @@ function parseAddress(row) {
   }
 }
 
+// Nine digits, or thirteen with a suffix. The table has lost the leading zero of many of them.
+function parcelNumber(value) {
+  const apn = String(value ?? '').trim()
+  if (!/^\d{3,4}(-?)\d{3}\1\d{2}(?:-?\d{4})?$/.test(apn)) return null
+  const digits = apn.replaceAll('-', '')
+  return digits.padStart(digits.length > 9 ? 13 : 9, '0').replace(/^(\d{9})0000$/, '$1')
+}
+
 // The value that all rows agree on. Rows of different years can leave some of them empty.
 function agreed(values) {
   const [value = null, ...others] = new Set(values.filter((entry) => entry !== null))
@@ -58,6 +66,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!request?.url.startsWith('https://data.ca.gov/api/3/action/datastore_search')) return reject('INVALID_PERMIT_REQUEST')
     rows.push(...JSON.parse(await readCapture(name)))
   }
+  const bare = (value) => String(value ?? '').toUpperCase().replaceAll('-', '')
+  if (rows.some((row) => row.CNTY_NAME !== 'San Bernardino' || !bare(row.JURS_TRACKING_ID).includes(bare(number)))) return reject('PERMIT_NUMBER_MISMATCH')
   // Another year's row can lack the address.
   const addresses = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim())).map(parseAddress)
   if (!addresses.length || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
@@ -70,8 +80,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     address = Object.fromEntries(Object.keys(addresses[0]).map((key) => [key, agreed(addresses.map((entry) => entry[key]))]))
     issued = agreed(issues.map((row) => row.BP_ISSUE_DT1))
     completed = agreed(rows.map((row) => row.CO_ISSUE_DT1 || null))
-    // The table has lost the leading zero of many parcel numbers. Those are left out.
-    apn = agreed(rows.map((row) => /^(\d{4})(-?)(\d{3})\2(\d{2})(?:-?0000)?$/.exec(row.APN?.trim())?.filter((_, i) => i !== 0 && i !== 2).join('') ?? null))
+    apn = agreed(rows.map((row) => parcelNumber(row.APN)))
   } catch (error) {
     if (error instanceof RangeError) return reject('CONFLICTING_PERMIT_RECORDS')
     throw error
@@ -88,7 +97,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_type: 'ResidentialConstruction', improvement_status: completed ? 'Completed' : 'Permitted', contractor_type: null,
   })
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
-  const parcel = apn && !apn.startsWith('0000')
+  // A parcel number is published only where a row prints it in full.
+  const parcel = apn?.length === 9 && !apn.startsWith('0000') && rows.some((row) => String(row.APN ?? '').replaceAll('-', '').trim().startsWith(apn))
   if (parcel) {
     await writeJson('parcel', { parcel_identifier: apn })
     await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
