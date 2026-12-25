@@ -28,7 +28,7 @@ const emptyStructure = `
 
 // The address rules of transforms/property_roll, for a street printed in one line.
 const suffixed =
-  /^(.+) (ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|TRCE|PASS|XING|WALK|LNDG|GLN|PLZ|ROW|BND|HOLW|PARK|BLF|PLN|BR|KY|HBR|LKS|CSWY|GRV|LK|RTE|VW|RDG|MDWS|ML|GDNS|COR|HTS|SHRS|TRAK|IS|VLG|GTWY|PNE|VIS|EST|BCH|TR|ALY|FWY)(?: (?:(?:UNIT|UT|APT|STE|SUITE) |# ?)?(\S+))?$/
+  /^(.+) (ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|TRCE|PASS|XING|WALK|LNDG|GLN|PLZ|ROW|BND|HOLW|PARK|BLF|PLN|BR|KY|HBR|LKS|CSWY|GRV|LK|RTE|VW|RDG|MDWS|ML|GDNS|COR|HTS|SHRS|TRAK|IS|VLG|GTWY|PNE|VIS|EST|BCH|TR|ALY|FWY)(?: (\S+))?$/
 // The lexicon's own rule for street_name: no direction words.
 const lexiconStreet =
   /^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*\b(?:E|N|S|W)$)/
@@ -39,11 +39,15 @@ const waterOrRail = /\bRETENTION AREA$|^LAKE \w+$|\b(?:LAKES?|RIVER|CANAL|RR)$/
 function address(r, propertyType) {
   // (PAPER) marks a platted street that was never built.
   const line = clean(r.PHY_ADDR1).toUpperCase().replace(' (PAPER)', '')
-  const [, number, pre, rest] =
-    /^(?:([1-9]\d*[A-Z]?) )?(?:(N|NE|E|SE|S|SW|W|NW) )?(.*)$/.exec(line)
+  const labelled = / (?:(?:UNIT|UT|APT|STE|SUITE) |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(line)
+  const [, no, pre, rest] = /^(?:(0|[1-9]\d*[A-Z]?) )?(?:(N|NE|E|SE|S|SW|W|NW) )?(.*)$/.exec(
+    line.slice(0, labelled?.index),
+  )
+  const number = no === '0' ? undefined : no
   // In US HWY 17-92 the last word is the number of the road, not a unit.
-  const [, street = rest, suffix, unit] =
+  const [, street = rest, suffix, last] =
     (!/\b(?:US|STATE|COUNTY) (?:HWY|RD) \S+$/.test(rest) && suffixed.exec(rest)) || []
+  const unit = labelled?.[1] ?? last
   if (noStreet.test(rest) || (!number && !suffix && waterOrRail.test(rest)))
     return 'NO_STREET_ADDRESS'
   const cityText = clean(r.PHY_CITY).toUpperCase()
@@ -53,8 +57,9 @@ function address(r, propertyType) {
     // The lexicon lets only land have no street number.
     (!number && (propertyType !== 'LandParcel' || unit)) ||
     (propertyType === 'Unit' && !unit) ||
+    (labelled && (last || /^(?:0+|NA|TBD|NONE|UNKNOWN)$/.test(unit))) ||
     // Words last in the line are notes, and a single N, E, S or W may be a unit or a direction.
-    (unit && !/^(?=.*[1-9]|[A-Z]$)(?![NESW]$)[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit)) ||
+    (last && !/^(?=.*[1-9]|[A-Z]$)(?![NESW]$)[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(last)) ||
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
     !/[A-Z]/.test(street) ||
     !lexiconStreet.test(street) ||
@@ -62,7 +67,7 @@ function address(r, propertyType) {
     clean(r.PHY_ADDR2) ||
     (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
     (zip && !/^3[2-4]\d{3}$/.test(zip)) ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL)\b/.test(
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NOT ASSIGNED|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL|WITHHELD|PROTECTED)\b/.test(
       line + ' ' + city,
     )
   )
@@ -136,13 +141,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     r.PARCELNO !== id ||
     r.CO_NO !== 74 ||
     r.FILE_T !== 'R' ||
-    !/^\d{3}$/.test(r.DOR_UC) ||
+    typeof r.DOR_UC !== 'string' ||
+    !/^0\d\d$/.test(r.DOR_UC) ||
     ![r.ASMNT_YR, r.NO_BULDNG, r.NO_RES_UNT, r.LND_SQFOOT].every((n) => Number.isInteger(n) && n >= 0)
   )
     return reject('INVALID_ROLL_ROW')
   const property = parcel(r)
   const site = address(r, property.property_type)
   if (typeof site === 'string') return reject(site)
+
+  // The lexicon supports one exterior ring. Never collapse parts or erase holes.
+  const rings = data.features[0].geometry?.rings
+  const ring = rings?.length === 1 ? rings[0] : null
+  if (
+    ring &&
+    (ring.length < 4 ||
+      !ring.every(
+        ([x, y]) =>
+          Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) <= 180 && Math.abs(y) <= 90,
+      ) ||
+      ring[0].join() !== ring.at(-1).join())
+  )
+    return reject('INVALID_PARCEL_GEOMETRY')
 
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
@@ -162,19 +182,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await emit('normalized_address', site, 'property', 'property_has_address')
   await emit('parcel', { parcel_identifier: id })
   const part = (value, pattern) => pattern.exec(clean(value))?.[1] ?? null
-  await emit('location', {
+  const location = {
     township: part(r.TWN, /^(\d{1,2})S$/),
     range: part(r.RNG, /^(\d{1,2})E$/),
     section: part(r.SEC, /^(\d{1,2})$/),
     block: null,
     lot: null,
-  })
-  // The lexicon supports one exterior ring. Never collapse parts or erase holes.
-  const rings = data.features[0].geometry?.rings
-  if (rings?.length === 1)
+  }
+  if (Object.values(location).some(Boolean)) await emit('location', location)
+  if (ring)
     await emit(
       'geometry',
-      { polygon: rings[0].map(([longitude, latitude]) => ({ longitude, latitude })) },
+      { polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })) },
       'parcel',
     )
   if (r.LND_SQFOOT > 0) await emit('lot', { ...empty(emptyLot), lot_area_sqft: r.LND_SQFOOT })

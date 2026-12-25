@@ -96,6 +96,15 @@ test('vacant land has no building facts', async () => {
   assert.equal(written.lot, undefined)
 })
 
+test('refuses a damaged outline and writes no empty location', async () => {
+  for (const bad of [[[0, 0], [1, 1]], [...ring.slice(0, 3), [-81, 29.05]], [...ring.slice(0, 2), [null, 29], ring[3]]]) {
+    const data = body()
+    data.features[0].geometry.rings = [bad]
+    assert.deepEqual((await transform({}, { data })).outcome, ['reject', 'INVALID_PARCEL_GEOMETRY'])
+  }
+  assert.equal((await transform({ TWN: null, RNG: null, SEC: null })).written.location, undefined)
+})
+
 test('a parcel in several parts keeps no geometry', async () => {
   const data = body()
   data.features[0].geometry.rings.push(ring)
@@ -124,6 +133,16 @@ for (const [line, change, expected] of [
   ['SAMPLE OAK DR', {}, 'NO_UNAMBIGUOUS_SITUS'],
   ['100 SAMPLE OAK DR', condo, 'NO_UNAMBIGUOUS_SITUS'],
   ['SAMPLE OAK DR OFF', land, 'NO_UNAMBIGUOUS_SITUS'],
+  ['0 SAMPLE OAK DR', land, { street_number: null, street_name: 'SAMPLE OAK' }],
+  ['100 W SR 44 STE 201', {}, { street_name: 'SR 44', unit_identifier: '201' }],
+  ['100 SAMPLE OAK DR UNIT PH', condo, { street_name: 'SAMPLE OAK', street_suffix_type: 'Dr', unit_identifier: 'PH' }],
+  ['100 SAMPLE OAK DR UNIT N', condo, { unit_identifier: 'N' }],
+  ['100 SAMPLE OAK DR 2 UNIT 3', {}, 'NO_UNAMBIGUOUS_SITUS'],
+  ['100 SAMPLE OAK DR UNIT 0', condo, 'NO_UNAMBIGUOUS_SITUS'],
+  ['0 SAMPLE OAK DR', {}, 'NO_UNAMBIGUOUS_SITUS'],
+  ['NO ADDRESS', land, 'NO_UNAMBIGUOUS_SITUS'],
+  ['NOT ASSIGNED', land, 'NO_UNAMBIGUOUS_SITUS'],
+  ['0 NO STREET', land, 'NO_STREET_ADDRESS'],
   ['N US HWY 17 W OFF', land, 'NO_UNAMBIGUOUS_SITUS'],
   ['100 SAMPLE OAK DR S', {}, 'NO_UNAMBIGUOUS_SITUS'],
   ['100 SAMPLE OAK DR', { PHY_ADDR2: 'UNIT 1' }, 'NO_UNAMBIGUOUS_SITUS'],
@@ -143,7 +162,7 @@ for (const [line, change, expected] of [
   })
 
 test('refuses evidence of another parcel or another request', async () => {
-  for (const change of [{ PARCEL_ID: '123400000011' }, { CO_NO: 45 }, { FILE_T: 'N' }, { NO_BULDNG: null }])
+  for (const change of [{ PARCEL_ID: '123400000011' }, { CO_NO: 45 }, { FILE_T: 'N' }, { NO_BULDNG: null }, { DOR_UC: '102' }, { DOR_UC: 101 }])
     assert.equal((await transform(change)).outcome[0], 'reject', JSON.stringify(change))
   for (const alter of [
     (c) => (c.name = 'other'),
