@@ -55,9 +55,10 @@ export async function assemble({ sources, params, tools, emit }) {
       const { url, multiValueQueryString: q } = capture.request ?? {}
       if (url !== layer || !/^CO_NO = 61 AND OBJECTID BETWEEN \d+ AND \d+$/.test(q?.where?.[0])) throw Error('Unexpected state roll page')
       for (const [row, { attributes }] of JSON.parse(tools.readText(capture)).features.entries()) {
-        const id = attributes.PARCEL_ID
-        if (attributes.OBJECTID !== objectIds[rows++] || attributes.CO_NO !== 61 || !valid(id)) throw Error('Invalid row in the state roll')
-        if (!wanted || wanted.has(id)) store.put(id, { name: 'roll', page, row, attributes })
+        const { OBJECTID, ...facts } = attributes
+        const id = facts.PARCEL_ID
+        if (OBJECTID !== objectIds[rows++] || facts.CO_NO !== 61 || !valid(id)) throw Error('Invalid row in the state roll')
+        if (!wanted || wanted.has(id)) store.put(id, { name: 'roll', page, row, facts })
       }
     }
     if (!rows || rows !== objectIds.length) throw Error('Incomplete state roll')
@@ -73,13 +74,12 @@ export async function assemble({ sources, params, tools, emit }) {
         if (!roll.length) { stats.not_in_roll++; continue }
         if (sites.length !== 1) { stats[sites.length ? 'several_addresses' : 'no_address']++; continue }
         // A parcel of several polygons has one row each. They must state the same facts.
-        const facts = r => JSON.stringify({ ...r.attributes, OBJECTID: 0 })
-        if (roll.some(r => facts(r) !== facts(roll[0]))) { stats.conflicting_roll++; continue }
+        if (roll.some(r => JSON.stringify(r.facts) !== JSON.stringify(roll[0].facts))) { stats.conflicting_roll++; continue }
         const csv = (name, table, [{ row, line }]) => ({ name, type: 'json', json: row, provenance: { ...refs[table], lines: [line] } })
         await emit({
           record_key: id, parcel: { parcel_identifier: id },
           captures: [
-            { name: 'roll', type: 'json', json: roll[0].attributes, provenance: { from: pages[roll[0].page], row: roll[0].row } },
+            { name: 'roll', type: 'json', json: roll[0].facts, provenance: { from: pages[roll[0].page], row: roll[0].row } },
             csv('site', 'site_addresses', sites),
             ...(legal.length === 1 ? [csv('legal', 'legal', legal)] : []),
           ],
