@@ -44,6 +44,7 @@ function definition(table, rows) {
     page.writeUInt16LE(c.variable ?? 0, at + 7)
     page[at + 15] = c.variable === null ? 1 : 0
     page.writeUInt16LE(c.fixed, at + 21)
+    page.writeUInt16LE(sizes[c.type] ?? 0, at + 23)
     at += 25
   }
   for (const { name } of columns) {
@@ -229,6 +230,10 @@ test('emits only the parcels asked for', async () => {
   assert.deepEqual(Object.keys(await run(database(), { verification_ids: ['123400000010'] })), [
     '123400000010',
   ])
+  await assert.rejects(
+    run(database(), { verification_ids: ['123400000010', '000000000000'] }),
+    /1 verification_ids have no permits/,
+  )
 })
 test('fails when a table has other rows than it says', async () => {
   await assert.rejects(run(database({ missing: 1 })), /PERMITS has 6 rows, but 5 were read/)
@@ -240,6 +245,7 @@ test('fails on damaged rows', async () => {
     (row) => row.writeUInt16LE(15, 0), // one column less
     (row) => row.writeUInt16LE(9, row.length - 4), // one variable value less
     (row) => row.writeUInt16LE(row.readUInt16LE(row.length - 6) + 1, row.length - 6), // half a character
+    (row) => row.writeUInt16LE(row.readUInt16LE(row.length - 6) + 2, row.length - 6), // a number without its start
     (row) => row.writeUInt16LE(row.readUInt16LE(row.length - 8) - 2, row.length - 8), // a number cut short
   ])
     await assert.rejects(

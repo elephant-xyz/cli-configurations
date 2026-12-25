@@ -37,9 +37,12 @@ function definition(page, names) {
   const count = u16(page, 45)
   const types = 63 + u32(page, 51) * 12
   const columns = {}
+  let fixedEnd = 0
   for (let i = 0, at = types + count * 25; i < count; i++) {
     const c = types + i * 25
     const length = u16(page, at)
+    if (page[c + 15] & 1 && page[c] !== 1)
+      fixedEnd = Math.max(fixedEnd, u16(page, c + 21) + u16(page, c + 23))
     columns[text(page, at + 2, at + 2 + length)] = {
       type: page[c],
       number: u16(page, c + 5),
@@ -53,6 +56,7 @@ function definition(page, names) {
     columns: names.map((name) => [name, columns[name]]),
     count,
     variables: u16(page, 43),
+    fixedEnd,
     rows: u32(page, 16),
     read: 0,
   }
@@ -109,7 +113,7 @@ function* rowsOf(page, table, memos) {
     const list = present - 4 - variables * 2
     check(list >= from + 2)
     const offset = (i) => from + u16(page, list + (variables - i) * 2)
-    check(offset(variables) === list)
+    check(offset(0) === from + 2 + table.fixedEnd && offset(variables) === list)
     const record = {}
     for (const [name, { type, number, variable, fixed }] of table.columns) {
       record[name] = null
@@ -187,7 +191,7 @@ export async function assemble({ sources, params, tools, emit }) {
     [...tables.values()]
       .map(({ name }) => name)
       .sort()
-      .join() !== 'PARCEL,PERMITS,SITUS'
+      .join() !== Object.keys(wantedColumns).sort().join()
   )
     throw Error('Expected one table each of ' + Object.keys(wantedColumns).join(', '))
 
@@ -224,7 +228,7 @@ export async function assemble({ sources, params, tools, emit }) {
         SITUS.sort((a, b) => (a.OWNSEQ ?? 1e9) - (b.OWNSEQ ?? 1e9))
         const parcel = PARCEL[0] ?? null
         const save = async (record_key, permits) => {
-          if (wanted && !wanted.has(record_key)) return
+          if (wanted && !wanted.delete(record_key)) return
           await emit({
             record_key,
             parcel: { parcel_identifier: parcel?.ALT_ID ?? PARID },
@@ -253,7 +257,8 @@ export async function assemble({ sources, params, tools, emit }) {
     store.close()
   }
   const total = [...tables.values()].find(({ name }) => name === 'PERMITS').rows
-  if (wanted ? !stats.permits : stats.permits !== total)
+  if (wanted?.size) throw Error(`${wanted.size} verification_ids have no permits`)
+  if (!wanted && stats.permits !== total)
     throw Error(`${stats.permits} of ${total} permits were grouped`)
   console.log(JSON.stringify(stats))
 }
