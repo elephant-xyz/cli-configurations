@@ -1,5 +1,6 @@
 version: 1
 sources:
+  yorkdeeds: {mode: list, host: search.yorkdeeds.com}
   patriot_pages:
     mode: bulk
     host: services1.arcgis.com
@@ -10,6 +11,7 @@ sources:
     mode: direct
     host: www.secured-server.biz
 datasets:
+  yorkdeeds: {sources: [yorkdeeds]}
   parcel_accounts:
     sources: [patriot_pages]
     assemble: by_account
@@ -20,6 +22,7 @@ datasets:
     sources:
     - secured_server
 transforms:
+  mortgage_yorkdeeds: {dataset: yorkdeeds}
   county_services1:
     dataset: parcel_accounts
   sales_history_services1:
@@ -29,6 +32,7 @@ transforms:
   tax_secured_server:
     dataset: secured_server
 publications:
+  Mortgage: [mortgage_yorkdeeds]
   County:
   - county_services1
   Sales History:
@@ -38,6 +42,7 @@ publications:
   Tax:
   - tax_secured_server
 publication_identities:
+  Mortgage: [loan_identifier]
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Tax: [parcel_identifier]
