@@ -7,6 +7,7 @@ sources:
     mode: direct
     host: arcportal.sbcounty.gov
   permits: {mode: list, host: services.arcgis.com}
+  hcd: {mode: bulk, host: data.ca.gov}
 datasets:
   parcel_pages:
     sources: [gis_pages]
@@ -14,6 +15,7 @@ datasets:
   reports:
     sources: [govpims]
   issued_permits: {sources: [permits]}
+  housing_permits: {sources: [hcd], assemble: housing_permits}
 transforms:
   property_bulk:
     dataset: parcel_pages
@@ -22,11 +24,12 @@ transforms:
   sales:
     dataset: reports
   permit: {dataset: issued_permits}
+  housing_permits: {dataset: housing_permits}
 publications:
   County: [property_bulk]
   Tax: [taxes]
   Sales History: [sales]
-  Property Improvement: [permit]
+  Property Improvement: [permit, housing_permits]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
