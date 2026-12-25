@@ -47,8 +47,10 @@ function improvement(row) {
     'BUILDOUT': 'Alteration', 'DEMOLITION': 'Remove', 'REPLACEMENT': 'Replacement', 'FOUNDATION REPAIR': 'Repair' }
   const states = { COMPLETE: 'Completed', ISSUED: 'Permitted', CANCELLED: 'Cancelled', 'ON HOLD': 'OnHold',
     'PERMIT ISSUED-READY TO SCHEDULE INSPECTION': 'Permitted' }
-  const type = specific[work] || types[kind]
-  if (!type) throw Error('Unrecognized Sugar Land permit type')
+  // A tenant change establishes occupancy only. It does not evidence construction.
+  const tenantChange = kind === 'CHANGE OF OCCUPANCY' && work === 'TENANT CHANGE'
+  const type = tenantChange ? null : specific[work] || types[kind]
+  if (!tenantChange && !type) throw Error('Unrecognized Sugar Land permit type')
   const applied = date(row.APPLYDATE)
   const issued = date(row.ISSUEDATE)
   const closed = date(row.FINALIZEDATE)
