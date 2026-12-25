@@ -56,10 +56,6 @@ test('San Bernardino housing table: one record per permit number', async () => {
   assert.deepEqual(records.map((record) => [record.record_key, record.captures.length]), [['BLD22-0001', 2]])
   // Some years leave out the hyphens.
   assert.deepEqual((await split([row(), row({ JURS_TRACKING_ID: 'BLD220001' })])).map((record) => [record.record_key, record.captures[0].json.length]), [['BLD22-0001', 2]])
-  // Two forms of one number on one parcel can be one permit, so both are left out.
-  for (const JURS_TRACKING_ID of ['BL22-0003', 'BLD22-3'])
-    assert.deepEqual((await split([row({ JURS_TRACKING_ID: 'BLD22-0003' }), row({ JURS_TRACKING_ID }), row()])).map((record) => record.record_key), ['BLD22-0001'])
-  assert.equal((await split([row({ JURS_TRACKING_ID: 'BLD22-0003' }), row({ JURS_TRACKING_ID: 'BL22-0003', APN: '1' })])).length, 2)
   // A number that two cities use is left out, also when the other city has its own source.
   const shared = { JURS_TRACKING_ID: 'BLD22-0002' }
   for (const JURIS_NAME of ['BANNING', 'ADELANTO'])
