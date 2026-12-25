@@ -75,6 +75,8 @@ export async function assemble({ sources, params, tools, emit }) {
       for (const [id, { roll, site_addresses: sites, legal }] of parcels) {
         if (!roll.length) { stats.not_in_roll++; continue }
         if (!sites.length) { stats.no_address++; continue }
+        // The first address of the file counts, and the store promises no order.
+        sites.sort((a, b) => a.line - b.line)
         // A parcel of several polygons has one row each. They must state the same facts.
         if (roll.slice(1).some(r => JSON.stringify(r.facts) !== JSON.stringify(roll[0].facts))) { stats.conflicting_roll++; continue }
         const csv = (name, table, rows) => ({

@@ -48,7 +48,7 @@ async function join(rollRows, sites, legals = [legal], params = {}, change = c =
       openLines: ({ capture }) => Object.assign(capture.lines.map((text, i) => ({ text, line: i + 1 })), { close() {} }),
       createSpillStore: () => {
         const items = []
-        return { bucketCount: 1, put: (key, value) => items.push({ key, value }), readBucket: () => items, close() {} }
+        return { bucketCount: 1, put: (key, value) => items.push({ key, value }), readBucket: () => items.toReversed(), close() {} }
       }
     }
   })
