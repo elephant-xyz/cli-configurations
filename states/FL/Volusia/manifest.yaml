@@ -10,6 +10,9 @@ sources:
   vcpa:
     mode: direct
     host: vcpa.vcgov.org
+  cama_export:
+    mode: bulk
+    host: vcpa.vcgov.org
 datasets:
   coastal_permits: {sources: [coastal]}
   ownership_records:
@@ -19,8 +22,13 @@ datasets:
     sources: [vcpa]
   instruments:
     sources: [clerk]
+  county_permits:
+    sources: [cama_export]
+    assemble: permits_by_parcel
 transforms:
   permit: {dataset: coastal_permits}
+  county_permits:
+    dataset: county_permits
   mortgage:
     dataset: instruments
   property_roll:
@@ -30,12 +38,11 @@ transforms:
   tax:
     dataset: working_roll
 publications:
-  Property Improvement: [permit]
+  Property Improvement: [permit, county_permits]
   County: [property_roll]
   Sales History: [transfers_roll]
   Tax: [tax]
   Mortgage: [mortgage]
 publication_identities:
-  Property Improvement: [permit_number]
   County: [parcel_identifier]
   Mortgage: [loan_identifier]
