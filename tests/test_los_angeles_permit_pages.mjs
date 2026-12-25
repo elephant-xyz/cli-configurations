@@ -88,6 +88,8 @@ test('units, ranges and names without a suffix are read as the city prints them'
     ['100 W SAMPLE ST 12TH FLOOR', '100', 'W', 'SAMPLE', 'St', null, '12TH FLOOR'],
     ['100 W SAMPLE ST BLDG. D', '100', 'W', 'SAMPLE', 'St', null, 'BLDG D'],
     ['100 W SAMPLE ST TEMP', '100', 'W', 'SAMPLE', 'St', null, null],
+    ['100 W SAMPLE ST TEMP #1', '100', 'W', 'SAMPLE', 'St', null, null],
+    ['100 W SAMPLE ST NO. 4', '100', 'W', 'SAMPLE', 'St', null, '4'],
     ['100 --102 W SAMPLE ST', '100-102', 'W', 'SAMPLE', 'St', null, null],
     ["100 W SAMPLE'S DR", '100', 'W', 'SAMPLES', 'Dr', null, null],
     ['100 S BROADWAY BASEMENT', '100', 'S', 'BROADWAY', null, null, 'BASEMENT'],
@@ -127,6 +129,7 @@ test('the trade decides the type, a description only for work on an existing bui
   const type = async (permit_group, permit_type, work_desc) => (await one({ permit_group, permit_type, work_desc })).property_improvement.improvement_type
   assert.equal(await type('Building', 'Bldg-Alter/Repair', 'Shower pan water proofing'), 'GeneralBuilding')
   assert.equal(await type('Building', 'Bldg-Alter/Repair', 'Reroof with shingles'), 'Roofing')
+  assert.equal(await type('Building', 'Bldg-Alter/Repair', 'WINDOW CHANGE-OUT (SAME SIZE)'), 'ExteriorOpeningsAndFinishes')
   assert.equal(await type('Mechanical', 'HVAC', 'Disconnect units for roofing'), 'MechanicalHVAC')
   assert.equal(await type('Mechanical', 'Elevator', 'Replace elevator doors'), null)
   assert.equal(await type('Building', 'Bldg-Relocation', ''), 'StructureMove')

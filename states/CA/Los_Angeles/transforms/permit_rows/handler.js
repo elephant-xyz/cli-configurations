@@ -14,7 +14,8 @@ function address(line, zip) {
       .replace(/\s+/g, ' ').trim().replace(/^(\d+) -+(?=\d)/, '$1-')) ?? [];
   if (!number) return null;
   // "100 #4 N SAMPLE PL" and "100 1-5 W SAMPLE AVE" have the unit before the street. "AVE 41" is Avenue 41.
-  const street = rest.replace(/^(#\S+|\d\S*(?= [NSEW] )) (.+)$/, '$2 $1').replace(/^((?:[NSEW] )?)AVE? (?=\d)/, '$1AVENUE ');
+  // "TEMP" at the end is a temporary power pole.
+  const street = rest.replace(/ TEMP(?: POWER)?(?: ?#? ?\d+)?$/, '').replace(/^(#\S+|\d\S*(?= [NSEW] )) (.+)$/, '$2 $1').replace(/^((?:[NSEW] )?)AVE? (?=\d)/, '$1AVENUE ');
   const label = street.search(/ (?:UNIT|APT|APARTMENT|STE|SUITE|BLDG|BUILDING|SPACE|LOT|FLOOR|FLR|LEVEL|NO(?= \d))(?![A-Z])| ?#/);
   let unit = label < 0 ? '' : street.slice(label);
   const parts = (label < 0 ? street : street.slice(0, label)).split(' ');
@@ -35,15 +36,14 @@ function address(line, zip) {
   if (suffix) parts.pop();
   const name = parts.join(' ');
   if (/^[^A-Z\d]/.test(name) || !suffix && !/[A-Z]/.test(name)) return null;
-  unit = unit.replace(/#/g, ' ').replace(/^ *(?:UNIT|APT|APARTMENT|STE|SUITE)(?![A-Z])[ -]*/, '').replace(/\s+/g, ' ').trim();
+  unit = unit.replace(/#/g, ' ').replace(/^ *(?:UNIT|APT|APARTMENT|STE|SUITE|NO(?= [A-Z]?-?\d))(?![A-Z])[ -]*/, '').replace(/\s+/g, ' ').trim();
   const postal = /^(\d{5})(?:-(\d{4}))?$/.exec(zip);
   return {
     street_number: number, street_pre_directional_text: pre,
     // The schema refuses a street that is named like a direction, such as "E ST".
     street_name: /\b(?:NE|NW|SE|SW)\b|^[ENSW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[ENSW]$/.test(name) ? null : name,
     street_suffix_type: suffix, street_post_directional_text: post,
-    // "TEMP" is a temporary power pole.
-    unit_identifier: /^(?:TEMP(?: POWER)?|N\/?A|NONE|TBD)?$/.test(unit) ? null : unit,
+    unit_identifier: /^(?:N\/?A|NONE|TBD)?$/.test(unit) ? null : unit,
     route_number: null, city_name: null, county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
     postal_code: postal?.[1] ?? null, plus_four_postal_code: postal?.[2] ?? null,
   };
@@ -64,7 +64,7 @@ function category({ permit_type: type = '', permit_group: group, work_desc: work
   if (/relocation/i.test(type)) return 'StructureMove';
   if (!/alter|repair/i.test(type)) return 'GeneralBuilding';
   if (/\b(?:re-?roof|roofing)/i.test(work)) return 'Roofing';
-  return /replace\b.*\b(?:windows?|doors?)\b/i.test(work) ? 'ExteriorOpeningsAndFinishes' : 'GeneralBuilding';
+  return /replace\b.*\b(?:windows?|doors?)\b|\b(?:windows?|doors?) change[- ]?out\b/i.test(work) ? 'ExteriorOpeningsAndFinishes' : 'GeneralBuilding';
 }
 
 function action(row) {
@@ -72,7 +72,7 @@ function action(row) {
   if (/addition/i.test(row.permit_type)) return 'Addition';
   if (/demolition/i.test(row.permit_type)) return 'Remove';
   if (/re-?plaster|repair/i.test(row.work_desc)) return 'Repair';
-  if (/(?<!not )replace(?!ment (?:cost|value))|re-?roof/i.test(row.work_desc)) return 'Replacement';
+  if (/(?<!not )replace(?!ment (?:cost|value))|re-?roof|^\s*change[- ]?out\b/i.test(row.work_desc)) return 'Replacement';
   if (/alteration|remodel|revise/i.test(row.work_desc)) return 'Alteration';
   return null;
 }
