@@ -1,5 +1,6 @@
 version: 1
 sources:
+  clerk: {mode: list, host: www.tccsearch.org}
   certified_2026: {mode: bulk, host: traviscad.org}
   prod_container:
     mode: direct
@@ -8,6 +9,7 @@ sources:
     mode: list
     host: data.austintexas.gov
 datasets:
+  clerk: {sources: [clerk]}
   certified_parcels: {sources: [certified_2026], assemble: by_pid}
   prod_container:
     sources:
@@ -16,6 +18,7 @@ datasets:
     sources:
     - data
 transforms:
+  mortgage_clerk: {dataset: clerk}
   county_roll: {dataset: certified_parcels}
   tax_roll: {dataset: certified_parcels}
   county_prod_container:
@@ -27,6 +30,7 @@ transforms:
   property_improvement_data:
     dataset: data
 publications:
+  Mortgage: [mortgage_clerk]
   County:
   - county_prod_container
   - county_roll
@@ -38,6 +42,7 @@ publications:
   Property Improvement:
   - property_improvement_data
 publication_identities:
+  Mortgage: [loan_identifier]
   County: [parcel_identifier]
   Tax: [parcel_identifier]
 publication_priority:
