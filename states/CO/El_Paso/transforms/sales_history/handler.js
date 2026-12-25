@@ -118,17 +118,19 @@ function parcelProperty(row) {
     .match(
       /^(?:LOT|TRACT) [\w-]+ (?:BL(?:OC)?K [\w-]+ )?(.+?) (?:SUB(?:DIVISION)?|FIL(?:ING)?)\b/i,
     );
-  if (plat) property.subdivision = plat[1];
+  // Survey directions are not a name.
+  if (plat && !/\b(?:SEC|BEG)\b/i.test(plat[1])) property.subdivision = plat[1];
   if (row.ZONING.trim()) property.zoning = row.ZONING.trim();
-  // A site improvement (such as paving) is not a building.
-  if (row.IMPCOUNT.trim() === '1' && row.RESSTYLE.trim() !== 'SITE IMPROVEMENT (CODE ONLY)') {
-    // The roll can name a future year for a planned building.
-    if (/^[1-9]\d{3}$/.test(row.YearBlt.trim()) && row.YearBlt.trim() <= row.LastUpdate.slice(-4)) {
-      property.property_structure_built_year = Number(row.YearBlt);
+  // Only homes have bedrooms in the roll. It can also name a future year for a planned building.
+  const built = row.YearBlt.trim();
+  const home = row.IMPCOUNT.trim() === '1' && /^[1-9]\d*$/.test(row.Beds.trim());
+  if (home && !(built > row.LastUpdate.slice(-4))) {
+    if (/^[1-9]\d{3}$/.test(built)) {
+      property.property_structure_built_year = Number(built);
       property.build_status = 'Improved';
     }
     if (/^[1-9]\d*$/.test(row.UNITS.trim())) property.number_of_units = Number(row.UNITS);
-    if (row.RESSTYLE.trim() === 'MODULAR') property.structure_form = 'Modular';
+    if (/^MODULAR\b/.test(row.RESSTYLE.trim())) property.structure_form = 'Modular';
   }
   // The roll names only the first land use and building of a parcel, so several buildings can hide another use.
   if (/^1?$/.test(row.IMPCOUNT.trim()) && /^(SINGLE FAMILY RESIDENTIAL)?$/.test(row.IMPSTATEDESCR.trim()) &&
@@ -148,7 +150,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const row = parseJson(await readCapture('roll'));
   const id = row?.PARCEL;
   const fields = ['LastUpdate', 'LOCATION', 'PARTIALLEGAL', 'ZONING', 'LANDCODEDESCR',
-    'IMPCOUNT', 'IMPSTATEDESCR', 'YearBlt', 'UNITS', 'RESSTYLE'];
+    'IMPCOUNT', 'IMPSTATEDESCR', 'YearBlt', 'UNITS', 'RESSTYLE', 'Beds'];
   if (typeof id !== 'string' || !/^\d{10}$/.test(id) || input.parcel?.parcel_identifier !== id ||
       input.captures.request_identifier !== id || !fields.every((k) => typeof row[k] === 'string'))
     return reject('INVALID_ROLL_ROW');
