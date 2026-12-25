@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -236,4 +236,88 @@ test('Pinal transforms still reject malformed gvImps rows and empty-situs parcel
     )
   const emptySitus = runPinalTransform('property', 'County', emptySitusHtml)
   assert.deepEqual(emptySitus.outcome, { kind: 'reject', reason: 'CONFLICTING_PROPERTY_LOCATION' })
+})
+
+// The page the assessor serves for a parcel it has no record of, without its layout.
+function makeEmptyAssessorHtml() {
+  return `<html><body><h2>Assessor Parcel Search</h2>
+<form id="form1" action="./Parcel-Details.aspx?parcel_ID=${APN}">
+  <div>PARCEL DETAILS</div> Comparable properties Tax Information Parcel Map Viewer Tax Year Chart
+  <a id="hlAddressLocation">Property Address Location</a> Share this parcel
+  <input id="hfCopy" value="https://app1.pinal.gov/Search/Parcel-Details.aspx?parcel_ID=${APN}" />
+  Print Details PROPERTY INFORMATION Parcel NUMBER <span id="lblParcelNum">Parcel Number</span>
+  S/T/R <span id="lblSTR"></span> PROPERTY DESCRIPTION SUBDIVISION UNIT BLOCK LOT PHASE CABINET SLIDE
+  OWNER INFORMATION PRIMARY OWNER <span id="lblOwner1"></span> NAME 2 IN C/O TAX BILL MAILING ADDRESS
+  PROPERTY ADDRESS(LOCATION) <span id="lblPropAddress"></span> PARCEL ALERT LIST DATE OF RECORDING
+  SALE AMOUNT DOCUMENT(S) VALUATION INFORMATION Previous year valuations are subject to change as
+  prescribed in the Arizona Revised Statutes. All changes in value may not be reflected in this data.
+  For updated/correct figures, please refer to the Treasurer's Office website. Tax Year:
+  <select id="ddlTaxYear"><option selected value="2027">2027</option><option value="2026">2026</option></select>
+  <span id="lblValInfoMessage">There is no Valuation Information available for the selected year.</span>
+  IMPROVEMENTS Attached Personal Property EXEMPTIONS WIDOW WIDOWER SENIOR FREEZE NON-PROFIT
+  DISCLAIMER The data presented on this website is deemed reliable but not guaranteed. This information
+  should be used for informational use only and does not constitute a legal document for the description
+  of these properties. The Pinal County Assessor's Office disclaims any responsibility or liability for
+  any direct or indirect damages resulting from the use of this data.
+</form></body></html>`
+}
+
+// Runs the assessor fetch in the CLI with a canned page instead of the network.
+function runPinalFetch(html, apn = APN) {
+  const dir = mkdtempSync(join(tmpdir(), 'pinal-test-'))
+  try {
+    const zip = join(dir, 'workflow.zip')
+    const wrapper = `import { fetch as realFetch } from './real_handler.js'
+export async function fetch({ input, tools }) {
+  const page = { status: 200, text: () => ${JSON.stringify(html)} }
+  let saved
+  await realFetch({ input, tools: { cheerio: tools.cheerio, http: { get: async () => page },
+    capture: { save: async (name, response) => { if (response === page) saved = name } } } })
+  throw Error('OUTCOME:saved:' + saved)
+}`
+    execFileSync('python3', ['-c', `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.write(sys.argv[2], 'real_handler.js')
+    z.writestr('handler.js', sys.stdin.read())
+`, zip, join(REPO, 'states/AZ/Pinal/sources/assessor/prepare/handler.js')], { input: wrapper })
+    const input = join(dir, 'input.json')
+    writeFileSync(input, JSON.stringify({ parcel_id: apn }))
+    const { stdout, stderr } = spawnSync('elephant-cli', ['prepare', 'fetch', '--json',
+      '--prepare-zip', zip, '--input', input, '--output-zip', join(dir, 'out.zip')], { encoding: 'utf8' })
+    return /OUTCOME:saved:[a-z-]+|Missing or mismatched Pinal parcel/.exec(stdout + stderr)?.[0] ?? stdout + stderr
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('Pinal fetch saves the page of a parcel the assessor has no record of', () => {
+  assert.equal(runPinalFetch(makeAssessorHtml('')), 'OUTCOME:saved:parcel-detail')
+  assert.equal(runPinalFetch(makeEmptyAssessorHtml()), 'OUTCOME:saved:parcel-detail')
+})
+
+test('Pinal fetch still fails on pages that do not prove a missing record', () => {
+  const empty = makeEmptyAssessorHtml()
+  const pages = {
+    'owner printed': empty.replace('"lblOwner1">', '"lblOwner1">SAMPLE PROPERTIES LLC'),
+    'address link': empty.replace('<a id="hlAddressLocation"', '$& href="https://www.google.com/maps?q=1"'),
+    'years not loaded': empty.replace(/<option.*<\/option>/, '<option value="">Unable to load</option>'),
+    'outage notice': empty.replace('</h2>', '$&<div>Try again later.</div>'),
+    'error script': empty.replace('</form>', '<script>alert(1)</script>$&'),
+    'share link of another parcel': empty.replace(`aspx?parcel_ID=${APN}" />`, 'aspx?parcel_ID=101010020" />'),
+    'truncated': empty.slice(0, empty.indexOf('IMPROVEMENTS')),
+    'error page': '<html><body>Service unavailable</body></html>',
+  }
+  for (const [name, page] of Object.entries(pages)) {
+    assert.notEqual(page, empty, name)
+    assert.equal(runPinalFetch(page), 'Missing or mismatched Pinal parcel', name)
+  }
+  assert.equal(runPinalFetch(empty, '101010020'), 'Missing or mismatched Pinal parcel')
+})
+
+test('Pinal transforms skip a parcel the assessor has no record of', () => {
+  for (const [tr, group] of [['property', 'County'], ['taxes', 'Tax'], ['sales', 'Sales History']]) {
+    const res = runPinalTransform(tr, group, makeEmptyAssessorHtml())
+    assert.deepEqual(res.outcome, { kind: 'skip', reason: 'PARCEL_NOT_FOUND' })
+  }
 })
