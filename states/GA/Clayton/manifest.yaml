@@ -1,5 +1,6 @@
 version: 1
 sources:
+  gis_pages: {mode: bulk, host: services5.arcgis.com}
   publicaccess:
     mode: direct
     host: publicaccess.claytoncountyga.gov
@@ -7,6 +8,7 @@ sources:
     mode: list
     host: claytoncountyga-energovweb.tylerhost.net
 datasets:
+  parcel_pages: {sources: [gis_pages], assemble: by_parcel}
   publicaccess:
     sources:
     - publicaccess
@@ -14,6 +16,7 @@ datasets:
     sources:
     - claytoncountyga_energovweb
 transforms:
+  county_roll: {dataset: parcel_pages}
   county_publicaccess:
     dataset: publicaccess
   sales_history_publicaccess:
@@ -25,6 +28,7 @@ transforms:
 publications:
   County:
   - county_publicaccess
+  - county_roll
   Sales History:
   - sales_history_publicaccess
   Tax:
@@ -35,3 +39,9 @@ publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+publication_priority:
+  County:
+    - transform: county_publicaccess
+      hosts: [publicaccess.claytoncountyga.gov]
+    - transform: county_roll
+      hosts: [services5.arcgis.com]
