@@ -31,14 +31,18 @@ export async function fetch({ input, params, tools }) {
     // The sales transform rejects it, the other groups do not need it.
     if ((result['@odata.nextLink'] && name !== 'sales') || !Array.isArray(result.value)) throw Error('Incomplete ' + endpoint)
     // The site writes some recent sales with a lower-case parcel number.
-    if (result.value.some(r => typeof r?.strap !== 'string' || r.strap.trim().toUpperCase() !== id)) {
+    const same = strap => typeof strap === 'string' && (name === 'sales' ? strap.toUpperCase() : strap).trim() === id
+    if (result.value.some(r => !same(r?.strap))) {
       throw Error('Inconsistent parcel IDs in ' + endpoint)
     }
     if (name === 'parcel' && result.value.length > 1) throw Error('Expected one matching parcel')
-    // The transforms skip a parcel that is no longer on the current roll. The roll itself must not be empty.
+    // The transforms skip a parcel that is no longer on the current roll. The next parcel on the roll is the evidence:
+    // a roll that is empty for a moment has none, and a parcel that is still on it would come first.
     if (name === 'parcel' && !result.value.length) {
-      const roll = await query(endpoint, { $top: ['1'] })
-      if (roll.status !== 200 || !roll.json().value?.length) throw Error('The current roll is empty')
+      const roll = await query(endpoint, { $filter: ["strap ge '" + id + "'"], $orderby: ['strap'], $top: ['1'], $select: ['strap'] })
+      const next = roll.status === 200 && roll.json().value?.[0]?.strap
+      if (typeof next !== 'string' || next.trim() <= id) throw Error('The current roll does not show that the parcel is gone')
+      await tools.capture.save('next-parcel', roll)
     }
     // An empty history is evidence for its own reader and must not suppress sibling groups.
     await tools.capture.save(name, response)

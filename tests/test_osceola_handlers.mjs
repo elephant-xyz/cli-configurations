@@ -45,11 +45,11 @@ test('Osceola appraiser: requests that can never succeed are finished', async ()
   const id = '3226323000000A0400'
   const row = { strap: id + '       ', SitusStreet: '100 SAMPLE OAK RD', situsCity: 'KISSIMMEE', situsZip: '34741', dorDesc: 'VACANT', numofbuildings: 0, taxyear: 2026, currTaxable: 1 }
   const sale = { strap: id.toLowerCase(), dos: '2020-01-02T00:00:00', sale_id: 1, price: 10 }
-  const read = async ({ parcels = { value: [row] }, sales = { value: [sale] }, roll = [row] }) => {
+  const read = async ({ parcels = { value: [row] }, sales = { value: [sale] }, next = '3226323700000B0000' }) => {
     const captures = {}
     const bodies = { ParcelMarket: parcels, PropertyValues: { value: [] }, sales }
     await fetch({ input: { parcel_id: id }, tools: {
-      http: { request: async (request) => ({ status: 200, request, json: () => request.multiValueQueryString.$top ? { value: roll } : bodies[request.url.split('/').at(-1)] }) },
+      http: { request: async (request) => ({ status: 200, request, json: () => request.multiValueQueryString.$top ? { value: next ? [{ strap: next }] : [] } : bodies[request.url.split('/').at(-1)] }) },
       capture: { save: async (name, response) => { captures[name] = { request: response.request, body: response.json() } } },
     } })
     const outcomes = []
@@ -63,7 +63,18 @@ test('Osceola appraiser: requests that can never succeed are finished', async ()
   assert.deepEqual(await read({}), ['completed', 'completed', 'completed'])
   // The parcel is no longer on the current roll.
   assert.deepEqual(await read({ parcels: { value: [] }, sales: { value: [] } }), ['PARCEL_NOT_FOUND', 'PARCEL_NOT_FOUND', 'PARCEL_NOT_FOUND'])
-  await assert.rejects(read({ parcels: { value: [] }, roll: [] }), /roll is empty/)
+  // An empty roll, or one that does have the parcel, is a temporary error.
+  for (const next of [null, id + '       ', '3226323000000A0000']) await assert.rejects(read({ parcels: { value: [] }, next }), /does not show/)
+  // An empty answer without that evidence is not skipped.
+  const filter = (text) => ({ request: { multiValueQueryString: { $filter: [text] } } })
+  const parcel = { ...filter("strap eq '" + id + "'"), body: { value: [] } }
+  const following = { ...filter("strap ge '" + id + "'"), body: { value: [{ strap: '3226323700000B0000' }] } }
+  for (const transform of ['county', 'tax', 'sales_history']) {
+    const outcome = async (captures) => (await runHandler('FL/Osceola/transforms/' + transform, captures)).reason
+    assert.equal(await outcome({ parcel, 'next-parcel': following }), 'PARCEL_NOT_FOUND')
+    for (const captures of [{ parcel }, { parcel, 'next-parcel': { ...following, body: { value: [] } } }, { parcel: { ...parcel, body: { value: '' } }, 'next-parcel': following },
+      { parcel: { ...parcel, body: { value: [], '@odata.nextLink': 'more' } }, 'next-parcel': following }]) assert.equal(await outcome(captures), 'INVALID_PARCEL_CAPTURE')
+  }
   // More sales than one page.
   assert.deepEqual(await read({ sales: { value: [sale], '@odata.nextLink': 'https://example.org' } }), ['completed', 'completed', 'INVALID_HISTORY_CAPTURE'])
   await assert.rejects(read({ sales: { value: [{ ...sale, strap: '3226323000000B0400' }] } }), /Inconsistent/)
