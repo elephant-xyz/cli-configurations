@@ -1,0 +1,174 @@
+import { load } from 'cheerio'
+
+const text = (v) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+const upper = (v) => text(v).toUpperCase()
+const streetKey = (v) =>
+  upper(v)
+    .replace(/\./g, '')
+    .replace(
+      /\b(ROAD|LANE|DRIVE|WY|TRAIL|COURT|STREET|AVENUE|TRACE)$/,
+      (x) =>
+        ({
+          ROAD: 'RD',
+          LANE: 'LN',
+          DRIVE: 'DR',
+          WY: 'WAY',
+          TRAIL: 'TRL',
+          COURT: 'CT',
+          STREET: 'ST',
+          AVENUE: 'AVE',
+          TRACE: 'TRCE',
+        })[x],
+    )
+
+function address(line) {
+  const parts = streetKey(line).split(' ')
+  const number = parts.shift()
+  const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
+  const post = direction.test(parts.at(-1)) ? parts.pop() : null
+  const pre = direction.test(parts[0]) ? parts.shift() : null
+  const suffix =
+    'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn'
+      .split(' ')
+      .find((v) => upper(v) === parts.at(-1))
+  if (suffix) parts.pop()
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !parts.length ||
+    /\b(UNIT|STE|APT|SUITE)\b|#/.test(upper(line)) ||
+    !/^[A-Z0-9 '-]*[A-Z][A-Z0-9 '-]*$/.test(parts.join(' ')) ||
+    /\b(UNKNOWN|UNASSIGNED|TBD|UNNAMED|NOT ASSIGNED|NO ADDRESS|NULL|NONE|VACANT|UNAVAILABLE|UNDETERMINED|MULTIPLE|LOT|TRACT|PO BOX)\b/.test(
+      upper(line),
+    )
+  )
+    return null
+  return {
+    street_number: number,
+    street_name: parts.join(' '),
+    street_suffix_type: suffix ?? null,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    unit_identifier: null,
+    route_number: null,
+    city_name: null,
+    state_code: 'GA',
+    country_code: 'US',
+    postal_code: null,
+    plus_four_postal_code: null,
+    county_name: 'Forsyth',
+  }
+}
+
+// One settled bill identifies the parcel. The tax history confirms its current
+// situs even when that bill is from an earlier year. Never use the mailing address.
+export async function handler(ctx) {
+  const captures = ctx.input?.captures?.captures
+  if (!Array.isArray(captures)) return ctx.block('UNSUPPORTED_CAPTURE_FORMAT')
+  const requests = new Map(captures.map((c) => [c.name, c.request]))
+  const history = requests.get('history')
+  const summary = requests.get('summary')
+  if (!history || !summary) return ctx.reject('MISSING_CAPTURE')
+  const root = 'https://forsythproperty.assurancegov.com/Property/'
+  if (
+    requests.size !== captures.length ||
+    history.method !== 'POST' ||
+    history.url !== root + 'Search' ||
+    typeof history.body !== 'string'
+  )
+    return ctx.reject('INVALID_CAPTURE_METADATA')
+
+  const raw = /"data":\{"Data":(\[.*?\]),"Total":(\d+)/.exec(await ctx.readCapture('history'))
+  if (!raw) return ctx.reject('MISSING_TAX_HISTORY')
+  const rows = JSON.parse(raw[1]).sort((a, b) => b.tyYEAR - a.tyYEAR)
+  const current = rows[0]
+  const settled = rows.find((row) => row.BalanceDue === 0)
+  const id = current?.ParcelNumber
+  if (
+    !settled ||
+    typeof id !== 'string' ||
+    !Number.isSafeInteger(settled.ParcelInfoID) ||
+    !settled.Account ||
+    !settled.BillNum ||
+    !/^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/.test(id) ||
+    history.body !==
+      'PropertySearchYear=0&PropertySearchType=parcel&SearchCriteria.Criteria1=' +
+        encodeURIComponent(id) ||
+    rows.length !== Number(raw[2]) ||
+    !current.ParcelID ||
+    rows.some(
+      (row, i) =>
+        row.ParcelNumber !== id ||
+        row.PropertyType !== 'Real' ||
+        row.ParcelID !== current.ParcelID ||
+        !Number.isInteger(row.tyYEAR) ||
+        (i > 0 && row.tyYEAR === rows[i - 1].tyYEAR),
+    )
+  )
+    return ctx.reject('AMBIGUOUS_PARCEL')
+
+  const hasBill = settled === current
+  if (captures.length !== (hasBill ? 3 : 2)) return ctx.reject('INVALID_CAPTURE_METADATA')
+  for (const page of hasBill ? ['Summary', 'TaxBill'] : ['Summary']) {
+    const req = requests.get(page.toLowerCase())
+    const query = req?.multiValueQueryString
+    if (
+      req?.method !== 'GET' ||
+      req.url !== root + page ||
+      query?.pan?.length !== 1 ||
+      query.pan[0] !== settled.Account ||
+      query?.pcliID?.length !== 1 ||
+      query.pcliID[0] !== String(settled.ParcelInfoID)
+    )
+      return ctx.reject('INVALID_CAPTURE_METADATA')
+  }
+
+  const $ = load(await ctx.readCapture('summary'))
+  const fields = new Map()
+  for (const row of $('#collapseParcelInfo tr')) {
+    const name = text($(row).children('th').text())
+    if (!name) continue
+    if (fields.has(name)) return ctx.reject('AMBIGUOUS_PARCEL')
+    fields.set(name, text($(row).children('td').text()))
+  }
+  const legal = fields.get('LEGAL DESCRIPTION')
+  if (
+    !legal ||
+    /^(?:NONE|UNKNOWN|N\/A|NULL)$/i.test(legal) ||
+    fields.get('PARCEL') !== text(id) ||
+    fields.get('ACCOUNT NUMBER') !== settled.Account ||
+    fields.get('BILL NUMBER') !== settled.BillNum
+  )
+    return ctx.reject('INVALID_SOURCE_EVIDENCE')
+  const situs = address(current.PhysAddress)
+  if (!situs || streetKey(fields.get('PROPERTY ADDRESS')) !== streetKey(current.PhysAddress))
+    return ctx.reject('INVALID_SITUS_ADDRESS')
+
+  const link = (type, from, to) =>
+    ctx.writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
+  for (const [name, request] of requests) {
+    const key = 'source_http_request_' + name
+    await ctx.writeJson(key, request)
+    await link('source_http_request_has_source_document', key, ctx.input.capture_documents[name])
+  }
+  const put = async (name, value) => {
+    await ctx.writeJson(name, value)
+    for (const source of ['history', 'summary'])
+      await link(name + '_has_source_http_request', name, 'source_http_request_' + source)
+  }
+  await put('property', {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: legal,
+  })
+  await put('parcel', { parcel_identifier: id })
+  await put('normalized_address', situs)
+  await link('property_has_parcel', 'property', 'parcel')
+  await link('property_has_address', 'property', 'normalized_address')
+  const lots = [...legal.matchAll(/\b(?:LT|LOT)\s*(\d+)\b/gi)]
+  const lot = lots.length === 1 ? lots[0][1] : null
+  await put('location', { township: null, range: null, section: null, block: null, lot })
+  await link('property_has_location', 'property', 'location')
+}

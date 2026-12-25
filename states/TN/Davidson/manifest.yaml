@@ -1,5 +1,6 @@
 version: 1
 sources:
+  gis_pages: {mode: bulk, host: services2.arcgis.com}
   maps:
     mode: direct
     host: maps.nashville.gov
@@ -7,6 +8,7 @@ sources:
     mode: list
     host: services2.arcgis.com
 datasets:
+  parcel_pages: {sources: [gis_pages], assemble: by_parcel}
   maps:
     sources:
     - maps
@@ -14,6 +16,7 @@ datasets:
     sources:
     - services2
 transforms:
+  county_roll: {dataset: parcel_pages}
   county_maps:
     dataset: maps
   tax_maps:
@@ -25,6 +28,7 @@ transforms:
 publications:
   County:
   - county_maps
+  - county_roll
   Tax:
   - tax_maps
   Sales History:
@@ -34,3 +38,9 @@ publications:
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
+publication_priority:
+  County:
+    - transform: county_maps
+      hosts: [maps.nashville.gov]
+    - transform: county_roll
+      hosts: [services2.arcgis.com]

@@ -1,15 +1,55 @@
 version: 1
 sources:
+  landmark: {mode: list, host: deeds.dekalbcountyga.gov}
+  gis_pages:
+    mode: bulk
+    host: services2.arcgis.com
+  publicaccess:
+    mode: direct
+    host: publicaccess.dekalbtaxga.gov
   services2:
     mode: list
     host: services2.arcgis.com
 datasets:
+  landmark: {sources: [landmark]}
+  parcel_pages:
+    sources: [gis_pages]
+    assemble: by_parcel
+  publicaccess:
+    sources:
+    - publicaccess
   services2:
     sources:
     - services2
 transforms:
+  mortgage_landmark: {dataset: landmark}
+  county_roll:
+    dataset: parcel_pages
+  county_publicaccess:
+    dataset: publicaccess
+  sales_history_publicaccess:
+    dataset: publicaccess
+  tax_publicaccess:
+    dataset: publicaccess
   property_improvement_services2:
     dataset: services2
 publications:
+  Mortgage: [mortgage_landmark]
+  County:
+  - county_publicaccess
+  - county_roll
+  Sales History:
+  - sales_history_publicaccess
+  Tax:
+  - tax_publicaccess
   Property Improvement:
   - property_improvement_services2
+publication_identities:
+  Mortgage: [loan_identifier]
+  County: [parcel_identifier]
+publication_priority:
+  County:
+    - transform: county_publicaccess
+      hosts: [publicaccess.dekalbtaxga.gov]
+    - transform: county_roll
+      hosts: [services2.arcgis.com]

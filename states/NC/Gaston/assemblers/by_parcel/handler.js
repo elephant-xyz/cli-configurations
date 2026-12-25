@@ -11,7 +11,11 @@ export async function assemble({ sources, params, tools, emit }) {
   const inputs = sources[SPLIT.source]
   if (inputs?.length !== 1 || !inputs[0].captures?.length) throw Error('Expected one bulk download')
   const pages = inputs[0].captures
-  const wanted = params?.verification_ids ? new Set(params.verification_ids) : null
+  const ids = params?.verification_ids
+  if (ids !== undefined && (!Array.isArray(ids) || !ids.length || ids.length > 25 ||
+      new Set(ids).size !== ids.length ||
+      !ids.every((id) => typeof id === 'string' && SPLIT.keyFormat.test(id))))
+    throw Error('verification_ids must be 1 to 25 different parcel numbers')
   const read = (page) => {
     const data = JSON.parse(tools.readText(page))
     if (!Array.isArray(data.features) || !data.features.length)
@@ -29,6 +33,10 @@ export async function assemble({ sources, params, tools, emit }) {
       seen.set(key, (seen.get(key) ?? 0) + 1)
     }
 
+  // An independently supplied archive must match the whole sample before the first emit.
+  if (ids && (rows !== ids.length || ids.some((id) => seen.get(id) !== 1)))
+    throw Error('Expected one feature for every verification PIN and no other rows')
+
   const stats = { rows, records: 0, without_a_parcel_number: 0, repeated_parcel_number: 0 }
   for (const page of pages) {
     const { features, ...layer } = read(page)
@@ -37,7 +45,6 @@ export async function assemble({ sources, params, tools, emit }) {
       const key = features[row].attributes?.[SPLIT.key]
       if (typeof key !== 'string' || !SPLIT.keyFormat.test(key)) stats.without_a_parcel_number++
       else if (seen.get(key) > 1) stats.repeated_parcel_number++
-      else if (wanted && !wanted.has(key)) throw Error('A page holds a parcel that was not asked for')
       else {
         await emit({
           record_key: key,

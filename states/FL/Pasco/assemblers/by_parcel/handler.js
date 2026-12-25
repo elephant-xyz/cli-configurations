@@ -31,7 +31,7 @@ export async function assemble({ sources, params, tools, emit }) {
   if (sources.weekly?.length !== 1 || caps?.length !== Object.keys(tables).length)
     throw Error('Expected one complete Pasco weekly capture');
   const refs = {};
-  const stats = { emitted: 0, missingSite: 0, multipleSites: 0, missingParcel: 0, paddedKeys: 0 };
+  const stats = { emitted: 0, missingSite: 0, missingParcel: 0, paddedKeys: 0 };
   const store = tools.createSpillStore({ buckets: wanted ? 4 : 256 });
   try {
     for (const [name, columns] of Object.entries(tables)) {
@@ -77,7 +77,6 @@ export async function assemble({ sources, params, tools, emit }) {
         if (!group.parcel) { stats.missingParcel++; continue; }
         if (group.parcel.length !== 1) throw Error('Duplicate Pasco parcel');
         if (!group.site_addresses) { stats.missingSite++; continue; }
-        if (group.site_addresses.length !== 1) { stats.multipleSites++; continue; }
         const captures = [];
         for (const [name, items] of Object.entries(group)) {
           const columns = tables[name];

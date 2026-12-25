@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readArchive, permits } from '../states/FL/Lake/assemblers/atlas_permits/handler.js'
-import { handler } from '../states/FL/Lake/transforms/atlas_permit/handler.js'
+import { readArchive, permits } from '../states/FL/Lake/assemblers/permit_archive/handler.js'
+import { handler } from '../states/FL/Lake/transforms/archive_permit/handler.js'
 
 const ARCHIVE = 'https://ipfs.filebase.io/ipfs/bafybeiehwg6ivnnlp5cxsbow3yzkkmu4nzaava4qrvtmzwpchspaqdjzn4'
 const ROOT = 'baguqeerazxzsvfmtpcz4on6jiimtagn6vswe37opywi6wxipb5sep5o6hcja'
@@ -13,7 +13,7 @@ function base32(bytes) {
 }
 
 /** A small archive with the same layout as the real one. */
-function archive(edit = () => {}) {
+function archive(edit = () => {}, contractor = 'SAMPLE ROOFING LLC') {
   const parts = []
   const varint = n => (n < 128 ? [n] : [(n % 128) + 128, ...varint(Math.floor(n / 128))])
   const put = value => {
@@ -34,7 +34,7 @@ function archive(edit = () => {}) {
     permit_number: n, permit_required: true, request_identifier: n, source_http_request: origin(n),
   })
   const [first, second] = [permit('21-0001'), permit('21-0002')]
-  const company = put({ name: 'SAMPLE ROOFING LLC', sunbiz_document_number: null })
+  const company = put({ name: contractor, sunbiz_document_number: null })
   const seed = put({ label: 'Seed', relationships: { address_has_parcel: put({ from: address, to: parcel }) } })
   const group = put({
     label: 'Property Improvement',
@@ -61,6 +61,13 @@ test('Lake Atlas archive: every permit comes out with its own parcel, address an
       const digest = createHash('sha256').update(JSON.stringify(data)).digest()
       assert.equal(base32(Buffer.concat([Buffer.from([1, 0xa9, 2, 0x12, 32]), digest])), cid)
     }
+})
+
+test('Lake Atlas archive: a contractor marked as a private person stays out', () => {
+  for (const name of ['SAMPLE, PAT/INDIVIDUAL', 'PAT SAMPLE (OWNER)']) {
+    const { root, bytes } = archive(undefined, name)
+    assert.equal([...permits(readArchive(bytes), root)][1].blocks.contractor, undefined)
+  }
 })
 
 test('Lake Atlas archive: a changed, missing or cut block fails', () => {
@@ -118,9 +125,9 @@ test('Lake Atlas permit: identity matches our own capture, and only the archive 
     contractor_type: null, improvement_type: 'Roofing', improvement_status: 'Completed', improvement_action: 'Replacement', permit_required: true,
   })
   assert.equal(files.source_http_request.url, ARCHIVE)
-  assert.equal(files.original_http_request.url, 'https://etrakit.clermontfl.org/eTRAKiT3/Search/permit.aspx')
   assert.deepEqual(links.filter(l => l.includes('source_document')), ['source_http_request_has_source_document source_http_request document'])
-  assert.ok(links.includes('property_improvement_has_source_http_request property_improvement original_http_request'))
+  // One of two hosts would hide which source a permit is from.
+  assert.equal(links.filter(l => l.startsWith('property_improvement_has_source_http_request')).length, 1)
   assert.ok(links.includes('property_improvement_has_contractor property_improvement company'))
 })
 

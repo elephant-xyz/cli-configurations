@@ -12,6 +12,9 @@ sources:
   permits:
     mode: list
     host: maps.pprbd.org
+  permit_layer:
+    mode: bulk
+    host: maps.pprbd.org
 datasets:
   parcels:
     sources: [assessor]
@@ -19,10 +22,13 @@ datasets:
     sources: [epc_roll]
     assemble: epc_by_schedule
   transfers:
-    sources: [assessor, sales]
-    assemble: by_parcel
+    sources: [epc_roll, sales]
+    assemble: epc_by_schedule
   permits:
     sources: [permits]
+  permit_layer:
+    sources: [permit_layer]
+    assemble: permit_layer
 transforms:
   county:
     dataset: parcels
@@ -34,11 +40,13 @@ transforms:
     dataset: transfers
   permits:
     dataset: permits
+  permit_layer:
+    dataset: permit_layer
 publications:
   County: [county, roll_county]
   Tax: [tax]
   Sales History: [sales_history]
-  Property Improvement: [permits]
+  Property Improvement: [permits, permit_layer]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier, tax_year]

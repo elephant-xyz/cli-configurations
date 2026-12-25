@@ -41,6 +41,10 @@ export async function fetch({ params, tools }) {
 
   const expected = (await query('count', { where: [base], returnCountOnly: ['true'] })).data.count
   if (!Number.isSafeInteger(expected) || expected < 1) throw Error('The layer reports no rows')
+  // A bounded verification needs exactly one feature for each requested PIN.
+  const remaining = params?.verification_ids ? new Set(params.verification_ids) : null
+  if (remaining && expected !== remaining.size)
+    throw Error('Verification parcel count does not match the requested PINs')
 
   let last = null
   let rows = 0
@@ -61,6 +65,8 @@ export async function fetch({ params, tools }) {
       const id = attributes?.[LAYER.objectId]
       if (!Number.isSafeInteger(id) || (last !== null && id <= last))
         throw Error(`page ${page}: object ids are missing or out of order`)
+      if (remaining && !remaining.delete(attributes[LAYER.key]))
+        throw Error(`page ${page}: repeated or unexpected verification PIN`)
       last = id
     }
     rows += data.features.length

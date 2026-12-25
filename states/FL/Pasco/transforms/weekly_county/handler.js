@@ -19,7 +19,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const batch = input.captures?.assembly;
   if (typeof id !== 'string' || !/^\d{2}-\d{2}-\d{2}-[A-Z\d]{4}-[A-Z\d]{5}-[A-Z\d]{4}$/.test(id) ||
       id !== input.captures?.request_identifier || batch?.record_key !== id ||
-      batch.dataset !== 'weekly_parcels' || batch.assembler !== 'by_parcel' ||
+      batch.dataset !== 'weekly_sites' || batch.assembler !== 'by_parcel' ||
       batch.sources?.length !== 1 || batch.sources[0].source_id !== 'weekly')
     return reject('INVALID_WEEKLY_IDENTITY');
 
@@ -45,10 +45,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       return reject('INVALID_WEEKLY_ROWS');
     data[name] = rows;
   }
-  if (data.parcel?.length !== 1 || data.site?.length !== 1 || data.legal?.length > 1)
+  if (data.parcel?.length !== 1 || !data.site?.length || data.legal?.length > 1)
     return reject('AMBIGUOUS_WEEKLY_PARCEL');
   if ((data.legal && typeof data.legal[0].Legal_Desc !== 'string') ||
       data.land?.some(r => typeof r.Land_Zoning !== 'string')) return reject('INVALID_WEEKLY_FIELDS');
+  // Of several addresses the first in the county file counts, even if it cannot be used.
   const site = readSite(data.site[0]);
   if (!site) return reject('INVALID_SITUS');
   const legal = data.legal?.[0].Legal_Desc?.trim() || null;

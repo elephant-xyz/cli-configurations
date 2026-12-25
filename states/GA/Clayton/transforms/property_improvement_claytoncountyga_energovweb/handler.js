@@ -27,7 +27,9 @@ function address(r) {
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
   if (
     !a ||
-    a.AddressProtected ||
+    a.AddressProtected !== false ||
+    a.IsDeleted ||
+    a.GeneralDelivery ||
     upper(a.AddressType) !== 'PROPERTY LOCATION' ||
     a.POBox ||
     a.RuralRoute ||
@@ -54,7 +56,7 @@ function address(r) {
     a.State,
     a.PostalCode,
   ].join(' ')
-  if (norm(r.MainAddress) !== norm(line)) throw Error('Conflicting street, unit or locality')
+  if (norm(r.MainAddress) !== norm(line)) throw invalidSourceRecord
   const [postal_code, plus] = a.PostalCode.split('-')
   return {
     street_number: upper(a.AddressLine1),
@@ -160,19 +162,23 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const { permit: r, contacts, inspections } = data
   if (
     r.PermitId?.toLowerCase() !== id.toLowerCase() ||
-    !r.Issued ||
+    r.Issued !== true ||
     !/^[-A-Z0-9.]+$/i.test(r.PermitNumber || '') ||
     !r.IssueDate
   )
     throw invalidSourceRecord;
   if (input.captures.captures.length !== 4) throw invalidSourceRecord;
   const { TotalFee, TotalPaidFee, TotalUnpaidFee } = data.fees
-  if (
-    ![TotalFee, TotalPaidFee, TotalUnpaidFee].every(Number.isFinite) ||
-    TotalFee < 0 ||
-    Math.round(TotalFee * 100) !== Math.round((TotalPaidFee + TotalUnpaidFee) * 100)
-  )
-    throw Error('Missing or conflicting permit fees')
+  // EnerGov can return a binary rounding tail such as 4351.049999999999.
+  // Reconcile in cents and reject genuine fractions of a cent.
+  const cents = [TotalFee, TotalPaidFee, TotalUnpaidFee].map(value => {
+    if (!Number.isFinite(value)) return null
+    const scaled = value * 100
+    const rounded = Math.round(scaled)
+    return Number.isSafeInteger(rounded) && Math.abs(scaled - rounded) < 1e-6 ? rounded : null
+  })
+  if (cents.includes(null) || cents[0] < 0 || cents[0] !== cents[1] + cents[2])
+    throw invalidSourceRecord
   const site = address(r)
   const pin = clean(r.MainParcelNumber)
   if (
@@ -211,7 +217,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }[upper(r.PermitStatus)] || null
   await emit(improvement, improvement, {
     permit_number: r.PermitNumber,
-    fee: TotalFee,
+    fee: cents[0] === 0 ? null : cents[0] / 100,
     permit_issue_date: issued,
     ...(applied && applied <= issued ? { application_received_date: applied } : {}),
     ...(closed && closed >= issued ? { permit_close_date: closed } : {}),

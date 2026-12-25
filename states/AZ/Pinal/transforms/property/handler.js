@@ -46,21 +46,21 @@ function parseSitus(raw) {
     TRCE: 'Trce', TRACE: 'Trce', COVE: 'Cv',
   };
   let street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (RD|ROAD|DR|DRIVE|LN|LANE|ST|STREET|AVE|AVENUE|CT|COURT|PL|PLACE|CIR|CIRCLE|WAY|TRL|TRAIL|HWY|HIGHWAY|BLVD|BOULEVARD|PKWY|PARKWAY|TER|TERRACE|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ([A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$/.exec(value);
-  if (!street || street[7].split(' ').some(word => suffixes[word])) {
+  if (!street || /^[NSEW]$|'S /.test(street[3]) || street[7].split(' ').some(word => suffixes[word])) {
     // Only right before a known city: a rarer type, a type word that ends the name ("QUAIL RUN RD") or two blanks
-    // in place of a missing type ("AVENIDA SAMPLE  CASA GRANDE").
-    const start = String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z']+(?: [A-Z']+)*)`;
-    const end = String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|ELOY|FLORENCE|GOLD CANYON|MARICOPA|QUEEN CREEK|SAN TAN VALLEY),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
-    street = RegExp(start + ` (${Object.keys(suffixes).join('|')})()(),? ` + end).exec(value) ??
-      RegExp(start + '()()() {2}' + end).exec(shorten(raw.trim().toUpperCase()));
-    const inner = street ? street[3].split(' ').slice(1) : [];
-    if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE)$/.test(inner.at(-1))) inner.pop();
+    // in place of a missing type ("AVENIDA SAMPLE  CASA GRANDE", "HIGHWAY 1  ELOY").
+    const start = String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z']+(?: [A-Z']+)*`;
+    const end = String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|DUDLEYVILLE|ELOY|FLORENCE|GOLD CANYON|KEARNY|MAMMOTH|MARICOPA|ORACLE|QUEEN CREEK|SADDLEBROOKE|SAN MANUEL|SAN TAN VALLEY|VALLEY FARMS|WINKELMAN),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
+    street = RegExp(start + `) (${Object.keys(suffixes).join('|')})()(),? ` + end).exec(value) ??
+      RegExp(start + String.raw`|(?:OLD )?HIGHWAY \d+)()()() {2}` + end).exec(shorten(raw.trim().toUpperCase()));
+    const inner = street && !/\d$/.test(street[3]) ? street[3].split(' ').slice(1) : [];
+    if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE|TERRACE|PARKWAY)$/.test(inner.at(-1))) inner.pop();
     // "SAMPLE RD OAK LN" is two streets.
-    if (inner.some(word => suffixes[word]) || /\b(?:AND|OR|AKA|AT|NO|NOT|SPC|CV|XING)\b| [A-Z]$/.test(street?.[3])) street = null;
+    if (inner.some(word => suffixes[word]) || /\b(?:AND|OR|AKA|AT|NO|NOT|SPC|CV|XING)\b|(?<!^AVENUE) [A-Z]$/.test(street?.[3])) street = null;
   }
   if (!street || /^0+[A-Z]?$/.test(street[1]) ||
       !/[A-Z0-9]/.test(street[3]) ||
-      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3] + ' ' + street[7])) {
+      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3].replace(/'S /g, ' ') + ' ' + street[7])) {
     if (!/^\d+[A-Z]?(?: |$)/.test(value) || /^0+[A-Z]?(?: |$)/.test(value)) {
       return { ok: false, reason: 'NO_HOUSE_NUMBER' };
     }

@@ -11,16 +11,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!request || request.url !== urls[name]) return reject('INVALID_SOURCE');
     data[name] = JSON.parse(await readCapture(name));
   }
-  const { roll, site, legal } = data;
-  if (roll?.PARCEL_ID !== id || site?.PARCEL !== id || (legal && legal.Parcel_Num !== id)) return reject('PARCEL_MISMATCH');
+  const { roll, legal } = data;
+  const sites = [data.site].flat();
+  if (roll?.PARCEL_ID !== id || sites.some(s => s?.PARCEL !== id) || (legal && legal.Parcel_Num !== id)) return reject('PARCEL_MISMATCH');
   // A record replaces the earlier one of its parcel, so another year needs a transform that keeps 2026.
   if (roll.FILE_T !== 'R' || roll.ASMNT_YR !== 2026 ||
       ![roll.JV, roll.AV_NSD, roll.TV_NSD, roll.TV_SD, roll.LND_VAL].every(v => Number.isSafeInteger(v) && v >= 0) ||
       roll.TV_NSD > roll.AV_NSD) return reject('INVALID_ASSESSMENT');
-  const address = readSite(site);
+  // Of several addresses the first in the county file counts, even if it cannot be used. The roll may name another one.
+  const address = readSite(sites[0]);
   if (!address) return reject('INVALID_SITUS');
   const stated = words(roll.PHY_ADDR1);
-  if (stated && stated !== words(site.ADDRESS_NUMBER + ' ' + site.STREET_NAME)) return reject('CONFLICTING_SITUS');
+  if (stated && !sites.some(s => stated === words(s.ADDRESS_NUMBER + ' ' + s.STREET_NAME))) return reject('CONFLICTING_SITUS');
 
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });

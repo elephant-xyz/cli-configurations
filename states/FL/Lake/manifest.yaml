@@ -9,7 +9,16 @@ sources:
   permits:
     mode: list
     host: gis.lakecountyfl.gov
-  atlas_permits:
+  county_permits:
+    mode: bulk
+    host: c.lakecountyfl.gov
+  clermont_permits:
+    mode: list
+    host: etrakit.clermontfl.org
+  eustis_permits:
+    mode: bulk
+    host: app.govwell.com
+  permit_archive:
     mode: bulk
     host: ipfs.filebase.io
   gis_pages:
@@ -25,9 +34,18 @@ datasets:
     sources: [clerk]
   issued_permits:
     sources: [permits]
-  archived_permits:
-    sources: [atlas_permits]
-    assemble: atlas_permits
+  county_permit_rows:
+    sources: [county_permits]
+    assemble: county_permits
+  clermont_permit_parcels:
+    sources: [clermont_permits, gis_pages]
+    assemble: clermont_permits
+  eustis_permit_rows:
+    sources: [eustis_permits]
+    assemble: eustis_permits
+  archive_permits:
+    sources: [permit_archive]
+    assemble: permit_archive
   roll_parcels:
     sources: [gis_pages]
     assemble: roll_by_parcel
@@ -45,8 +63,14 @@ transforms:
     dataset: instruments
   permit:
     dataset: issued_permits
-  atlas_permit:
-    dataset: archived_permits
+  county_permit:
+    dataset: county_permit_rows
+  clermont_permit:
+    dataset: clermont_permit_parcels
+  eustis_permit:
+    dataset: eustis_permit_rows
+  archive_permit:
+    dataset: archive_permits
   roll_property:
     dataset: roll_parcels
   roll_taxes:
@@ -58,7 +82,7 @@ publications:
   Tax: [taxes, roll_taxes]
   Sales History: [sales, roll_sales]
   Mortgage: [mortgage]
-  Property Improvement: [permit, atlas_permit]
+  Property Improvement: [county_permit, clermont_permit, eustis_permit, permit, archive_permit]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier, tax_year]
@@ -82,7 +106,13 @@ publication_priority:
     - transform: roll_property
       hosts: [services9.arcgis.com]
   Property Improvement:
-    - transform: atlas_permit
-      hosts: [ipfs.filebase.io, etrakit.clermontfl.org, c.lakecountyfl.gov]
+    - transform: county_permit
+      hosts: [c.lakecountyfl.gov]
+    - transform: clermont_permit
+      hosts: [etrakit.clermontfl.org, services9.arcgis.com]
+    - transform: eustis_permit
+      hosts: [app.govwell.com]
     - transform: permit
       hosts: [gis.lakecountyfl.gov]
+    - transform: archive_permit
+      hosts: [ipfs.filebase.io]

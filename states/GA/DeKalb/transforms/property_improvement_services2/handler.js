@@ -23,11 +23,14 @@ function street(line, city, state, postal, unit) {
   const tokens = match[2].split(' ')
   const dir = (x) => /^(?:N|E|S|W|NE|NW|SE|SW)$/.test(x)
   const post = dir(tokens.at(-1)) ? tokens.pop() : null
-  const suffix = suffixes.find((s) => s.toUpperCase() === tokens.at(-1))
-  if (!suffix) throw invalidSourceRecord
-  tokens.pop()
+  const suffix = suffixes.find((s) => s.toUpperCase() === tokens.at(-1)) ?? null
+  if (suffix) tokens.pop()
   const pre = dir(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
+  // The layer reports S FORK and S LANDS END without a separate street type.
+  // Keep the name intact and still require both situs fields to agree.
+  if (!suffix && !(pre === 'S' && !post && (name === 'FORK' || name === 'LANDS END')))
+    throw invalidSourceRecord
   if (
     !/[A-Z]/.test(name) ||
     bad.test(name) ||

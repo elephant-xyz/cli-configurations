@@ -10,7 +10,20 @@ export async function fetch({ input, tools }) {
   async function download(name, kind) {
     const url = home + 'handler/proxy.ashx?https://maps.indy.gov/AssessorPropertyCards.Reports.Service/Service.svc/' + kind + '/' + input.parcel_id;
     const pdf = await tools.http.request({ url, headers: { Referer: home } });
-    if (pdf.status !== 200 || pdf.type !== 'application/pdf') throw Error('Missing ' + kind + ' PDF, HTTP ' + pdf.status);
+    // The proxy can return transient 404s or an error page with HTTP 200.
+    // Both desktop reports use a classic cross-reference table. Check its
+    // byte offset before capturing the response or requesting another report.
+    if (pdf.status !== 200 || pdf.type !== 'application/pdf') {
+      throw Error(kind + ' download unavailable, HTTP ' + pdf.status);
+    }
+    const body = pdf.body;
+    const trailer = typeof body?.subarray === 'function' &&
+      body.subarray(-1024).toString().match(/startxref\s+(\d+)\s+%%EOF\s*$/);
+    const offset = Number(trailer?.[1]);
+    if (!trailer || !/^%PDF-\d\.\d/.test(body.subarray(0, 8).toString()) ||
+        body.subarray(offset, offset + 4).toString() !== 'xref') {
+      throw Error(kind + ' download is not a complete assessor PDF');
+    }
     await tools.capture.save(name, pdf);
   }
   await download('history', 'TaxHistoryReport');

@@ -7,13 +7,22 @@
 
 ## Acquisition order
 
-Use this order for every new source and when revisiting an existing handler. Check listing, pagination, record retrieval and file downloads separately. Manifest modes (`direct`, `list`, `bulk`) describe record selection. All three should use HTTP whenever possible.
+Apply the following process to every county, for all five groups, when adding or revisiting sources. Test listing, pagination, record retrieval and file downloads separately. Manifest modes (`direct`, `list`, `bulk`) describe how records are selected. Each can use HTTP.
 
-1. **Direct HTTP first.** Look for official exports, APIs, GIS queries and public forms. Inspect the site's links, scripts and requests for the underlying GET or POST, including required headers, form fields, session cookies and pagination. Test each viable route without a browser. Verify the expected records or file contents, completeness and evidence. A successful status alone can hide an error page. Prefer a working HTTP route even if a browser helped discover it.
-2. **Lightpanda next.** If the operation still needs a browser, such as for DOM interaction or page JavaScript, try Lightpanda first. Check the actual operation through to usable output. Document why HTTP alone was insufficient.
-3. **Camoucat last.** If Lightpanda fails for any reason, including unavailability, incompatibility, a timeout or incomplete output, try Camoucat. Record what failed at each earlier step and what worked in the county PR. If neither works, report the blocker.
+1. **Investigate bulk before individual fetches.** Check official data catalogs, published rolls, CSVs, workbooks, archives and paginated APIs. Inspect the actual columns and records, check dates and rights, and verify completeness against counts and stable keys. For date-listed permits and mortgages, look for date-batched downloads and preserve the original instrument requirement. Document why each available bulk option is suitable or insufficient.
+2. **Prefer direct HTTP for every operation.** Inspect links, scripts, forms and network requests for reproducible GET or POST calls. Test relevant headers, cookies, parameters, paging and file links. Verify content and completeness. A 200 status or a rendered search page is insufficient. Prefer working HTTP even when a browser revealed the endpoint.
+3. **Try Lightpanda when HTTP fails to deliver usable data.** Diagnose network failures separately. For permitted operations, test the page, session, form or download through to usable evidence. A timeout, unusable response or a missing executable counts as a failed attempt. Record the actual outcome.
+4. **Try Camoucat after any Lightpanda failure.** Repeat the same permitted operation and validate the returned evidence. If it also fails, record the exact stopping point. Apply the public-record notice rule below at every step. Stop at access restrictions, unapproved terms or CAPTCHAs. Never use another transport to bypass a restriction.
 
-This order guides discovery. Configure the verified transport using [supported browser settings](docs/manifest-v1-contract.md#optional-sourcessource_idbrowser). Keep the source fixed at runtime. Diagnose network failures separately from browser requirements. For geoblocks use only the approved Mac Studio proxy when available. Respect access restrictions, ask for CAPTCHA help and get approval before accepting terms or enabling temporary debugging. Restore settings afterward.
+Prefer a verified bulk feed with equivalent or better coverage. Compare matched records against the individual source for fields, histories, units, geometry and identifier formatting. If the website is richer, keep it and use bulk for early coverage only when both producers share an exact publication identity and verified `publication_priority`. Check same-batch and both arrival orders against a base CAR. Priority selects a whole record. Combine complementary facts in a verified offline assembler when needed. Measure download size, split time and memory before rollout.
+
+This order guides discovery. Configure the verified transport using [supported browser settings](docs/manifest-v1-contract.md#optional-sourcessource_idbrowser). Keep the source fixed at runtime. Diagnose network failures separately from browser requirements. For geoblocks use only the approved Mac Studio proxy when available. Ask for CAPTCHA help and get approval before enabling temporary debugging. Restore settings afterward.
+
+## Public-record notices
+
+Read the notice before continuing. For free public-record searches and local verification, accept routine notices about accuracy, completeness, availability, independent verification or liability for reliance without asking again. This applies across counties and data groups, including repeated sessions. Record the URL, scope and outcome in the acquisition log.
+
+Check for additional obligations whenever the wording changes. Ask only for terms beyond existing authorization, such as indemnification, a waiver of claims, fees or account agreements. Acknowledging a notice does not authorize payment, registration, restricted automation, redistribution or public uploads. Keep operator consent separate from record selectors and honor any narrower limits the user sets.
 
 ## Evidence rules
 
@@ -28,6 +37,8 @@ This order guides discovery. Configure the verified transport using [supported b
 - Every fact and relationship needs evidence. Use only the record's property address. Never substitute a mailing address, jurisdiction or placeholder. Omit unsupported fields and links or fail if required.
 
 ## Verification and PRs
+
+Include an acquisition log in each county PR. For every group give the bulk candidates and field comparison, the actual HTTP result, the Lightpanda and Camoucat results or specific reasons for skipping them, the chosen source and any coverage gaps. Distinguish live verification, archived replay, synthetic tests and untested operations. Record failures without secrets or personal data. A source is not verified just because a handler exists or an offline test passed.
 
 1. **County PRs**: Test five distinct properties per county, starting with recorded mortgages where possible. Test all available groups for the same property and unit. Select known test records outside the handlers. Never pass expected values to them. Run Elephant CLI prepare → (offline assemble when declared) → offline transform with embedded captures → validate ZIP → hash → validate CAR → authorized IPFS upload. Exclude secrets and restricted data.
 2. Verify unchanged list inputs. Test normal, missing and conflicting evidence on every source. Reconcile every field, table row and in-scope PDF page with output. Map supported histories, units and relationships. Explain omissions and counts. When using `manifest.yaml`, also run `uv run scripts/validate-states-manifests.py`.

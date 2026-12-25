@@ -72,7 +72,9 @@ export async function list({ from, to, params, tools }) {
           returnGeometry: ['false'],
           orderByFields: [feed.oid + ' ASC'],
           resultOffset: [String(offset)],
-          resultRecordCount: ['1000'],
+          // Both Metro layers advertise a 16,000-row standard limit (1,000 by default).
+          resultType: ['standard'],
+          resultRecordCount: ['16000'],
         },
       )
       for (const feature of data.features) {

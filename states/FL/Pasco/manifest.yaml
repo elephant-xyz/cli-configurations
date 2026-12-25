@@ -1,24 +1,27 @@
 version: 1
 sources:
   erp: {mode: list, host: ca.dep.state.fl.us}
+  county_permits: {mode: list, host: aca-prod.accela.com}
   appraiser: {mode: direct, host: search.pascopa.com}
   weekly: {mode: bulk, host: ftp01.pascopa.com}
   state_roll: {mode: bulk, host: services9.arcgis.com}
 datasets:
   projects: {sources: [erp]}
+  county_permit_pages: {sources: [county_permits], assemble: county_permits}
   parcels: {sources: [appraiser]}
-  weekly_parcels: {sources: [weekly], assemble: by_parcel}
-  tax_parcels: {sources: [weekly, state_roll], assemble: tax_by_parcel}
+  weekly_sites: {sources: [weekly], assemble: by_parcel}
+  tax_sites: {sources: [weekly, state_roll], assemble: tax_by_parcel}
 transforms:
   erp_permit: {dataset: projects}
+  county_permit: {dataset: county_permit_pages}
   county: {dataset: parcels}
   tax: {dataset: parcels}
-  roll_tax: {dataset: tax_parcels}
+  roll_tax: {dataset: tax_sites}
   sales_history: {dataset: parcels}
-  weekly_county: {dataset: weekly_parcels}
-  weekly_sales: {dataset: weekly_parcels}
+  weekly_county: {dataset: weekly_sites}
+  weekly_sales: {dataset: weekly_sites}
 publications:
-  Property Improvement: [erp_permit]
+  Property Improvement: [county_permit, erp_permit]
   County: [county, weekly_county]
   Tax: [tax, roll_tax]
   Sales History: [sales_history, weekly_sales]
@@ -26,19 +29,20 @@ publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
+  Property Improvement: [permit_number]
 publication_priority:
   County:
-    - transform: county
-      hosts: [search.pascopa.com]
     - transform: weekly_county
       hosts: [ftp01.pascopa.com]
+    - transform: county
+      hosts: [search.pascopa.com]
   Tax:
     - transform: tax
       hosts: [search.pascopa.com]
     - transform: roll_tax
       hosts: [services9.arcgis.com, ftp01.pascopa.com]
   Sales History:
-    - transform: sales_history
-      hosts: [search.pascopa.com]
     - transform: weekly_sales
       hosts: [ftp01.pascopa.com]
+    - transform: sales_history
+      hosts: [search.pascopa.com]
