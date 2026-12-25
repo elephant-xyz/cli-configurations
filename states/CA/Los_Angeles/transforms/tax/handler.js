@@ -1,10 +1,12 @@
 function address(street, city, zip) {
   if (typeof street !== 'string' || (city != null && typeof city !== 'string')) return null;
-  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '').split(/\s+/);
+  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '')
+    // The assessor writes 198th Street East as 198TH STE.
+    .replace(/^(\d+ \d*(?:1ST|2ND|3RD|\dTH)) STE$/, '$1 ST E').split(/\s+/);
   const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
     AVENUE: 'AVE', BOULEVARD: 'BLVD', DRIVE: 'DR', ROAD: 'RD', COURT: 'CT', PLACE: 'PL',
     LANE: 'LN', CIRCLE: 'CIR', TERRACE: 'TER', HIGHWAY: 'HWY', PARKWAY: 'PKWY', TRAIL: 'TRL' };
-  const number = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/.test(parts[0]) ? parts.shift() : null;
+  const number = /^\d+[A-Z]?(?:-(?:\d+[A-Z]?|[A-Z]))?$/.test(parts[0]) ? parts.shift() : null;
   const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE|SUITE|APARTMENT)$|#)/.test(s));
   const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APARTMENT|APT|STE|SUITE|#)\s*/, '') : null;
   if (unitAt >= 0 && !unit) return null;
@@ -28,6 +30,26 @@ function address(street, city, zip) {
     county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
     postal_code: postal?.[1] || null, plus_four_postal_code: postal?.[2] || null,
   };
+}
+
+// On vacant land the assessor writes VAC/AVE R/VIC 22ND STW: on Avenue R, in the vicinity of 22nd Street West.
+// Without a building the lexicon needs the street, but no house number.
+function landAddress(parcel) {
+  const base = address('', parcel.SitusCity, parcel.SitusZipCode);
+  if (positiveInteger(parcel.SqftMain) || !base?.city_name || !parcel.SitusStreet) return null;
+  const street = /^(?:VAC\/)?([^/]+)\/ ?VIC\b/.exec(parcel.SitusStreet.trim().toUpperCase())?.[1]
+    .replace(/\([A-Z]*\)/g, '').trim();
+  const lettered = /^AVE(?:NUE)? ((?![NSEW]$)[A-Z]\d*)$/.exec(street);
+  if (lettered) return { ...base, street_name: 'AVENUE ' + lettered[1] };
+  const numbered = /^(\d+)(?:ST|ND|RD|TH)? ST ?([EW])$/.exec(street);
+  if (numbered) {
+    const [, n, side] = numbered;
+    const ending = (!/1[123]$/.test(n) && { 1: 'ST', 2: 'ND', 3: 'RD' }[n.at(-1)]) || 'TH';
+    return { ...base, street_name: n + ending, street_suffix_type: 'St', street_post_directional_text: side };
+  }
+  const named = address(street, parcel.SitusCity, parcel.SitusZipCode);
+  return named?.street_suffix_type && /^[A-Z][A-Z ']{2,}$/.test(named.street_name) &&
+    !/\b(?:VIC|VCI|COR|NEAR|OFF?|MILES?|MI|AND|AT|TO|UNKNOWN|PRIVATE|UNNAMED)\b/.test(street) ? named : null;
 }
 
 function assessor(input, parcel) {
@@ -54,9 +76,8 @@ function assessor(input, parcel) {
   const situs = address(street, parcel.SitusCity, parcel.SitusZipCode);
   if (!situs?.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
       !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
-      !situs.city_name || !/\sCA$/i.test(parcel.SitusCity.trim()) ||
-      (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
-    return { reason: 'INVALID_SITUS_ADDRESS' };
+      !situs.city_name || (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
+    return landAddress(parcel) || { reason: 'INVALID_SITUS_ADDRESS' };
   return situs;
 }
 
@@ -139,7 +160,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         !row || typeof row !== 'object' || Array.isArray(row) ||
         [row.SitusStreet, row.SitusUnit].some(value => value != null && typeof value !== 'string') ||
         [row.AIN, row.ain, row.APN, row.apn].some(id => id != null && id !== ain) ||
-        (row.SitusStreet && row.SitusStreet.trim().toUpperCase() !== parcel.SitusStreet.trim().toUpperCase()) ||
+        (row.SitusStreet && row.SitusStreet.trim().toUpperCase() !== parcel.SitusStreet?.trim().toUpperCase()) ||
         (row.SitusUnit && row.SitusUnit.trim().toUpperCase() !== situs.unit_identifier)))
     return reject('INVALID_ASSESSOR_HISTORY');
   // Use active regular rolls. Supplemental bills and the roll in preparation
@@ -152,7 +173,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         /^[12]\d{3}$/.test(row.TaxYear) && row.BillType === '' && row.BillTypeDesc === '' &&
         row.BillStatusCode === '' && row.BillStatusCodeDesc === '') continue;
     if (typeof row.BillType !== 'string' || !row.BillType.trim() ||
-        typeof row.BillStatusCode !== 'string' || !row.BillStatusCode.trim() ||
+        typeof row.BillStatusCode !== 'string' ||
         (row.BillType === 'C' && (typeof row.BillTypeDesc !== 'string' || !row.BillTypeDesc.trim())))
       return reject('INCOMPLETE_ASSESSMENT_STATUS');
     // A corrected annual roll replaces its inactive original. Corrections

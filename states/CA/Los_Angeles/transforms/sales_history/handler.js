@@ -1,10 +1,12 @@
 function address(street, city, zip) {
   if (typeof street !== 'string' || (city != null && typeof city !== 'string')) return null;
-  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '').split(/\s+/);
+  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '')
+    // The assessor writes 198th Street East as 198TH STE.
+    .replace(/^(\d+ \d*(?:1ST|2ND|3RD|\dTH)) STE$/, '$1 ST E').split(/\s+/);
   const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
     AVENUE: 'AVE', BOULEVARD: 'BLVD', DRIVE: 'DR', ROAD: 'RD', COURT: 'CT', PLACE: 'PL',
     LANE: 'LN', CIRCLE: 'CIR', TERRACE: 'TER', HIGHWAY: 'HWY', PARKWAY: 'PKWY', TRAIL: 'TRL' };
-  const number = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/.test(parts[0]) ? parts.shift() : null;
+  const number = /^\d+[A-Z]?(?:-(?:\d+[A-Z]?|[A-Z]))?$/.test(parts[0]) ? parts.shift() : null;
   const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE|SUITE|APARTMENT)$|#)/.test(s));
   const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APARTMENT|APT|STE|SUITE|#)\s*/, '') : null;
   if (unitAt >= 0 && !unit) return null;
@@ -28,6 +30,26 @@ function address(street, city, zip) {
     county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
     postal_code: postal?.[1] || null, plus_four_postal_code: postal?.[2] || null,
   };
+}
+
+// On vacant land the assessor writes VAC/AVE R/VIC 22ND STW: on Avenue R, in the vicinity of 22nd Street West.
+// Without a building the lexicon needs the street, but no house number.
+function landAddress(parcel) {
+  const base = address('', parcel.SitusCity, parcel.SitusZipCode);
+  if (positiveInteger(parcel.SqftMain) || !base?.city_name || !parcel.SitusStreet) return null;
+  const street = /^(?:VAC\/)?([^/]+)\/ ?VIC\b/.exec(parcel.SitusStreet.trim().toUpperCase())?.[1]
+    .replace(/\([A-Z]*\)/g, '').trim();
+  const lettered = /^AVE(?:NUE)? ((?![NSEW]$)[A-Z]\d*)$/.exec(street);
+  if (lettered) return { ...base, street_name: 'AVENUE ' + lettered[1] };
+  const numbered = /^(\d+)(?:ST|ND|RD|TH)? ST ?([EW])$/.exec(street);
+  if (numbered) {
+    const [, n, side] = numbered;
+    const ending = (!/1[123]$/.test(n) && { 1: 'ST', 2: 'ND', 3: 'RD' }[n.at(-1)]) || 'TH';
+    return { ...base, street_name: n + ending, street_suffix_type: 'St', street_post_directional_text: side };
+  }
+  const named = address(street, parcel.SitusCity, parcel.SitusZipCode);
+  return named?.street_suffix_type && /^[A-Z][A-Z ']{2,}$/.test(named.street_name) &&
+    !/\b(?:VIC|VCI|COR|NEAR|OFF?|MILES?|MI|AND|AT|TO|UNKNOWN|PRIVATE|UNNAMED)\b/.test(street) ? named : null;
 }
 
 function assessor(input, parcel) {
@@ -54,9 +76,8 @@ function assessor(input, parcel) {
   const situs = address(street, parcel.SitusCity, parcel.SitusZipCode);
   if (!situs?.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
       !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
-      !situs.city_name || !/\sCA$/i.test(parcel.SitusCity.trim()) ||
-      (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
-    return { reason: 'INVALID_SITUS_ADDRESS' };
+      !situs.city_name || (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
+    return landAddress(parcel) || { reason: 'INVALID_SITUS_ADDRESS' };
   return situs;
 }
 
@@ -139,17 +160,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         !row || typeof row !== 'object' || Array.isArray(row) ||
         [row.SitusStreet, row.SitusUnit].some(value => value != null && typeof value !== 'string') ||
         [row.AIN, row.ain, row.APN, row.apn].some(id => id != null && id !== ain) ||
-        (row.SitusStreet && row.SitusStreet.trim().toUpperCase() !== parcel.SitusStreet.trim().toUpperCase()) ||
+        (row.SitusStreet && row.SitusStreet.trim().toUpperCase() !== parcel.SitusStreet?.trim().toUpperCase()) ||
         (row.SitusUnit && row.SitusUnit.trim().toUpperCase() !== situs.unit_identifier)))
     return reject('INVALID_ASSESSOR_HISTORY');
   // Keep the latest full-DTT sale as the single primary relationship.
   // Other documented transfers may establish a date without a purchase price.
   const sales = [];
   const seen = new Set();
+  // The rows come newest first. Old ones without a type or with a date such as 02/45/1967 are left out,
+  // unless that makes an older sale look like the latest one.
+  let unclear = null;
   for (const row of data.Parcel_OwnershipHistory) {
     if (typeof row.DocumentTypeDesc !== 'string' || !row.DocumentTypeDesc.trim() ||
-        (row.DocumentReasonCodeDesc != null && typeof row.DocumentReasonCodeDesc !== 'string'))
-      return reject('INCOMPLETE_TRANSFER_TYPE');
+        (row.DocumentReasonCodeDesc != null && typeof row.DocumentReasonCodeDesc !== 'string')) {
+      unclear = 'INCOMPLETE_TRANSFER_TYPE';
+      continue;
+    }
     const type = row.DocumentTypeDesc.trim();
     const reason = row.DocumentReasonCodeDesc?.trim() || '';
     const full = /^Sale for Consideration - Full DTT$/i.test(type);
@@ -165,15 +191,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!date) return reject('MISSING_RECORDING_DATE');
     const sale = { ownership_transfer_date: date[3] + '-' + date[1] + '-' + date[2] };
     const parsed = new Date(sale.ownership_transfer_date);
-    if (!Number.isFinite(parsed.getTime()) || !parsed.toISOString().startsWith(sale.ownership_transfer_date))
-      return reject('INVALID_TRANSFER_DATE');
+    if (!Number.isFinite(parsed.getTime()) || !parsed.toISOString().startsWith(sale.ownership_transfer_date)) {
+      unclear = 'INVALID_TRANSFER_DATE';
+      continue;
+    }
     // DTT estimates consideration. It does not document a purchase price
     // or motivation, even for a single parcel with a full tax stamp.
     const key = JSON.stringify([row.DocumentNumber, sale]);
     if (seen.has(key)) continue;
     seen.add(key);
+    if (unclear && (!sales.length || (full && !sales.some(s => s.full)))) return reject(unclear);
     sales.push({ full, sale });
   }
+  if (!sales.length && unclear) return reject(unclear);
   if (!sales.length) return skip('NO_DOCUMENTED_TRANSFERS');
   sales.sort((a, b) => Number(b.full) - Number(a.full) ||
     b.sale.ownership_transfer_date.localeCompare(a.sale.ownership_transfer_date));
