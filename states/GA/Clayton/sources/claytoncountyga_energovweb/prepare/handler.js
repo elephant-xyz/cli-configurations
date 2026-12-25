@@ -136,11 +136,15 @@ export async function fetch({ input, params = {}, tools }) {
   const fees = await request(tools, 'entity/fees/search/summary', key)
   // Avoid collecting contact details for a permit with unusable fee evidence.
   const { TotalFee, TotalPaidFee, TotalUnpaidFee } = fees.result ?? {}
-  if (
-    ![TotalFee, TotalPaidFee, TotalUnpaidFee].every(Number.isFinite) ||
-    TotalFee < 0 ||
-    Math.round(TotalFee * 100) !== Math.round((TotalPaidFee + TotalUnpaidFee) * 100)
-  )
+  // EnerGov can return a binary rounding tail such as 4351.049999999999.
+  // Reconcile in cents and reject genuine fractions of a cent.
+  const cents = [TotalFee, TotalPaidFee, TotalUnpaidFee].map(value => {
+    if (!Number.isFinite(value)) return null
+    const scaled = value * 100
+    const rounded = Math.round(scaled)
+    return Number.isSafeInteger(rounded) && Math.abs(scaled - rounded) < 1e-6 ? rounded : null
+  })
+  if (cents.includes(null) || cents[0] < 0 || cents[0] !== cents[1] + cents[2])
     throw Error('Missing or conflicting permit fees')
   await tools.capture.save('fees', fees.response)
   for (const section of ['contacts', 'inspections']) {
