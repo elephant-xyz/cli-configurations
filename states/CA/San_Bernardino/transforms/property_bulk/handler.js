@@ -35,6 +35,7 @@ function address(number, direction, name, suffix, city, zip, vacant) {
     /#|\b(?:APT|UNIT|SUITE|STE|E|N|NE|NW|S|SE|SW|W)\b/.test(street) ||
     (dir && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(dir)) ||
     (type && !typeCode) ||
+    (typeCode === 'Rte' && /^(?:US|STATE|COUNTY)$/.test(street)) ||
     !town ||
     !/^[A-Z][A-Z '-]*$/.test(town) ||
     missing.test(town) ||

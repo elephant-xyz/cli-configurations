@@ -60,6 +60,7 @@ for (const [group, run] of [['property_bulk', bulk], ['sales', report('sales')],
     for (const [type, code] of [['TR', 'Trl'], ['TRL', 'Trl'], ['TER', 'Ter'], ['RTE', 'Rte']])
       assert.equal((await address({ type, ...home }))?.street_suffix_type, code)
     assert.equal((await run({ type: 'TX', ...home })).reason, 'MISSING_OR_AMBIGUOUS_SITUS')
+    assert.equal((await run({ name: 'STATE', type: 'RTE', ...home })).reason, 'MISSING_OR_AMBIGUOUS_SITUS')
   })
 
   test('San Bernardino ' + group + ': an unknown ZIP is null, a wrong one is rejected', async () => {
