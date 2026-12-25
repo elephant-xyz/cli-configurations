@@ -37,7 +37,7 @@ function parseAddress(row) {
       Object.hasOwn(suffixes, name) || words.slice(1, -1).some((word) => Object.hasOwn(suffixes, word))) return null
   return {
     street_number: number, street_pre_directional_text: pre, street_name: name, street_suffix_type: suffix,
-    street_post_directional_text: post, route_number: null, city_name: complete ? town : null,
+    street_post_directional_text: post, route_number: null, city_name: complete && town?.length > 2 ? town : null,
     // The "unit" of a detached house is its lot.
     unit_identifier: row.UNIT_CAT === 'SFD' ? null : unit, county_name: 'Riverside',
     state_code: 'CA', country_code: 'US', postal_code: zip, plus_four_postal_code: plus4,
@@ -64,8 +64,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!request?.url.startsWith('https://data.ca.gov/api/3/action/datastore_search')) return reject('INVALID_PERMIT_REQUEST')
     rows.push(...JSON.parse(await readCapture(name)))
   }
-  const bare = (value) => String(value ?? '').toUpperCase().replaceAll('-', '')
-  if (rows.some((row) => row.CNTY_NAME !== 'Riverside' || !bare(row.JURS_TRACKING_ID).includes(bare(number)))) return reject('PERMIT_NUMBER_MISMATCH')
+  const numbers = (value) => String(value ?? '').toUpperCase().replaceAll('-', '').split(/[^A-Z0-9]+/)
+  if (rows.some((row) => row.CNTY_NAME !== 'Riverside' || !/\d/.test(number) || !numbers(row.JURS_TRACKING_ID).includes(numbers(number).join(' ')))) return reject('PERMIT_NUMBER_MISMATCH')
   // Another year's row can lack the address.
   const addresses = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim())).map(parseAddress)
   if (!addresses.length || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
