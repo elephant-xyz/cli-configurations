@@ -33,19 +33,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const street = field(p.StreetName);
   const direction = field(p.StreetDir);
   const unit = field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '');
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
-  const suffix = 'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'
+  const zip = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
+  const suffix = 'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv Expy Plz'
     .split(' ').find(s => s.toUpperCase() === field(p.StreetType));
   if (!Number.isInteger(p.AddressLow) || p.AddressLow < 1 || !(Number.isInteger(p.AddressHigh) && p.AddressHigh >= p.AddressLow) ||
       !/^[A-Z0-9 .'-]+$/.test(street) || !/[A-Z]/.test(street) ||
-      /\b(?:N|S|E|W|NE|NW|SE|SW|UNIT|APT|STE|SUITE|BLDG|UNKNOWN|NULL|UNASSIGNED|NONE|TBD|NO ADDRESS)\b/.test(street) ||
+      /^(?:N|S|E|W|NE|NW|SE|SW)\b|\b(?:N|S|E|W|NE|NW|SE|SW)$/.test(street) ||
+      /\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|NULL|UNASSIGNED|NONE|TBD|NO ADDRESS)\b/.test(street) ||
       (direction && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(direction)) ||
       (field(p.StreetType) && !suffix) ||
       (field(p.AddressSuite) && (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNKNOWN|TBD|NONE)$/.test(unit))))
     return reject('INVALID_PERMIT_SITUS');
+  // The layer writes the county, or zeros, where it has no city, ZIP or parcel.
+  const city = field(p.StreetCity);
   const normalized = {
     country_code: 'US', state_code: p.StreetState, county_name: 'El Paso',
-    city_name: field(p.StreetCity) || null, postal_code: zip?.[1] || null,
+    city_name: city === 'EL PASO COUNTY' ? null : city || null, postal_code: zip?.[1] || null,
     plus_four_postal_code: zip?.[2] || null,
     street_number: p.AddressLow + (p.AddressHigh > p.AddressLow ? '-' + p.AddressHigh : ''),
     street_name: street, street_pre_directional_text: direction || null,
@@ -87,11 +90,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   const parcel = p.parcel;
   await link('property_improvement_has_address', name, 'normalized_address');
-  if (/^\d{10}$/.test(parcel)) {
+  if (/^(?!0+$)\d{10}$/.test(parcel)) {
     await writeJson('parcel', { parcel_identifier: parcel });
     await link('parcel_has_property_improvement', 'parcel', name);
   }
-  const entities = ['normalized_address', name, ...(/^\d{10}$/.test(parcel) ? ['parcel'] : [])];
+  const entities = ['normalized_address', name, ...(/^(?!0+$)\d{10}$/.test(parcel) ? ['parcel'] : [])];
   for (const [i, capture] of captures.entries()) {
     const source = 'source_http_request_' + (i + 1);
     await writeJson(source, capture.request);

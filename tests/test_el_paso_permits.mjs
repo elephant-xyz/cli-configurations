@@ -108,3 +108,15 @@ test('El Paso permit layer: one record per number, with every entry', async () =
   assert.equal((await read([first, { ...later, AddressLow: 90 }])).A1.reason, 'CONFLICTING_PERMIT_RECORDS')
   assert.equal((await read([{ ...first, parcel: null }])).A1.files.parcel, undefined)
 })
+
+test('El Paso: leaves out placeholders and keeps an initial inside a street name', async () => {
+  const request = { method: 'GET', url: 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query', multiValueQueryString: { where: ["PermitNum='A1'"] } }
+  for (const [transform, name, body] of [['permits', 'permit', (row) => ({ features: [{ attributes: row }] })], ['permit_layer', 'permit-1', (row) => [row]]]) {
+    const read = (fields) => runHandler('CO/El_Paso/transforms/' + transform, { [name]: { request, body: body({ ...first, ...fields }) } }, { captures: { request_identifier: 'A1' } })
+    const { files } = await read({ StreetCity: 'EL PASO COUNTY', StreetZip: '00000', parcel: '0000000000' })
+    assert.deepEqual([files.normalized_address.city_name, files.normalized_address.postal_code, files.parcel], [null, null, undefined])
+    for (const [StreetName, StreetType, suffix] of [['MILTON E PROBY', 'PKWY', 'Pkwy'], ['SAMPLE', 'EXPY', 'Expy'], ['SAMPLE', 'PLZ', 'Plz']])
+      assert.equal((await read({ StreetName, StreetType })).files.normalized_address.street_suffix_type, suffix)
+    for (const StreetName of ['N SAMPLE', 'SAMPLE E']) assert.equal((await read({ StreetName })).reason, 'INVALID_PERMIT_SITUS')
+  }
+})
