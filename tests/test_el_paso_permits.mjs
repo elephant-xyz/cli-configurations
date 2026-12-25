@@ -30,8 +30,10 @@ test('El Paso: a permit number listed twice becomes one permit with its first da
 })
 
 test('El Paso: entries that differ in more than their date are rejected', async () => {
-  const { reason } = await read('2022-03-28', [first, { ...later, AddressLow: 300, AddressHigh: 300 }])
-  assert.equal(reason, 'CONFLICTING_PERMIT_RECORDS')
+  for (const date of ['2022-03-28', '2022-05-09']) {
+    const { reason } = await read(date, [first, { ...later, AddressLow: 300, AddressHigh: 300 }])
+    assert.equal(reason, 'CONFLICTING_PERMIT_RECORDS')
+  }
 })
 
 test('El Paso: a date that no entry has, or no entry at all, is an error', async () => {
