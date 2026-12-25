@@ -56,7 +56,7 @@ function parseSitus(raw) {
     const inner = street ? street[3].split(' ').slice(1) : [];
     if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE)$/.test(inner.at(-1))) inner.pop();
     // "SAMPLE RD OAK LN" is two streets.
-    if (inner.some(word => suffixes[word]) || /\b(?:AND|OR|AKA|AT|NO|NOT)\b/.test(street?.[3])) street = null;
+    if (inner.some(word => suffixes[word]) || /\b(?:AND|OR|AKA|AT|NO|NOT|SPC|CV|XING)\b| [A-Z]$/.test(street?.[3])) street = null;
   }
   if (!street || /^0+[A-Z]?$/.test(street[1]) ||
       !/[A-Z0-9]/.test(street[3]) ||
