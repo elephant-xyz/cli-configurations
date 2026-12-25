@@ -225,8 +225,9 @@ function parseCapture(text) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
   const parcel = parseCapture(await readCapture('parcel'))
+  if (parcel?.value?.length === 0) return skip('PARCEL_NOT_FOUND')
   if (!parcel || parcel['@odata.nextLink'] || !Array.isArray(parcel.value) || parcel.value.length !== 1) {
     return reject('INVALID_PARCEL_CAPTURE')
   }

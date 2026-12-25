@@ -208,6 +208,7 @@ function parseCapture(text) {
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
   const parcel = parseCapture(await readCapture('parcel'))
+  if (parcel?.value?.length === 0) return skip('PARCEL_NOT_FOUND')
   if (!parcel || parcel['@odata.nextLink'] || !Array.isArray(parcel.value) || parcel.value.length !== 1) {
     return reject('INVALID_PARCEL_CAPTURE')
   }
@@ -250,7 +251,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const result = parseCapture(await readCapture('sales'))
   const history = result?.value
   if (!Array.isArray(history) || result['@odata.nextLink'] ||
-      history.some(r => typeof r?.strap !== 'string' || r.strap.trim() !== id)) {
+      history.some(r => typeof r?.strap !== 'string' || r.strap.trim().toUpperCase() !== id)) {
     return reject('INVALID_HISTORY_CAPTURE')
   }
   if (!history.length) return skip('NO_SALES')
