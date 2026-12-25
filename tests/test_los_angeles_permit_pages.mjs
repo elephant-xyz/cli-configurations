@@ -9,6 +9,7 @@ import { handler } from '../states/CA/Los_Angeles/transforms/building_permit_row
 const trades = {
   building: ['e67z-kt2n', 'dyxf-7hc4', 'pi9x-tg5x'],
   electrical: ['h8me-eag6', 'yaaf-cyfa', 'ysqd-apz7'],
+  mechanical: ['mcip-sa6g', '5m3t-xjex', '67is-svtd'],
 }
 const sources = Object.fromEntries(await Promise.all(Object.keys(trades).map(async trade =>
   [trade, (await import(`../states/CA/Los_Angeles/sources/${trade}_permit_pages/prepare/handler.js`)).fetch])))
