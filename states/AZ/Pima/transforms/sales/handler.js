@@ -13,8 +13,8 @@ function plat(legal, lot) {
   if (unpadded(parts[2]) === unpadded(lot)) return /\bLOTS?\b/i.test(parts[1]) ? null : parts
   // "SAMPLE LOT 5 & W30' LOT 4" names the assessor's lot first and then another one: split nothing.
   // The lots of a resubdivision are those of the older plat.
-  const first = [...parts[1].matchAll(/\bLOT\s+(\d+[A-Z]?)(?=[\s&]|$)/gi)].map((match) => unpadded(match[1]))
-  return !/\bRE[ -]?(?:SUB|PLAT)/i.test(parts[1]) && first.includes(unpadded(lot)) ? null : parts
+  const first = [...parts[1].matchAll(/\bLOT\s+(\d+[A-Z]?)(?=[\s&]|$)(?!\s*-)/gi)].map((match) => unpadded(match[1]))
+  return !/\bRE[ -]?(?:SUB|PLAT)|\b(?:SUB|SUBDIVISION|PLAT) OF LOT/i.test(parts[1]) && first.includes(unpadded(lot)) ? null : parts
 }
 
 function property(row) {

@@ -25,7 +25,7 @@ for (const transform of ['property', 'sales']) {
     }
     const { files } = await run(transform, { LOT_R: '005', LEGAL1: 'SAMPLE ESTATES LOT 005 BLK 2' })
     assert.deepEqual([files.location.lot, files.location.block], ['005', '2'])
-    for (const LEGAL1 of ['SAMPLE ESTATES LOT 6', 'SAMPLE RESUB OF LOTS 1 2 & 3 LOT 6', 'SAMPLE RESUB OF LOT 5 LOT 6', 'SAMPLE REPLAT OF LOT 5 LOT 6', 'SAMPLE ESTATES LOT 5-A & LOT 4'])
+    for (const LEGAL1 of ['SAMPLE ESTATES LOT 6', 'SAMPLE RESUB OF LOTS 1 2 & 3 LOT 6', 'SAMPLE RESUB OF LOT 5 LOT 6', 'SAMPLE REPLAT OF LOT 5 LOT 6', 'SAMPLE SUBDIVISION OF LOT 5 LOT 6', 'SAMPLE ESTATES LOT 5 -A & LOT 4', 'SAMPLE ESTATES LOT 5-A & LOT 4'])
       assert.equal((await run(transform, { LEGAL1 })).reason, 'CONFLICTING_LOTS', LEGAL1)
   })
 }
