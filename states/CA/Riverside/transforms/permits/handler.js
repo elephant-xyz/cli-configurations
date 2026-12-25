@@ -10,7 +10,8 @@ function parseAddress(line, city, postal, unit) {
   let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
   const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street) ??
     // Corona also writes the unit as a bare number after the street type.
-    /(?<=[A-Z] (?:ST|AVE|(?<!COUNTY )RD|BLVD|WAY|DR|CT|LN)) (\d+[A-Z]?)$/.exec(street)
+    (/\.\d/.test(line) ? null :
+      /(?<=^\d+[A-Z]? (?:(?:[A-Z'-]+|\d+(?:ST|ND|RD|TH)) )+(?:ST|AVE|(?<!COUNTY )RD|BLVD|WAY|DR|CT|LN)) (\d+[A-Z]?)$/.exec(street))
   const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
   if (secondary && separate && secondary[1] !== separate) return null
   const identifier = separate ?? secondary?.[1] ?? null
