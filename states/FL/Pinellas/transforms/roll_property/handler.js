@@ -60,7 +60,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcel_identifier = key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$1 $2 $3 $4 $5 $6')
   const built = amount(p.TOTAL_GROSS_SQFT) > 0
   // Many condominium villas have their own house number and no unit: publish the building and leave out the estate type.
-  const unit = p.PARCEL_TYPE === 'Condo' && /\bCONDO(?:MINIUM)?\b/i.test(p.PROPERTY_USE) && !(built && !address.unit_identifier)
+  // Without a street type the name may end in a unit ("SAMPLE AVE 5B"); a lone first letter may belong to the number.
+  const unit = p.PARCEL_TYPE === 'Condo' && /\bCONDO(?:MINIUM)?\b/i.test(p.PROPERTY_USE) && 
+    !(built && !address.unit_identifier && address.street_suffix_type && !/^[A-Z] /.test(address.street_name))
   const property = {
     parcel_identifier, property_type: unit ? 'Unit' : built ? 'Building' : 'LandParcel',
     property_legal_description_text: p.LEGAL || null
