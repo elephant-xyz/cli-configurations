@@ -22,6 +22,7 @@ Scope (slice 1.1):
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import subprocess
@@ -148,6 +149,10 @@ def classify_schema_error(err: JsonSchemaValidationError) -> str:
         return "SCHEMA_VERSION"
     if path == ():
         return "SCHEMA_NO_EXTRA_FIELDS" if keyword == "additionalProperties" else "SCHEMA_REQUIRED_SECTIONS"
+    if path[0] == "publication_priority":
+        if len(path) == 1 and "propertyNames" in err.absolute_schema_path:
+            return "SCHEMA_PUBLICATION_GROUP"
+        return "SCHEMA_PUBLICATION_PRIORITY"
     if len(path) == 1:
         if "propertyNames" in err.absolute_schema_path:
             return "SCHEMA_PUBLICATION_GROUP" if path[0] in {"publications", "publication_identities"} else "SCHEMA_LOGICAL_ID"
@@ -171,6 +176,8 @@ def classify_schema_error(err: JsonSchemaValidationError) -> str:
         return "SCHEMA_SOURCE_MODE"
     if path[0] == "sources" and path[2] == "host":
         return "SCHEMA_SOURCE_HOST"
+    if path[0] == "sources" and path[2] == "browser":
+        return "SCHEMA_NO_EXTRA_FIELDS" if keyword == "additionalProperties" else "SCHEMA_SOURCE_BROWSER"
     if path[0] == "datasets" and len(path) == 3 and path[2] == "sources":
         return "SCHEMA_UNIQUE_LISTS"
     if path[0] == "publication_identities":
@@ -253,6 +260,31 @@ def validate_semantics(manifest: dict[str, Any]) -> list[ValidationError]:
                     detail,
                 )
             )
+
+    for group, producers in manifest.get("publication_priority", {}).items():
+        path = f"$.publication_priority.{group}"
+        if group not in publications:
+            errors.append(ValidationError("SEMANTIC_UNKNOWN_PUBLICATION_GROUP", path, f"unknown publication group '{group}'"))
+            continue
+        if group not in manifest.get("publication_identities", {}):
+            errors.append(ValidationError("SEMANTIC_PRIORITY_IDENTITY", path, "priority requires a publication identity"))
+        ranked = [producer["transform"] for producer in producers]
+        if sorted(ranked) != sorted(publications[group]):
+            errors.append(ValidationError(
+                "SEMANTIC_PRIORITY_TRANSFORMS", path,
+                f"rank each transform in {publications[group]} exactly once, found {ranked}",
+            ))
+        owners: dict[str, set[str | None]] = {}
+        for index, producer in enumerate(producers):
+            route = producer.get("path")
+            for host in producer["hosts"]:
+                paths = owners.setdefault(host, set())
+                if paths and (route is None or None in paths or route in paths):
+                    errors.append(ValidationError(
+                        "SEMANTIC_PRIORITY_HOST", f"{path}[{index}].hosts",
+                        f"overlapping request rules for host '{host}' in this publication",
+                    ))
+                paths.add(route)
     return errors
 
 
@@ -394,9 +426,11 @@ def prune_plan(manifest: dict[str, Any], selected_groups: list[str]) -> dict[str
         "transforms": selected_transforms,
         "publications": selected_publications,
     }
-    if identities := manifest.get("publication_identities"):
-        if selected_identities := {g: list(identities[g]) for g in identities if g in selected_publications}:
-            plan["publication_identities"] = selected_identities
+    for section in ("publication_identities", "publication_priority"):
+        entries = manifest.get(section, {})
+        selected = {group: copy.deepcopy(value) for group, value in entries.items() if group in selected_publications}
+        if selected:
+            plan[section] = selected
     return plan
 
 
@@ -455,6 +489,11 @@ def run_edge_case_tests(validator: Draft202012Validator) -> list[str]:
     base = (VALID_DIR / "minimal-direct.yaml").read_text(encoding="utf-8")
 
     cases = [
+        (
+            "browser-required-integer",
+            base.replace("host: assessor.example.org", "host: assessor.example.org, browser: {required: 1, engine: camoucat}"),
+            "SCHEMA_SOURCE_BROWSER",
+        ),
         ("float-version", base.replace("version: 1", "version: 1.0", 1), "SCHEMA_VERSION"),
         ("hex-version", base.replace("version: 1", "version: 0x1", 1), "SCHEMA_VERSION"),
         ("explicit-tag", base.replace("County:", "!!str County:"), "YAML_SYNTAX"),
@@ -652,6 +691,18 @@ def main() -> int:
             _, sub_errs = validate_manifest_data(pruned, validator)
             if sub_errs:
                 failures.append(f"[plan-identities:{selection}] invalid pruned plan: {sub_errs}")
+
+    browser_manifest, browser_errs = validate_manifest_text(
+        (VALID_DIR / "source-browser.yaml").read_text(encoding="utf-8"), validator
+    )
+    if browser_manifest and not browser_errs:
+        for group, expected_source in (
+            ("Property Improvement", {"mode": "list", "host": "reports.example.org", "browser": {"required": True, "engine": "camoucat"}}),
+            ("County", {"mode": "direct", "host": "assessor.example.org"}),
+        ):
+            planned = list(prune_plan(browser_manifest, [group])["sources"].values())
+            if planned != [expected_source]:
+                failures.append(f"[plan-browser:{group}] expected {expected_source!r}, got {planned!r}")
 
     invalid_files = sorted(INVALID_DIR.glob("*.yaml"))
     if not invalid_files:

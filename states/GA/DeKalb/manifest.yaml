@@ -31,3 +31,5 @@ publications:
   - tax_publicaccess
   Property Improvement:
   - property_improvement_services2
+publication_identities:
+  County: [parcel_identifier]

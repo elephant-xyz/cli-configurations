@@ -23,7 +23,7 @@ function propertyCard($) {
   const city = lines[1]?.match(/^([A-Z][A-Z .'-]*),\s*FL\s+(\d{5})(?:-(\d{4}))?$/i);
   if (lines.length !== 2 || !city || city[2] === '00000')
     return { reason: 'INCOMPLETE_PHYSICAL_ADDRESS' };
-  const situs = address(lines[0], city[1], city[2], city[3]);
+  const situs = address(lines[0], city[1], city[2], city[3], $);
   if (situs.reason) return situs;
   if (
     /\b(?:condo|condominium)\b/i.test($('#PropertyUse').text()) &&
@@ -33,7 +33,33 @@ function propertyCard($) {
     return { reason: 'MISSING_CONDOMINIUM_UNIT' };
   return { id, situs, street: lines[0].toUpperCase() };
 }
-function address(line, city, zip = null, plus = null) {
+// The newest roll values the buildings at exactly $0, no other year has a value and the card describes no building.
+function isBareLand($) {
+  const grid = $('table.BenefitsGrid').filter(
+    (_, el) => $(el).find('th').first().text().trim() === 'Tax Year Values',
+  );
+  const column = grid
+    .find('th.ValueColumnHeader')
+    .toArray()
+    .findIndex((th) => $(th).text().trim() === 'Building(s)');
+  const values = grid
+    .find('td.DataCell')
+    .eq(column)
+    .find('tr.ValueRow')
+    .toArray()
+    .map((row) => $(row).find('td.ValueCell').text().trim());
+  return (
+    grid.length === 1 &&
+    column >= 0 &&
+    grid.find('th.ValueColumnHeader').length === grid.find('td.DataCell').length &&
+    values.length === grid.find('tr.MetaRow').length &&
+    values[0] === '$0' &&
+    values.every((value) => !value || value === '$0') &&
+    !$('td.HeaderColumn').length &&
+    !/condo|(?:mobile|manufactured)\s+home/i.test($('#PropertyUse').text())
+  );
+}
+function address(line, city, zip = null, plus = null, $ = null) {
   const parts = line.trim().toUpperCase().split(/\s+/);
   const num = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null;
   const unit = parts.findIndex((s) => /^(?:#|APT$|UNIT$|STE$|SUITE$)/.test(s));
@@ -54,9 +80,19 @@ function address(line, city, zip = null, plus = null) {
   const suffix =
     parts.length > 1 && suffixes.find((s) => s.toUpperCase() === parts[parts.length - 1]);
   if (suffix) parts.pop();
+  // Land without a building may have a street and no house number.
+  const numberless =
+    !num &&
+    unit < 0 &&
+    suffix &&
+    $ &&
+    isBareLand($) &&
+    /^[A-Z0-9 ']+$/.test(parts.join(' ')) &&
+    !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|[NS][EW]C|NOT)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:SIDE|COR|CORNER|AND|OR|AKA|AT|TO|THRU|THROUGH|OFF?|NEAR)(?: |$))/.test(
+      parts.join(' '),
+    );
   if (
-    !num ||
-    !/^[1-9]/.test(num) ||
+    (!numberless && !/^[1-9]/.test(num || '')) ||
     !parts.length ||
     !city ||
     !/[A-Z]/.test(parts.join(' ')) ||
@@ -146,7 +182,8 @@ function sales($) {
     return { reason: 'INVALID_SALES_TABLE' };
   const seen = new Set();
   const records = [];
-  let empty = false;
+  const rows = grid.find('tr:not(.HeaderRow)');
+  let empty = rows.length === 1 && /^There are no sales for the selected parcel$/i.test(rows.text().trim());
   for (const row of grid.find('tr.DataRow,tr.alt').toArray()) {
     const cells = $(row).children('td');
     if (cells.length === 1 && /^no (?:sales|records)\b/i.test(cells.text().trim())) {
@@ -192,16 +229,22 @@ function taxRoll($) {
     return { reason: 'AMBIGUOUS_TAX_TABLE' };
   const values = Object.create(null);
   for (const [i, th] of grid.find('th.ValueColumnHeader').toArray().entries()) {
-    const column = grid.find('td.DataCell').eq(i);
+    const name = $(th).text().trim();
+    const cells = grid
+      .find('td.DataCell')
+      .eq(i)
+      .find('tr.ValueRow')
+      .toArray()
+      .map((row) => $(row).find('td.ValueCell'));
+    // Some years have a market and an assessed value but a blank row for land, buildings and features.
+    const required = /^(?:Market|Assessed) Value$/.test(name);
     if (
-      $(th).text().trim() in values ||
-      column.find('td.ValueCell').length !== grid.find('tr.MetaRow').length
+      name in values ||
+      cells.length !== grid.find('tr.MetaRow').length ||
+      cells.some((cell) => cell.length !== 1 && (required || cell.length))
     )
       return { reason: 'MISALIGNED_TAX_VALUES' };
-    values[$(th).text().trim()] = column
-      .find('td.ValueCell')
-      .toArray()
-      .map((td) => money($(td).text()));
+    values[name] = cells.map((cell) => money(cell.text()));
   }
   const taxYears = grid.find('tr.MetaRow');
   const certified = $('#TaxableValueLabel')

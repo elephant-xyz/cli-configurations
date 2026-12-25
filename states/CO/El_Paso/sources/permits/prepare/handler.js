@@ -55,8 +55,9 @@ export async function list({ tools, from, to, params = {} }) {
     if (!eligible(row)) continue;
     const day = issueDate(row.PermitDate);
     if (day < from || day > to) throw Error('Permit outside requested range');
-    if (seen.has(row.PermitNum)) throw Error('Ambiguous permit number');
-    seen.add(row.PermitNum);
+    // The layer repeats some permits, sometimes on the same day.
+    if (seen.has(day + row.PermitNum)) continue;
+    seen.add(day + row.PermitNum);
     out.push({ request_identifier: row.PermitNum, issue_date: day });
   }
   return out;
@@ -67,9 +68,10 @@ export async function fetch({ input, tools, params = {} }) {
   if (Object.keys(params).length || Object.keys(input).sort().join() !== 'issue_date,request_identifier' || typeof number !== 'string' || !/^[A-Z0-9]+$/.test(number))
     throw Error('Expected an unchanged PPRBD list row');
   const selected = await permits("PermitNum='" + number + "'", tools);
-  const [permit] = selected.rows;
-  if (selected.rows.length !== 1 || !eligible(permit) || permit.PermitNum !== number)
-    throw Error('Missing or ambiguous building permit');
-  if (issueDate(permit.PermitDate) !== input.issue_date) throw Error('Permit issue date mismatch');
-  await tools.capture.save('permit', selected.response);
+  if (!selected.rows.length || !selected.rows.every(row => eligible(row) && row.PermitNum === number))
+    throw Error('Missing building permit');
+  const days = selected.rows.map(row => issueDate(row.PermitDate)).sort();
+  if (!days.includes(input.issue_date)) throw Error('Permit issue date mismatch');
+  // The first entry is the permit. The transform skips a later one.
+  await tools.capture.save(input.issue_date === days[0] ? 'permit' : 'repeat', selected.response);
 }

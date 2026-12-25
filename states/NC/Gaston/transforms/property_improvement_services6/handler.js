@@ -33,8 +33,20 @@ const suffixes = {
   EXTENSION: 'Ext',
   COVE: 'Cv',
 }
+// Gaston writes some directions before the house number, such as
+// "EAST 523 ROBINSON STREET" for 523 E Robinson St.
+const directions = {
+  N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
+  NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W',
+  NORTHEAST: 'NE', NORTHWEST: 'NW', SOUTHEAST: 'SE', SOUTHWEST: 'SW',
+}
+function leadingDirection(line) {
+  const m = /^([A-Z]+) (\d+[A-Z]?) ([A-Z].*)$/.exec(line)
+  if (!m || !directions[m[1]] || directions[m[3].split(' ')[0]]) return line
+  return m[2] + ' ' + directions[m[1]] + ' ' + m[3]
+}
 function address(street, city, state, zip, unit = '') {
-  const line = clean(street).replace(/\./g, '')
+  const line = leadingDirection(clean(street).replace(/\./g, ''))
   const secondary = /^(.+) (?:SUITE |STE |APT |UNIT |#)\s*([A-Z0-9-]+)$/.exec(line)
   if (secondary && clean(unit)) throw invalidSourceRecord;
   const parts = (secondary ? secondary[1] : line).split(' ')

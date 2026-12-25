@@ -1,12 +1,29 @@
 version: 1
 sources:
+  recorder:
+    mode: list
+    host: acclaim.pinalcountyaz.gov
+    browser: {required: true, engine: camoucat}
+  monthly_reports:
+    mode: list
+    host: www.pinal.gov
+    browser: {required: true, engine: camoucat}
   assessor:
     mode: direct
     host: app1.pinal.gov
 datasets:
+  instruments:
+    sources: [recorder]
+  permits:
+    sources: [monthly_reports]
+    assemble: split_permits
   parcels:
     sources: [assessor]
 transforms:
+  mortgage:
+    dataset: instruments
+  permit:
+    dataset: permits
   property:
     dataset: parcels
   taxes:
@@ -14,6 +31,13 @@ transforms:
   sales:
     dataset: parcels
 publications:
+  Mortgage: [mortgage]
+  Property Improvement: [permit]
   County: [property]
   Tax: [taxes]
   Sales History: [sales]
+publication_identities:
+  Mortgage: [loan_identifier]
+  Property Improvement: [permit_number, permit_issue_date]
+  County: [parcel_identifier]
+  Tax: [parcel_identifier, tax_year]

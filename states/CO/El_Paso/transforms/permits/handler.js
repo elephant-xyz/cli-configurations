@@ -13,40 +13,52 @@ function issueDate(ms) {
   return new Date(ms - offset * 3600000).toISOString().slice(0, 10);
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
   const { captures, request_identifier: number } = input.captures;
   const capture = captures[0];
   const request = capture?.request;
   const query = request?.multiValueQueryString?.where;
-  if (captures.length !== 1 || capture.name !== 'permit' || request?.method !== 'GET' ||
+  if (captures.length !== 1 || !['permit', 'repeat'].includes(capture.name) || request?.method !== 'GET' ||
       request.url !== 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query' ||
       typeof number !== 'string' || !/^[A-Z0-9]+$/.test(number) || query?.length !== 1 ||
       query[0] !== "PermitNum='" + number + "'") throw Error('Expected one PPRBD permit request');
-  const data = JSON.parse(await readCapture('permit'));
-  const p = data.features?.[0]?.attributes;
-  if (data.error || data.exceededTransferLimit || data.features?.length !== 1 ||
+  const data = JSON.parse(await readCapture(capture.name));
+  // The layer repeats some permits with a later date. The first entry is the permit.
+  const entries = (data.features ?? []).map(f => f.attributes).sort((a, b) => a.PermitDate - b.PermitDate);
+  const p = entries[0];
+  const facts = ({ OBJECTID, PermitDate, ...rest }) => JSON.stringify(rest);
+  if (entries.some(entry => facts(entry) !== facts(p))) return reject('CONFLICTING_PERMIT_RECORDS');
+  if (capture.name === 'repeat') return skip('REPEATED_PERMIT');
+  if (data.error || data.exceededTransferLimit ||
       !Number.isInteger(p?.OBJECTID) || p.PermitNum !== number || p.PermitDept !== 'B' ||
       !(p.EPC_BOCC_DistrictNum > 0) || p.StreetState !== 'CO')
     return reject('INVALID_PERMIT_RECORD');
+  if (/\(TEST\)/i.test(p.ProjectDesc)) return reject('TEST_PERMIT');
 
   const field = value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
   const street = field(p.StreetName);
   const direction = field(p.StreetDir);
-  const unit = field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '');
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
-  const suffix = 'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'
+  const zip = /^(8[01]\d{3})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
+  const suffix = 'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv Expy Plz'
     .split(' ').find(s => s.toUpperCase() === field(p.StreetType));
-  if (!Number.isInteger(p.AddressLow) || p.AddressLow < 1 || p.AddressLow !== p.AddressHigh ||
+  // Some suites repeat another part of the address or say nothing.
+  const suite = field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '');
+  const unit = [field(p.StreetType), zip?.[1], 'CO', 'COLORADO', '0', 'NA', 'SAME'].includes(suite) ? '' : suite;
+  if (!Number.isInteger(p.AddressLow) || p.AddressLow < 1 || !(Number.isInteger(p.AddressHigh) && p.AddressHigh >= p.AddressLow) ||
       !/^[A-Z0-9 .'-]+$/.test(street) || !/[A-Z]/.test(street) ||
-      /\b(?:N|S|E|W|NE|NW|SE|SW|UNIT|APT|STE|SUITE|BLDG|UNKNOWN|NULL|UNASSIGNED|NONE|TBD|NO ADDRESS)\b/.test(street) ||
+      /^(?:N|S|E|W|NE|NW|SE|SW)\b|\b(?:N|S|E|W|NE|NW|SE|SW)$/.test(street) ||
+      /\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|NULL|UNASSIGNED|NONE|TBD|NO ADDRESS)\b/.test(street) ||
       (direction && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(direction)) ||
       (field(p.StreetType) && !suffix) ||
-      (field(p.AddressSuite) && (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNKNOWN|TBD|NONE)$/.test(unit))))
+      (unit && (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNKNOWN|TBD|NONE)$/.test(unit))))
     return reject('INVALID_PERMIT_SITUS');
+  // The layer writes the county, or zeros, where it has no city, ZIP or parcel.
+  const city = field(p.StreetCity);
   const normalized = {
     country_code: 'US', state_code: p.StreetState, county_name: 'El Paso',
-    city_name: field(p.StreetCity) || null, postal_code: zip?.[1] || null,
-    plus_four_postal_code: zip?.[2] || null, street_number: String(p.AddressLow),
+    city_name: city === 'EL PASO COUNTY' ? null : city || null, postal_code: zip?.[1] || null,
+    plus_four_postal_code: zip?.[2] || null,
+    street_number: p.AddressLow + (p.AddressHigh > p.AddressLow ? '-' + p.AddressHigh : ''),
     street_name: street, street_pre_directional_text: direction || null,
     street_post_directional_text: null, street_suffix_type: suffix || null,
     unit_identifier: unit || null, route_number: null,
@@ -92,7 +104,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcel = p.parcel;
   await link('property_improvement_has_source_http_request', name, source);
   await link('property_improvement_has_address', name, 'normalized_address');
-  if (typeof parcel === 'string' && /^\d{10}$/.test(parcel)) {
+  if (typeof parcel === 'string' && /^(?!0+$)\d{10}$/.test(parcel)) {
     await writeJson('parcel', { parcel_identifier: parcel });
     await link('parcel_has_property_improvement', 'parcel', name);
     await link('parcel_has_source_http_request', 'parcel', source);

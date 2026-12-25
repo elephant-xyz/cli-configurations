@@ -2,23 +2,31 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
+const streetTypes = 'ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|PLZ|MALL|WALK|PATH'
+const trailingUnit = new RegExp('^(\\d+[A-Z]? .+ (?:' + streetTypes + ')) (\\d{1,5}[A-Z]?|ADU)$')
+const inlineNumber = new RegExp('\\b(?:' + streetTypes + ') \\d')
+
 function parseAddress(line, city, postal, unit) {
   const town = clean(city)?.toUpperCase()
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
-  let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
+  let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '').replace(/\s+/g, ' ')
   const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
   const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
   if (secondary && separate && secondary[1] !== separate) return { reason: 'CONFLICTING_UNIT' }
-  const identifier = separate ?? secondary?.[1] ?? null
+  let identifier = separate ?? secondary?.[1] ?? null
   if (secondary) street = street.slice(0, secondary.index)
+  // "100 OAK ST 12", "100 1/2 OAK ST ADU": what follows the street type is the unit, except a ZIP code.
+  const trailing = identifier == null && !/\b(?:COUNTY|CO|STATE|RURAL) (?:RD|ROAD) /.test(street) &&
+    trailingUnit.exec(street)
+  if (trailing && !/^9[12]\d{3}$/.test(trailing[2])) [, street, identifier] = trailing
   if ((town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) || (clean(postal) && !zip) ||
-      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
+      !/^[1-9]\d*(?:[A-Z]| [1-3]\/[24])? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
       (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
     return { reason: 'INVALID_SITUS_ADDRESS' }
   const tokens = street.split(' ')
-  const number = tokens.shift()
+  const number = tokens[1].includes('/') ? tokens.splice(0, 2).join(' ') : tokens.shift()
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const post = tokens.length > 1 && direction.test(tokens.at(-1)) ? tokens.pop() : null
   const expanded = { STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', BOULEVARD: 'Blvd', DRIVE: 'Dr', PLACE: 'Pl',
@@ -28,7 +36,7 @@ function parseAddress(line, city, postal, unit) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+  if ((number.includes('/') && !suffix) || !/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || inlineNumber.test(name))
     return { reason: 'AMBIGUOUS_STREET_NAME' }
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,

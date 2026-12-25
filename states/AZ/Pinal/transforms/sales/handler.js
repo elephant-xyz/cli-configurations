@@ -25,6 +25,7 @@ const REJECT_REASONS = new Set([
 
 const SKIP_REASONS = new Set([
   'NO_QUALIFYING_SALE',
+  'PARCEL_NOT_FOUND',
 ]);
 
 const EMPTY_VALUE_RE = /^(?:N\/A|Not Given|)$/i;
@@ -62,8 +63,9 @@ function parseSalePrice(raw) {
 // unrecognized secondary identifier into the street or city.
 function parseSitus(raw) {
   const directions = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
-  const value = raw.trim().toUpperCase().replace(/\s+/g, ' ').replace(/\.(?=[ ,])/g, '')
+  const shorten = text => text.replace(/\.(?=[ ,])/g, '')
     .replace(/^(\d+[A-Z]?) (NORTH|SOUTH|EAST|WEST) /, (_, n, d) => n + ' ' + directions[d] + ' ');
+  const value = shorten(raw.trim().toUpperCase().replace(/\s+/g, ' '));
   if (!value || /^(?:N\/A|NOT GIVEN)$/.test(value)) {
     return { ok: false, reason: 'MISSING_SITUS_ADDRESS' };
   }
@@ -74,12 +76,24 @@ function parseSitus(raw) {
     TRL: 'Trl', TRAIL: 'Trl', HWY: 'Hwy', HIGHWAY: 'Hwy', BLVD: 'Blvd',
     BOULEVARD: 'Blvd', PKWY: 'Pkwy', PARKWAY: 'Pkwy', TER: 'Ter',
     TERRACE: 'Ter', LOOP: 'Loop', PATH: 'Path', RUN: 'Run', SQ: 'Sq', PASS: 'Pass',
+    TRCE: 'Trce', TRACE: 'Trce', COVE: 'Cv',
   };
-  const street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (RD|ROAD|DR|DRIVE|LN|LANE|ST|STREET|AVE|AVENUE|CT|COURT|PL|PLACE|CIR|CIRCLE|WAY|TRL|TRAIL|HWY|HIGHWAY|BLVD|BOULEVARD|PKWY|PARKWAY|TER|TERRACE|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ([A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$/.exec(value);
-  if (!street || /^0+[A-Z]?$/.test(street[1]) || !suffixes[street[4]] ||
+  let street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (RD|ROAD|DR|DRIVE|LN|LANE|ST|STREET|AVE|AVENUE|CT|COURT|PL|PLACE|CIR|CIRCLE|WAY|TRL|TRAIL|HWY|HIGHWAY|BLVD|BOULEVARD|PKWY|PARKWAY|TER|TERRACE|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ([A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$/.exec(value);
+  if (!street || /^[NSEW]$|'S /.test(street[3]) || street[7].split(' ').some(word => suffixes[word])) {
+    // Only right before a known city: a rarer type, a type word that ends the name ("QUAIL RUN RD") or two blanks
+    // in place of a missing type ("AVENIDA SAMPLE  CASA GRANDE", "HIGHWAY 1  ELOY").
+    const start = String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z']+(?: [A-Z']+)*`;
+    const end = String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|DUDLEYVILLE|ELOY|FLORENCE|GOLD CANYON|KEARNY|MAMMOTH|MARICOPA|ORACLE|QUEEN CREEK|SADDLEBROOKE|SAN MANUEL|SAN TAN VALLEY|VALLEY FARMS|WINKELMAN),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
+    street = RegExp(start + `) (${Object.keys(suffixes).join('|')})()(),? ` + end).exec(value) ??
+      RegExp(start + String.raw`|(?:OLD )?HIGHWAY \d+)()()() {2}` + end).exec(shorten(raw.trim().toUpperCase()));
+    const inner = street && !/\d$/.test(street[3]) ? street[3].split(' ').slice(1) : [];
+    if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE|TERRACE|PARKWAY)$/.test(inner.at(-1))) inner.pop();
+    // "SAMPLE RD OAK LN" is two streets.
+    if (inner.some(word => suffixes[word]) || /\b(?:AND|OR|AKA|AT|NO|NOT|SPC|CV|XING)\b|(?<!^AVENUE) [A-Z]$/.test(street?.[3])) street = null;
+  }
+  if (!street || /^0+[A-Z]?$/.test(street[1]) ||
       !/[A-Z0-9]/.test(street[3]) ||
-      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3] + ' ' + street[7]) ||
-      street[7].split(' ').some(word => suffixes[word])) {
+      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3].replace(/'S /g, ' ') + ' ' + street[7])) {
     if (!/^\d+[A-Z]?(?: |$)/.test(value) || /^0+[A-Z]?(?: |$)/.test(value)) {
       return { ok: false, reason: 'NO_HOUSE_NUMBER' };
     }
@@ -94,7 +108,7 @@ function parseSitus(raw) {
       street_number: street[1],
       street_pre_directional_text: street[2] || null,
       street_name: street[3],
-      street_suffix_type: suffixes[street[4]],
+      street_suffix_type: suffixes[street[4]] || null,
       street_post_directional_text: street[5] || null,
       unit_identifier: street[6] || null,
       city_name: street[7],
@@ -162,6 +176,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const number = parcelField.text;
   if (!number) return rejectWith('MISSING_PARCEL_IDENTIFIER');
+  // Prepare keeps this placeholder only from a page without any parcel data.
+  if (number === 'Parcel Number') return skipWith('PARCEL_NOT_FOUND');
   if (!/^(?:\d{8}|\d{3}-\d{2}-\d{3})[A-Z0-9]$/i.test(number)) {
     return rejectWith('INVALID_PARCEL_IDENTIFIER');
   }
@@ -198,6 +214,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const assessmentYear = selected.length === 1 && /^[1-9]\d{3}$/.test(year) &&
     selected.attr('value') === year ? Number(year) : null;
 
+  const BUILDING_RE = /^(Single Family Residential|Apartment|Duplex|Commercial Building)$/i;
+  const MOBILE_IMP0_RE = /^(Mobile Home|Mobile Home Yard Improvements)$/i;
+  const MOBILE_UNIT_RE = /^(Mobile Home|Park Model|Travel Trailer|Mobile Office)$/i;
+  const MOBILE_YARD_RE = /^Mobile Home Yard Improvements$/i;
   const items = [];
   const tableField = readField('gvImps');
   if (!tableField.ok) return rejectWith(tableField.reason);
@@ -208,18 +228,35 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (headers.join('|') !== 'IMP|ITEM|CONST YEAR|GRND FLR PERIM|STORIES|TOTAL SQ. FT.') {
       return rejectWith('UNEXPECTED_IMPROVEMENTS_TABLE');
     }
+    const itemsByImp = new Map();
     for (const row of table.find('tr').toArray()) {
       const cells = $(row).children('td');
       if (!cells.length) continue;
-      const itemNumber = cells.eq(0).text().trim();
-      if (cells.length !== 6 || !/^[1-9]\d*$/.test(itemNumber) || items.some(item => item.number === itemNumber)) {
+      const values = cells.toArray().map(cell => $(cell).text().trim());
+      if (values.length !== 6 || !/^(?:0|[1-9]\d*)$/.test(values[0])) {
         return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
       }
+      // Pinal emits an all-zero placeholder row when no improvement card exists.
+      if (values[0] === '0' && !values[1] && values.slice(2).every(v => v === '0')) {
+        continue;
+      }
+      if (!values[1] || (values[0] === '0' && !MOBILE_IMP0_RE.test(values[1]))) {
+        return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
+      }
+      const existing = itemsByImp.get(values[0]) || [];
+      // Only allow a complementary mobile-dwelling + yard-improvements pair to share an IMP card.
+      const complementary =
+        existing.length === 1 &&
+        ((MOBILE_UNIT_RE.test(existing[0]) && MOBILE_YARD_RE.test(values[1])) ||
+          (MOBILE_YARD_RE.test(existing[0]) && MOBILE_UNIT_RE.test(values[1])));
+      if (existing.length && !complementary) {
+        return rejectWith('AMBIGUOUS_IMPROVEMENT_ROW');
+      }
+      existing.push(values[1]);
+      itemsByImp.set(values[0], existing);
       items.push({
-        number: itemNumber,
-        item: cells.eq(1).text().trim(),
-        year: cells.eq(2).text().trim(),
-        stories: cells.eq(4).text().trim(),
+        item: values[1],
+        year: values[2],
       });
     }
   }
@@ -229,7 +266,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const subdivisionField = readField('lblSubdivision');
   if (!subdivisionField.ok) return rejectWith(subdivisionField.reason);
 
-  const buildings = items.filter(({ item }) => /^(Single Family Residential|Apartment|Duplex|Commercial Building)$/i.test(item));
+  const buildings = items.filter(({ item }) => BUILDING_RE.test(item));
   // The parcel is independently identified even when the inventory doesn't
   // identify one particular building. Never treat a yard item as a house.
   const building = buildings.length === 1 ? buildings[0] : null;
@@ -285,10 +322,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (salePrice.kind === 'zero') {
     return skipWith('NO_QUALIFYING_SALE');
   }
-  if (saleDate.kind !== 'valid' || salePrice.kind !== 'positive') {
-    return rejectWith('INCOMPLETE_SALE_RECORD');
-  }
-  const price = salePrice.value;
+  if (saleDate.kind !== 'valid') return rejectWith('INCOMPLETE_SALE_RECORD');
 
   const link = (type, from, to) => writeRelationship({
     type, from, to, name: 'relationship_' + from + '_' + to,
@@ -311,11 +345,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   await link('property_has_file', 'property', 'file');
 
-  await entity('sales_history', {
-    // The assessor gives a recording date, not a transfer date.
-    ownership_transfer_date: null,
-    purchase_price_amount: price,
-  });
+  // The assessor gives a recording date, not a transfer date. A transfer without a price ("Not Given")
+  // has no other fact, so it keeps the recording date like the Pima County ownership records.
+  await entity('sales_history', salePrice.kind === 'positive'
+    ? { ownership_transfer_date: null, purchase_price_amount: salePrice.value }
+    : { ownership_transfer_date: saleDate.value });
   await link('property_has_sales_history', 'property', 'sales_history');
   await link('sales_history_has_file', 'sales_history', 'file');
 }
