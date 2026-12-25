@@ -3,7 +3,7 @@ const suffixes = Object.fromEntries(
     .split(' ')
     .map((s) => [s.toUpperCase(), s])
     .concat(
-      'AV Ave,AVENUE Ave,BV Blvd,BOULEVARD Blvd,PY Pkwy,PARKWAY Pkwy,TL Trl,TRAIL Trl,CIRCLE Cir,TERRACE Ter,STREET St,STR St,DRIVE Dr,ROAD Rd,LANE Ln,COURT Ct,PLACE Pl,CROSSING Xing,WY Way,LP Loop,GLEN Gln,PZ Plz,PLAZA Plz,BL Blvd,BLV Blvd,COVE Cv,CR Cir,AL Aly,RN Run,RW Row'
+      'AV Ave,AVENUE Ave,BV Blvd,BOULEVARD Blvd,PY Pkwy,PARKWAY Pkwy,TL Trl,TRAIL Trl,CIRCLE Cir,TERRACE Ter,STREET St,STR St,DRIVE Dr,ROAD Rd,LANE Ln,COURT Ct,PLACE Pl,CROSSING Xing,WY Way,LP Loop,GLEN Gln,PZ Plz,PLAZA Plz,BL Blvd,BLV Blvd,COVE Cv,CR Cir,AL Aly,RN Run,RW Row,VLG Vlg,VILLAGE Vlg'
         .split(',')
         .map((s) => s.split(' ')),
     ),
