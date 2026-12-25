@@ -2,6 +2,12 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
+// Lists of lots or blocks and notes such as SEE MAP are not one lot or block.
+function single(value) {
+  const text = clean(value)
+  return /^[A-Z0-9]+(?:-[A-Z0-9]+)*$/i.test(text ?? ' ') ? text : null
+}
+
 function parseAddress(line, city, postal, unit) {
   if (typeof line !== 'string') return null
   const town = clean(city)?.toUpperCase()
@@ -46,6 +52,10 @@ const uses = {
   'Warehouse/Dry Storage': 'Warehouse', 'Manufactured Home Park': 'MobileHomePark',
   'Government Property': 'GovernmentProperty',
 }
+const types = {
+  'Single Family Dwelling': 'SingleFamily', 'Factory Built SFD': 'SingleFamily',
+  'MH on Foundation (MF)': 'ManufacturedHome',
+}
 const forms = { Duplex: 'Duplex', Triplex: 'Triplex', Fourplex: 'Quadplex' }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
@@ -71,41 +81,41 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('source_http_request', request)
   if (input.capture_documents)
     await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.parcel)
-  async function write(entity, name, data) {
+  async function write(name, data) {
     await writeJson(name, data)
-    await link(entity + '_has_source_http_request', name, 'source_http_request')
+    await link(name + '_has_source_http_request', name, 'source_http_request')
   }
 
   // Prefixes such as CT- and MA- mark assessment programs, not the use.
   const use = clean(row.CLASS_CODE)?.replace(/^(?:AP|CT|MA|PI)-/, '')
   const property = {
     parcel_identifier: id,
-    property_type: use === 'Single Family Dwelling' ? 'SingleFamily' : 'LandParcel',
+    property_type: types[use] ?? 'LandParcel',
     property_legal_description_text: null,
   }
   // A share in the common area is not part of the subdivision's name.
   const subdivision = clean(row.SUBDIVISION_NAME?.replace(/[ &]*\bINT\.? (?:IN )?COM.*$/, ''))
-  if (/[A-Z]/i.test(subdivision)) property.subdivision = subdivision
+  if (subdivision && !/^(?:SEE|INT)\b/.test(subdivision)) property.subdivision = subdivision
   if (forms[use]) property.structure_form = forms[use]
-  if (forms[use] || /^(?:Single Family Dwelling|SFD with Secondary Unit\(s\)|Factory Built SFD|Condo or PUD|Residential Condominium|MH on Foundation \(MF\)|Multiple Living Units \(MH\)|Apartment\b.*|Vacant Residential\b.*)$/.test(use))
+  if (forms[use] || /^(?:Single Family Dwelling|SFD with Secondary Unit\(s\)|Factory Built SFD|Condo or PUD|Residential Condominium|MH on Foundation \(MF\)|Multiple Living Units \(MH\)|Apartment\b.*|Residential Use Zoned Commercial|Vacant Residential\b.*)$/.test(use))
     property.property_usage_type = 'Residential'
   else if (uses[use]) property.property_usage_type = uses[use]
-  await write('property', 'property', property)
-  await write('parcel', 'parcel', { parcel_identifier: id })
+  await write('property', property)
+  await write('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
-  await write('normalized_address', 'normalized_address', address)
+  await write('normalized_address', address)
   await link('property_has_address', 'property', 'normalized_address')
-  await write('location', 'location', {
+  await write('location', {
     township: null, range: null, section: null,
-    block: clean(row.BLOCK),
+    block: single(row.BLOCK),
     // The file names only one of several lots.
-    lot: row.LOT_TYPE === 'Lot' && row.MULTIPLE === 'Single' ? clean(row.LOT) : null,
+    lot: row.LOT_TYPE === 'Lot' && row.MULTIPLE === 'Single' ? single(row.LOT) : null,
   })
   await link('property_has_location', 'property', 'location')
 
   const acres = Number(row.ACREAGE)
   if (acres > 0) {
-    await write('lot', 'lot', {
+    await write('lot', {
       lot_size_acre: acres,
       lot_type: acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
       lot_length_feet: null,
