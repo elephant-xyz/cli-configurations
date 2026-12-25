@@ -1,7 +1,10 @@
+// Source `building_permit_pages` reads the other issue dates. No permit may come from both, so change them only together.
 const periods = [
-  ['pi9x-tg5x', '2020-01-01', null],
-  ['dyxf-7hc4', '2010-01-01', '2020-01-01'],
-  ['e67z-kt2n', null, '2010-01-01'],
+  ['pi9x-tg5x', '2026-12-12', null],
+  ['ysqd-apz7', '2026-12-12', null],
+  ['67is-svtd', '2026-12-12', null],
+  ['pi9x-tg5x', '2020-01-01', '2024-01-24'],
+  ['dyxf-7hc4', '2019-01-01', '2020-01-01'],
 ];
 
 function endpoint(dataset) {
@@ -16,8 +19,8 @@ export async function list({ from, to, params = {}, tools }) {
   const next = new Date(Date.parse(to) + 86400000).toISOString().slice(0, 10);
   const permits = new Map();
   for (const [dataset, start, end] of periods) {
-    if ((start && next <= start) || (end && from >= end)) continue;
-    const where = "issue_date >= '" + from + "T00:00:00' AND issue_date < '" + next +
+    if (next <= start || (end && from >= end)) continue;
+    const where = "issue_date >= '" + (from > start ? from : start) + "T00:00:00' AND issue_date < '" + (end && end < next ? end : next) +
       "T00:00:00' AND permit_nbr IS NOT NULL AND primary_address IS NOT NULL";
     const result = await tools.http.get(endpoint(dataset) + '?$select=permit_nbr,issue_date&$where=' +
       encodeURIComponent(where) + '&$order=permit_nbr&$limit=10001');
