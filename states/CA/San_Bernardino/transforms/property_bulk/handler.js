@@ -2,8 +2,13 @@ const text = (value) => String(value ?? '').trim() || null
 
 function address(number, direction, name, suffix, city, zip, vacant) {
   const street = text(name)?.toUpperCase()
-  const town = text(city)?.toUpperCase()
-  const type = text(suffix)?.toUpperCase()
+  // The county files write Twentynine Palms with a number and cut "SILVER LAKES (HELENDALE)" short.
+  const town = text(city)
+    ?.toUpperCase()
+    .replace(/^29 PALMS$/, 'TWENTYNINE PALMS')
+    .replace(/^SILVER LAKES \(HELEND(?:ALE\)?)?$/, 'SILVER LAKES')
+  // TR is Trail: the county file writes most of these streets with TRL as well, none but one with TER.
+  const type = text(suffix)?.toUpperCase().replace(/^TR$/, 'TRL')
   // One source leaves an unknown ZIP empty, the other prints 00000.
   const noZip = /^(?:0{5})?$/.test(text(zip) ?? '')
   const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(text(zip))
@@ -128,8 +133,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     situs.street_number ?? '0',
     situs.street_pre_directional_text,
     situs.street_name,
-    situs.street_suffix_type,
-    situs.city_name,
+    text(p.SITUS_TYPE),
+    text(p.SITUS_CITY),
     'CA',
     text(p.SITUS_ZIP),
   ]

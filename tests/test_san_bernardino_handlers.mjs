@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { runHandler } from './run_handler.mjs'
 
 const APN = '012345678'
-const bulk = ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', use = '000', value = '0' }) =>
+const bulk = ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', use = '000', value = '0', city = 'BARSTOW' }) =>
   runHandler('CA/San_Bernardino/transforms/property_bulk', { parcel: {
     request: {
       method: 'GET',
@@ -14,12 +14,12 @@ const bulk = ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', u
       },
     },
     body: { spatialReference: { wkid: 4326 }, features: [{ centroid: { x: -117, y: 34 }, attributes: {
-      APN, OBJECTID: 1, SITUS_NBR: number, SITUS_NAME: name, SITUS_TYPE: type, SITUS_CITY: 'BARSTOW', SITUS_ZIP: zip,
-      SITUS_ADDRESS: [number, name, type, 'BARSTOW CA', zip].filter(x => x != null).join(' '), TYPEUSE: use, IMPR_VALUE: value,
+      APN, OBJECTID: 1, SITUS_NBR: number, SITUS_NAME: name, SITUS_TYPE: type, SITUS_CITY: city, SITUS_ZIP: zip,
+      SITUS_ADDRESS: [number, name, type, city, 'CA', zip].filter(x => x != null).join(' '), TYPEUSE: use, IMPR_VALUE: value,
     } }] },
   } }, { captures: { request_identifier: APN }, parcel: { parcel_identifier: APN } })
 
-const report = transform => ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', use = '000', value = '0', unit = '' }) => {
+const report = transform => ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', use = '000', value = '0', unit = '', city = 'BARSTOW' }) => {
   const apn = APN + '0000'
   const year = (rvh_RollYear, rvh_ImprovementValue) => ({ rvh_ParcelNumber: apn, rvh_Supplement: 'NO', rvh_RollYear, rvh_ImprovementValue, rvh_TotalValue: '9', rvh_NetValue: '9' })
   return runHandler('CA/San_Bernardino/transforms/' + transform, { report: {
@@ -27,7 +27,7 @@ const report = transform => ({ number = 100, name = 'SAMPLE OAK', type = 'RD', z
     body: {
       parcelMainData: [{
         f_PARCEL_NBR: apn, f_ADDR_TYPE: 'ST', f_STATE: 'CA', f_STREET_NBR: String(number || ''), f_STREET_NAME: name, f_STREET_SUFF: type ?? '',
-        f_STREET_QUAL: unit, f_CITY: 'BARSTOW', f_ZIP_CODE: zip === '00000' ? '' : zip, p_LEGL_LOT: '1',
+        f_STREET_QUAL: unit, f_CITY: city, f_ZIP_CODE: zip === '00000' ? '' : zip, p_LEGL_LOT: '1',
         p_USE_CODE: use === '000' ? '0000 | VACANT' : '0510 | SFR',
       }],
       // A building in any roll year is no proof of vacant land.
@@ -47,6 +47,19 @@ for (const [group, run] of [['property_bulk', bulk], ['sales', report('sales')],
       { value: '5' }, { use: '510' }, { name: null, type: null }, { type: null }, { name: 'LOT 5 SAMPLE' }, { name: 'US', type: 'HWY' },
       { name: 'SAMPLE AND OAK' }, { name: 'SAMPLE ST & OAK' }, { name: 'SAMPLE ST @ OAK' }, { name: 'OFF SAMPLE' }, { name: '12 SAMPLE' }, { name: 'UNKNOWN' }, { name: 'UNNAMED DIRT' },
     ]) assert.equal((await run({ number: 0, ...fields })).reason, 'MISSING_OR_AMBIGUOUS_SITUS', JSON.stringify(fields))
+  })
+
+  test('San Bernardino ' + group + ': cities and types the county writes its own way', async () => {
+    const home = { use: '510', value: '5' }
+    for (const [city, name] of [
+      ['29 PALMS', 'TWENTYNINE PALMS'], ['TWENTYNINE PALMS', 'TWENTYNINE PALMS'],
+      ['SILVER LAKES (HELEND', 'SILVER LAKES'], ['SILVER LAKES (HELENDALE)', 'SILVER LAKES'],
+    ]) assert.equal((await address({ city, ...home }))?.city_name, name)
+    for (const city of ['30 PALMS', '29 PALMS 5', '29', 'BARSTOW (HELEND'])
+      assert.equal((await run({ city, ...home })).reason, 'MISSING_OR_AMBIGUOUS_SITUS')
+    for (const [type, code] of [['TR', 'Trl'], ['TRL', 'Trl'], ['TER', 'Ter']])
+      assert.equal((await address({ type, ...home }))?.street_suffix_type, code)
+    assert.equal((await run({ type: 'TX', ...home })).reason, 'MISSING_OR_AMBIGUOUS_SITUS')
   })
 
   test('San Bernardino ' + group + ': an unknown ZIP is null, a wrong one is rejected', async () => {
