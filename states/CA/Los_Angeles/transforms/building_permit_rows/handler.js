@@ -103,14 +103,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const issued = day(row.issue_date);
   const submitted = day(row.submitted_date);
   const finaled = row.status_desc === 'Permit Finaled';
-  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
-  const name = 'property_improvement';
-  const source = 'source_http_request';
+  // There are millions of permits. Short file names keep most of their ZIPs within one disk block of 4 KB.
+  let links = 0;
+  const link = (type, from, to) => writeRelationship({ type, name: 'r' + ++links, from, to });
+  const name = 'permit', source = 'source', place = 'address';
   await writeJson(source, capture.request);
   const document = input.capture_documents?.[capture.name];
   if (document) await link('source_http_request_has_source_document', source, document);
-  await writeJson('normalized_address', normalized);
-  await link('normalized_address_has_source_http_request', 'normalized_address', source);
+  await writeJson(place, normalized);
+  await link('normalized_address_has_source_http_request', place, source);
   await writeJson(name, {
     permit_number: row.permit_nbr, permit_issue_date: issued,
     application_received_date: submitted && submitted <= issued ? submitted : null,
@@ -121,7 +122,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     completion_date: null, contractor_type: null,
   });
   await link('property_improvement_has_source_http_request', name, source);
-  await link('property_improvement_has_address', name, 'normalized_address');
+  await link('property_improvement_has_address', name, place);
   if (/^(?!(\d)\1{9})\d{10}$/.test(row.apn)) {
     await writeJson('parcel', { parcel_identifier: row.apn });
     await link('parcel_has_property_improvement', 'parcel', name);

@@ -15,7 +15,7 @@ test('Los Angeles permits: number ranges and fractions are kept as the city prin
     ['100 1/2-102 1/2 N SAMPLE AVE', '100 1/2-102 1/2', 'SAMPLE', 'Ave', null], ['100 1/2 S AVENUE 99', '100 1/2', 'AVENUE 99', null, null],
     ['100-102 N SAMPLE AVE UNIT 5', '100-102', 'SAMPLE', 'Ave', '5'],
   ]) {
-    const address = (await permit(line)).files?.normalized_address
+    const address = (await permit(line)).files?.address
     assert.deepEqual([address?.street_number, address?.street_name, address?.street_suffix_type, address?.unit_identifier], [number, name, suffix, unit], line)
   }
 })

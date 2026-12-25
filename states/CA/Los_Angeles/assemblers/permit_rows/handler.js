@@ -28,7 +28,7 @@ export async function assemble({ sources, tools, emit }) {
       count.page++;
       await emit({
         record_key: row.permit_nbr,
-        captures: [{ name: 'permit-' + dataset, type: 'json', json: row, provenance: { from, row: row.permit_nbr } }],
+        captures: [{ name: dataset, type: 'json', json: row, provenance: { from, row: row.permit_nbr } }],
       });
     }
   }

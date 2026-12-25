@@ -54,29 +54,29 @@ async function run(rows, total) {
     results.push(out)
   } })
   assert.equal(results.length, rows.length + 2)
-  return results.filter(r => r.capture === 'permit-e67z-kt2n')
+  return results.filter(r => r.capture === 'e67z-kt2n')
 }
 const one = async extra => (await run([permit(extra)]))[0]
 
 test('a permit keeps its number, dates, parcel and address', async () => {
   const r = await one()
   assert.equal(r.key, '01234-56789-01234')
-  assert.deepEqual(r.property_improvement, {
+  assert.deepEqual(r.permit, {
     permit_number: '01234-56789-01234', permit_issue_date: '2005-01-03', application_received_date: '2005-01-02',
     improvement_type: 'Roofing', improvement_action: 'Replacement', improvement_status: 'Completed',
     permit_close_date: '2005-02-01', completion_date: null, contractor_type: null })
   assert.equal(r.parcel.parcel_identifier, '9900000010')
-  assert.ok(r.links.includes('parcel_has_property_improvement parcel property_improvement'))
+  assert.ok(r.links.includes('parcel_has_property_improvement parcel permit'))
   for (const apn of ['9999999***', '9999999999']) assert.equal((await one({ apn })).parcel, undefined)
 })
 
 test('dates that contradict the issue date are left out', async () => {
-  const p = (await one({ submitted_date: '2005-01-04T00:00:00.000', status_date: '2004-01-01T00:00:00.000' })).property_improvement
+  const p = (await one({ submitted_date: '2005-01-04T00:00:00.000', status_date: '2004-01-01T00:00:00.000' })).permit
   assert.deepEqual([p.application_received_date, p.permit_issue_date, p.permit_close_date], [null, '2005-01-03', null])
 })
 
 test('a certificate of occupancy completes a permit, an expired permit has no status', async () => {
-  const status = async status_desc => (await one({ status_desc })).property_improvement.improvement_status
+  const status = async status_desc => (await one({ status_desc })).permit.improvement_status
   assert.equal(await status('CofO Issued'), 'Completed')
   assert.equal(await status('Issued'), 'Permitted')
   assert.equal(await status('Permit Expired'), null)
@@ -112,7 +112,7 @@ test('units, ranges and names without a suffix are read as the city prints them'
     ['100 N SAMPLE AVE E', '100', 'N', 'SAMPLE', 'Ave', null, 'E'],
     ['100 SAMPLE WAY WEST', '100', null, 'SAMPLE', 'Way', 'W', null],
   ]) {
-    const a = (await one({ primary_address: line })).normalized_address
+    const a = (await one({ primary_address: line })).address
     assert.deepEqual([a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type,
       a.street_post_directional_text, a.unit_identifier], parts, line)
   }
@@ -133,15 +133,15 @@ test('the pages follow the count, a change during the download fails and a missi
 })
 
 test('the trade decides the type, a description only for work on an existing building', async () => {
-  const type = async (permit_group, permit_type, work_desc) => (await one({ permit_group, permit_type, work_desc })).property_improvement.improvement_type
+  const type = async (permit_group, permit_type, work_desc) => (await one({ permit_group, permit_type, work_desc })).permit.improvement_type
   assert.equal(await type('Building', 'Bldg-Alter/Repair', 'Shower pan water proofing'), 'GeneralBuilding')
   assert.equal(await type('Building', 'Bldg-Alter/Repair', 'Reroof with shingles'), 'Roofing')
   assert.equal(await type('Building', 'Bldg-Alter/Repair', 'WINDOW CHANGE-OUT (SAME SIZE)'), 'ExteriorOpeningsAndFinishes')
   assert.equal(await type('Mechanical', 'HVAC', 'Disconnect units for roofing'), 'MechanicalHVAC')
   assert.equal(await type('Mechanical', 'Elevator', 'Replace elevator doors'), null)
   assert.equal(await type('Building', 'Bldg-Relocation', ''), 'StructureMove')
-  assert.equal((await one({ work_desc: 'Rehabilitation below 10% of replacement cost' })).property_improvement.improvement_action, null)
-  assert.equal((await one({ work_desc: 'WATER HEATER CHANGE OUT' })).property_improvement.improvement_action, 'Replacement')
+  assert.equal((await one({ work_desc: 'Rehabilitation below 10% of replacement cost' })).permit.improvement_action, null)
+  assert.equal((await one({ work_desc: 'WATER HEATER CHANGE OUT' })).permit.improvement_action, 'Replacement')
 })
 
 test('work that is not done and materials that are removed are no facts', async () => {
@@ -157,7 +157,7 @@ test('work that is not done and materials that are removed are no facts', async 
     ['Re-roof. Remove composition shingles and install metal roof.', 'Roofing', 'Replacement'],
   ]) {
     const r = await one({ work_desc })
-    assert.deepEqual([r.property_improvement.improvement_type, r.property_improvement.improvement_action, r.structure?.roof_material_type],
+    assert.deepEqual([r.permit.improvement_type, r.permit.improvement_action, r.structure?.roof_material_type],
       [type, action, roof], work_desc)
   }
 })
