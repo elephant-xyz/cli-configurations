@@ -44,6 +44,12 @@ function parseAddress(row) {
   }
 }
 
+// Several parcel numbers in one row give "123456789,123456780", which is compared but not published.
+function parcelNumber(value) {
+  const parts = String(value ?? '').split(/,|\band\b/i).map((part) => part.trim())
+  return parts.every((part) => /^\d{3}([- ]?)\d{3}\1\d{3}$/.test(part)) ? [...new Set(parts.map((part) => part.replace(/\D/g, '')))].join() : null
+}
+
 // The value that all rows agree on. Rows of different years can leave some of them empty.
 function agreed(values) {
   const [value = null, ...others] = new Set(values.filter((entry) => entry !== null))
@@ -58,6 +64,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!request?.url.startsWith('https://data.ca.gov/api/3/action/datastore_search')) return reject('INVALID_PERMIT_REQUEST')
     rows.push(...JSON.parse(await readCapture(name)))
   }
+  const bare = (value) => String(value ?? '').toUpperCase().replaceAll('-', '')
+  if (rows.some((row) => row.CNTY_NAME !== 'Riverside' || !bare(row.JURS_TRACKING_ID).includes(bare(number)))) return reject('PERMIT_NUMBER_MISMATCH')
   // Another year's row can lack the address.
   const addresses = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim())).map(parseAddress)
   if (!addresses.length || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
@@ -70,7 +78,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     address = Object.fromEntries(Object.keys(addresses[0]).map((key) => [key, agreed(addresses.map((entry) => entry[key]))]))
     issued = agreed(issues.map((row) => row.BP_ISSUE_DT1))
     completed = agreed(rows.map((row) => row.CO_ISSUE_DT1 || null))
-    apn = agreed(rows.map((row) => /^(\d{3})([- ]?)(\d{3})\2(\d{3})$/.exec(row.APN?.trim())?.filter((_, i) => i !== 0 && i !== 2).join('') ?? null))
+    apn = agreed(rows.map((row) => parcelNumber(row.APN)))
   } catch (error) {
     if (error instanceof RangeError) return reject('CONFLICTING_PERMIT_RECORDS')
     throw error
@@ -79,7 +87,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const day = (value) => /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value)
   if (!day(issued) || Number(issued.slice(0, 4)) > year || Number(issued.slice(0, 4)) < year - 5 || (completed && (!day(completed) || completed < issued)))
     return reject('INCONSISTENT_PERMIT_DATES')
-  if (!apn || apn.startsWith('000')) return reject('INVALID_PARCEL_IDENTIFIER')
+  if (!apn || apn.includes(',') || apn.startsWith('000')) return reject('INVALID_PARCEL_IDENTIFIER')
 
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   await writeJson('normalized_address', address)

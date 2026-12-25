@@ -48,11 +48,19 @@ test('Riverside housing table: saves every page and stops at a table that change
 
 test('Riverside housing table: one record per permit number', async () => {
   const numbers = async (...ids) => (await split([row(), ...ids.map((JURS_TRACKING_ID) => row({ JURS_TRACKING_ID }))])).slice(1).map((record) => record.record_key)
-  assert.deepEqual(await numbers('PEN20-0001/BFT21-0002', 'pmt21-01234', '2019-1234'), ['BFT21-0002', 'PMT21-01234', '2019-1234'])
-  assert.deepEqual(await numbers(null, 'N/A', 'SFR', '33048', '20466-1', 'TR 31737', 'Tract 20079', 'PLN20-20001', '2022-33', 'BFT21-0002/BFT21-0003'), [])
+  assert.deepEqual(await numbers('PEN20-0001/BFT21-0002', 'pmt21-01234', '2019-1234', 'Building Permit 2021-248', 'PERMIT NO. B17-1'),
+    ['BFT21-0002', 'PMT21-01234', '2019-1234', '2021-248', 'B17-1'])
+  assert.deepEqual(await numbers(null, 'N/A', 'SFR', '33048', '20466-1', 'TR 31737', 'Tract 20079', 'PLN20-20001', '2022-33', '2024-03-01', 'BFT21-0002/BFT21-0003'), [])
   // Reports of several years belong to one permit. One without an issue date is not a permit yet.
   const records = await split([row({ BP_ISSUE_DT1: null })], [row(), row({ JURS_TRACKING_ID: 'BLD22-0009', BP_ISSUE_DT1: null }), row({ JURS_TRACKING_ID: 'BLD22-0010', JURIS_NAME: 'CORONA' })])
   assert.deepEqual(records.map((record) => [record.record_key, record.captures.length]), [['BLD22-0001', 2]])
+  // Some years leave out the hyphens.
+  assert.deepEqual((await split([row(), row({ JURS_TRACKING_ID: 'BLD220001' })])).map((record) => [record.record_key, record.captures[0].json.length]), [['BLD22-0001', 2]])
+  // A number that two cities use is left out, also when the other city has its own source.
+  const shared = { JURS_TRACKING_ID: 'BLD22-0002' }
+  for (const JURIS_NAME of ['BANNING', 'CORONA'])
+    assert.deepEqual((await split([row(), row(shared), row({ ...shared, JURIS_NAME })])).map((record) => record.record_key), ['BLD22-0001'])
+  assert.equal((await split([row(), row({ JURS_TRACKING_ID: 'BLD220001', JURIS_NAME: 'BANNING' })])).length, 2)
 })
 
 test('Riverside housing table: publishes the permit, its address and its parcel', async () => {
@@ -71,8 +79,11 @@ test('Riverside housing table: publishes the permit, its address and its parcel'
 test('Riverside housing table: unclear permits are left out', async () => {
   const other = async (first, second) => (await run(row(first), ...(second ? [row(second)] : []))).reason
   assert.equal(await other({}, { STREET_ADDRESS: '102 SAMPLE OAK DR' }), 'CONFLICTING_PERMIT_RECORDS')
-  assert.equal(await other({}, { JURIS_NAME: 'BANNING' }), 'CONFLICTING_PERMIT_RECORDS')
   assert.equal(await other({}, { BP_ISSUE_DT1: '2022-02-04' }), 'CONFLICTING_PERMIT_RECORDS')
+  assert.equal(await other({}, { APN: '341-411-010, 341-411-011' }), 'CONFLICTING_PERMIT_RECORDS')
+  assert.equal(await other({ APN: '341-411-010, 341-411-011' }), 'INVALID_PARCEL_IDENTIFIER')
+  const saved = (fields) => runHandler(`CA/${county}/transforms/housing_permits`, { 'permit-1': { request, body: [row(fields)] } }, { captures: { request_identifier: 'BLD22-0001' } })
+  for (const fields of [{ CNTY_NAME: 'Orange' }, { JURS_TRACKING_ID: 'BLD22-0002' }]) assert.equal((await saved(fields)).reason, 'PERMIT_NUMBER_MISMATCH')
   assert.equal(await other({ NO_BUILDING_PERMITS: 12 }), 'SEVERAL_UNITS')
   assert.equal(await other({ CO_ISSUE_DT1: '2021-01-01' }), 'INCONSISTENT_PERMIT_DATES')
   assert.equal(await other({ BP_ISSUE_DT1: '1990-01-01' }), 'INCONSISTENT_PERMIT_DATES')
