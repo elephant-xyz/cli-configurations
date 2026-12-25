@@ -5,13 +5,11 @@ export async function assemble({ sources, params, tools, emit }) {
     throw Error('Expected one list of the Eustis permits')
   const permits = new Map()
   for (const from of list.captures) {
-    for (const [row, { columns, record }] of JSON.parse(tools.readText(from)).data.getViewsDataForViewDashboard[0].rows.entries()) {
-      // Record, type, address, parcel, submitted, issued, status
-      if (columns.length !== 7) throw Error('The columns of the permit list changed')
+    for (const [row, { record }] of JSON.parse(tools.readText(from)).data.getViewsDataForViewDashboard[0].rows.entries()) {
       const place = record.mainBackwardsCompatibleLocationInformation
       const json = {
         number: record.issuedIdentifier, type: record.recordTemplate.name, status: record.status.name,
-        submitted: columns[4]?.[0]?.dateTime ?? null, issued: columns[5]?.[0]?.dateTime ?? null, closed: record.closedAt,
+        submitted: record.submittedAt, issued: record.issuedAt, closed: record.closedAt,
         address: place?.address?.str ?? null, parcel: place?.parcelDisplayName ?? null,
       }
       // The city gave a number twice, so that the number is no key. A permit that was issued during the download is on two pages.

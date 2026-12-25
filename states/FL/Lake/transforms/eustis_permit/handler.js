@@ -89,11 +89,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!permit.number) return reject('INVALID_PERMIT_NUMBER')
   // Section, township and range. The last two are never 00.
   if (!/^\d\d(?!00)\d\d(?!00)\d\d[A-Z0-9]{12}$/.test(permit.parcel)) return reject('INVALID_PARCEL_IDENTIFIER')
-  if (!permit.address) return reject('NO_ADDRESS')
+  const address = site(permit.address ?? '')
+  if (!address.street_name && !address.city_name) return reject('NO_ADDRESS')
   const [submitted, issued, closed] = [permit.submitted, permit.issued, permit.closed].map(day)
   const status = statuses[permit.status] ?? null
   const [improvement_type = null, improvement_action = null] = kinds[permit.type] ?? []
-  await writeJson('address', site(permit.address))
+  await writeJson('address', address)
   await writeJson('parcel', { parcel_identifier: permit.parcel })
   await writeJson('property_improvement', {
     permit_number: permit.number,

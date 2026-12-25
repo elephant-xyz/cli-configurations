@@ -5,11 +5,9 @@ import { runHandler } from './run_handler.mjs'
 const { fetch } = await import('../states/FL/Lake/sources/eustis_permits/prepare/handler.js')
 const { assemble } = await import('../states/FL/Lake/assemblers/eustis_permits/handler.js')
 
-const cell = dateTime => dateTime ? [{ dateTime }] : null
 const permit = ({ uuid = 'a', number = '25-00001', type = 'Re-Roof', status = 'Complete', submitted = '2025-06-02T04:00:00.000Z', issued = '2025-06-03T04:00:00.000Z',
   closed = null, isTest = false, parcel = '011926060000403900', address = '1991 SAMPLE AVE, EUSTIS, FL 32726' } = {}) => ({
-  columns: [[{}], [{}], [{}], null, cell(submitted), cell(issued), [{}]],
-  record: { uuid, issuedIdentifier: number, isTest, closedAt: closed, status: { name: status }, recordTemplate: { name: type },
+  record: { uuid, issuedIdentifier: number, isTest, submittedAt: submitted, issuedAt: issued, closedAt: closed, status: { name: status }, recordTemplate: { name: type },
     mainBackwardsCompatibleLocationInformation: address || parcel ? { parcelDisplayName: parcel, address: address && { str: address } } : null },
 })
 const answer = (totalCount, rows) => JSON.stringify({ data: { getViewsDataForViewDashboard: [{ totalCount, rows }] } })
@@ -25,7 +23,7 @@ async function download(permits, { total = permits.length, status = 200, size = 
         const { variables: { inputs: [{ limit, offset, filters: [filter] }] } } = JSON.parse(body)
         if (!filter) return { status, text: () => answer(total, permits.slice(0, limit)) }
         const { type, exactStart, exactEnd } = filter.date
-        const found = permits.filter(({ columns: { 5: issued } }) => type === 'IsNull' ? !issued : issued && issued[0].dateTime >= exactStart && issued[0].dateTime.slice(0, 10) <= exactEnd)
+        const found = permits.filter(({ record: { issuedAt: issued } }) => type === 'IsNull' ? !issued : issued && issued >= exactStart && issued.slice(0, 10) <= exactEnd)
         return { status, text: () => change(answer(found.length, found.slice(offset, offset + Math.min(limit, size))), offset) }
       } },
     },
@@ -45,7 +43,7 @@ test('Eustis permits: a list that is not complete fails', async () => {
   await assert.rejects(download(Array(10000).fill(permit())), /more permits than the list shows/)
   await assert.rejects(download([]), /counts 0/)
   await assert.rejects(download(many, { size: 2, change: (text, offset) => offset ? answer(2, []) : text }), /2025: the list changed/)
-  await assert.rejects(download(many, { size: 2, change: (text, offset) => offset ? answer(3, [many[3]]) : text }), /2025: the list has a permit twice/)
+  await assert.rejects(download(many, { size: 2, change: (text, offset) => offset ? answer(3, [many[3], many[4]]) : text }), /2025: the list has a permit twice/)
   await assert.rejects(download(many, { change: text => text.replace('{', '{"errors":[{}],') }), /Unexpected answer/)
   await assert.rejects(download(many, { status: 403 }), /HTTP 403/)
 })
@@ -65,7 +63,6 @@ test('Eustis permits: a record for every permit with a parcel number', async () 
   // The last two have one number: the city gave it twice.
   assert.deepEqual(found.map(({ record_key, captures: [{ json, provenance }] }) => [record_key, json.number, json.status, provenance.from.name, provenance.row]),
     [['a', '25-00001', 'Complete', 'permits-1', 0], ['e', '25-00001', 'Complete', 'permits-1', 3]])
-  await assert.rejects(split([{ ...permit(), columns: [null] }]), /columns/)
 })
 
 async function run(values, request = {}) {
@@ -108,5 +105,5 @@ test('Eustis permit: site addresses', async () => {
     assert.equal([a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text,
       a.unit_identifier && '# ' + a.unit_identifier, a.city_name, a.postal_code].filter(Boolean).join(' '), expected, address)
   }
-  assert.equal((await run({ address: null })).reason, 'NO_ADDRESS')
+  for (const address of [null, ' ', 'UNASSIGNED SAMPLE OAKS']) assert.equal((await run({ address })).reason, 'NO_ADDRESS')
 })

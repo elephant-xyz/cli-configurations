@@ -5,9 +5,8 @@ const query = `query ($inputs: [GetViewDashboardViewDataInput!]!) {
   getViewsDataForViewDashboard(dashboardId: 16, inputs: $inputs) {
     totalCount
     rows {
-      columns { ... on ViewDataElementDateTime { dateTime } }
       record {
-        uuid issuedIdentifier isTest closedAt status { name } recordTemplate { name }
+        uuid issuedIdentifier isTest submittedAt issuedAt closedAt status { name } recordTemplate { name }
         mainBackwardsCompatibleLocationInformation { parcelDisplayName address { str } }
       }
     }
@@ -51,7 +50,7 @@ export async function fetch({ input, params, tools }) {
       if (page.rows.length) await tools.capture.save('permits-' + name + '-' + offset, page.response)
       for (const { record } of page.rows) part.add(record.uuid)
       offset += page.rows.length
-      if (offset >= total && part.size !== total) throw Error(name + ': the list has a permit twice')
+      if (offset >= total && (offset > total || part.size !== total)) throw Error(name + ': the list has a permit twice')
     }
     for (const uuid of part) found.add(uuid)
   }
