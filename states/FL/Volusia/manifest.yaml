@@ -54,6 +54,8 @@ publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier, tax_year]
   Mortgage: [loan_identifier]
+  # The source gives only the latest sale. With the date, a later sale does not replace an earlier one.
+  Sales History: [parcel_identifier, ownership_transfer_date]
 publication_priority:
   County:
     - transform: property_roll
