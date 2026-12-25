@@ -12,12 +12,18 @@ sources:
   clerk:
     mode: list
     host: or.duvalclerk.com
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   parcels:
     sources: [appraiser_roll_current, appraiser_roll_prior, appraiser_sales]
     assemble: by_parcel
   instruments:
     sources: [clerk]
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county:
     dataset: parcels
@@ -27,11 +33,15 @@ transforms:
     dataset: parcels
   mortgage:
     dataset: instruments
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [county]
   Tax: [tax]
   Sales History: [sales_history]
   Mortgage: [mortgage]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Mortgage: [loan_identifier]
+  HOA: [parcel_identifier]
