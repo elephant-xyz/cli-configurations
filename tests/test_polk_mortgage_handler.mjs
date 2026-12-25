@@ -450,3 +450,24 @@ test('still rejects STAMP_INDEX_MISMATCH for mismatched ids, missing county, und
     assert.deepEqual(outcome, { kind: 'reject', reason: 'STAMP_INDEX_MISMATCH' })
   }
 })
+
+test('reads the whole printed principal and refuses a figure that goes on after the match', async () => {
+  const stamp = `INSTR # ${INSTRUMENT_NUM}\nBK ${BOOK} Pgs ${PAGE}-0115\nRECORDED 02/09/2026 02:34:56 PM\nPOLK COUNTY\n`
+  const read = async (figure) => {
+    const page1 = stamp + BODY_PAGE_1.replace(/the principal sum of .*/, `the principal sum of ${figure}`)
+    const { written, outcome } = await runPolkMortgage([{ vision: page1 }, { vision: 'P2' }, { vision: 'P3' }, { vision: 'P4' }])
+    return outcome ? outcome.reason : written.loan.loan_amount
+  }
+  for (const [figure, amount] of [
+    ['$250,000.00', 250000], ['$237, 500.00', 237500], ['$237, 500. 00', 237500], ['$ 237 , 500 . 00', 237500],
+    ['$1,250, 000.00', 1250000], ['$87.400.00', 87400], ['$87,400,00)', 87400], ['$87400.50', 87400.5],
+    ['$87,400', 87400], ['$87,400.00,with interest', 87400], ['$850.25', 850.25], ['$52, 694. 55 )', 52694.55],
+    ['$237. 500.00', 237500], ['$237, 500)', 237500], ['$87,400.00Dollars', 87400], ['$87,400.00. 1. Payment', 87400], ['$87,400, with interest', 87400], ['$87,400 is due', 87400], ['$87,400.00 is due', 87400],
+  ]) assert.equal(await read(figure), amount, figure)
+  for (const figure of ['$237, 5O0.00', '$237,S00.00', '$1,250, 0O0.00', '$1,250,S00.00', '$2 3 7 , 5 0 0 . 0 0',
+    '$87.40 0.00', '$87.40O.00', '$237 500.00', '$237,50 0.00', '$8O,000.00', '$237', '$87,400.0', '$87,400.00 0',
+    '$1,250, O00.00', '$1,250, SOO.00', '$237.50 O.00', '$237,500. 360 monthly payments', '$237,500, 360 monthly payments',
+    '$237,500, 30 years', '$237,500. 30 years', '$1,250,00O)', '$1,250,00O .00', '$1,250, O 00.00', '$1,250,,000.00',
+    '$237,500.360 monthly payments', '$237,500,30 years', '$237,500 .30 years', '$1,250.00O)', '$1,250.00 O .00'])
+    assert.equal(await read(figure), 'MISSING_PRINCIPAL', figure)
+})
