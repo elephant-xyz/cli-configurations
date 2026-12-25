@@ -9,11 +9,11 @@ const roll = 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services
 
 function page(values = {}) {
   const v = {
-    number: '26-0001', type: 'ROOF/REROOF', status: 'FINALED', applied: '6/1/2026 7:51:46 AM', issued: '6/2/2026', finaled: '6/30/2026',
+    number: '26-0001', subtype: '', description: 'Shingle re-roof', type: 'ROOF/REROOF', status: 'FINALED', applied: '6/1/2026 7:51:46 AM', issued: '6/2/2026', finaled: '6/30/2026',
     address: '3420 SHALLOW CV CLERMONT FL 34', place: 'CLERMONT, FL, 34711', parcel: '3800001', contractor: 'SAMPLE ROOFING- CCC1234567', ...values,
   }
   const label = (id, text) => `<span id="cplMain_ctl09_lbl${id}" class="x">${text}</span>`
-  return `<a href="parcel.aspx">Search Property</a><span id="cplMain_lblPermitNo">${v.number}</span>` + label('PermitType', v.type) +
+  return `<a href="parcel.aspx">Search Property</a><span id="cplMain_lblPermitNo">${v.number}</span>` + label('PermitType', v.type) + label('PermitSubtype', v.subtype) + label('PermitDesc', v.description) +
     label('PermitStatus', v.status) + label('PermitAppliedDate', v.applied) + label('PermitIssuedDate', v.issued) +
     label('PermitFinaledDate', v.finaled) + `<a id="cplMain_ctl10_hlSiteAddress" title="Map">${v.address}</a>` + label('SiteCityStateZip', v.place) +
     (v.parcel ? `<a title="Go" href="parcel.aspx?activityNo=1">${v.parcel}</a>` : '') +
@@ -135,13 +135,29 @@ test('Clermont: unknown words and contradictory dates state nothing', async () =
   assert.deepEqual([odd.improvement_type, odd.improvement_status, odd.completion_date, odd.application_received_date], [null, null, null, null])
 })
 
+test('Clermont: roof repairs and burglar alarms are not replacements and fire protection', async () => {
+  const kind = async values => {
+    const { improvement_type: type, improvement_action: action } = (await run(values)).files.property_improvement
+    return [type, action]
+  }
+  assert.deepEqual(await kind({ description: 'ROOF REPAIR 11 SQ' }), ['Roofing', null])
+  assert.deepEqual(await kind({ type: 'ALARMS', subtype: 'FIRE' }), ['FireProtectionSystem', null])
+  assert.deepEqual(await kind({ type: 'ALARMS', subtype: 'FIRE/BURGLAR' }), [null, null])
+})
+
 test('Clermont: site addresses', async () => {
   const cases = [
     ['3420 SHALLOW CV CLERMONT FL 34', 'CLERMONT, FL, 34711', ['3420', null, 'SHALLOW', 'Cv', null, 'CLERMONT', '34711']],
     ['2750 HARTWOOD MARSH RD CLERMON', '', ['2750', null, 'HARTWOOD MARSH', 'Rd', null, null, null]],
     ['4214 HAMMERSMITH DR, CLERMONT', '', ['4214', null, 'HAMMERSMITH', 'Dr', null, 'CLERMONT', null]],
     ['756 WEST MONTROSE ST', 'FL, 34714', ['756', 'W', 'MONTROSE', 'St', null, null, '34714']],
-    ['600 RIVER BIRCH CT BLDG 500 UNIT 525', 'CLERMONT, 34711', ['600', null, 'RIVER BIRCH', 'Ct', null, 'CLERMONT', '34711']],
+    ['600 RIVER BIRCH CT BLDG 500 UNIT 525', 'CLERMONT, 34711', ['600', null, 'RIVER BIRCH', 'Ct', '525', 'CLERMONT', '34711']],
+    ['600 RIVER BIRCH CT UNIT 525 BLDG 5', '', ['600', null, 'RIVER BIRCH', 'Ct', '525', null, null]],
+    ['2609 S US HIGHWAY 27 SUITE 101 & 102', '', ['2609', 'S', 'US HIGHWAY 27', null, null, null, null]],
+    ['4383 S US HWY 27 BAY C-18', '', ['4383', 'S', 'US HWY 27', null, 'C-18', null, null]],
+    ['1511 BAY VISTA DR', '', ['1511', null, 'BAY VISTA', 'Dr', null, null, null]],
+    ['0 UNASSIGNED', 'CLERMONT, FL, 34711', [null, null, null, null, null, 'CLERMONT', '34711']],
+    ['CLERMONT FL 34711', '', [null, null, null, null, null, 'CLERMONT', null]],
     ['791 LAKE AVE UNIT 1', '', ['791', null, 'LAKE', 'Ave', '1', null, null]],
     ['1120 E HWY 50', '', ['1120', 'E', 'HWY 50', null, null, null, null]],
     ['1401 W 50 HWY 118', '', ['1401', 'W', '50', 'Hwy', '118', null, null]],

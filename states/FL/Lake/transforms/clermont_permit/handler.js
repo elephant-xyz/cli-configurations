@@ -12,8 +12,8 @@ const types = {
   CommercialConstruction: ['NONRESD AND NONHOUSEKEEPING', 'OTHER NONHOUSEKEEPING SHELTER', 'BUILD OUT', 'STORES/CUSTOMER SERVICE',
     'OFFICES/BANKS/PROFESSIONAL', 'SCHOOL/EDUCATIONAL', 'SCHOOL/COLLEGES', 'CHURCHES/RELIGIOUS BLDG', 'HOSPITAL/INSTITUTION',
     'HOTEL/MOTEL', 'AMUSEMENT/SOCIAL/RECREATION', 'INDUSTRIAL BLDG', 'SERVICE STATIONS/REPAIRS', 'MIXED USE'],
-  // Sheds of homes and stores alike
-  GeneralBuilding: ['OTHER NONRESIDENTIAL BLDG', 'OTHER NONRESDENTIAL BLDG', 'STRUCTURES OTHER BLDG', 'CONCRETE/DRIVEWAY/PATIO',
+  // Sheds of homes and stores, patio covers and screen rooms alike
+  GeneralBuilding: ['OTHER NONRESIDENTIAL BLDG', 'OTHER NONRESDENTIAL BLDG', 'STRUCTURES OTHER BLDG', 'ALUMINUM STRUCTURES', 'CONCRETE/DRIVEWAY/PATIO',
     'CONCRETE SLAB', 'FOUNDATION ONLY', 'CHANGE OF USE W/ ALTER', 'PARKING GARAGES'],
   MechanicalHVAC: ['MECHANICAL', 'MECHANICAL HOOD SYSTEM'],
   Electrical: ['ELECTRICAL', 'LOW VOLTAGE', 'SITE LIGHTING'],
@@ -21,9 +21,9 @@ const types = {
   Solar: ['PHOTOVOLTAIC SYSTEM'],
   Fencing: ['FENCE'],
   VegetationRemoval: ['TREE REMOVAL'],
-  ScreenEnclosure: ['ALUMINUM STRUCTURES', 'POOL ENCLOSURE'],
+  ScreenEnclosure: ['POOL ENCLOSURE'],
   PoolSpaInstallation: ['RESIDENTIAL POOL', 'COMMERCIAL POOL'],
-  FireProtectionSystem: ['FIRE SPRINKLERS', 'ALARMS', 'FIRE LINES UNDERGROUND', 'FIRE ALARM MONITORING', 'FIRE SUPPRESSION SYSTEM',
+  FireProtectionSystem: ['FIRE SPRINKLERS', 'ALARMS FIRE', 'FIRE LINES UNDERGROUND', 'FIRE ALARM MONITORING', 'FIRE SUPPRESSION SYSTEM',
     'FIRE ACCESS CONTROL'],
   GasInstallation: ['GAS/LP OR NATURAL', 'FUEL TANKS'],
   UtilitiesConnection: ['METER ONLY'],
@@ -40,7 +40,6 @@ const actions = {
     'SINGLE FAMILY ATTACHED PP', 'SINGLE FAMILY ATTACHED PP2', 'TWO FAMILY BLDG', 'THREE/FOUR FAMILY BLDG', 'FIVE OR MORE FAMILY BLDG',
     'RESIDENTIAL POOL'],
   Alteration: ['RESIDENTAL ALTERATION', 'BUILD OUT', 'CHANGE OF USE W/ ALTER'],
-  Replacement: ['ROOF/REROOF'],
   Remove: ['TREE REMOVAL', 'DEMOLITION'],
 }
 // An expired or closed permit does not say what became of the work.
@@ -65,18 +64,20 @@ function site(text, place) {
   let street = text.toUpperCase().replace(/[.']|\([^)]*\)/g, '').replace(/\s+/g, ' ').trim()
   let city = /^(?:UNINCORPORATED )?((?!FL\b)[A-Z][A-Z ]*)(?:,|$)/.exec(place.toUpperCase())?.[1] ?? null
   // Many go on with the city, and the older ones end after 30 characters.
-  for (const { index, 0: gap } of street.matchAll(/,? /g)) {
-    const rest = street.slice(index + gap.length)
+  for (const { index, 0: gap } of (' ' + street).matchAll(/,? /g)) {
+    const rest = (' ' + street).slice(index + gap.length)
     const town = (city ? [city] : ['CLERMONT', 'MINNEOLA', 'WINTER GARDEN'])
       .find(town => (town + ' FL 99999').startsWith(rest.replace(/\d/g, '9')))
     if (!town || rest.length < town.length && street.length < 29) continue
     if (rest.length >= town.length) city = town
-    street = street.slice(0, index)
+    street = (' ' + street).slice(0, index).trim()
     break
   }
   let unit = null
-  street = street.replace(/(?:,| -)? (?:(?:UNIT|APT|SUITE|STE|BLDG|BLD|LOT)\b|#)[ #]*(.*)$/, (_, rest) => {
-    unit = /^[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(rest) ? rest : null
+  street = street.replace(/(?:,| -)? (?:(?:UNIT|APT|SUITE|STE|BLDG|BLD|LOT|BAY(?= [A-Z]?-?\d))\b|#)[ #]*(.*)$/, (_, all) => {
+    // BLDG 2 UNIT 101 is 101, and so is UNIT 101 BLDG 2.
+    const rest = all.replace(/^.*\b(?:UNIT|APT|SUITE|STE) /, '').replace(/ (?:BLDG|BLD) \S+$/, '')
+    unit = /^(?:[A-Z]|[A-Z0-9]*\d[A-Z0-9]*)(?:-[A-Z0-9]+)?$/.test(rest) ? rest : null
     return ''
   })
   const words = street.split(' ')
@@ -96,7 +97,7 @@ function site(text, place) {
   const name = words.join(' ')
   const good = /^[A-Z0-9][A-Z0-9 -]*$/.test(name) && (/[A-Z]/.test(name) || suffix === 'Hwy') &&
     // The first three are the lexicon's own rule.
-    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|\b(?:BEHIND|LOTS?|BLDG|UNKNOWN|TBD|VACANT|NO ADDRESS|PO BOX)\b/.test(name)
+    !/\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$|\b(?:BEHIND|LOTS?|BLDG|UNKNOWN|UNASSIGNED|TBD|VACANT|NO ADDRESS|PO BOX)\b/.test(name)
   return {
     street_number: good ? number : null, street_pre_directional_text: (good && pre) || null,
     street_name: good ? name : null, street_suffix_type: good ? suffix : null,
@@ -123,7 +124,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Section, township and range. The last two are never 00.
   if (!/^\d\d(?!00)\d\d(?!00)\d\d[A-Z0-9]{12}$/.test(parcel)) return reject('INVALID_PARCEL_IDENTIFIER')
 
-  const type = permit.type.replace(/\s+/g, ' ')
+  // The city also has burglar alarms.
+  const type = (permit.type + (permit.type === 'ALARMS' ? ' ' + permit.subtype : '')).replace(/\s+/g, ' ')
   const status = find(statuses, permit.status)
   const [applied, issued, finaled] = [permit.applied, permit.issued, permit.finaled].map(day)
   await writeJson('address', site(permit.address ?? '', permit.place ?? ''))
@@ -137,7 +139,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     completion_date: status === 'Completed' && finaled && !(finaled < issued) ? finaled : null,
     improvement_type: find(types, type),
     improvement_status: status,
-    improvement_action: find(actions, type),
+    improvement_action: type === 'ROOF/REROOF' && permit.reroof ? 'Replacement' : find(actions, type),
     contractor_type: null,
   })
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })

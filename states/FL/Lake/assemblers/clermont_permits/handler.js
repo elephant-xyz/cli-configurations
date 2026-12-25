@@ -11,9 +11,13 @@ export function facts(page) {
   const html = page.slice(page.indexOf('<span id="cplMain_lblPermitNo">'), page.indexOf('<div id="cplMain_RadPageViewFees"'))
   const label = id => clean(RegExp('<span id="cplMain_ctl\\d+_lbl' + id + '"[^>]*>([^<]*)</span>').exec(html)?.[1])
   const contractors = Array.from(html.matchAll(/<td[^>]*>CONTRACTOR<\/td><td[^>]*>([^<]*)<\/td>/g), m => clean(m[1]).toUpperCase().replace(/\s+/g, ' '))
+  const description = label('PermitDesc') ?? ''
   return {
     number: clean(/<span id="cplMain_lblPermitNo">([^<]*)</.exec(html)?.[1]),
-    type: label('PermitType'), status: label('PermitStatus'),
+    type: label('PermitType'), subtype: label('PermitSubtype'),
+    // The type ROOF/REROOF has repairs and first roofs too.
+    reroof: /\bRE-? ?ROOF|REPLAC|TEAR ?OFF|REMOV/i.test(description) && !/REPAIR/i.test(description),
+    status: label('PermitStatus'),
     applied: label('PermitAppliedDate'), issued: label('PermitIssuedDate'), finaled: label('PermitFinaledDate'),
     address: clean(/_hlSiteAddress"[^>]*>([^<]*)</.exec(html)?.[1]), place: label('SiteCityStateZip'),
     parcel: clean(/<a [^>]*href="parcel\.aspx\?[^>]*>([^<]*)</.exec(html)?.[1]),
