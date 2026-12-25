@@ -6,6 +6,9 @@ sources:
   permits:
     mode: list
     host: data.cityoforlando.net
+  permit_pages:
+    mode: bulk
+    host: data.cityoforlando.net
   sales_pages:
     mode: bulk
     host: vgispublic.ocpafl.org
@@ -14,6 +17,9 @@ datasets:
     sources: [appraiser]
   permits:
     sources: [permits]
+  all_permits:
+    sources: [permit_pages]
+    assemble: permit_rows
   parcel_sales:
     sources: [sales_pages]
     assemble: split_sales
@@ -26,13 +32,15 @@ transforms:
     dataset: parcels
   permits:
     dataset: permits
+  permit_rows:
+    dataset: all_permits
   sales_bulk:
     dataset: parcel_sales
 publications:
   County: [property]
   Tax: [taxes]
   Sales History: [sales, sales_bulk]
-  Property Improvement: [permits]
+  Property Improvement: [permits, permit_rows]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
@@ -43,3 +51,11 @@ publication_priority:
       hosts: [prc.ocpafl.org]
     - transform: sales_bulk
       hosts: [vgispublic.ocpafl.org]
+  # The daily list has the newer copy of a permit. Every copy already published keeps winning.
+  Property Improvement:
+    - transform: permits
+      hosts: [data.cityoforlando.net]
+      path: /resource/ryhf-m453.json
+    - transform: permit_rows
+      hosts: [data.cityoforlando.net]
+      path: /resource/ryhf-m453.csv
