@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { runHandler } from './run_handler.mjs'
 
 const ID = '1234567890'
-const run = (transform, situs, { impmarket = '$0', buildings = [[], []], more = [] } = {}) => {
+const run = (transform, situs, { impmarket = '$0', buildings = [[], []], more = [], valued = ID } = {}) => {
   const captures = { card: {
     request: { method: 'GET', url: 'https://property.spatialest.com/co/elpaso/api/v1/recordcard/' + ID },
     body: { id: ID, active: true, parcel: { header: { par: ID, header_address: JSON.stringify([situs]) }, sections: {
       0: [[{ id: ID, address_list: JSON.stringify([situs]), legalText: 'TR A SAMPLE SUB FIL NO 1' }],
-        [{ id: ID, landmarket: '$1,000', impmarket, TotMkt: '$1,000', TotAssd_NonSchool: '$100' }, ...more]],
+        [{ id: valued, landmarket: '$1,000', impmarket, TotMkt: '$1,000', TotAssd_NonSchool: '$100' }, ...more]],
       1: [[{ id: ID, CountyUseDescription: 'VACANT RESIDENTIAL LOTS' }]], 2: buildings,
       4: [[{ par: ID, id: 1, name: 'EL PASO COUNTY', entityyear: 2025, parcellevy: '60.5' }]],
     } } },
@@ -35,7 +35,7 @@ for (const transform of ['county', 'tax', 'sales_history'])
     assert.equal((await run(transform, '100 SAMPLE OAK RD', { impmarket: '$5,000', buildings: [[{ id: ID }], []] })).files.normalized_address.street_number, '100')
     for (const [situs, evidence] of [
       ['SAMPLE OAK RD', { impmarket: '$5,000' }], ['SAMPLE OAK RD', { impmarket: null }], ['SAMPLE OAK RD', { buildings: [[{ id: ID }], []] }],
-      ['SAMPLE OAK RD', { buildings: [[], [{ id: ID }]] }], ['SAMPLE OAK RD', { buildings: null }], ['SAMPLE OAK RD', { more: [{ id: ID, impmarket: '$5,000' }] }], ['SAMPLE OAK RD UNIT 5'], ['VIA SAMPLE'], ['UNNAMED RD'],
+      ['SAMPLE OAK RD', { buildings: [[], [{ id: ID }]] }], ['SAMPLE OAK RD', { buildings: null }], ['SAMPLE OAK RD', { more: [{ id: ID, impmarket: '$5,000' }] }], ['SAMPLE OAK RD UNIT 5'], ['VIA SAMPLE'], ['SAMPLE OAK RD', { valued: '1234567891' }], ['SAMPLE DR OR OAK RD'], ['TRACT A SAMPLE RD'], ['TR A SAMPLE RD'], ['N SIDE SAMPLE RD'], ['UNNAMED RD'],
       ['0 SAMPLE OAK RD'], ['SAMPLE AND OAK RD'], ['SAMPLE DR - OAK RD'], ['SAMPLE DR-OAK RD'], ['SAMPLE DR TO OAK RD'], ['PUBLIC WAY'], ['100-29 SAMPLE DR'], ['LOT5 SAMPLE DR'], ['US HWY'], ['PUBLIC RIGHT OF WAY'], ['10-13-65'],
     ]) assert.equal((await run(transform, situs, evidence)).reason, 'NO_HOUSE_NUMBER', situs + ' ' + JSON.stringify(evidence))
     assert.equal((await run(transform, '100 N')).reason, 'INVALID_SITUS_STREET')
