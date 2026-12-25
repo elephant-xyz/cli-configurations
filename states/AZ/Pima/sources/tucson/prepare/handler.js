@@ -27,29 +27,34 @@ const layers = {
 
 export async function fetch({ params, tools }) {
   if (Object.keys(params ?? {}).length) throw Error('Expected no parameters')
+  async function get(url, query) {
+    const response = await tools.http.request({
+      method: 'GET',
+      url,
+      multiValueQueryString: { ...query, f: ['json'] },
+    })
+    if (response.status !== 200) throw Error('Tucson permits HTTP ' + response.status)
+    const data = response.json()
+    if (!data || data.error) throw Error('Tucson permit layer error: ' + url)
+    return { response, data }
+  }
+  // One revision for all layers: a permit can move between them.
+  async function revision() {
+    const edits = []
+    for (const { url } of Object.values(layers)) edits.push((await get(url)).data.editingInfo?.lastEditDate)
+    if (!edits.every(Number.isSafeInteger)) throw Error('Missing Tucson layer revision')
+    return edits.join()
+  }
+  const version = await revision()
   for (const [name, { url, where, outFields }] of Object.entries(layers)) {
-    const get = async (path, query) => {
-      const response = await tools.http.request({
-        method: 'GET',
-        url: url + path,
-        multiValueQueryString: { ...query, f: ['json'] },
-      })
-      if (response.status !== 200) throw Error('Tucson permits HTTP ' + response.status)
-      const data = response.json()
-      if (!data || data.error) throw Error('Tucson permit layer error: ' + name)
-      return { response, data }
-    }
-    const revision = async () => (await get('', {})).data.editingInfo?.lastEditDate
-    const version = await revision()
-    if (!Number.isSafeInteger(version)) throw Error('Missing Tucson layer revision: ' + name)
-    const { response, data: { count } } = await get('/query', { where: [where], returnCountOnly: ['true'] })
+    const { response, data: { count } } = await get(url + '/query', { where: [where], returnCountOnly: ['true'] })
     if (!Number.isSafeInteger(count) || count < 1) throw Error('Missing or empty Tucson layer: ' + name)
     await tools.capture.save(name + '-count', response)
     const names = outFields.split(',')
     let last = 0
     let rows = 0
     for (let page = 1; rows < count; page++) {
-      const { response, data } = await get('/query', {
+      const { response, data } = await get(url + '/query', {
         where: [where + ' AND OBJECTID > ' + last],
         outFields: [outFields],
         orderByFields: ['OBJECTID ASC'],
@@ -70,6 +75,6 @@ export async function fetch({ params, tools }) {
         throw Error('Tucson permit count disagrees with the rows: ' + name)
       await tools.capture.save(name + '-' + String(page).padStart(6, '0'), response)
     }
-    if ((await revision()) !== version) throw Error('The Tucson layer changed while it was read: ' + name)
   }
+  if ((await revision()) !== version) throw Error('A Tucson layer changed while it was read')
 }

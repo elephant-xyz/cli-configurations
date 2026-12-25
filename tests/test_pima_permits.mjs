@@ -73,6 +73,10 @@ test('Tucson: a permit in several layers becomes one record with the refreshed f
   assert.equal(moved.files.normalized_address.postal_code, null)
   assert.ok(!moved.links.some((link) => link.includes('history')))
 
+  const url = 'https://pro.tucsonaz.gov/permitdetails/T3'
+  const linked = await transform('T3', [{ ...records.T3[0], json: { ...records.T3[0].json, PRO_URL: url } }])
+  assert.equal(linked.files.file.original_url, url)
+
   assert.deepEqual(records.T4.map(({ name }) => name), ['current'])
 
   assert.equal((await transform('T3', records.T3)).files.property_improvement.permit_number, 'T3')
@@ -93,8 +97,8 @@ test('Tucson: a layer that is cut short or changes fails', async () => {
   const history = [permit(1, 'T1', older)]
   await assert.rejects(download({ ...none, history }, { count: (rows) => rows.length + 1 }), /Truncated/)
   await assert.rejects(download({ ...none, history }, { more: true }), /disagrees/)
-  let edit = 0
-  await assert.rejects(download({ ...none, history }, { revision: () => ++edit }), /changed/)
+  let edits = 0 // the first layer is edited after all three were checked
+  await assert.rejects(download({ ...none, history }, { revision: () => (++edits === 4 ? 2 : 1) }), /changed/)
   const { ISSUEDATE, ...undated } = history[0]
   await assert.rejects(download({ ...none, history: [undated] }), /Missing Tucson permit field/)
   const captures = (await download({ ...none, history: [1, 2, 3].map((n) => permit(n, 'T' + n, older)) }))

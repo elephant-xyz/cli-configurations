@@ -39,7 +39,7 @@ export async function assemble({ sources, tools, emit }) {
   const send = async (number, history) => {
     const now = current.get(number)
     // An older row for another address, unit or parcel does not support the current one.
-    if (now && ['ADDRESS', 'UNITORSUITE', 'PARCEL'].some((key) => history?.attributes[key] !== now.attributes[key]))
+    if (now && history && ['ADDRESS', 'UNITORSUITE', 'PARCEL'].some((key) => history.attributes[key] !== now.attributes[key]))
       history = null
     const captures = []
     for (const [name, entry] of [['history', history], ['current', now]])
@@ -50,9 +50,9 @@ export async function assemble({ sources, tools, emit }) {
   }
   // One permit can cover several addresses. Take the one the city marks as the main address.
   // Without that mark no address is more right than the others, so the history row is left out.
-  const facts = ({ attributes: { OBJECTID, MAINADDRESS, ...row } }) => JSON.stringify(row)
+  const facts = ({ attributes: { OBJECTID, MAINADDRESS, ...row } }) => JSON.stringify(Object.entries(row).sort())
   const choose = (group) => {
-    if (new Set(group.map(facts)).size === 1) return group[0]
+    if (group.length === 1 || new Set(group.map(facts)).size === 1) return group[0]
     const main = group.filter(({ attributes }) => Number(attributes.MAINADDRESS) === 1)
     return main.length === 1 ? main[0] : null
   }

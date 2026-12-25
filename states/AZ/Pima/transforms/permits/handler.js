@@ -238,8 +238,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await cite('normalized_address')
   await cite('property_improvement')
   // The project valuation is not the permit fee, and the expiry date is not a close date.
-  if (row.PRO_URL === 'https://pro.tucsonaz.gov/activity_search/' + number) {
-    await writeJson('file', { name: 'Tucson permit ' + number, original_url: row.PRO_URL })
+  const page = row.PRO_URL?.trim()
+  if (['activity_search/', 'permitdetails/'].some((path) => page === 'https://pro.tucsonaz.gov/' + path + number)) {
+    await writeJson('file', { name: 'Tucson permit ' + number, original_url: page })
     await link('property_improvement_has_file', 'property_improvement', 'file')
     await cite('file')
   }
