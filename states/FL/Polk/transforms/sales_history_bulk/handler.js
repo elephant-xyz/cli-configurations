@@ -17,8 +17,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (retained && (Number(retained[2]) & 4)) return skip('ALREADY_PUBLISHED_OR_COMPLETED')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
   // Two blanks separate street and city, and one stands before a city without a street. With a second gap the border is not known.
-  const site = /^(?:\s*(\S+(?: \S+)*)\s{2,}|\s+)(\S+(?: \S+)*?)?(?:\s+\d{5}(?:-\d{4})?)?\s*$/.exec(
-    row.PROP_LOCATION.replace(/\s{2,}((?:(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b|#)\s*\S+)/i, ' $1  ')) // a unit after the gap belongs to the street
+  const site = /^(?:\s*(\S+(?: \S+)*)\s{2,}|\s+)((?!(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b|#)\S+(?: \S+)*?)?(?:\s+\d{5}(?:-\d{4})?)?\s*$/i.exec(
+    row.PROP_LOCATION.replace(/\s{2,}((?:(?:(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b|#)\s*\S+(?:\s+|$))+)/i, ' $1  ')) // a unit after the gap belongs to the street
   const physical = address(site?.[1], site?.[2], row.PROP_LOCATION)
   if (!physical.street_name && !physical.city_name && !physical.postal_code) return reject('NO_LOCAL_ADDRESS')
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||

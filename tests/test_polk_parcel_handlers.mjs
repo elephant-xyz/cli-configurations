@@ -54,10 +54,11 @@ for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
     assert.deepEqual(await at('100 SAMPLE RD  LAKELAND'), ['SAMPLE', 'LAKELAND', null])
     assert.deepEqual(await at('100 SAMPLE RD  '), ['SAMPLE', null, null])
     assert.deepEqual(await at('100 SAMPLE RD  Unit A'), ['SAMPLE', null, null])
+    assert.deepEqual(await at('100 SAMPLE RD  BLDG A UNIT B LAKELAND 33801'), [null, 'LAKELAND', '33801'])
     assert.deepEqual(await at('100 SAMPLE RD  Unit A 33801'), ['SAMPLE', null, '33801'])
     assert.deepEqual(await at('100 SAMPLE RD  33801'), ['SAMPLE', null, '33801'])
     // The number of a unit is not a ZIP.
-    for (const line of [' ', '100 SAMPLE RD UNIT 33801', '100 SAMPLE RD Unit 33801', '100 SAMPLE RD UNIT A-33801 ']) assert.equal((await parcel(transform, { PROP_LOCATION: line })).reason, 'NO_LOCAL_ADDRESS')
+    for (const line of [' ', '100 SAMPLE RD UNIT 33801', '100 SAMPLE RD Unit 33801', '100 SAMPLE RD UNIT A-33801 ', ' UNIT SAMPLE RD']) assert.equal((await parcel(transform, { PROP_LOCATION: line })).reason, 'NO_LOCAL_ADDRESS')
   })
 
   test('Polk ' + transform + ': the address forms of the roll', async () => {
