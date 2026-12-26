@@ -20,6 +20,12 @@ const street = (value) =>
       })[word]
   )
 
+// "0000-00-00" is no day.
+const isDay = (text) => {
+  const day = new Date(String(text ?? '').slice(0, 10) + 'T00:00:00Z')
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === text.slice(0, 10)
+}
+
 function address(number, line, city, zip, county, unit = null) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord;
   const words = street(line).split(' ')
@@ -27,7 +33,8 @@ function address(number, line, city, zip, county, unit = null) {
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
-  const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // In "S H 45" (State Highway 45) the S is no direction.
+  const pre = words.length > 1 && !/^S H \d/.test(words.join(' ')) && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
   // TCAD prints "E 38 ST" for East 38th Street.
   const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
   if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
@@ -234,18 +241,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // Listing, divorce and miscellaneous entries alone do not establish a conveyance. A correction repeats an
   // earlier deed; a partition or an assumption of a loan has no exact type here. A deleted or voided deed transferred nothing.
   const transfers = deeds
-    .filter((d) => types[clean(d.deedDescription)] && d.deedDt && !/DELET|VOID/i.test(d.deedType))
+    .filter((d) => types[clean(d.deedDescription)] && isDay(d.deedDt) && !/DELET|VOID/i.test(d.deedType))
     .sort((a, b) => b.deedDt.localeCompare(a.deedDt))
   if (!transfers.length) throw noPublishedTransfer;
   for (const [index, d] of transfers.entries()) {
     const key = 'sales_history_' + index
     const date = d.deedDt.slice(0, 10)
-    if (
-      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-      !Number.isFinite(Date.parse(date)) ||
-      new Date(date).toISOString().slice(0, 10) !== date
-    )
-      throw invalidSourceRecord;
     await writeJson(key, { ownership_transfer_date: date })
     await evidence('deeds', 'sales_history', key)
     // This group allows a single direct edge. Keep every dated conveyance

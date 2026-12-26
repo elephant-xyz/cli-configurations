@@ -131,3 +131,20 @@ test('lot, block and subdivision need one whole lot in the legal description', a
       assert.deepEqual(shown(await certified(group, { tract_or_lot: lot, block, legal_desc: legal })), expected, group + ' roll ' + legal)
   }
 })
+
+test('one missing value or impossible day does not cost the parcel its record', async () => {
+  const earlier = [{ landValue: null }, { landValue: null, improvementValue: null, marketValue: null, appraisedValue: null }]
+  for (const group of ['county', 'tax']) {
+    const { files, reason } = await portal(group, [first], {}, earlier)
+    assert.ok(files, group + ': ' + reason)
+    const values = ({ property_land_amount, property_building_amount, property_market_value_amount, property_assessed_value_amount }) =>
+      [property_land_amount, property_building_amount, property_market_value_amount, property_assessed_value_amount]
+    assert.deepEqual([files.tax_2026, files.tax_2025].map(values), [[10, 20, 30, 30], [null, 20, 30, 30]])
+    assert.equal(files.tax_2024, undefined)
+  }
+  for (const group of ['county', 'sales_history']) {
+    const { files, reason } = await portal(group, [first, deed(2, '0000-00-00'), deed(3, '1970-01-01')])
+    assert.ok(files, group + ': ' + reason)
+    assert.deepEqual(Object.values(files).map((x) => x.ownership_transfer_date).filter(Boolean), ['2020-05-01', '1970-01-01'])
+  }
+})

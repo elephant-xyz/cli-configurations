@@ -27,7 +27,8 @@ function address(number, line, city, zip, county, unit = null) {
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
-  const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // In "S H 45" (State Highway 45) the S is no direction.
+  const pre = words.length > 1 && !/^S H \d/.test(words.join(' ')) && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
   // TCAD prints "E 38 ST" for East 38th Street.
   const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
   if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
@@ -220,17 +221,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     // The district corrected some old years with a negative value. The lexicon refuses it, so leave that year out.
     if ([row.landValue, row.improvementValue, row.marketValue, row.appraisedValue].some((value) => value < 0)) continue
     const key = 'tax_' + row.pYear
-    if (
-      !/^\d{4}$/.test(row.pYear) ||
-      ![row.landValue, row.improvementValue, row.marketValue, row.appraisedValue].every(Number.isFinite)
-    )
-      throw invalidSourceRecord;
+    // A missing value stays empty. A year without any value says nothing.
+    const [land, improvement, market, appraised] =
+      [row.landValue, row.improvementValue, row.marketValue, row.appraisedValue].map((value) => (Number.isFinite(value) ? value : null))
+    if (!/^\d{4}$/.test(row.pYear) || [land, improvement, market, appraised].every((value) => value === null)) continue
     await writeJson(key, {
       tax_year: Number(row.pYear),
-      property_land_amount: row.landValue,
-      property_building_amount: row.improvementValue,
-      property_market_value_amount: row.marketValue,
-      property_assessed_value_amount: row.appraisedValue,
+      property_land_amount: land,
+      property_building_amount: improvement,
+      property_market_value_amount: market,
+      property_assessed_value_amount: appraised,
       monthly_tax_amount: null,
       period_start_date: null,
       period_end_date: null,

@@ -30,7 +30,8 @@ function address(number, line, city, zip, county, unit = null) {
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
-  const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // In "S H 45" (State Highway 45) the S is no direction.
+  const pre = words.length > 1 && !/^S H \d/.test(words.join(' ')) && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
   // TCAD prints "E 38 ST" for East 38th Street.
   const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
   if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')

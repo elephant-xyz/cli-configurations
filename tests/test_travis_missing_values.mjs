@@ -39,6 +39,10 @@ for (const transform of ['county_roll', 'tax_roll']) {
       [{ situs_num: '(HOA - STREET)' }, '-|-|MAPLE|Dr|-|-'],
       [{ situs_street: 'SPACE', situs_street_suffix: 'LN' }, '12|-|SPACE|Ln|-|-'],
       [{ situs_street_prefx: 'N', situs_street: 'INTERSTATE HY 999 BLDG B', situs_street_suffix: '' }, '12|N|INTERSTATE HY 999|-|-|-'],
+      // State Highway 999, not South H 999.
+      [{ situs_street: 'S H 999', situs_street_suffix: '' }, '12|-|S H 999|-|-|-'],
+      [{ situs_street_prefx: 'N', situs_street: 'S H 999', situs_street_suffix: '' }, '12|N|S H 999|-|-|-'],
+      ...['F M 999', 'R M 999', 'U S 999', 'I H 999', 'C R 999'].map((name) => [{ situs_street: name, situs_street_suffix: '' }, `12|-|${name}|-|-|-`]),
       // The column of the street type can hold the direction.
       [{ situs_street: 'STATE HY 999', situs_street_suffix: 'N' }, '12|-|STATE HY 999|-|N|-'],
     ]) {
@@ -113,6 +117,7 @@ test('permits: the address column counts, not the location typed by hand', async
     ['12 MAPLE RD BLDG R2 UNIT 28&31', undefined, '12|-|MAPLE|Rd|-|BLDG R2 UNIT 28&31'],
     ['12 MAPLE RD BLDG FINE_ARTS', undefined, '12|-|MAPLE|Rd|-|BLDG FINE_ARTS'],
     ['12 MAPLE HWY NB UNIT 0', undefined, '12|-|MAPLE HWY NB|-|-|-'],
+    ['12 S H 999', undefined, '12|-|S H 999|-|-|-'],
     ['MAPLE RD', undefined, '-|-|MAPLE|Rd|-|-'],
     ['100 1/2 MAPLE DR', undefined, '100 1/2|-|MAPLE|Dr|-|-'],
     ['100 7/8 MAPLE DR UNIT 2', '100 7/8 MAPLE DRIVE UNIT 2', '100 7/8|-|MAPLE|Dr|-|2'],
