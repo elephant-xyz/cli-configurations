@@ -65,6 +65,9 @@ test('older permits have the whole street in the first field', async () => {
     ['12 MAPLE RD # 4', { UnitOrSuite: '4' }, '12 MAPLE RD # 4 Unit/Suite: 4', '12|-|MAPLE|Rd|-|4'],
     ['12 MAPLE RD APT. 4', {}, '12 MAPLE RD APT. 4', '12|-|MAPLE|Rd|-|4'],
     ['12 MAPLE RD LOT #4', { UnitOrSuite: '#4' }, '12 MAPLE RD LOT #4 Unit/Suite: #4', '12|-|MAPLE|Rd|-|LOT 4'],
+    ['12 MAPLE RD BUILDING 300', {}, '12 MAPLE RD BUILDING 300', '12|-|MAPLE|Rd|-|BUILDING 300'],
+    ['12 N SHELTER RD', {}, '12 N SHELTER RD', '12|N|SHELTER|Rd|-|-'],
+    ['12 N SHELTER RD #4', {}, '12 N SHELTER RD #4', '12|N|SHELTER|Rd|-|4'],
     // Work on a road without a site.
     ['0 W MAPLE HILL RD', {}, '0 W MAPLE HILL RD', '-|W|MAPLE HILL|Rd|-|-'],
     ['12 MAPLE PLACE', { UnitOrSuite: '800', AddressLine3: 'BLDG 300' }, '12 MAPLE PLACE Unit/Suite: 800 BLDG 300', '12|-|MAPLE|Pl|-|BLDG 300 UNIT 800'],
@@ -88,6 +91,7 @@ test('a line that contradicts the other fields is not used', async () => {
     ['12 MAPLE RD #4', { UnitOrSuite: '5' }, '12 MAPLE RD #4 Unit/Suite: 5'],
     ['12 MAPLE RD #4 REAR', {}, '12 MAPLE RD #4 REAR'],
     ['12 MAPLE RD BLDG 300 #800', {}, '12 MAPLE RD BLDG 300 #800'],
+    ['12 MAPLE RD BUILDING 300 #800', {}, '12 MAPLE RD BUILDING 300 #800'],
     ['12 MAPLE RD BLDG 300', { AddressLine3: 'BLDG 400' }, '12 MAPLE RD BLDG 300 BLDG 400'],
     ['12 MAPLE RD', { UnitOrSuite: 'UNIT 4', AddressLine3: 'BLDG 300' }, '12 MAPLE RD Unit/Suite: UNIT 4 BLDG 300'],
     ['12 MAPLE PLACE', { UnitOrSuite: '800', AddressLine3: 'REAR' }, '12 MAPLE PLACE Unit/Suite: 800 REAR'],
