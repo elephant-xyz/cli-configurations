@@ -16,12 +16,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('PARCEL_IDENTIFIER_MISMATCH')
   if (retained && (Number(retained[2]) & 4)) return skip('ALREADY_PUBLISHED_OR_COMPLETED')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
-  // Two blanks separate street and city. With a second gap the border is not known.
-  const site = /^(\S+(?: \S+)*)\s{2,}(\S+(?: \S+)*?)\s+(\d{5}(?:-\d{4})?)$/.exec(row.PROP_LOCATION?.trim())
-  if (!site) return reject('INCOMPLETE_PROPERTY_ADDRESS')
-  // 00xx is vacant residential land and 09xx common land, also in a condominium.
-  const physical = address(site[1], site[2] + ' FL ' + site[3], row.TOT_BLD_VAL === 0 && (/^0[09]\d\d\b/.test(row.DOR_USECD) || !/\bCONDO/i.test(row.SHORT_DESC + ' ' + row.DOR_USECD)))
-  if (!physical) return reject('AMBIGUOUS_PROPERTY_ADDRESS')
+  // Two blanks separate street and city, and one stands before a city without a street. With a second gap the border is not known.
+  const site = /^(?:\s*(\S+(?: \S+)*)\s{2,}|\s+)(\S+(?: \S+)*?)(?:\s+\d{5}(?:-\d{4})?)?\s*$/.exec(row.PROP_LOCATION)
+  const physical = address(site?.[1], site?.[2], row.PROP_LOCATION)
+  if (!physical.street_name && !physical.city_name && !physical.postal_code) return reject('NO_LOCAL_ADDRESS')
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||
       (row.DOR_USECD != null && typeof row.DOR_USECD !== 'string')) return reject('INVALID_PARCEL_DETAILS')
   const legal = row.SHORT_DESC?.replace(/\s+/g, ' ').trim() || null
@@ -112,19 +110,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 }
 
 // Each handler is shipped alone. Preserve street directionals and explicit unit identifiers.
-function address(line, cityZip, vacant) {
-  const city = /^([A-Z][A-Z .'-]*?)[ ,]+(?:FL|FLORIDA)[ ,]+(\d{5})(?:-(\d{4}))?$/.exec(cityZip.trim().toUpperCase())
+// What cannot be read stays null. Only `validate` decides whether the rest is enough.
+function address(line = '', cityText = '', full) {
+  const city = cityText.toUpperCase()
+  const zip = /(?<!(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING|#)\s*#?\s*)\b(3[2-4]\d{3})(?:-(\d{4}))?\s*$/.exec(full)
+  const local = {
+    county_name: 'Polk', state_code: 'FL', country_code: 'US',
+    city_name: /^[A-Z][A-Z .'-]*$/.test(city) && !/^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city) ? city : null,
+    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
+    street_number: null, street_pre_directional_text: null, street_post_directional_text: null,
+    street_name: null, street_suffix_type: null, unit_identifier: null, route_number: null,
+  }
   // Wahneta is the community next to Winter Haven, not a part of the street.
   let street = line.toUpperCase().trim().replace(/\s+/g, ' ').replace(/\.(?= |$)/g, '').replace(/ WAHNETA$/, '')
   const unit = /[ ,]+(?:(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)(?:\s+#?\s*|#|(?=\d))|#\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(street) ??
     // "100 OAK RD 5", "100 OAK DR E J9": the unit follows the suffix without a sign. A numbered road is no unit.
-    /(?<=^\d(?!.*\b(?:HWY|HIGHWAY|US|STATE|COUNTY|SR|CR|(?:OLD|CO|ST) (?:RD|ROAD))\b).+ (?:ST|AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|RD|TER|TRL|WAY)(?: [NS]?[EW]| [NS])?) ([A-Z]?\d+[A-Z]?|[A-Z]-\d+)$/.exec(street)
+    /(?<=^\d(?!.*\b(?:HWY|HIGHWAY|US|STATE|COUNTY|SR|CR|17\/92|(?:OLD|CO|ST) (?:RD|ROAD))\b).+ (?:ST|AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|RD|TER|TRL|WAY)(?: [NS]?[EW]| [NS])?) ([A-Z]?\d+[A-Z]?|[A-Z]-\d+|[A-Z\d]{1,4}(?:(?:,|\/| & )[A-Z\d]{1,4})+)$/.exec(street)
   if (unit) street = street.slice(0, unit.index)
-  // The lexicon accepts a street without a house number for a LandParcel without a building only.
-  const numberless = vacant && !unit && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
-  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !(numberless ? /^(?!(?:.* )?(?:AND|AT|(?<!CUT )OFF?|NEAR) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+| 1\/2)? (?:[A-Z\d '&-]|(?<=(?:HWY|HIGHWAY|US) )17\/92\b)+$/).test(street) ||
-      /\b(?:UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street) ||
-      /^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city[1])) return null
+  const numberless = !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
+  if (!(numberless ? /^(?!(?:.* )?(?:AND|AT|(?<!CUT )OFF?|NEAR) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+| 1\/2)? (?:[A-Z\d '&-]|(?<=(?:HWY|HIGHWAY|US) )17\/92\b)+$/).test(street) ||
+      /\b(?:UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street)) return local
   const parts = street.split(' ')
   const number = numberless ? null : parts.splice(0, parts[1] === '1/2' ? 2 : 1).join(' ')
   const directions = {N:'N',S:'S',E:'E',W:'W',NE:'NE',NW:'NW',SE:'SE',SW:'SW',NORTH:'N',SOUTH:'S',EAST:'E',WEST:'W'}
@@ -140,13 +145,11 @@ function address(line, cityZip, vacant) {
   const pre = parts.length > 1 && directions[parts[0]] ? directions[parts.shift()] : null
   const name = parts.join(' ')
   const road = suffix && !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b))/.test(name) || /^(?:(?:STATE|COUNTY|U ?S|OLD) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US|INTERSTATE|I)[ -]?(?:17 92|\d+(?:[ -]?A|[B-Z])?)$|^AVE(?:NUE)? [A-Z]$/.test(name)
-  if (!(numberless ? road : parseInt(number,10)) || !/[A-Z]/.test(name) || (suffix && !name.includes('&') ? /^[NSEW]\b|\b[NSEW]$|\b[NS][EW]\b/ : /\b[NS]?[EW]\b|\b[NS]\b/).test(name.replace(/^U S |'S\b(?=.)/g, '')) ||
+  if (!(numberless ? road : parseInt(number,10)) || !/[A-Z]/.test(name) || !(suffix ? /^[NSEW]$/ : /^AVE(?:NUE)? [NSEW]$/).test(name) && (suffix && !name.includes('&') ? /^[NSEW]\b|\b[NSEW]$|\b[NS][EW]\b/ : /\b[NS]?[EW]\b|\b[NS]\b/).test(name.replace(/^U S |'S\b/g, '')) ||
       /\b(?:RD|ST|LN|DR|AVE|CT|BLVD|ROAD|DRIVE|STREET) \d+[A-Z]?$/.test(name) && !/^(?:STATE|COUNTY|US|OLD (?:STATE|COUNTY|US|ROAD)) /.test(name))
-    return null
+    return local
   return {
-    county_name: 'Polk', state_code: 'FL', country_code: 'US',
-    city_name: city[1], postal_code: city[2], plus_four_postal_code: city[3] || null,
-    street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
-    street_name: name, street_suffix_type: suffix, unit_identifier: unit?.[1] || null, route_number: null,
+    ...local, street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_name: name, street_suffix_type: suffix, unit_identifier: unit?.[1] || null,
   }
 }

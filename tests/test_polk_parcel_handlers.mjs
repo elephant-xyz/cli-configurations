@@ -21,25 +21,40 @@ function parcel(transform, fields, sales = [deed]) {
 }
 
 for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
-  test('Polk ' + transform + ': only land without a building may lack a house number', async () => {
+  test('Polk ' + transform + ': a street without a house number', async () => {
     for (const [line, name, suffix, post] of [
       ['SAMPLE OAK RD N', 'SAMPLE OAK', 'Rd', 'N'], ['HWY 60 E', 'HWY 60', null, 'E'], ['COUNTY ROAD 540A', 'COUNTY ROAD 540A', null, null],
-      ['5TH ST', '5TH', 'St', null],
+      ['5TH ST', '5TH', 'St', null], ['AVENUE S NW', 'AVENUE S', null, 'NW'], ['E ST', 'E', 'St', null],
     ]) {
-      const { files } = await parcel(transform, { PROP_LOCATION: line + '  FORT MEADE 33841' })
+      const { files } = await parcel(transform, { PROP_LOCATION: line + '  FORT MEADE 33841', TOT_BLD_VAL: 5 })
       assert.equal(files?.property.property_type, 'LandParcel', line)
       assert.equal(files.address.street_number, null)
       assert.deepEqual([files.address.street_name, files.address.street_suffix_type, files.address.street_post_directional_text], [name, suffix, post])
     }
-    for (const [line, value] of [
-      ['SAMPLE OAK RD', 5], ['SAMPLE OAK RD', null], ['SAMPLE OAK', 0], ['AVENUE S NW', 0], ['AVENUE', 0], ['I 4 AND SR 33', 0], ['0 SAMPLE OAK RD', 0], ['100-110SAMPLE RD', 0],
-      ['SAMPLE OAK RD LOT 5', 0], ['LOT5 SAMPLE RD', 0], ['N 0 SAMPLE RD', 0], ['N OF LAKE SAMPLE RD', 0], ['OFF SAMPLE RD', 0], ['SAMPLE OAK RD & ELM RD', 0], ['SAMPLE OAK RD AND ELM RD', 0], ['UNKNOWN RD', 0], ['US HWY', 0],
-    ]) assert.deepEqual(await parcel(transform, { PROP_LOCATION: line + '  FORT MEADE 33841', TOT_BLD_VAL: value }),
-      { kind: 'reject', reason: 'AMBIGUOUS_PROPERTY_ADDRESS' }, line)
-    for (const fields of [{ SHORT_DESC: 'SAMPLE CONDOMINIUM UNIT 12', DOR_USECD: '1000 (Vacant Commercial)' }, { DOR_USECD: '0400 (Condominium)' }])
-      assert.equal((await parcel(transform, { PROP_LOCATION: 'SAMPLE OAK RD  LAKELAND 33801', ...fields })).reason, 'AMBIGUOUS_PROPERTY_ADDRESS')
-    for (const line of [' FROSTPROOF 33843', '100 SAMPLE OAK RD  WINTER  HAVEN 33880', '100 SAMPLE  OAK RD  LAKELAND 33801'])
-      assert.equal((await parcel(transform, { PROP_LOCATION: line })).reason, 'INCOMPLETE_PROPERTY_ADDRESS', line)
+    assert.equal((await parcel(transform, { PROP_LOCATION: 'SAMPLE OAK RD LOT 5  FORT MEADE 33841' })).files.address.unit_identifier, '5')
+  })
+
+  test('Polk ' + transform + ': without a clear street only the city and ZIP are written', async () => {
+    for (const [line, city_name = 'FORT MEADE', postal_code = '33841'] of [
+      ...['SAMPLE OAK', 'AVENUE', 'I 4 AND SR 33', '0 SAMPLE OAK RD', '100-110SAMPLE RD', 'LOT5 SAMPLE RD', 'N 0 SAMPLE RD', 'N OF LAKE SAMPLE RD',
+        'OFF SAMPLE RD', 'SAMPLE OAK RD & ELM RD', 'SAMPLE OAK RD AND ELM RD', 'UNKNOWN RD', 'US HWY', '100 SAMPLE ST E A', '100 SAMPLE ST NE 1-4',
+        '100 HWY 27 LN 38', '100 S S B SAMPLE RD', '100 COUNTY RD 5 E A', '100 E', '100 OAK ST N & ELM RD', '100 CO RD 123', '100 ST RD 60', '100 SAMPLE RD 17/92',
+      ].map(street => [street + '  FORT MEADE 33841']),
+      [' FROSTPROOF 33843', 'FROSTPROOF', '33843'],
+      ['100 SAMPLE OAK RD  WINTER  HAVEN 33880', null, '33880'], ['100 SAMPLE OAK RD LAKELAND 33801', null, '33801'],
+    ]) assert.deepEqual((await parcel(transform, { PROP_LOCATION: line })).files?.address, {
+      county_name: 'Polk', state_code: 'FL', country_code: 'US', city_name, postal_code, plus_four_postal_code: null,
+      street_number: null, street_pre_directional_text: null, street_post_directional_text: null,
+      street_name: null, street_suffix_type: null, unit_identifier: null, route_number: null,
+    }, line)
+    const at = async line => {
+      const { files } = await parcel(transform, { PROP_LOCATION: line })
+      return [files?.address.street_name, files?.address.city_name, files?.address.postal_code]
+    }
+    assert.deepEqual(await at('100 SAMPLE RD  LAKELAND'), ['SAMPLE', 'LAKELAND', null])
+    assert.deepEqual(await at('100 SAMPLE RD  33801'), ['SAMPLE', null, '33801'])
+    // The number of a unit is not a ZIP.
+    for (const line of [' ', '100 SAMPLE RD UNIT 33801']) assert.equal((await parcel(transform, { PROP_LOCATION: line })).reason, 'NO_LOCAL_ADDRESS')
   })
 
   test('Polk ' + transform + ': the address forms of the roll', async () => {
@@ -49,7 +64,10 @@ for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
       ['100 SAMPLE RD E-6', '100', null, 'SAMPLE', 'Rd', null, 'E-6'], ['100 OLD ROAD 9 APT 9', '100', null, 'OLD ROAD 9', null, null, '9'],
       ['100 OLD STATE ROAD 9', '100', null, 'OLD STATE ROAD 9', null, null, null], ["100 SAMPLE'S MNR", '100', null, "SAMPLE'S MNR", null, null, null],
       ['100 R E SAMPLE RD', '100', null, 'R E SAMPLE', 'Rd', null, null], ['100 1/2 SAMPLE ST E', '100 1/2', null, 'SAMPLE', 'St', 'E', null],
-      ['100 SAMPLE NE', '100', null, 'SAMPLE', null, 'NE', null], ['100 US HIGHWAY 17/92 N', '100', null, 'US HIGHWAY 17/92', null, 'N', null],
+      ['100 SAMPLE NE', '100', null, 'SAMPLE', null, 'NE', null], ['100 AVENUE E SW', '100', null, 'AVENUE E', null, 'SW', null],
+      ['100 AVENUE E', '100', null, 'AVENUE E', null, null, null], ['100 E ST', '100', null, 'E', 'St', null, null], ["100 SAMPLE'S AVE", '100', null, "SAMPLE'S", 'Ave', null, null],
+      ['100 SAMPLE ST S C & D', '100', null, 'SAMPLE', 'St', 'S', 'C & D'], ['100 SAMPLE CT 3485/6', '100', null, 'SAMPLE', 'Ct', null, '3485/6'],
+      ['100 SAMPLE DR A/B', '100', null, 'SAMPLE', 'Dr', null, 'A/B'], ['100 SAMPLE ST 1,2,3', '100', null, 'SAMPLE', 'St', null, '1,2,3'], ['100 US HIGHWAY 17/92 N', '100', null, 'US HIGHWAY 17/92', null, 'N', null],
       ['100 6TH TER E WAHNETA', '100', null, '6TH', 'Ter', 'E', null], ['100 AVENUE A W WAHNETA', '100', null, 'AVENUE A', null, 'W', null],
       ['AVENUE K SE', null, null, 'AVENUE K', null, 'SE', null, 0], ['AVE T NE', null, null, 'AVE T', null, 'NE', null, 0],
       ['INTERSTATE 4 W', null, null, 'INTERSTATE 4', null, 'W', null, 0], ['I 4 W', null, null, 'I 4', null, 'W', null, 0],
@@ -63,13 +81,6 @@ for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
       assert.deepEqual([at.street_number, at.street_pre_directional_text, at.street_name, at.street_suffix_type, at.street_post_directional_text, at.unit_identifier],
         [number, pre, name, suffix, post, unit], line)
     }
-    for (const line of ['100 AVENUE E', '100 AVENUE E SW', '100 E ST', '100 SAMPLE ST E A', '100 SAMPLE ST S C & D', '100 SAMPLE CT 3485/6', '100 SAMPLE DR A/B',
-      '100 SAMPLE ST NE 1-4', '100 HWY 27 LN 38', '100 S S B SAMPLE RD', '100 COUNTY RD 5 E A', '100 E', "100 SAMPLE'S AVE", '100 OAK ST N & ELM RD', '100 CO RD 123', '100 ST RD 60', '100 SAMPLE RD 17/92'])
-      assert.equal((await parcel(transform, { PROP_LOCATION: line + '  WINTER HAVEN 33880', TOT_BLD_VAL: 5 })).reason, 'AMBIGUOUS_PROPERTY_ADDRESS', line)
-    const lot = { PROP_LOCATION: 'HIGHWAY 630 E  LAKE WALES 33898', SHORT_DESC: 'SAMPLE RESORT A CONDOMINIUM LOT 5' }
-    assert.equal((await parcel(transform, { ...lot, DOR_USECD: '0044 (Vac. Condo/RV Lot)' })).files?.address.street_name, 'HIGHWAY 630')
-    assert.equal((await parcel(transform, { ...lot, DOR_USECD: '1000 (Vacant Commercial)' })).kind, 'reject')
-    assert.equal((await parcel(transform, { ...lot, DOR_USECD: '09' })).kind, 'reject')
     assert.equal((await parcel(transform, { PROP_LOCATION: '100 SAMPLE EAST  LAKELAND 33801' })).files.address.street_name, 'SAMPLE EAST')
   })
 
@@ -100,4 +111,37 @@ test('Polk sales_history_bulk: several deeds on the latest day', async () => {
   assert.deepEqual([nominal?.sales_history, nominal?.sales_history_2, nominal?.sales_history_3].map(s => s?.purchase_price_amount), [1000, 100, 500])
   for (const rows of [[at(1000), at(2000)], [at(100), at(1000), at(2000)]])
     assert.equal((await parcel('sales_history_bulk', {}, rows)).reason, 'AMBIGUOUS_LATEST_DEED')
+})
+
+test('Polk permit: the units and half numbers of the Lakeland list', async () => {
+  const id = '00000000-0000-0000-0000-000000000001'
+  const permit = (SITE_ADDR, place) => {
+    const row = {
+      GLOBALID: id, TYPE: 'Permit', PERMIT_NO: 'BLD20-00001', ISSUED: Date.UTC(2020, 5, 11, 12), PERMITORPROJECTTYPE: 'ROOF', APPLIED: null,
+      APPROVED: null, JOBVALUE: 1, SITE_ADDR, SITE_CITY: 'Lakeland', SITE_STATE: 'FL', SITE_ZIP: '33801', ...place,
+    }
+    return runHandler('FL/Polk/transforms/permit', { permit: {
+      request: {
+        method: 'GET', url: 'https://services1.arcgis.com/mcbQY5xNGGGM1vBX/arcgis/rest/services/IMS_Projects_Permits/FeatureServer/6/query',
+        multiValueQueryString: { f: ['json'], where: ["TYPE = 'Permit' AND GLOBALID = '" + id + "'"], returnGeometry: ['false'], outFields: [Object.keys(row).join()] },
+      },
+      body: { features: [{ attributes: row }] },
+    } }, { captures: { request_identifier: id } })
+  }
+  for (const [line, number, name, suffix, post, unit] of [
+    ['100 SAMPLE OAK RD # H-       4', '100', 'SAMPLE OAK', 'Rd', null, 'H-4'], ['100 SAMPLE AVE S # B      992', '100', 'SAMPLE', 'Ave', 'S', 'B 992'],
+    ['100 SAMPLE AVE # 8 VCTRY', '100', 'SAMPLE', 'Ave', null, '8 VCTRY'], ['100 SAMPLE AVE APT 5', '100', 'SAMPLE', 'Ave', null, '5'],
+    ['100 1/2 SAMPLE ST W', '100 1/2', 'SAMPLE', 'St', 'W', null], ['100 SAMPLE  N', '100', 'SAMPLE', null, 'N', null],
+    ['100 E ST', '100', 'E', 'St', null, null], ['SAMPLE OAK', null, null, null, null, null], ['100 AVENUE N SW', '100', 'AVENUE N', null, 'SW', null],
+    ['SAMPLE RD', null, 'SAMPLE', 'Rd', null, null], ['100 SAMPLE- RD', '100', 'SAMPLE-', 'Rd', null, null], ['100 UNKNOWN RD', null, null, null, null, null],
+  ]) {
+    const at = (await permit(line)).files?.address ?? {}
+    assert.deepEqual([at.street_number, at.street_name, at.street_suffix_type, at.street_post_directional_text, at.unit_identifier, at.city_name, at.postal_code],
+      [number, name, suffix, post, unit, 'LAKELAND', '33801'], line)
+  }
+  assert.equal((await permit('100 SAMPLE RD', { SITE_CITY: ' ', SITE_ZIP: '' })).files.address.street_name, 'SAMPLE')
+  assert.equal((await permit('100 SAMPLE RD', { SITE_CITY: null, SITE_STATE: null, SITE_ZIP: null })).files.address.street_name, 'SAMPLE')
+  assert.equal((await permit(null)).files.address.city_name, 'LAKELAND')
+  for (const place of [{ SITE_CITY: ' ', SITE_ZIP: '' }, { SITE_STATE: 'GA' }])
+    assert.equal((await permit(' ', place)).reason, 'NO_LOCAL_ADDRESS')
 })

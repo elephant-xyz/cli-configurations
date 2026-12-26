@@ -56,11 +56,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const issued = localDate(row.ISSUED)
   const applied = localDate(row.APPLIED)
   if (!issued || (row.APPLIED != null && (!applied || applied > issued))) return reject('INVALID_PERMIT_DATES')
-  if (typeof row.SITE_ADDR !== 'string' || typeof row.SITE_CITY !== 'string' ||
-      !row.SITE_CITY.trim() || row.SITE_STATE !== 'FL' || typeof row.SITE_ZIP !== 'string')
-    return reject('INCOMPLETE_PERMIT_ADDRESS')
-  const site = address(row.SITE_ADDR, [row.SITE_CITY, row.SITE_STATE, row.SITE_ZIP].join(' '))
-  if (!site) return reject('AMBIGUOUS_PERMIT_ADDRESS')
+  // An address in another state is not the property's.
+  const [line, city, zip] = ['SITE_ADDR', 'SITE_CITY', 'SITE_ZIP'].map(key => (row.SITE_STATE ?? 'FL') === 'FL' && row[key] || '')
+  const site = address(line, city.trim().toUpperCase(), zip.trim())
+  if (!site.street_name && !site.city_name && !site.postal_code) return reject('NO_LOCAL_ADDRESS')
   if (typeof row.PERMITORPROJECTTYPE !== 'string') return reject('INVALID_PERMIT_TYPE')
   const label = row.PERMITORPROJECTTYPE.trim().toUpperCase()
   const permit = {
@@ -82,16 +81,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permit)
 }
 
-function address(line, cityZip) {
-  const city = /^([A-Z][A-Z .'-]*?)[ ,]+(?:FL|FLORIDA)[ ,]+(\d{5})(?:-(\d{4}))?$/.exec(cityZip.trim().toUpperCase())
-  let street = line.toUpperCase().trim().replace(/\s+/g, ' ').replace(/\.(?= |$)/g, '')
-  const unit = /[ ,]+(?:(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)(?:\s+#?\s*|#|(?=\d))|#\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(street)
+// What cannot be read stays null. Only `validate` decides whether the rest is enough.
+function address(line, city, postal) {
+  const zip = /^(3[2-4]\d{3})(?:-(\d{4}))?$/.exec(postal)
+  const local = {
+    county_name: 'Polk', state_code: 'FL', country_code: 'US',
+    city_name: /^[A-Z][A-Z .'-]*$/.test(city) && !/^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city) ? city : null,
+    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
+    street_number: null, street_pre_directional_text: null, street_post_directional_text: null,
+    street_name: null, street_suffix_type: null, unit_identifier: null, route_number: null,
+  }
+  let street = line.toUpperCase().trim().replace(/\s+/g, ' ').replace(/\.(?= |$)/g, '').replace(/(?<=#.*)- (?=\w+$)/, '-')
+  const unit = /[ ,]+(?:(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)(?:\s+#?\s*|#|(?=\d))|#\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(street) ??
+    /[ ,]+#\s*([A-Z0-9][A-Z0-9 -]*)$/.exec(street) // as printed: # B      992
   if (unit) street = street.slice(0, unit.index)
-  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !/^\d+[A-Z]?(?:-\d+)? [A-Z\d '&-]+$/.test(street) ||
-      /\b(?:REDACTED|CONFIDENTIAL|EXEMPT|TEST|UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street) ||
-      /^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city[1])) return null
+  const numberless = !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
+  if (!(numberless ? /^(?!(?:.* )?(?:AND|AT|(?<!CUT )OFF?|NEAR) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+| 1\/2)? [A-Z\d '&-]+$/).test(street) ||
+      /\b(?:REDACTED|CONFIDENTIAL|EXEMPT|TEST|UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street)) return local
   const parts = street.split(' ')
-  const number = parts.shift()
+  const number = numberless ? null : parts.splice(0, parts[1] === '1/2' ? 2 : 1).join(' ')
   const directions = {N:'N',S:'S',E:'E',W:'W',NE:'NE',NW:'NW',SE:'SE',SW:'SW',NORTH:'N',SOUTH:'S',EAST:'E',WEST:'W'}
   const suffixes = {
     STREET:'St', AVENUE:'Ave', BOULEVARD:'Blvd', CIRCLE:'Cir', COURT:'Ct', DRIVE:'Dr', HIGHWAY:'Hwy',
@@ -100,17 +108,15 @@ function address(line, cityZip) {
     WALK:'Walk', BEND:'Bnd', TRACE:'Trce', EXPRESSWAY:'Expy', PLAZA:'Plz', GARDENS:'Gdns', GROVE:'Grv'
   }
   for (const code of Object.values(suffixes)) suffixes[code.toUpperCase()] = code
-  const post = parts.length > 2 && directions[parts.at(-1)] ? directions[parts.pop()] : null
+  const post = (parts.length > 2 || parts.length > 1 && !directions[parts[0]] && !suffixes[parts[0]] && parts[1].length < 3) && directions[parts.at(-1)] ? directions[parts.pop()] : null
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
   const pre = parts.length > 1 && directions[parts[0]] ? directions[parts.shift()] : null
   const name = parts.join(' ')
-  if (!parseInt(number,10) || !/[A-Z]/.test(name) || /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
+  if (!(numberless ? suffix && !/^\d(?!\d*(?:ST|ND|RD|TH)\b)/.test(name) : parseInt(number,10)) || !/[A-Z]/.test(name) || !(suffix ? /^[NSEW]$/ : /^AVE(?:NUE)? [NSEW]$/).test(name) && /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
       /\b(?:RD|ST|LN|DR|AVE|CT|BLVD|ROAD|DRIVE|STREET) \d+[A-Z]?$/.test(name) && !/^(?:STATE|COUNTY|US) /.test(name))
-    return null
+    return local
   return {
-    county_name: 'Polk', state_code: 'FL', country_code: 'US',
-    city_name: city[1], postal_code: city[2], plus_four_postal_code: city[3] || null,
-    street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    ...local, street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
     street_name: name, street_suffix_type: suffix, unit_identifier: unit?.[1] || null, route_number: /^(?:(?:US|STATE|COUNTY) )?(?:HWY|HIGHWAY|ROAD|RD) (\d+[A-Z]?)$/.exec(name)?.[1] || null,
   }
 }
