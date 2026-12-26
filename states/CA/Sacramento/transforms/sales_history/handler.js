@@ -8,21 +8,20 @@ function address(line, city, postal, unit, vacant) {
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '')
-    // The unit has its own column, sometimes without a sign: "100 OAK RD     2".
-    .replace(/ {3,}([A-Z]?\d+[A-Z]?)$/, ' # $1').replace(/\s+/g, ' ')
-  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
+  // The unit has its own column, sometimes without a sign: "100 OAK RD     2".
+  const secondary = /(?:,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*|(?<!\b(?:HWY|HIGHWAY|INTERSTATE) *) {3,}(?=[A-Z]?\d+[A-Z]?$))([A-Z0-9-]+)$/.exec(street)
   // The roll prints 0 in Unit for "no unit".
   const noUnit = /^0+$/.test(clean(unit))
   const separate = noUnit ? null : clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
   // Unit is the unit of the condominium plan, as in the legal description. The unit in the address line comes first.
   const identifier = secondary?.[1] ?? separate ?? null
-  if (secondary) street = street.slice(0, secondary.index)
+  street = street.slice(0, secondary?.index).replace(/\s+/g, ' ')
   // A leading blank is an empty house number. The lexicon accepts that for land without a building only.
   const numberless = vacant && /^\s/.test(line) && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
   if (!town || !/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town) || !zip || !/^9[56]/.test(zip[1]) ||
       !(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]?(?: 1\/2)? [A-Z0-9][A-Z0-9 '-]*$/).test(street) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
-      (identifier != null && (/^0+$/.test(identifier) || (noUnit && !/\d|^[A-Z]{1,2}$/.test(identifier)) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
+      (identifier != null && (/^0+$/.test(identifier) || ((noUnit || secondary && separate && separate !== identifier) && !/\d|^[A-Z]{1,2}$/.test(identifier)) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
     return { reason: 'INVALID_SITUS_ADDRESS' }
   const tokens = street.split(' ')
   const number = numberless ? null : tokens[1] === '1/2' ? tokens.splice(0, 2).join(' ') : tokens.shift()
@@ -33,11 +32,12 @@ function address(line, city, postal, unit, vacant) {
   const suffixes = 'St Ave Rd Blvd Way Dr Pl Ct Ln Cir Hwy Pkwy Ter Loop Trl Sq Aly Expy Plz Mall Walk Path'.split(' ')
   // Land without a number has more short forms.
   const short = { WY: 'Way', AV: 'Ave', BL: 'Blvd', CR: 'Cir', PW: 'Pkwy', PWY: 'Pkwy', BYP: 'Byp' }
-  const suffix = expanded[tokens.at(-1)] ?? (numberless ? short[tokens.at(-1)] : null) ?? suffixes.find(s => s.toUpperCase() === tokens.at(-1))
+  const last = tokens.at(-1)
+  const suffix = expanded[last] ?? (numberless ? short[last] : null) ?? suffixes.find(s => s.toUpperCase() === last)
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if ((numberless && (!(suffix || /^(?:BROADWAY|INTERSTATE \d+|(?:(?:U ?S|STATE) )?(?:HWY|HIGHWAY) \d+)$/.test(name)) || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || /^(?!(?:U ?S|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || /\b(?:NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$/.test(name) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
+  if ((numberless && (!(suffix || /^(?:BROADWAY|INTERSTATE \d+|(?:(?:U ?S|STATE) )?(?:HWY|HIGHWAY) \d+)$/.test(name)) || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || /^(?!(?:U ?S|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || (suffix ? /\b[NS][EW]\b|^[NSEW]\b|\b[NSEW]$/ : /\b(?:[NS]?[EW]|[NS])\b/).test(name.replace(/^U S /, '')) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
     return { reason: 'AMBIGUOUS_STREET_NAME' }
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,

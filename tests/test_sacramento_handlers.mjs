@@ -78,12 +78,15 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     assert.equal((await parcel(transform, '100 SAM S OAK LN')).files?.normalized_address.street_name, 'SAM S OAK')
     assert.equal((await parcel(transform, '308 1/2 SAMPLE ST')).files?.normalized_address.street_number, '308 1/2')
     // the lexicon refuses E, N, S and W as the name of a street
-    for (const line of ['100 E ST', '100 W E ST', '100 SAMPLE N CIR', '100 SAMPLE NE OAK LN'])
+    for (const line of ['100 SAMPLE LN E 2', '100 E ST', '100 W E ST', '100 SAMPLE N CIR', '100 SAMPLE NE OAK LN'])
       assert.equal((await parcel(transform, line)).reason, 'AMBIGUOUS_STREET_NAME', line)
   })
 
   test('Sacramento ' + transform + ': unclear units stay rejected', async () => {
     assert.equal((await parcel(transform, '100 SAMPLE OAK WAY   # IRRMTR', { unit: '0' })).kind, 'reject')
+    assert.equal((await parcel(transform, '100 SAMPLE OAK WAY   # IRRMTR', { unit: '131' })).kind, 'reject')
+    assert.equal((await parcel(transform, '100 SAMPLE OAK WAY   #   12')).files?.normalized_address.unit_identifier, '12')
+    assert.equal((await parcel(transform, '100 STATE HWY    99', { unit: '0' })).files?.normalized_address.street_name, 'STATE HWY 99')
   })
 }
 
