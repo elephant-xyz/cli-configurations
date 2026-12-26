@@ -26,7 +26,8 @@ function site(tables) {
   }
   return { asked, saved, tools: { http: { request }, capture: { save: async (name, response) => { saved.push({ name, request: response.request, rows: response.json() }) } } } }
 }
-async function join(saved, params) {
+const once = { only_missing_from_first_join: true }
+async function join(saved, params = once) {
   const records = []
   await assemble({
     sources: { wcad_repeated: [{ captures: saved }] }, params,
@@ -67,7 +68,7 @@ test('a roll that changes while it is read is read again', async () => {
 test('an account is joined when its equal rows were the only reason that it has no tax record', async () => {
   const { saved, tools } = site(tables)
   await fetch({ params: { verification_ids: ids }, tools })
-  const records = await join(saved, { verification_ids: ids })
+  const records = await join(saved, { ...once, verification_ids: ids })
   assert.deepEqual(records.map((r) => [r.record_key, r.parcel.parcel_identifier, r.captures.map((c) => [c.name, c.json.length])]), [
     ['R000002', 'R000002', [['certified', 1], ['parcel', 1]]], ['R000003', 'R000003', [['certified', 1], ['parcel', 1]]],
   ])
@@ -77,18 +78,26 @@ test('an account is joined when its equal rows were the only reason that it has 
   assert.deepEqual([files.tax.property_market_value_amount, files.normalized_address.street_name], [30, 'MAPLE'])
 })
 
+// Such a county has these tax records from by_account.
+test('a county without the one-time setting gets nothing', async () => {
+  const { saved, tools } = site(tables)
+  await fetch({ params: {}, tools })
+  for (const params of [undefined, {}, { verification_ids: ids }, { only_missing_from_first_join: 'true' }])
+    assert.deepEqual(await join(saved, params ?? null), [])
+})
+
 test('other accounts than the ones without a tax record stop the join', async () => {
   const { saved, tools } = site(tables)
   await fetch({ params: {}, tools })
   const digest = createHash('sha256').update('R000002\nR000003').digest('hex')
-  await assert.rejects(join(saved, {}), new RegExp('2 accounts.*' + digest))
+  await assert.rejects(join(saved), new RegExp('2 accounts.*' + digest))
 })
 
 test('an account that the roll states once is never joined', async () => {
   const { saved, tools } = site(tables)
   await fetch({ params: {}, tools })
   saved[0].rows = tables['ai3c-c9pf'].slice(0, 3)
-  await assert.rejects(join(saved, { verification_ids: ids }), /R000001/)
+  await assert.rejects(join(saved, { ...once, verification_ids: ids }), /R000001/)
 })
 
 // The CLI gives a transform no file but its own, so this one is a copy.

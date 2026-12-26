@@ -3,6 +3,10 @@
 // joined an account only when the parcel table had exactly one row for it. The same rule finds these accounts
 // here, so none of them has a tax record. The roll repeats a property for each section of a manufactured home;
 // those rows are equal in every column, so equal rows are one row.
+//
+// For one use, on a node whose first join is older than #865. Since then by_account keeps the roll of these accounts,
+// so any other node would have their tax records twice. Without the assembly setting
+// params: {only_missing_from_first_join: true} nothing is joined.
 import { createHash } from 'node:crypto'
 
 const SOURCE = 'wcad_repeated'
@@ -12,6 +16,7 @@ const SOURCE = 'wcad_repeated'
 const EXPECTED = { count: 1902, sha256: '748504b8b93f587cbc30b23f619d9019cebdc79ef0d636b6168f3c76c457039e' }
 
 export async function assemble({ sources, params, tools, emit }) {
+  if (params?.only_missing_from_first_join !== true) return console.log('only_missing_from_first_join is not set: nothing to join')
   const inputs = sources[SOURCE]
   if (inputs?.length !== 1 || !inputs[0].captures?.length) throw Error('Expected one bulk download')
   // Id -> its rows, with the page and the place of each.

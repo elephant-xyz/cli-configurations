@@ -17,6 +17,9 @@ datasets:
     sources:
     - wcad
     assemble: by_account
+  # One time, for a node that joined wcad before #865. It joins nothing unless the node's settings have
+  # assembly.wcad_repeated.params.only_missing_from_first_join: true. To be removed, with its source and transform,
+  # when Atlas shows the records.
   wcad_repeated:
     sources:
     - wcad_repeated
