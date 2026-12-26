@@ -61,6 +61,11 @@ const csv = (row) => {
 }
 
 const land = { PC: '0000', BLDGCOUNT: 0 }
+// Without a clear street only the city and ZIP are written.
+const unclear = {
+  street_number: null, street_pre_directional_text: null, street_name: null, street_suffix_type: null,
+  street_post_directional_text: null, unit_identifier: null, city_name: 'DAYTONA BEACH', postal_code: '32114',
+}
 const cases = [
   ['plain address', {}, { street_number: '100', street_name: 'SAMPLE OAK', street_suffix_type: 'Dr' }],
   ['unit printed first', { PC: '0400', UNITNO: '5D', ADDRFULL: '5D-100 SAMPLE OAK DR' }, { street_number: '100', unit_identifier: '5D' }],
@@ -84,19 +89,29 @@ const cases = [
   ['land on Lake Drive', { ...land, ADRNO: '', ADRSTR: 'LAKE', ADDRFULL: 'LAKE DR' }, { street_name: 'LAKE' }],
   ['a street that only starts like a note', { ADRSTR: 'NO STRESS', ADDRFULL: '100 NO STRESS DR' }, { street_name: 'NO STRESS' }],
 
-  ['building without a number', { ADRNO: '', ADDRFULL: 'SAMPLE OAK DR' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['building numbered 0', { ADRNO: 0, ADDRFULL: '0 SAMPLE OAK DR' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['condo without a unit', { PC: '0400' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['malformed unit', { UNITNO: 'ET AL', ADDRFULL: 'ET AL-100 SAMPLE OAK DR' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['unit that is a street word', { UNITNO: 'AV', ADDRFULL: 'AV-100 SAMPLE OAK DR' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['conflicting full address', { ADDRFULL: '102 SAMPLE OAK DR' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['longer street that ends in the unit', { UNITNO: 'S', ADRSUF: '', ADDRFULL: '100 SAMPLE OAKS' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['road without access', { ...land, ADRNO: '', ADRSTR: 'SR 44 (NO ACCESS)', ADRSUF: '', ADDRFULL: 'SR 44 (NO ACCESS)' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['malformed city', { CITYNAME: 'COUNTY SPLIT 022' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['city the lexicon refuses', { CITYNAME: 'PT. ORANGE' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['street name the lexicon refuses', { ADRSTR: 'AVENUE W', ADRSUF: '', ADDRFULL: '100 AVENUE W' }, 'NO_UNAMBIGUOUS_SITUS'],
-  ['a note with a number', { ADRSTR: 'NO STREET', ADRSUF: '', ADDRFULL: '100 NO STREET' }, 'NO_STREET_ADDRESS'],
-  ['malformed ZIP', { ZIP1: '99999' }, 'NO_UNAMBIGUOUS_SITUS'],
+  ['building without a number', { ADRNO: '', ADDRFULL: 'SAMPLE OAK DR' }, { street_number: null, street_name: 'SAMPLE OAK' }],
+  ['building numbered 0', { ADRNO: 0, ADDRFULL: '0 SAMPLE OAK DR' }, { street_number: null, street_name: 'SAMPLE OAK' }],
+  ['condo without a unit', { PC: '0400' }, { street_number: '100', street_name: 'SAMPLE OAK', unit_identifier: null }],
+  ['malformed unit', { UNITNO: 'ET AL', ADDRFULL: 'ET AL-100 SAMPLE OAK DR' }, { street_number: '100', street_name: 'SAMPLE OAK', unit_identifier: null }],
+  ['unit that is a street word', { UNITNO: 'AV', ADDRFULL: 'AV-100 SAMPLE OAK DR' }, { street_number: '100', street_name: 'SAMPLE OAK', unit_identifier: null }],
+  ['conflicting full address', { ADDRFULL: '102 SAMPLE OAK DR' }, unclear],
+  ['longer street that ends in the unit', { UNITNO: 'S', ADRSUF: '', ADDRFULL: '100 SAMPLE OAKS' }, unclear],
+  ['road without access', { ...land, ADRNO: '', ADRSTR: 'SR 44 (NO ACCESS)', ADRSUF: '', ADDRFULL: 'SR 44 (NO ACCESS)' }, unclear],
+  ['malformed city', { CITYNAME: 'COUNTY SPLIT 022' }, { street_name: 'SAMPLE OAK', city_name: null, postal_code: '32114' }],
+  ['city the lexicon refuses', { CITYNAME: 'PT. ORANGE' }, { street_name: 'SAMPLE OAK', city_name: null }],
+  ['a street named by a letter', { ADRSTR: 'AVENUE W', ADRSUF: '', ADDRFULL: '100 AVENUE W' }, { street_number: '100', street_name: 'AVENUE W' }],
+  ['a second house number in the unit', { UNITNO: '& 102', ADDRFULL: '& 102-100 SAMPLE OAK DR' }, { street_number: '100', street_name: 'SAMPLE OAK', unit_identifier: null }],
+  ['half a house number', { UNITNO: '1/2', ADDRFULL: '1/2-100 SAMPLE OAK DR' }, { street_number: '100', unit_identifier: '1/2' }],
+  ['street name the lexicon refuses', { ADRSTR: 'SAMPLE W', ADRSUF: '', ADDRFULL: '100 SAMPLE W' }, unclear],
+  ['a note with a number', { ADRSTR: 'NO STREET', ADRSUF: '', ADDRFULL: '100 NO STREET' }, unclear],
+  ['no street, city or ZIP', { ADRSTR: 'NO STREET', ADRSUF: '', ADDRFULL: 'NO STREET', CITYNAME: 'COUNTY', ZIP1: '' }, 'NO_LOCAL_ADDRESS'],
+  ['no full address to compare', { ADDRFULL: '', CITYNAME: 'COUNTY', ZIP1: '' }, { street_number: '100', street_name: 'SAMPLE OAK', city_name: null, postal_code: null }],
+  ['a 0 that the full address leaves out', { ADRNO: 0, ADDRFULL: 'SAMPLE OAK DR' }, { street_number: null, street_name: 'SAMPLE OAK' }],
+  ['a placeholder without a full address', { ADRNO: '', ADRSTR: 'UNKNOWN', ADRSUF: '', ADDRFULL: '' }, unclear],
+  ['an unassigned unit', { UNITNO: 'UNASSIGNED', ADDRFULL: 'UNASSIGNED-100 SAMPLE OAK DR' }, { street_name: 'SAMPLE OAK', unit_identifier: null }],
+  ['an unknown unit', { UNITNO: 'UNKNOWN', ADDRFULL: 'UNKNOWN-100 SAMPLE OAK DR' }, { street_number: '100', street_name: 'SAMPLE OAK', unit_identifier: null }],
+  ['another state', { STATECODE: 'GA', CITYNAME: 'ATLANTA', ZIP1: '32114' }, 'NO_LOCAL_ADDRESS'],
+  ['malformed ZIP', { ZIP1: '99999' }, { street_name: 'SAMPLE OAK', city_name: 'DAYTONA BEACH', postal_code: null }],
   ...[
     'NO STREET', 'NO ST', 'NO SITUS', 'NO PHYSICAL ADDRESS', 'NO STEET', 'NO STRESET', 'NO ST S071', 'NO ROAD', '',
     'PROPERTY LOCATION IS NOT AVAIL', 'VACANT', 'MULTIPLE LOCATIONS', 'ST JOHNS RIVER - NO ROAD',
@@ -104,7 +119,7 @@ const cases = [
   ].map((name) => [
     `no street: "${name}"`,
     { ...land, ADRNO: '', ADRSTR: name, ADRSUF: '', ADDRFULL: name },
-    'NO_STREET_ADDRESS',
+    unclear,
   ]),
 ]
 

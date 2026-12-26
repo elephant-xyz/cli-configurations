@@ -4,17 +4,17 @@ const clean = (value) =>
     .trim()
 const suffixes =
   /^(?:ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|TRCE|PASS|XING|WALK|LNDG|GLN|PLZ|ROW|BND|HOLW|PARK|BLF|PLN|BR|KY|HBR|LKS|CSWY|GRV|LK|RTE|VW|RDG|MDWS|ML|GDNS|COR|HTS|SHRS|TRAK|IS|VLG|GTWY|PNE|VIS|EST|BCH)$/
-// The lexicon's own rule for street_name: no direction words.
+// The lexicon's own rule for street_name: no direction words, except in AVENUE E.
 const lexiconStreet =
-  /^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*\b(?:E|N|S|W)$)/
+  /^(?:AVE(?:NUE)? )?[ENSW]$|^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*[^\w'](?:E|N|S|W)$)/
 // Notes VCPA types instead of a street, and what land without a number may lie on instead.
 const noStreet =
   /^$|^NO (?:ST(?:R?E+T|RESET)?|ROAD|SITUS|PHYSICAL ADDRESS)\b| - NO (?:ROAD|NAME)$|\bNOT AVAIL|^VACANT$|^MULTIPLE LOCATIONS$|^ALL (?:SUBDIVISION )?STREETS$|^RIGHT OF WAY$/
 const waterOrRail = /\bRETENTION AREA$|^LAKE \w+$|\b(?:LAKES?|RIVER|CANAL|RR)$/
 const unitLabel = /^(?:(?:UNIT|UT|APT|STE|SUITE) |# ?)/
-// Returns the address, or the reason why the source does not give one.
-function address(r, propertyType) {
-  const [number, pre, street, suffix, unitText, cityText, zip, full] = [
+// What the source does not say clearly stays null. Only `validate` decides whether the rest is enough.
+function address(r) {
+  const [number, pre, street, suffix, unitText, cityText, zip, printed] = [
     'ADRNO',
     'ADRDIR',
     'ADRSTR',
@@ -24,60 +24,72 @@ function address(r, propertyType) {
     'ZIP1',
     'ADDRFULL',
   ].map((k) => clean(r[k]).toUpperCase())
+  // The number 0 means none and is not always printed.
+  const full = printed.replace(/(^|-)0 /, '$1')
+  const placeholder =
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NOT ASSIGNED|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL)\b/
+  // COUNTY means outside any city.
+  const city = /^(?!COUNTY$)[A-Z][A-Z '-]+$/.test(cityText) && !placeholder.test(cityText)
+  const postal = /^(3[2-4]\d{3})(?:-?(\d{4}))?$/.exec(zip)
+  const inFlorida = !clean(r.STATECODE) || clean(r.STATECODE) === 'FL'
+  const local = {
+    street_number: null,
+    street_name: null,
+    street_pre_directional_text: null,
+    street_post_directional_text: null,
+    street_suffix_type: null,
+    city_name: inFlorida && city ? cityText : null,
+    postal_code: (inFlorida && postal?.[1]) || null,
+    plus_four_postal_code: (inFlorida && postal?.[2]) || null,
+    state_code: 'FL',
+    county_name: 'Volusia',
+    country_code: 'US',
+    unit_identifier: null,
+    route_number: null,
+  }
   const no = number === '0' ? '' : number
-  if (noStreet.test(clean(street + ' ' + suffix)) || (!no && !suffix && waterOrRail.test(street)))
-    return 'NO_STREET_ADDRESS'
-  // (PAPER) marks a platted street that was never built. COUNTY means outside any city.
+  // (PAPER) marks a platted street that was never built.
   const name = street.replace(/ \(PAPER\)$/, '')
   const unit = unitText.replace(unitLabel, '')
-  const city = cityText === 'COUNTY' ? '' : cityText
   if (
+    noStreet.test(clean(street + ' ' + suffix)) ||
+    (!no && !suffix && waterOrRail.test(street)) ||
     clean(r.ADRPRE) ||
-    // The lexicon lets only land have no street number.
-    !(no ? /^[1-9]\d*[A-Z]?$/.test(no) : propertyType === 'LandParcel' && !unit) ||
+    (no && !/^[1-9]\d*[A-Z]?$/.test(no)) ||
     (pre && !/^(?:N|NE|E|SE|S|SW|W|NW)$/.test(pre)) ||
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(name) ||
     !/[A-Z]/.test(name) ||
     !lexiconStreet.test(name) ||
     // In VCPA street names TR is always Trail; Terrace is TER.
     (suffix && !/^(?:TR|ALY|FWY)$/.test(suffix) && !suffixes.test(suffix)) ||
-    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
-    (zip && !/^3[2-4]\d{3}(?:-?\d{4})?$/.test(zip)) ||
-    (clean(r.STATECODE) && clean(r.STATECODE) !== 'FL') ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NOT ASSIGNED|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL)\b/.test(
-      full + ' ' + city,
-    ) ||
-    (unitText &&
-      (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(0+|NA|TBD|NONE|UNKNOWN)$/.test(unit))) ||
-    (propertyType === 'Unit' && !unit)
+    !inFlorida ||
+    placeholder.test(placeholder.test(unit) ? name : name + ' ' + full)
   )
-    return 'NO_UNAMBIGUOUS_SITUS'
+    return local
   // VCPA prints the unit first (5D-110 CYPRESS WOODS CT) and a direction last (US HWY 1 N).
   // Words printed first are not units: AV-100 ..., ETAL-1180 ...
-  const line = [number, pre, street, suffix].filter(Boolean).join(' ')
-  const isUnit = unit !== unitText || /^[A-Z]$|[1-9]/.test(unit)
-  const unitFirst = isUnit && full.startsWith(unitText + '-' + line)
+  const line = [no, pre, street, suffix].filter(Boolean).join(' ')
+  const unitFirst = unitText && full.startsWith(unitText + '-' + line)
+  const isUnit =
+    /^(?:[A-Z0-9]+(?:-[A-Z0-9]+)*|1\/2)$/.test(unit) &&
+    !/^(?:0+|NA)$/.test(unit) &&
+    !placeholder.test(unit) &&
+    (!unitFirst || unit !== unitText || /^[A-Z]$|[1-9]/.test(unit))
   const start = unitFirst ? unitText + '-' + line : line
   const rest = full.startsWith(start) ? full.slice(start.length) : null
   const unitLast =
     unit && !unitFirst && rest?.[0] === ' ' && rest.slice(1).replace(unitLabel, '') === unit
   const post = unitLast ? null : /^ (N|NE|E|SE|S|SW|W|NW)$/.exec(rest)?.[1]
-  if (rest !== '' && !unitLast && !post) return 'NO_UNAMBIGUOUS_SITUS'
+  if (full && rest !== '' && !unitLast && !post) return local
   return {
+    ...local,
     street_number: no || null,
     street_name: name,
     street_pre_directional_text: pre || null,
     street_post_directional_text: post || null,
     street_suffix_type:
       suffix === 'TR' ? 'Trl' : suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    city_name: city || null,
-    postal_code: zip.slice(0, 5) || null,
-    plus_four_postal_code: zip.length > 5 ? zip.slice(-4) : null,
-    state_code: 'FL',
-    county_name: 'Volusia',
-    country_code: 'US',
-    unit_identifier: unit || null,
-    route_number: null,
+    unit_identifier: isUnit ? unit : null,
   }
 }
 function parcel(r) {
@@ -221,9 +233,9 @@ export async function handler({
     return reject('PARCEL_SELECTOR_MISMATCH')
   if (!/^\d+$/.test(clean(r.BLDGCOUNT))) return reject('MISSING_BUILDING_COUNT')
   const property = parcel(r)
-  const site = address(r, property.property_type)
+  const site = address(r)
   // Rejected, not skipped: the node deletes a skipped parcel's input.
-  if (typeof site === 'string') return reject(site)
+  if (!site.street_name && !site.city_name && !site.postal_code) return reject('NO_LOCAL_ADDRESS')
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
   await writeJson('source_http_request', request)
@@ -272,17 +284,19 @@ export async function handler({
     ...(property.structure_form && { structure_form: 'LIVUNIT PC BLDGCOUNT' }),
     ...(property.subdivision && { subdivision: 'SUBDIV' }),
   })
-  trace('normalized_address', {
-    ...(site.street_number && { street_number: 'ADRNO' }),
+  const columns = {
+    street_number: 'ADRNO',
     street_pre_directional_text: 'ADRDIR',
     street_name: 'ADRSTR',
     street_suffix_type: 'ADRSUF',
     unit_identifier: 'UNITNO',
-    ...(site.street_post_directional_text && { street_post_directional_text: 'ADDRFULL' }),
-    ...(site.city_name && { city_name: 'CITYNAME' }),
+    street_post_directional_text: 'ADDRFULL',
+    city_name: 'CITYNAME',
     postal_code: 'ZIP1',
-    ...(site.plus_four_postal_code && { plus_four_postal_code: 'ZIP1' }),
-  })
+    plus_four_postal_code: 'ZIP1',
+  }
+  for (const [field, column] of Object.entries(columns))
+    if (site[field]) trace('normalized_address', { [field]: column })
   if (Object.values(location).some(Boolean))
     trace('location', {
       township: 'TOWNSHIP',
