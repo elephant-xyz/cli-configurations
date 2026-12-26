@@ -143,10 +143,10 @@ function situs(readings) {
     (upper(m[1]).match(/[A-Z]{4,}/g) ?? []).every((w) => said.includes(w) || oneOff(w, 'TRAVIS')))) return null
   // The Clerk also records deeds of land that lies elsewhere. Any other county named by either reading speaks against ours.
   const counties = [
-    /\b(?:in|of|at) (?:the )?([A-Z]{4,}?) ?County\b/gi,
-    /\b([A-Z]{4,}?) ?County\b,? (?:State of )?Texas\b/gi,
-    /\b(?:County (?:\[[^\]]*\] )?|property located in (?:the )?)of ([A-Z]{4,})/gi,
-  ].flatMap((re) => matches(readings, re)).map((v) => upper(v).replace(/^OF/, '')).filter((v) => !/^(?:SAID|THIS|SUCH|EACH|THAT|WHICH|OTHER|EVERY|ANOTHER|SAME|TEXAS)$/.test(v))
+    /\b(?:in|of|at) (?:the )?([A-Z]{3,}?) ?County\b(?!\W{0,3}of\b)/gi,
+    /\b([A-Z]{3,}?) ?County\b,? (?:State of )?Texas\b/gi,
+    /\b(?:County (?:\[[^\]]*\] )?|property located in (?:the )?)of ([A-Z]{3,})/gi,
+  ].flatMap((re) => matches(readings, re)).map((v) => upper(v).replace(/^OF/, '')).filter((v) => !/^(?:THE|ANY|AND|ALL|OUR|ITS|ONE|SAID|THIS|SUCH|EACH|THAT|WHICH|OTHER|EVERY|ANOTHER|SAME|TEXAS)$/.test(v))
   if (counties.some((v) => !oneOff(v, 'TRAVIS'))) delete found[0].site.county_name
   return { ...found[0], written: found[0].written + (plus.size === 1 ? '-' + [...plus][0] : '') }
 }
@@ -166,14 +166,15 @@ const dates = (readings, lead, tail = '') => matches(readings, new RegExp(lead +
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
 const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
 // The sentence that states what this deed's own note owes, in the two forms that the deeds use.
+const LEAD = '(?:\\bN[oa]te\\W{0,2}to[ -]pay Lender|\\bThe Note \\w{5,6} that Borrower owes Lender|\\bBorrower owes Lender ?the principal sum of)'
 const OWED = new RegExp(
-  '(?:\\bN[oa]te\\W{0,2}to[ -]pay Lender|\\bThe Note \\w{5,6} that Borrower owes Lender|\\bBorrower owes Lender ?the principal sum of)' +
-    '([^$:;]{0,300}?)(?:\\(?U\\.?L?S[.:]?|\\()[\\s$*_]*' + DIGITS + '[^\\w;]{0,5}(?:I )?(?:plus interest|This debt is |Lender is the Beneficiary)(?=(.{0,200}))',
+  LEAD +
+    '([^$:;]{0,300}?)(?:\\(?U\\.?L?S[.:]?|\\()[\\s$*_]*' + DIGITS + '[^\\w;]{0,5}(?:I )?(?:plus interest|This debt is |Lender is the Beneficiary)',
   'gi',
 )
 // A limit is not an amount lent. It counts when either reading speaks of one, anywhere or around the figure.
 const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
-const LIMIT = /\b(?:up\W{0,3}to|not\W{0,3}to\W{0,3}exceed|not\W{0,3}exceeding|not\W{0,3}in\W{0,3}excess|maximum|advanced?|drawn?)\b/i
+const LIMIT = /\b(?:up\W{0,3}to|not\W{0,3}to\W{0,3}exceed|not\W{0,3}exceeding|not\W{0,3}in\W{0,3}excess|maximum|advanced?(?! in accordance)|drawn?)\b/i
 // The second lien form states it once, in figures. Two engines must read it alike.
 const LIEN = new RegExp('\\band renewals thereof\\W{1,4}(?:herein |the )?\\W{0,3}Note\\W{1,4}in the principal sum of U\\.?S\\.?[\\s$]*' + DIGITS + ',? with interest thereon,? providing for', 'gi')
 const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
@@ -208,7 +209,6 @@ function principal(readings) {
   if (readings.some((t) => CREDIT_LINE.test(t))) return null
   const owed = readings.flatMap((t) => [...t.matchAll(OWED)])
   const lien = readings.flatMap((t) => [...t.matchAll(LIEN)])
-  if (owed.some((m) => LIMIT.test(m[1]) || LIMIT.test(m[4]))) return null
   const figure = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'))
   const amount = same([...owed.map((m) => figure(m, 2)), ...lien.map((m) => figure(m, 1))])
   // The written words must confirm the figure, and so must the cents where they can be read.
@@ -217,8 +217,14 @@ function principal(readings) {
   const CENTS = /\W*(?:AND|&)?\W*(NO|[\dO]\d?)(?: ?\/ ?[\dOQ]+(?:THS)?| CENTS)\W*$/i
   const words = said.map((v) => v.replace(CENTS, ''))
     .map((raw) => (near(raw, whole) ? whole : spelled(raw))).filter(Boolean)
-  const cents = said.map((v) => CENTS.exec(v)?.[1]).filter((v) => /^(?:NO|\d\d)$/i.test(v))
-  if (cents.some((c) => (Number(c) || 0) !== Math.round((amount - whole) * 100))) return null
+  // What stands around the figure or after the clause's first words speaks against it, also where a reading misses the rest.
+  const figures = new RegExp(String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}'), 'g')
+  const around = readings.flatMap((t) => [
+    ...[...t.matchAll(figures)].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
+    ...[...t.matchAll(new RegExp(LEAD + '.{0,400}', 'gi'))].map((m) => m[0]),
+  ])
+  const cents = matches(around, /(?<!\d)(NO|\d\d)(?: ?\/ ?100| CENTS)/gi)
+  if (around.some((t) => LIMIT.test(t)) || cents.some((c) => (Number(c) || 0) !== Math.round((amount - whole) * 100))) return null
   return amount && words.every((w) => w === whole) && (words.length || lien.length > 1) ? amount : null
 }
 
@@ -263,8 +269,8 @@ function titles(pages) {
   const found = ENGINES.map((engine) => pages.slice(0, 2).map((p, i) => (!i || heads(p, HEAD).length) && TITLE.exec(text(p[engine]))).find(Boolean)).filter(Boolean)
   return {
     kind: found.some((m) => m[1]) ? 'change' : found.some((m) => m[2]) ? 'other' : null,
-// The words are a title when they fill a line that does not go on from the one before.
-    purchase: Object.values(pages[0]).some((t) => /^PURCHASE/.test(TITLE.exec(text(t))?.[0]) && /(?:^|[^A-Z\s]\s*|\bDATA\s*)\n\s*PURCHASE MONEY DEED OF TRUST\s*(?:\n|$)/i.test(plain(t))),
+// The words are a title at the top, or below the stamp or the line for the recording data.
+    purchase: Object.values(pages[0]).some((t) => /^PURCHASE/.test(TITLE.exec(text(t))?.[0]) && /(?:^|Recording Dat\w*|Total Pages: ?\d+)\W*?(?:^|\n)\W*PURCHASE MONEY\s+DEED OF TRUST\s*(?:\n|$)/i.test(plain(t))),
   }
 }
 // The Clerk prints number, page and page count on every page, and the number in the first page's stamp.

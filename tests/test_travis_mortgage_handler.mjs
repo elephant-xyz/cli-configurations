@@ -157,6 +157,8 @@ test('an unreadable stamp or another count on page one is no stamp of this deed'
     STAMP.replace('2026000001', 'Correction of Instrument No. 2026000001'), STAMP + ' 2026000099 Page 1 of 9',
     STAMP.replace('2026000001', '2026 000099 Correction of 2026000001'), STAMP.replace('2026000001', '2026-000099 Correction of 2026000001'),
     STAMP.replace('2026000001', 'Correction of 2026000001'), [STAMP, STAMP.replace('2026000001', '2026 000099')], STAMP + ' 2026 000099 Page 1 of 9']) assert.equal(await run({ stamp }), 'reject RECORDING_STAMP_MISMATCH', stamp)
+  for (const lead of ['Page 1 of 9 ', '10:01:00AM ', '12/22/2026 10:01 AM Page 1 of 9 ']) assert.equal(typeof await run({ stamp: lead + STAMP }), 'object', lead)
+  assert.equal(typeof await run({ stamp: STAMP.replace('10:53 AM', '10:53:00AM') }), 'object')
   for (const other of ['2026O00001', '202600000seS', '2026 000001']) assert.equal(typeof await run({ stamp: [STAMP, STAMP.replace('2026000001', other)] }), 'object', other)
 })
 
@@ -173,6 +175,12 @@ test('a renewed note, a credit line and cents that disagree give no amount', asy
   for (const more of ['This is the maximum amount that may be advanced.', 'under the credit-line', 'This is the MAXIMUM  PRINCIPAL balance'])
     for (const note of [[NOTE, NOTE.replace('plus interest', 'plus interest. ' + more)], [NOTE.replace('plus interest', 'plus interest. ' + more), NOTE]]) assert.equal((await facts(note))[0], null, more)
   assert.equal((await facts([NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')]))[0], null)
+  // A reading speaks against the amount even where it misreads the rest of the sentence.
+  const cents = NOTE.replace('00/100', '25/100').replace('416,500.00', '416,500.25')
+  assert.equal((await facts([cents, cents]))[0], 416500.25)
+  for (const [good, bad] of [[NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')], [cents, cents.replace('AND 25/100', 'AND00/100')]])
+    for (const misread of [bad.replace('plus interest', 'plusinterest'), bad.replace('to pay Lender', 't0 pay Lendor')])
+      for (const note of [[good, misread], [misread, good]]) assert.equal((await facts(note))[0], null, misread)
   assert.deepEqual(await facts([NOTE, NOTE + ' This Note is given to renew and extend an earlier note.']), [null, null, null])
   assert.equal((await facts(NOTE.replace('416,500.00', '416,500.00'.replace('.00', '.25'))))[0], null)
 })
@@ -186,7 +194,7 @@ test('only the clause of the property and of the Lender itself counts', async ()
   const other = await at('situated in Williamson County, Texas, which currently has the address of 9 Sample Road, Austin, TX 78724 ("Property Address")')
   assert.equal(other.street_number, '9')
   assert.ok(!('county_name' in other))
-  for (const land of ['Situated In Williamson County', 'SITUATED IN WILLIAMSON COUNTY', 'in the county of Williamson', 'LOT 1, Williamson County, Texas'])
+  for (const land of ['Situated In Williamson County', 'SITUATED IN WILLIAMSON COUNTY', 'Situated In Lee County, Texas', 'in the county of Lee', 'in the county of Williamson', 'LOT 1, Williamson County, Texas'])
     assert.ok(!('county_name' in await at(land + ', which has the address of 9 Sample Road, Austin, TX 78724 ("Property Address")')), land)
   const lender = async (to) => (await run({ note: 'This Security Instrument is given to ' + to })).loan.lender_name
   assert.equal(await lender('Sample Bank, whose address is 1 Main St, Austin, TX 78701 ("Lender"). Borrower owes'), 'Sample Bank')
