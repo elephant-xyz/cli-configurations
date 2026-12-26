@@ -147,7 +147,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (typeof record.Address !== 'string') return reject('INVALID_SITUS_ADDRESS')
   const rawAddress = record.Address.trim()
   if (!rawAddress) return reject('MISSING_SITUS_ADDRESS')
-  const parts = /^([^]*?)(?:(?:,(?!\s*(?:CA|APT|UNIT|STE|SUITE|SPACE|LOT|BLDG)\b)\s*([^,#\d]+))?,\s*CA(?:\s+(\S+))?)?$/i.exec(rawAddress)
+  const parts = /^([^]*?)(?:(?:,(?!\s*(?:CA|APT|UNIT|STE|SUITE|SPACE|LOT|BLDG|[A-Z])\b)\s*([^,#\d]+))?,\s*CA(?:\s+(\S+))?)?$/i.exec(rawAddress)
   const site = parseAddress(parts[1], parts[2], parts[3])
   if (!site.street_name && !site.city_name && !site.postal_code) return reject('NO_LOCAL_ADDRESS')
 

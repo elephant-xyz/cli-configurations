@@ -169,7 +169,7 @@ test('Sacramento permits services1: an address without a city or ZIP', async () 
     ['', null, null], [', CA', null, null], [', SACRAMENTO, CA', 'SACRAMENTO', null], [', SACRAMENTO, CA 0', 'SACRAMENTO', null], [', SACRAMENTO, CA N/A', 'SACRAMENTO', null], [', CARMICHAEL, CA 95608', 'CARMICHAEL', '95608'],
   ]) assert.deepEqual((await services1('100 Sample Oak WAY', place)).files?.normalized_address, { ...sample, city_name, postal_code }, place)
   assert.deepEqual((await services1('100 Sample Oak WAY', ', UNIT A, CA')).files.normalized_address, { ...sample, unit_identifier: 'A', city_name: null, postal_code: null })
-  for (const unit of ['4,5,6', '19'])
+  for (const unit of ['4,5,6', '4,5,B', '19'])
     assert.equal((await services1('100 SAMPLE OAK WAY, APT# ' + unit, ', CA 95814')).files.normalized_address.unit_identifier, unit)
   assert.equal((await services1('', '')).reason, 'MISSING_SITUS_ADDRESS')
   assert.equal((await services1('UNKNOWN', '')).reason, 'NO_LOCAL_ADDRESS')
