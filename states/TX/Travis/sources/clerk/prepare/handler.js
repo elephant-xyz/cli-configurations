@@ -33,7 +33,9 @@ async function request(tools, url, form, redirect) {
     if (response.status !== 302 ||
         ![redirect, path, './' + file, file].includes(response.headers?.location) ||
         !response.headers.location)
-      throw Error('Unexpected Travis clerk redirect')
+      // The answer tells a deed without an image yet from a refused visitor.
+      throw Error('Unexpected Travis clerk redirect: HTTP ' + response.status + ' to ' +
+        (response.headers?.location ?? 'nowhere').split('?')[0] + ' instead of ' + path)
     return request(tools, redirect)
   }
   if (response.status !== 200) throw Error('Travis clerk HTTP ' + response.status)
