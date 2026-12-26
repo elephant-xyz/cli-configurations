@@ -143,7 +143,7 @@ test('page one needs its own stamp, a reference in the text is none', async () =
 test('a trustee, a nominee or an earlier note gives no fact', async () => {
   const OWES = '. Borrower owes Lender the principal sum of NINETY THOUSAND AND 00/100 Dollars (U.S. $90,000.00) plus interest.'
   const given = async (to) => (await run({ note: 'This Security Instrument is given to ' + to + OWES })).loan.lender_name
-  assert.equal(await given('Sample Bank, whose address is 1 Main St ("Lender")'), 'Sample Bank')
+  assert.equal(await given('Sample Bank, whose address is 1 Main St, Austin, TX 78701 ("Lender")'), 'Sample Bank')
   for (const to of ['Example Title Company, Trustee, whose address is 1 Main St', 'Example Registry, solely as nominee for Lender, whose address is 1 Main St',
     'Example Registry, whose address is 1 Main St, solely as nominee for Lender']) assert.equal(await given(to), null, to)
   const { loan } = await run({ note: "This Note is given in renewal and extension of Borrower's note dated June 1, 2020, and extensions and renewals thereof (herein \"Note\"), " +
@@ -154,8 +154,10 @@ test('a trustee, a nominee or an earlier note gives no fact', async () => {
 
 test('an unreadable stamp or another count on page one is no stamp of this deed', async () => {
   for (const stamp of [STAMP.replace('2026000001', '2026O00002 Correction of Instrument No. 2026000001'), STAMP.replace('2026000001', '2026O00002 Sample Title 2026000001'),
-    STAMP.replace('2026000001', 'Correction of Instrument No. 2026000001'), STAMP + ' 2026000099 Page 1 of 9']) assert.equal(await run({ stamp }), 'reject RECORDING_STAMP_MISMATCH', stamp)
-  for (const other of ['2026O00001', '202600000seS']) assert.equal(typeof await run({ stamp: [STAMP, STAMP.replace('2026000001', other)] }), 'object', other)
+    STAMP.replace('2026000001', 'Correction of Instrument No. 2026000001'), STAMP + ' 2026000099 Page 1 of 9',
+    STAMP.replace('2026000001', '2026 000099 Correction of 2026000001'), STAMP.replace('2026000001', '2026-000099 Correction of 2026000001'),
+    STAMP.replace('2026000001', 'Correction of 2026000001'), [STAMP, STAMP.replace('2026000001', '2026 000099')], STAMP + ' 2026 000099 Page 1 of 9']) assert.equal(await run({ stamp }), 'reject RECORDING_STAMP_MISMATCH', stamp)
+  for (const other of ['2026O00001', '202600000seS', '2026 000001']) assert.equal(typeof await run({ stamp: [STAMP, STAMP.replace('2026000001', other)] }), 'object', other)
 })
 
 test('a renewed note, a credit line and cents that disagree give no amount', async () => {
@@ -165,7 +167,13 @@ test('a renewed note, a credit line and cents that disagree give no amount', asy
   assert.ok((await facts(NOTE + ' and all renewals, extensions and modifications of the Note')).every(Boolean))
   for (const more of ['This is the maximum principal amount that may be advanced.', 'under the credit line', 'the Credit Limit', 'This is the maximum amount that may be advanced.'])
     assert.equal((await facts(NOTE.replace('plus interest', 'plus interest. ' + more)))[0], null, more)
-  assert.equal((await facts(NOTE.replace('00/100', '50/100')))[0], null)
+  for (const cents of ['50/100', 'AND 50 / 100', '50 CENTS']) assert.equal((await facts(NOTE.replace('00/100', cents)))[0], null, cents)
+  assert.equal((await facts(NOTE.replace('AND 00/100', 'AND00/100').replace('416,500.00', '416,500.25')))[0], null)
+  // What speaks against a value counts from either reading.
+  for (const more of ['This is the maximum amount that may be advanced.', 'under the credit-line', 'This is the MAXIMUM  PRINCIPAL balance'])
+    for (const note of [[NOTE, NOTE.replace('plus interest', 'plus interest. ' + more)], [NOTE.replace('plus interest', 'plus interest. ' + more), NOTE]]) assert.equal((await facts(note))[0], null, more)
+  assert.equal((await facts([NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')]))[0], null)
+  assert.deepEqual(await facts([NOTE, NOTE + ' This Note is given to renew and extend an earlier note.']), [null, null, null])
   assert.equal((await facts(NOTE.replace('416,500.00', '416,500.00'.replace('.00', '.25'))))[0], null)
 })
 
@@ -173,12 +181,17 @@ test('only the clause of the property and of the Lender itself counts', async ()
   const at = async (place) => (await run({ place })).normalized_address
   assert.equal(await at('Lender, which has the address of 9 Sample Road, Austin, TX 78724, together with its successors and assigns'), undefined)
   assert.equal(await at('Lender, which has the address of 9 Sample Road, Austin, TX 78724 (the "Property Manager")'), undefined)
+  for (const label of ['\nProperty Address: I00 Sample Oak Dr, Austin, TX 78724', ' Property Address: I00 Sample Oak Dr, Austin, TX 78724 TOGETHER WITH all the improvements', ', Property Address'])
+    assert.equal(await at('Lender, which has the address of 9 Sample Road, Austin, TX 78724' + label), undefined, label)
   const other = await at('situated in Williamson County, Texas, which currently has the address of 9 Sample Road, Austin, TX 78724 ("Property Address")')
   assert.equal(other.street_number, '9')
   assert.ok(!('county_name' in other))
+  for (const land of ['Situated In Williamson County', 'SITUATED IN WILLIAMSON COUNTY', 'in the county of Williamson', 'LOT 1, Williamson County, Texas'])
+    assert.ok(!('county_name' in await at(land + ', which has the address of 9 Sample Road, Austin, TX 78724 ("Property Address")')), land)
   const lender = async (to) => (await run({ note: 'This Security Instrument is given to ' + to })).loan.lender_name
-  assert.equal(await lender('Sample Bank, whose address is 1 Main St ("Lender"). Borrower owes'), 'Sample Bank')
-  for (const to of ['Example Title, whose address is 1 Main St ("Trustee"), with power of sale', 'Example Title, whose address is 1 Main St, with power of sale', 'M.E.R.S., whose address is 1 Main St ("Lender")'])
+  assert.equal(await lender('Sample Bank, whose address is 1 Main St, Austin, TX 78701 ("Lender"). Borrower owes'), 'Sample Bank')
+  for (const to of ['Example Title, whose address is 1 Main St, Austin, TX 78701 ("Trustee"), with power of sale', 'Example Title, whose address is 1 Main St, with power of sale',
+    'Example Title, whose address is 1 Main St, Austin, TX 78701, for the benefit of Sample Bank ("Lender")', 'M.E.R.S., whose address is 1 Main St, Austin, TX 78701 ("Lender")'])
     assert.equal(await lender(to), null, to)
   assert.equal((await run({ note: NOTE.replace('Sample Lending, LLC', 'M.E.R.S.') })).loan.lender_name, null)
 })
@@ -188,7 +201,7 @@ test('the earliest title phrase decides what the document is', async () => {
     loan: [
       'DEED OF TRUST\nFOR RELEASE OF LIEN CONTACT: Loan Servicing', 'DEED OF TRUST AND ASSIGNMENT OF RENTS', 'DEED OF TRUST\nASSIGNMENT OF LEASES AND RENTS',
       'PURCHASE MONEY\nDEED OF TRUST', 'DEED OF TRUST\nUPON RELEASE OF THE DEED OF TRUST, LENDER SHALL RETURN THE NOTE', 'DEED OF TRUST\nThis is a renewal and extension of the lien', 'FOR RELEASE OF LIEN CONTACT: Loan Servicing\nDEED OF TRUST',
-      ['DEED 0F TRVST\nFOR RELEASE OF LIEN CONTACT', 'DEED OF TRUST'], ['DEED OF TRUST\nBorrower, Trustee and Lender agree as follows about the Property and the Note, by this', 'DEED\nBorrower, Trustee and Lender agree as follows about the Property and the Note, by this LOAN MODIFICATION AGREEMENT'],
+      ['DEED 0F TRVST\nFOR RELEASE OF LIEN CONTACT', 'DEED OF TRUST'],
       'HOMESTEAD LIEN CONTRACT', // no phrase: as the Clerk listed it
     ],
     'skip NOT_A_NEW_LOAN': [
@@ -203,6 +216,12 @@ test('the earliest title phrase decides what the document is', async () => {
     ],
     'reject NOT_A_MORTGAGE': ['SPECIAL WARRANTY\nDEED subject to a deed of trust'],
   })) for (const title of titles) { const r = await run({ title }); assert.equal(typeof r === 'string' ? r : 'loan', expected, title) }
+  // The two readings of a page are not aligned. A change that one of them finds first is a change, wherever the other finds a loan title.
+  for (const change of ['ASSIGNMENT OF DEED OF TRUST', 'Original Deed of Trust Recorded: 10/14/2022\nLOAN MODIFICATION AGREEMENT']) {
+    const misread = change.replace('ASS', 'A5S').replace('Recorded', 'Rec0rded')
+    for (const title of [[change, misread], [misread, change], ['Return to: Sample Title Company, 1 Sample Pkwy, Suite 100, Austin, Texas 78701\n' + change, misread]])
+      assert.equal(await run({ title }), 'skip NOT_A_NEW_LOAN', title[0])
+  }
 })
 
 test('a limit, an unreadable date and the nominee are left out', async () => {
