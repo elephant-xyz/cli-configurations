@@ -14,7 +14,7 @@ const waterOrRail = /\bRETENTION AREA$|^LAKE \w+$|\b(?:LAKES?|RIVER|CANAL|RR)$/
 const unitLabel = /^(?:(?:UNIT|UT|APT|STE|SUITE) |# ?)/
 // What the source does not say clearly stays null. Only `validate` decides whether the rest is enough.
 function address(r) {
-  const [number, pre, street, suffix, unitText, cityText, zip, full] = [
+  const [number, pre, street, suffix, unitText, cityText, zip, printed] = [
     'ADRNO',
     'ADRDIR',
     'ADRSTR',
@@ -24,6 +24,8 @@ function address(r) {
     'ZIP1',
     'ADDRFULL',
   ].map((k) => clean(r[k]).toUpperCase())
+  // The number 0 means none and is not always printed.
+  const full = printed.replace(/(^|-)0 /, '$1')
   const placeholder =
     /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|TBD|VACANT|NONE|NULL|NO ADDRESS|NOT ASSIGNED|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL)\b/
   // COUNTY means outside any city.
@@ -61,16 +63,17 @@ function address(r) {
     // In VCPA street names TR is always Trail; Terrace is TER.
     (suffix && !/^(?:TR|ALY|FWY)$/.test(suffix) && !suffixes.test(suffix)) ||
     !inFlorida ||
-    placeholder.test(placeholder.test(unit) ? name : full)
+    placeholder.test(placeholder.test(unit) ? name : name + ' ' + full)
   )
     return local
   // VCPA prints the unit first (5D-110 CYPRESS WOODS CT) and a direction last (US HWY 1 N).
   // Words printed first are not units: AV-100 ..., ETAL-1180 ...
-  const line = [number, pre, street, suffix].filter(Boolean).join(' ')
+  const line = [no, pre, street, suffix].filter(Boolean).join(' ')
   const unitFirst = unitText && full.startsWith(unitText + '-' + line)
   const isUnit =
     /^(?:[A-Z0-9]+(?:-[A-Z0-9]+)*|1\/2)$/.test(unit) &&
-    !/^(0+|NA|TBD|NONE|UNKNOWN)$/.test(unit) &&
+    !/^(?:0+|NA)$/.test(unit) &&
+    !placeholder.test(unit) &&
     (!unitFirst || unit !== unitText || /^[A-Z]$|[1-9]/.test(unit))
   const start = unitFirst ? unitText + '-' + line : line
   const rest = full.startsWith(start) ? full.slice(start.length) : null

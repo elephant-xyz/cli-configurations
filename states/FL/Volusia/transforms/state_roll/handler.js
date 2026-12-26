@@ -59,7 +59,7 @@ function address(r) {
     route_number: null,
   }
   // (PAPER) marks a platted street that was never built. A second house number may follow: 98 IVY LN & 90.
-  const line = clean(r.PHY_ADDR1)
+  const line = clean(r.PHY_ADDR1 + (/^\s*(?:UNIT|UT|APT|STE|SUITE|#)/i.test(r.PHY_ADDR2) ? ' ' + r.PHY_ADDR2 : ''))
     .toUpperCase()
     .replace(' (PAPER)', '')
     .replace(/(?<=^\d.* [A-Z]+) & \d\S*$/, '')
@@ -86,13 +86,12 @@ function address(r) {
       street,
     ) ||
     (number && !suffix && /(?<!^AVE(?:NUE)?) [A-Z]$/.test(street)) ||
-    clean(r.PHY_ADDR2) ||
     placeholder.test(rest)
   )
     return local
   // Other words last in the line are notes.
   const isUnit = labelled
-    ? !/^(?:0+|NA|TBD|NONE|UNKNOWN)$/.test(unit)
+    ? !/^(?:0+|N\/A)$/.test(unit) && !placeholder.test(unit)
     : /^(?:(?=.*[1-9]|[A-Z]$)[A-Z0-9]+(?:-[A-Z0-9]+)*|1\/2)$/.test(unit)
   return {
     ...local,
