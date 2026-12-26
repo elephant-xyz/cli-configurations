@@ -74,9 +74,12 @@ export async function fetch({ input, params, tools }) {
     const count = table.match(/Showing 1-\d+ of (\d+)(\+?)/i)
     const button = $('[id$="top4btnExport"]').length
     // A day is only empty when the page itself says so, not a script, and shows no sign of a case.
-    $('script, style, noscript, template').remove()
+    $('script, style').remove()
+    // A case inside noscript or template counts too, the message there does not.
+    const all = tools.cheerio.load($.html().replace(/<\/?(?:noscript|template)\b[^>]*>/gi, ''))
+    const row = all('[id="RecordId"], [id$="_hlPermitNumber"], a[href*="CapDetail" i]').length || /\d\d/.test(all('[id*="gdvPermitList"]').text())
+    $('noscript, template').remove()
     const none = $('body').text().replace(/\s+/g, ' ').includes('Your search returned no results. Please modify your search criteria')
-    const row = $('[id="RecordId"], [id$="_hlPermitNumber"], a[href*="CapDetail" i]').length || /\d\d/.test($('[id*="gdvPermitList"]').text())
     if (none && !more && !count && !button && !row)
       return tools.capture.save('none', found)
     if (!count || !button || none) throw Error('No confirmed permit results')
