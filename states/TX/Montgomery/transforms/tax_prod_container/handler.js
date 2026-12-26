@@ -8,42 +8,33 @@ const suffixes =
   'Ave Blvd Bnd Br Cir Ct Cv Dr Fwy Grn Hwy Ln Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Sq St Ter Trce Trl Way Xing'.split(
     ' ',
   )
-function address(line) {
-  if (!clean(line)) throw Error('No situs available')
-  const m =
-    /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9 .'-]+?) ([A-Z]+)(?: ([NS][EW]?|[EW]))?(?: ((?:APT|UNIT|STE|PMB|#) ?[A-Z0-9-]+))?, ([A-Z '-]+) ([A-Z]{2}) (\d{5})(?:-(\d{4}))?$/.exec(
-      clean(line),
-    )
-  const suffix = suffixes.find((x) => x.toUpperCase() === m?.[4])
-  if (
-    !m ||
-    !suffix ||
-    /^0+[A-Z]?$/.test(m[1]) ||
-    /^(?:00000|99999)$/.test(m[9]) ||
-    [m[3], m[7]].some((x) =>
-      /\b(?:UNKNOWN|UNNAMED|NO NAME|NOT AVAILABLE|NOT APPLICABLE|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|UNDETERMINED|NOT ASSIGNED|NO ADDRESS|NO SITUS|UNADDRESSED|PLACEHOLDER|VACANT|N A|NA)\b/.test(
-        x,
-      ),
-    ) ||
-    /\b(?:APT|UNIT|STE|PMB|[NS][EW]?|[EW])\b/.test(m[3]) ||
-    m[8] !== 'TX'
-  )
-    throw invalidSourceRecord;
-  return {
-    country_code: 'US',
-    county_name: 'Montgomery',
-    state_code: m[8],
-    street_number: m[1],
-    street_pre_directional_text: m[2] || null,
-    street_name: m[3],
-    street_suffix_type: suffix,
-    street_post_directional_text: m[5] || null,
-    unit_identifier: m[6] || null,
-    city_name: m[7],
-    postal_code: m[9],
-    plus_four_postal_code: m[10] || null,
-    route_number: null,
+const placeholder =
+  /\b(?:UNKNOWN|UNNAMED|NO NAME|NOT AVAILABLE|NOT APPLICABLE|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|UNDETERMINED|NOT ASSIGNED|NO ADDRESS|NO SITUS|UNADDRESSED|PLACEHOLDER|VACANT|N A|NA)\b/
+
+// The county's lot field can name several lots, a part of one, or an old number. The legal description decides: lot,
+// block and subdivision are published only when it names exactly one whole lot, tract or reserve and the fields agree.
+// Otherwise they stay empty, and the legal description keeps the facts.
+const designation = "((?!(?:OF|AT|IN|NO|ON|TO|PH)\\b)[A-Z]{1,2}|([A-Z])\\2\\2|(?=[A-Z-]*\\d)[A-Z0-9-]+)(?![\\w/'%-]|\\.\\d)"
+const lotNames = new RegExp('\\b(?:LO?TS?|TRACTS?|TRT?S?|RES) (?:# ?)?' + designation + '|\\bRESERVE ([A-Z](?:-?\\d+)?)(?![\\w-])', 'g')
+const blockNames = new RegExp('\\b(?:BLOCKS?|BLKS?|BKS?|BL) (?:# ?)?' + designation, 'g')
+// "LOT 4, 5-A" goes on with another lot, "TR 17, 3.3200 ACRES" does not.
+const another = /^ ?(?:,|&|;|\/|AND\b|THRU\b|TO\b) ?(?:[A-Z]|(?=[A-Z-]*\d)[A-Z0-9-]+)(?![\w'%-]|\.\d| ?(?:X|AC|ACR|ACRES?|FT|SQ|SQFT|FEET)\b)/
+const partial = new RegExp("\\*|\\b(?:PTS?(?! \\d)|PARTS?|PORTIONS?|LESS|EXC|EXCEPT|SAVE|UND|SPLIT|FOR (?:AG|TIM(?:BER)?)|OF (?:LO?TS?|TR(?:AC)?TS?)|[NSEW] ?1?\\/2)\\b" +
+  // "W 50FT LOT 12"
+  "|\\d ?(?:FT|AC|ACR|ACRES?|'|%)(?![A-Z]).*\\b(?:LO?TS?|TR(?:AC)?TS?)\\b")
+function legalLot(legalText, lotField, blockField) {
+  const legal = clean(legalText)
+  const only = (names) => {
+    const [found, ...others] = legal.matchAll(names)
+    const name = found?.[1] ?? found?.[3]
+    const range = /^(\d+)-(\d+)$/.exec(name)
+    return !name || others.length || another.test(legal.slice(found.index + found[0].length)) || (range && +range[1] < +range[2]) ? null : name
   }
+  const plain = (text) => clean(text).replace(/^RES(?:ERVE)? /, '').replace(/(\d)-(?=[A-Z])|([A-Z])-(?=\d)/g, '$1$2')
+  const agrees = (names, field) => !clean(field) || plain(only(names)) === plain(field)
+  if (partial.test(legal) || !only(lotNames) || !agrees(lotNames, lotField) || !agrees(blockNames, blockField))
+    return { lot: null, block: null, subdivision: null }
+  return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: /^(?!A\d{4}\b)(?:S\d+ - )?([^,#]+),\s*(?:BLOCK|LOT)\b/i.exec(legalText)?.[1] ?? null }
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -104,105 +95,83 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const year = Math.max(...roll.map((x) => Number(x.pYear)))
   const owners = roll.filter((x) => Number(x.pYear) === year)
   const current = owners[0]
-  // Use only MCAD's property address. Require the formatted and component fields
-  // to describe the same primary situs, including on all historical roll rows.
+  // Use only MCAD's property address, from its component fields. The formatted line must agree with them.
   function situsOf(x) {
-    const street = [x.streetNum, x.streetPrefix, x.streetName, x.streetSuffix]
-      .map(clean)
-      .filter(Boolean)
-      .join(' ')
-    const line = [street, clean(x.streetSecondary)].filter(Boolean).join(' ')
-    const locality = [x.city, x.state, x.zip].map(clean)
-    // Some streets have no suffix ("301 SHERMAN"). The roll says so in its own field, so parse with
-    // a stand-in and report none. A suffix word left inside the name stays ambiguous.
-    const bare = !clean(x.streetSuffix)
-    if (bare && suffixes.some((s) => clean(x.streetName).split(' ').pop() === s.toUpperCase()))
-      throw invalidSourceRecord;
-    const situs = address(
-      [bare ? street + ' ST' : street, clean(x.streetSecondary)].filter(Boolean).join(' ') +
-        ', ' +
-        locality.join(' '),
-    )
-    if (bare) situs.street_suffix_type = null
+    const [number, prefix, name, suffix, secondary, city, state, zip] = [
+      x.streetNum, x.streetPrefix, x.streetName, x.streetSuffix, x.streetSecondary, x.city, x.state, x.zip,
+    ].map(clean)
+    // The unit field can hold the direction after the street ("LOOP 336" "E").
+    const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+    const post = direction.test(secondary) ? secondary : ''
+    const street = [number, prefix, name, suffix].filter(Boolean).join(' ')
+    const type = suffixes.find((s) => s.toUpperCase() === suffix)
+    const postal = /^(?!00000|99999)(\d{5})(?:-(\d{4}))?$/.exec(zip)
     if (
-      !clean(x.streetName) ||
-      /^(?:PMB|P[.]?O[.]? BOX)\b/.test(clean(x.streetSecondary)) ||
+      !/^(?:\d+[A-Z]?)?$/.test(number) ||
+      (prefix && !direction.test(prefix)) ||
+      !/^[A-Z0-9 .'-]*[A-Z][A-Z0-9 .'-]*$/.test(name) ||
+      [name, city].some((v) => placeholder.test(v)) ||
+      // The lexicon accepts an initial ("JOHN Q SAMPLE"), but no direction at either end.
+      /\b(?:APT|UNIT|STE|PMB|NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$/.test(name) ||
+      // Some streets have no suffix ("301 CEDAR"). A suffix word left inside the name stays ambiguous.
+      (suffix ? !type : suffixes.some((s) => name.split(' ').pop() === s.toUpperCase())) ||
+      // Without a number, a name alone can be the subdivision.
+      (/^0*$/.test(number) && !suffix && !post && !/^(?:FM|HIGHWAY|HWY|US HIGHWAY|LOOP|INTERSTATE) ?\d+$/.test(name)) ||
+      (secondary && !post && !/^(?:APT|UNIT|STE|#) ?[A-Z0-9-]+$/.test(secondary)) ||
       clean(x.streetPrimary) !== street ||
-      clean(x.fullSitus) !== [line, ...locality].join(', ') ||
-      clean(x.streetNum) !== situs.street_number ||
-      clean(x.streetName) !== situs.street_name ||
-      clean(x.streetPrefix) !== clean(situs.street_pre_directional_text) ||
-      clean(x.streetSuffix) !== clean(situs.street_suffix_type) ||
-      situs.street_post_directional_text ||
-      clean(x.streetSecondary) !== clean(situs.unit_identifier) ||
+      ![[street], [street, secondary]].some(
+        (line) => clean(x.fullSitus) === clean([line.filter(Boolean).join(' '), city, state, zip].filter(Boolean).join(', ')),
+      ) ||
       x.condoUnit ||
       x.mhSpaceNum ||
-      clean(x.city) !== situs.city_name ||
-      clean(x.state) !== situs.state_code ||
-      clean(x.zip) !== [situs.postal_code, situs.plus_four_postal_code].filter(Boolean).join('-') ||
+      (city && !/^[A-Z '-]+$/.test(city)) ||
+      state !== 'TX' ||
+      (zip && !postal) ||
       (x.country && !['US', 'USA', 'UNITED STATES'].includes(clean(x.country))) ||
       x.international
     )
       throw invalidSourceRecord;
-    return situs
+    return {
+      country_code: 'US',
+      county_name: 'Montgomery',
+      state_code: state,
+      // The lexicon accepts a LandParcel without a number. The roll prints 0 for none.
+      street_number: /^0*[A-Z]?$/.test(number) ? null : number,
+      street_pre_directional_text: prefix || null,
+      street_name: name,
+      street_suffix_type: type ?? null,
+      street_post_directional_text: post || null,
+      unit_identifier: post ? null : secondary || null,
+      city_name: city || null,
+      postal_code: postal?.[1] ?? null,
+      plus_four_postal_code: postal?.[2] ?? null,
+      route_number: null,
+    }
   }
   const situs = situsOf(current)
-  // Older rolls abbreviate the same plat ("BK 4 LT 25" for "BLOCK 4, Lot 25"). A mobile home's
-  // serial and label describe the home, which can be replaced, not the land.
-  const plat = (x) =>
-    clean(x.legalDescription)
-      .replace(/^S\d+ - /, '')
-      .replace(/,? *\b(?:SERIAL|LABEL)\b.*$/, '')
-      .replace(/\bBLOCK\b/g, 'BK')
-      .replace(/\bLOT\b/g, 'LT')
-      .replace(/[, ]+/g, ' ')
-      .trim()
-  // An earlier roll can predate the address (new lots): entirely blank is missing, not conflicting.
-  // It can also name another city for the same number, street, unit and ZIP after a boundary change.
-  // Any other difference is still an error, and only the current roll's address is published.
-  const unaddressed = (x) =>
-    ['fullSitus', 'streetPrimary', 'streetNum', 'streetPrefix', 'streetName', 'streetSuffix', 'streetSecondary', 'city', 'zip'].every(
-      (k) => !clean(x[k]),
-    )
-  const sameSitus = (x) => {
-    const earlier = Number(x.pYear) < year
-    if (earlier && unaddressed(x)) return true
-    const other = situsOf(x)
-    if (earlier) other.city_name = situs.city_name
-    return JSON.stringify(other) === JSON.stringify(situs)
-  }
-  for (const x of roll) {
+  // Every row was checked to carry this property ID. Earlier rolls can have another address or legal
+  // description, before a split or a new street. Only the owners of the current roll must agree.
+  for (const x of owners) {
     if (
-      // Newer lots have no geographic ID on any roll; every row's property ID was checked above.
-      clean(x.geoID) !== clean(current.geoID) ||
-      (x.simpleGeo && x.simpleGeo !== clean(x.geoID).replace(/-/g, '')) ||
-      // The tax office refers to newer lots by the property ID instead of the geographic ID.
-      (x.taxOfficeRef && ![x.geoID, id].includes(String(x.taxOfficeRef))) ||
-      plat(x) !== plat(current) ||
-      ['lot', 'block', 'tract', 'additionalLegal'].some((k) => clean(x[k]) !== clean(current[k])) ||
-      !sameSitus(x)
+      JSON.stringify(situsOf(x)) !== JSON.stringify(situs) ||
+      ['geoID', 'legalDescription', 'lot', 'block', 'tract', 'additionalLegal', 'latitude', 'longitude', 'zoning'].some(
+        (k) => clean(x[k]) !== clean(current[k]),
+      )
     )
       throw invalidSourceRecord;
   }
-  if (
-    owners.some((x) =>
-      ['latitude', 'longitude', 'zoning'].some((k) => clean(x[k]) !== clean(current[k])),
-    )
-  )
-    throw invalidSourceRecord;
   const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: current.legalDescription || null,
   }
   if (clean(current.zoning)) property.zoning = clean(current.zoning)
-  const subdivision = current.legalDescription?.match(/^(?:S\d+ - )?([^,]+),\s*(?:BLOCK|LOT)\b/i)
-  if (subdivision) property.subdivision = subdivision[1]
+  const { subdivision, ...position } = legalLot(current.legalDescription, current.lot, current.block)
+  if (subdivision) property.subdivision = subdivision
   await emit('property', 'property', property, 'roll')
   await emit('normalized_address', 'normalized_address', situs, 'roll')
   const location = {
-    lot: current.lot || null,
-    block: current.block || null,
+    ...position,
     range: null,
     township: null,
     section: null,

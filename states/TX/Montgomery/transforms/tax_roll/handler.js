@@ -26,25 +26,28 @@ const street = (value) =>
       })[word]
   )
 
-function address(line, city, zip, county, unit = null) {
+function address(number, line, city, zip, county, unit = null, direction = null) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord
   const words = street(line).split(' ')
-  const number = words.shift()
-  const post = words.length > 2 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words.at(-1)) ? words.pop() : null
+  const post = direction ?? (words.length > 2 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words.at(-1)) ? words.pop() : null)
   const suffix = 'Ave Blvd Bnd Br Cir Ct Cv Dr Fwy Grn Hwy Ln Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Sq St Ter Trce Trl Way Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
   const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    (number != null && !/^[1-9]\d*(?:-?[A-Z])?(?: 1\/2)?$/.test(number)) ||
     !words.length ||
+    // Without a number, a name alone can be the subdivision.
+    (number == null && !suffix && !post && !/^(?:(?:FM|HIGHWAY|HWY|US HIGHWAY|LOOP|INTERSTATE) ?\d+|AVENUE [A-Z])$/.test(words.join(' '))) ||
     !/[A-Z]/.test(words.join(' ')) ||
+    // The lexicon refuses a direction in or after the name, even in "AVENUE E".
+    /\b(?:NE|NW|SE|SW)\b|\b[NSEW]$/.test(words.join(' ')) ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
       clean(line + ' ' + (city ?? ''))
     ) ||
     (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
-    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    (zip != null && !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip)) ||
     /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw invalidSourceRecord
@@ -59,10 +62,63 @@ function address(line, city, zip, county, unit = null) {
     city_name: clean(city) || null,
     state_code: 'TX',
     country_code: 'US',
-    postal_code: zip.slice(0, 5),
-    plus_four_postal_code: zip.slice(6) || null,
+    postal_code: zip?.slice(0, 5) ?? null,
+    plus_four_postal_code: zip?.slice(6) || null,
     ...(county ? { county_name: county } : {}),
   }
+}
+
+// The county's lot field can name several lots, a part of one, or an old number. The legal description decides: lot,
+// block and subdivision are published only when it names exactly one whole lot, tract or reserve and the fields agree.
+// Otherwise they stay empty, and the legal description keeps the facts.
+const designation = "((?!(?:OF|AT|IN|NO|ON|TO|PH)\\b)[A-Z]{1,2}|([A-Z])\\2\\2|(?=[A-Z-]*\\d)[A-Z0-9-]+)(?![\\w/'%-]|\\.\\d)"
+const lotNames = new RegExp('\\b(?:LO?TS?|TRACTS?|TRT?S?|RES) (?:# ?)?' + designation + '|\\bRESERVE ([A-Z](?:-?\\d+)?)(?![\\w-])', 'g')
+const blockNames = new RegExp('\\b(?:BLOCKS?|BLKS?|BKS?|BL) (?:# ?)?' + designation, 'g')
+// "LOT 4, 5-A" goes on with another lot, "TR 17, 3.3200 ACRES" does not.
+const another = /^ ?(?:,|&|;|\/|AND\b|THRU\b|TO\b) ?(?:[A-Z]|(?=[A-Z-]*\d)[A-Z0-9-]+)(?![\w'%-]|\.\d| ?(?:X|AC|ACR|ACRES?|FT|SQ|SQFT|FEET)\b)/
+const partial = new RegExp("\\*|\\b(?:PTS?(?! \\d)|PARTS?|PORTIONS?|LESS|EXC|EXCEPT|SAVE|UND|SPLIT|FOR (?:AG|TIM(?:BER)?)|OF (?:LO?TS?|TR(?:AC)?TS?)|[NSEW] ?1?\\/2)\\b" +
+  // "W 50FT LOT 12"
+  "|\\d ?(?:FT|AC|ACR|ACRES?|'|%)(?![A-Z]).*\\b(?:LO?TS?|TR(?:AC)?TS?)\\b")
+function legalLot(legalText, lotField, blockField) {
+  const legal = clean(legalText)
+  const only = (names) => {
+    const [found, ...others] = legal.matchAll(names)
+    const name = found?.[1] ?? found?.[3]
+    const range = /^(\d+)-(\d+)$/.exec(name)
+    return !name || others.length || another.test(legal.slice(found.index + found[0].length)) || (range && +range[1] < +range[2]) ? null : name
+  }
+  const plain = (text) => clean(text).replace(/^RES(?:ERVE)? /, '').replace(/(\d)-(?=[A-Z])|([A-Z])-(?=\d)/g, '$1$2')
+  const agrees = (names, field) => !clean(field) || plain(only(names)) === plain(field)
+  if (partial.test(legal) || !only(lotNames) || !agrees(lotNames, lotField) || !agrees(blockNames, blockField))
+    return { lot: null, block: null, subdivision: null }
+  return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: /^(?!A\d{4}\b)(?:S\d+ - )?([^,#]+),\s*(?:BLOCK|LOT)\b/i.exec(legalText)?.[1] ?? null }
+}
+
+function situs(row) {
+  let [number, line, city, zip, unit, direction] = [
+    row.situs_num, [row.situs_street_prefx, row.situs_street, row.situs_street_suffix].filter(Boolean).join(' '),
+    row.situs_city, row.situs_zip, clean(row.situs_unit), null,
+  ]
+  if (!row.situs_street) throw invalidSourceRecord
+  // Some rows hold the whole address in the street field: "100 OAK DR CONROE TX 77301".
+  const whole = !number && !city && !zip &&
+    /^(\d+) (.+? (?:DR|LN|ST|RD|CT|AVE|BLVD|TRL|CIR|PL|WAY|LOOP)) ([A-Z ]+) TX (\d{5}(?:-\d{4})?)$/.exec(clean(line))
+  if (whole) [, number, line, city, zip] = whole
+  // The unit field holds the direction after the street ("MAPLE DR N"), or a unit cut to five characters
+  // ("APT 5" for unit 503). The legal description has the complete unit and its building,
+  // if it names only one. Otherwise leave the unit out.
+  if (/^[NSEW]$/.test(unit)) [unit, direction] = [null, unit]
+  else if (/^(?:APT|STE|BLDG)\b/.test(unit)) {
+    const part = unit.slice(4)
+    const legal = clean([row.legal_desc, row.legal_desc2].filter(Boolean).join(' '))
+    const named = legal.match(/\b(?:UNITS?|BLDG|BUILDING)\b/g) ?? []
+    const [, building, full] = /(?:\b(?:BLDG|BUILDING) ([A-Z0-9-]+),? )?\bUNIT ([A-Z0-9-]+)$/.exec(legal) ?? []
+    unit = part && full?.startsWith(part) && named.length === (building ? 2 : 1) ? (building ? 'BLDG ' + building + ' UNIT ' : '') + full : null
+  }
+  if (unit && !/^(?:BLDG [A-Z0-9-]+ UNIT )?[A-Z0-9-]+$/.test(unit)) throw invalidSourceRecord
+  // Land without a number still has its street. The lexicon accepts that for a LandParcel.
+  return address(/^0*$/.test(number) ? null : clean(number), line, city ? clean(city).replace(' & ', ' AND ') : null, zip || null,
+    'Montgomery', unit || null, direction)
 }
 
 // Only the allowlisted projection emitted by by_pid may be embedded.
@@ -94,28 +150,27 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       provenance.source_id !== 'certified_2026' || provenance?.member !== '2026-11-24_2026_APPRAISAL_INFO.TXT' ||
       provenance.selector !== 'prop_id=' + id ||
       provenance.lines?.length !== 1 || !Number.isSafeInteger(provenance.lines[0]) ||
-      provenance.lines[0] < 1 || provenance.lines[0] > 406133 ||
-      !/^[1-9]\d*[A-Z]?$/.test(row.situs_num) || !row.situs_street ||
-      (row.situs_unit && !/^[A-Z0-9-]+$/i.test(row.situs_unit)))
+      provenance.lines[0] < 1 || provenance.lines[0] > 406133)
     throw invalidSourceRecord
-  const line = [row.situs_num, row.situs_street_prefx, row.situs_street, row.situs_street_suffix].filter(Boolean).join(' ')
-  const situs = address(line, row.situs_city || null, row.situs_zip, 'Montgomery', clean(row.situs_unit) || null)
+  const place = situs(row)
   function amount(value) {
     if (!/^\d{15}$/.test(value)) throw invalidSourceRecord
     return Number(value)
   }
-  const land = amount(row.land_hstd_val) + amount(row.land_non_hstd_val)
   const building = amount(row.imprv_hstd_val) + amount(row.imprv_non_hstd_val)
   if (!/^\d{14}$/.test(row.market_value)) throw invalidSourceRecord
   const market = Number(row.market_value)
-  if (land + building !== market || !Number.isSafeInteger(Number(row.legal_acreage))) throw invalidSourceRecord
+  // Land under a farm or timber valuation is in the market value only, not in the two land columns.
+  const land = market - building
+  if (land < amount(row.land_hstd_val) + amount(row.land_non_hstd_val) || !Number.isSafeInteger(Number(row.legal_acreage))) throw invalidSourceRecord
   const legal = [row.legal_desc, row.legal_desc2].filter(Boolean).join(' ')
+  const { subdivision, ...position } = legalLot(legal, row.tract_or_lot, row.block)
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: place.unit_identifier ? 'Unit' : 'LandParcel',
     property_legal_description_text: legal || null,
     zoning: null,
-    subdivision: legal.match(/^(?:S\d+ - )?([^,]+),\s*(?:BLOCK|LOT)\b/i)?.[1] ?? null,
+    subdivision,
   }
   const ref = 'source_http_request_certified'
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
@@ -125,10 +180,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   await writeJson(ref, query)
   await link('source_http_request_has_source_document', ref, input.capture_documents.certified)
-  await emit('normalized_address', situs)
+  await emit('normalized_address', place)
   await emit('property', property)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', { block: row.block || null, lot: row.tract_or_lot || null, township: null, range: null, section: null })
+  await emit('location', { ...position, township: null, range: null, section: null })
   await link('property_has_location', 'property', 'location')
   await emit('file', { name: 'MCAD 2026 certified appraisal roll', original_url: 'https://drive.usercontent.google.com/download?id=1lEns8GOonlUyrixsq4Wx2DfaslETwD8P&export=download&confirm=t' })
   await link('property_has_file', 'property', 'file')
