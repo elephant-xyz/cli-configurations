@@ -5,6 +5,11 @@ const tenant = {
   'Tyler-TenantUrl': 'ForsythCountyGAProd',
   'Tyler-Tenant-Culture': 'en-US',
 }
+// The old system called the address of the work "Billing". Its numbers have no dashes.
+// In the new system, since June 2020, people choose the type: it can be a real billing address.
+const oldBilling = (r) =>
+  r.MainAddressInfo.AddressType === 'Billing' && /^[A-Z]*\d+$/.test(r.PermitNumber) && r.IssueDate < '2020-06' &&
+  !!r.MainParcelNumber?.trim()
 const guid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 function check(row) {
   if (
@@ -121,7 +126,8 @@ export async function fetch({ input, params = {}, tools }) {
     t - hours * 3600000 !== Date.parse(input.IssueDate + 'Z') ||
     !r.MainAddress ||
     !r.MainAddressInfo ||
-    r.MainAddressInfo.AddressProtected || r.MainAddressInfo.AddressType !== "Location"
+    r.MainAddressInfo.AddressProtected ||
+    (r.MainAddressInfo.AddressType !== 'Location' && !oldBilling(r))
   )
     throw Error('Conflicting permit or missing public location')
   await tools.capture.save('permit', response)
