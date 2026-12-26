@@ -48,7 +48,9 @@ function street(line) {
   const hasSuffix = tokens.length > 1 && isSuffix(suffix)
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  if (!tokens.length || tokens.some(dir)) throw invalidSourceRecord
+  // A single letter inside a name with a street type is an initial.
+  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
+  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw invalidSourceRecord
   // Without a number only a suffix or a highway number shows that this is a street.
   if (!street_number && !hasSuffix && !/^(?:(?:STATE )?(?:HIGHWAY|HWY|ROUTE) \d+|I-\d+)$/.test(tokens.join(' ')))
     throw invalidSourceRecord

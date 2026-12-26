@@ -44,7 +44,9 @@ function street(line) {
     )
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  if (!tokens.length || tokens.some(dir)) throw Error('Ambiguous street direction')
+  // A single letter inside a name with a street type is an initial.
+  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
+  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw Error('Ambiguous street direction')
   return {
     street_number,
     street_name: tokens.join(' '),

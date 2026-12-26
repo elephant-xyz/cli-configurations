@@ -44,7 +44,9 @@ function street(line) {
     )
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  if (!tokens.length || tokens.some(dir)) throw Error('Ambiguous street direction')
+  // A single letter inside a name with a street type is an initial.
+  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
+  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw Error('Ambiguous street direction')
   return {
     street_number,
     street_name: tokens.join(' '),
@@ -147,11 +149,13 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     if (
       !$('div[id^="datalet_div"]').length &&
       !(
-        ['residential', 'oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
+        (prior || ['residential', 'oby', 'permits_summary', 'tax_by_authority'].includes(mode)) &&
         /-- No Data --/.test($('.holder').text())
       )
     )
       throw invalidSourceRecord;
+    // The parcel did not exist yet in that year.
+    if (prior && !$('div[id^="datalet_div"]').length) continue
     const sections = {}
     $('div[id^="datalet_div"]').each((_, div) => {
       const key = $(div).attr('name')
@@ -590,7 +594,7 @@ async function districts({ profiles, emit, link }) {
 }
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
-  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX)\b/i
+  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX|RAIL(?:ROAD|WAY)|ASSOCIATES|RESOURCES|CHAPEL|PENTECOSTAL|HOLINESS|AME|AFRICAN)\b/i
 
 function person(name, surnameFirst = false) {
   if (notPerson.test(name)) return null
@@ -614,6 +618,10 @@ function person(name, surnameFirst = false) {
   }
 }
 
+// The end of a company name that went on in the second column.
+const nameEnd =
+  /^(?:(?:AND|&|OF|ASSET|MANAGEMENT|SERVICES?|SOLUTIONS|GROUP|HOLDINGS?|PROPERT(?:Y|IES)|INVEST(?:MENTS?|ORS)|DEVELOP(?:MENT|ERS)|PARTNERS(?:HIP)?|VENTURES?|ENTERPRISES|LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)(?: |$))+$/i
+
 async function owners({ rows, emit, link }) {
   // Current owners are listed surname first. A separate digest row describes
   // January 1; it cannot establish the current title or date of acquisition.
@@ -624,7 +632,7 @@ async function owners({ rows, emit, link }) {
       /^& /.test(second) && / (LLC|INC|CORP|LTD|LP)$/.test(second) && / & /.test(first)
     // Two people in the first column can go on in the second: that is a fragment.
     const joint = / (?:&|OR|AND) ./.test(first) && !company.test(first)
-    const names = continuation
+    const names = continuation || (nameEnd.test(second) && !company.test(first))
       ? [first + ' ' + second]
       : joint
         ? []
@@ -638,7 +646,9 @@ async function owners({ rows, emit, link }) {
     if (!supported.length) continue
     const mail = 'normalized_address_mail_' + i
     const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(zip)
-    const hasMail = /^\d+ /.test(line) && !line2 && city && state && postal
+    // The address is optional: one with a suite is left out.
+    const hasMail =
+      /^\d+ /.test(line) && !/\b(?:APT|STE|UNIT|SUITE)\b|#/i.test(line) && !line2 && city && state && postal
     if (hasMail) {
       await emit(
         'normalized_address',
