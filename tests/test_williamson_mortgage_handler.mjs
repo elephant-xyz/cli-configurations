@@ -140,7 +140,7 @@ test('a trustee, a nominee or an earlier note gives no fact', async () => {
 test('an unreadable stamp or another count on page one is no stamp of this deed', async () => {
   for (const stamp of [STAMP.replace('2026000001', '2026O00002 Correction of Instrument No. 2026000001'), STAMP.replace('2026000001', '2026O00002 Sample Title 2026000001'),
     STAMP.replace('ELECTRONICALLY RECORDED', 'Correction of Instrument No.'), STAMP + ' 2026000099 Page 1 of 20', STAMP.replace('Total Pages: 20', 'Total Pages: 32'),
-    ...['No.:', 'Instrument #', 'Instrument Number:', 'Correction of', 'Originally electronically recorded', 'ORIGINALLY ELECTRONICALLY RECORDED', 'previously Electronically Recorded'].map((ref) => STAMP.replace('ELECTRONICALLY RECORDED', ref)),
+    ...['No.:', 'Instrument #', 'Instrument Number:', 'Correction of', 'Originally electronically recorded', 'ORIGINALLY ELECTRONICALLY RECORDED', 'previously Electronically Recorded', 'Prior Instrument: Electronically Recorded'].map((ref) => STAMP.replace('ELECTRONICALLY RECORDED', ref)),
     STAMP.replace('2026000001', '2026 000099 Correction of 2026000001'), [STAMP, STAMP.replace('2026000001', '2026-000099')],
     [STAMP, 'Electronically Recorded 2026000099 Williamson County, Texas Total Pages: 20'], STAMP + ' Electronically Recorded 2026000099']) assert.equal(await run({ stamp }), 'reject RECORDING_STAMP_MISMATCH', stamp)
   for (const stamp of [STAMP.replace('ELECTRONICALLY RECORDED', 'Electronically Recorded'), STAMP + ' ORIGINALLY ELECTRONICALLY RECORDED 2025000099']) assert.equal(typeof await run({ stamp }), 'object', stamp)
@@ -164,11 +164,27 @@ test('a renewed note, a credit line and cents that disagree give no amount', asy
   // A reading speaks against the amount even where it misreads the rest of the sentence.
   const cents = NOTE.replace('00/100', '25/100').replace('427,500.00', '427,500.25')
   assert.equal((await facts([cents, cents]))[0], 427500.25)
-  for (const [good, bad] of [[NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')], [cents, cents.replace('AND 25/100', 'AND00/100')]])
+  for (const [good, bad] of [[NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')], [cents, cents.replace('AND 25/100', 'AND00/100')], [cents, cents.replace('AND 25/100', 'AND 00/1OO')], [cents, cents.replace('AND 25/100', 'AND OO/100')]])
     for (const misread of [bad.replace('plus interest', 'plusinterest'), bad.replace('to pay Lender', 't0 pay Lendor')])
       for (const note of [[good, misread], [misread, good]]) assert.equal((await facts(note))[0], null, misread)
   assert.deepEqual(await facts([NOTE, NOTE + ' This Note is given to renew and extend an earlier note.']), [null, null, null])
   assert.equal((await facts(NOTE.replace('427,500.00', '427,500.00'.replace('.00', '.25'))))[0], null)
+})
+
+test('a limit counts only where it speaks of the principal or the credit', async () => {
+  const LIEN = "Borrower's note dated December 18, 2026 and extensions and renewals thereof (herein \"Note\"), in the principal sum of U.S. $20,500.00, with interest thereon, providing for monthly installments"
+  const amount = async (a, b = a) => (await run({ note: [a, b] })).loan.loan_amount
+  for (const more of ['and for the payment of interest at the maximum lawful rate after maturity', 'and for late charges not to exceed 5% of the overdue payment',
+    'and for a late charge up to the maximum amount permitted by law', 'and for a prepayment charge not exceeding 2% of the principal', 'and the payment of all other sums, with interest thereon, advanced in accordance herewith']) {
+    assert.equal(await amount(LIEN + ' ' + more), 20500, more)
+    assert.equal(await amount(NOTE.replace('plus interest', 'plus interest, ' + more)), 427500, more)
+  }
+  for (const more of ['which is the maximum amount that may be drawn', 'or so much thereof as may from time to time be advanced', 'the maximum amount of credit', 'up to the available credit', 'being the maximum aggregate sum outstanding at any time'])
+    for (const [a, b] of [[LIEN, LIEN + ', ' + more], [LIEN + ', ' + more, LIEN], [NOTE, NOTE.replace('plus interest', 'plus interest, ' + more)]]) assert.equal(await amount(a, b), null, more)
+  for (const limit of ['up to', 'not to exceed', 'a sum not exceeding', 'no more than', 'a maximum of']) {
+    assert.equal(await amount(LIEN, LIEN.replace('sum of', 'sum of ' + limit)), null, limit)
+    assert.equal(await amount(NOTE.replace('to pay Lender', 'to pay Lender ' + limit), NOTE), null, limit)
+  }
 })
 
 test('only the clause of the property and of the Lender itself counts', async () => {
