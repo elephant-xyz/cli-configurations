@@ -2,8 +2,8 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
-function address(line, city, postal, unit, vacant) {
-  if (!clean(line)) return { reason: 'MISSING_SITUS_ADDRESS' }
+// What cannot be read stays null. Only `validate` decides whether the rest is enough.
+function address(line, city, postal, unit) {
   const town = clean(city)?.toUpperCase()
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
@@ -16,13 +16,18 @@ function address(line, city, postal, unit, vacant) {
   // Unit is the unit of the condominium plan, as in the legal description. The unit in the address line comes first.
   const identifier = secondary?.[1] ?? separate ?? null
   street = street.slice(0, secondary?.index).replace(/\s+/g, ' ')
-  // A leading blank is an empty house number. The lexicon accepts that for land without a building only.
-  const numberless = vacant && /^\s/.test(line) && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
-  if (!town || !/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town) || !zip || !/^9[56]/.test(zip[1]) ||
-      !(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]?(?: 1\/2)? [A-Z0-9][A-Z0-9 '-]*$/).test(street) || invalid.test(street) ||
+  const local = {
+    street_number: null, street_pre_directional_text: null, street_post_directional_text: null,
+    street_name: null, street_suffix_type: null, route_number: null, unit_identifier: null,
+    city_name: /^[A-Z][A-Z '-]*$/.test(town) && !invalid.test(town) ? town : null,
+    county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
+    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
+  }
+  const numberless = !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
+  if (!(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]?(?: 1\/2)? [A-Z0-9][A-Z0-9 '-]*$/).test(street) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
       (identifier != null && (/^0+$/.test(identifier) || ((noUnit || secondary && separate && separate !== identifier) && !/\d|^[A-Z]{1,2}$/.test(identifier)) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
-    return { reason: 'INVALID_SITUS_ADDRESS' }
+    return local
   const tokens = street.split(' ')
   const number = numberless ? null : tokens[1] === '1/2' ? tokens.splice(0, 2).join(' ') : tokens.shift()
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
@@ -37,33 +42,30 @@ function address(line, city, postal, unit, vacant) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if ((numberless && (!(suffix || /^(?:BROADWAY|INTERSTATE \d+|(?:(?:U ?S|STATE) )?(?:HWY|HIGHWAY) \d+)$/.test(name)) || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || /^(?!(?:U ?S|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || (suffix ? /\b[NS][EW]\b|^[NSEW]\b|\b[NSEW]$/ : /\b(?:[NS]?[EW]|[NS])\b/).test(name.replace(/^U S /, '')) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
-    return { reason: 'AMBIGUOUS_STREET_NAME' }
+  if ((numberless && (!(suffix || /^(?:BROADWAY|INTERSTATE \d+|(?:(?:U ?S|STATE) )?(?:HWY|HIGHWAY) \d+)$/.test(name)) || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || /^(?!(?:U ?S|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || (suffix ? /\b[NS][EW]\b|^[NSEW]\b.|[^\w'][NSEW]$/ : /\b(?:[NS]?[EW]|[NS])\b/).test(name.replace(/^U S /, '')) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
+    return local
   return {
-    street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
-    street_name: name, street_suffix_type: suffix ?? null, route_number: null, unit_identifier: identifier,
-    city_name: town, county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
-    postal_code: zip[1], plus_four_postal_code: zip[2] ?? null,
+    ...local, street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_name: name, street_suffix_type: suffix ?? null, unit_identifier: identifier,
   }
 }
 
-function situs(parcel, expectedId, vacant) {
+function situs(parcel, expectedId) {
   if (typeof parcel?.APN !== 'string' || !/^\d{14}$/.test(parcel.APN) || /^0+$/.test(parcel.APN) ||
       parcel.APN !== expectedId || (parcel.APN_DASH &&
       (typeof parcel.APN_DASH !== 'string' || parcel.APN_DASH.replace(/-/g, '') !== parcel.APN)))
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' }
-  const site = address(parcel.SitusAddress1, parcel.City, parcel.SitusZip, parcel.Unit, vacant)
-  if (site.reason) return site
+  const site = address(clean(parcel.SitusAddress1) ? parcel.SitusAddress1 : parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit)
   if (clean(parcel.FullAddress)) {
-    const full = address(parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit, vacant)
-    if (full.reason) return full
+    const full = address(parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit)
     if (Object.keys(site).some(key => full[key] !== site[key])) return { reason: 'CONFLICTING_SITUS_ADDRESS' }
   }
   const locality = clean(parcel.SitusAddress2)?.toUpperCase()
   const cityZip = /^([A-Z '-]+),?\s+CA\s+(\d{5})(?:-?(\d{4}))?$/.exec(locality)
-  if (locality && (!cityZip || cityZip[1].trim() !== site.city_name || cityZip[2] !== site.postal_code ||
+  if (locality && (!cityZip || site.city_name && cityZip[1].trim() !== site.city_name || site.postal_code && cityZip[2] !== site.postal_code ||
       (cityZip[3] && site.plus_four_postal_code && cityZip[3] !== site.plus_four_postal_code)))
     return { reason: 'CONFLICTING_LOCALITY' }
+  if (!site.street_name && !site.city_name && !site.postal_code) return { reason: 'NO_LOCAL_ADDRESS' }
   return site
 }
 
@@ -88,8 +90,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcel = JSON.parse(await readCapture('parcel'))
   const id = parcel?.APN
   const roll = JSON.parse(await readCapture('assessment'))
-  const site = situs(parcel, expectedId, roll?.ParcelNumber === id && roll.Structure === 0 &&
-    /^\d{4}$/.test(roll.RollYear) && String(roll.RollYear) === String(parcel.LastRollYear))
+  const site = situs(parcel, expectedId)
   if (site.reason) return reject(site.reason)
   if (parcel.GISType !== 'Parcels') return reject('INVALID_PARCEL_TYPE')
   const location = { block: clean(parcel.Block), lot: clean(parcel.Lot), township: null, range: null, section: null }
@@ -144,7 +145,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('tax_has_file', 'tax', 'file')
   await source('parcel', propertyEntities)
   const entities = ['tax', 'file']
-  if (site.street_number === null) entities.push('normalized_address')
   if (Number.isFinite(roll.HomeOwnerExemption) && roll.HomeOwnerExemption > 0) {
     await writeJson('tax_exemption', {
       exemption_type: null, exemption_value: roll.HomeOwnerExemption, tax_year: tax.tax_year,
