@@ -66,6 +66,25 @@ function address(line) {
   }
 }
 
+// A parcel found by a wide search has no search page. Its Summary shows the newest bill, which must be paid.
+function newestBill($, request) {
+  const facts = $('#collapseParcelInfo tr').toArray()
+  const fact = (name) =>
+    facts.filter((row) => text($(row).children('th').text()) === name).map((row) => $(row).children('td').text().trim())[0]
+  const bills = $('#collapseTaxInfo tbody tr').toArray().map((row) => $(row).children('td').toArray().map((td) => text($(td).text())))
+  const [number, year, type, , , , , due] = bills[0] ?? []
+  if (
+    bills.length !== 1 || number !== fact('BILL NUMBER') || type !== 'REAL' || !/^\$ ?0\.00$/.test(due) ||
+    !/^\d{4}$/.test(year) || year !== text($('#collapseTaxHistory td').first().text())
+  )
+    return []
+  const id = fact('PARCEL')
+  return [{
+    ParcelNumber: id, ParcelID: id, PropertyType: 'Real', PhysAddress: fact('PROPERTY ADDRESS'), tyYEAR: Number(year),
+    BalanceDue: 0, BillNum: number, Account: fact('ACCOUNT NUMBER'), ParcelInfoID: Number(request.multiValueQueryString?.pcliID?.[0]),
+  }]
+}
+
 // One settled bill identifies the parcel. The tax history confirms its current
 // situs even when that bill is from an earlier year. Never use the mailing address.
 export async function handler(ctx) {
@@ -74,19 +93,19 @@ export async function handler(ctx) {
   const requests = new Map(captures.map((c) => [c.name, c.request]))
   const history = requests.get('history')
   const summary = requests.get('summary')
-  if (!history || !summary) return ctx.reject('MISSING_CAPTURE')
+  if (!summary) return ctx.reject('MISSING_CAPTURE')
   const root = 'https://forsythproperty.assurancegov.com/Property/'
   if (
     requests.size !== captures.length ||
-    history.method !== 'POST' ||
-    history.url !== root + 'Search' ||
-    typeof history.body !== 'string'
+    (history &&
+      (history.method !== 'POST' || history.url !== root + 'Search' || typeof history.body !== 'string'))
   )
     return ctx.reject('INVALID_CAPTURE_METADATA')
 
-  const raw = /"data":\{"Data":(\[.*?\]),"Total":(\d+)/.exec(await ctx.readCapture('history'))
-  if (!raw) return ctx.reject('MISSING_TAX_HISTORY')
-  const rows = JSON.parse(raw[1]).sort((a, b) => b.tyYEAR - a.tyYEAR)
+  const $ = load(await ctx.readCapture('summary'))
+  const raw = history && /"data":\{"Data":(\[.*?\]),"Total":(\d+)/.exec(await ctx.readCapture('history'))
+  if (history && !raw) return ctx.reject('MISSING_TAX_HISTORY')
+  const rows = (raw ? JSON.parse(raw[1]) : newestBill($, summary)).sort((a, b) => b.tyYEAR - a.tyYEAR)
   const current = rows[0]
   const settled = rows.find((row) => row.BalanceDue === 0)
   const id = current?.ParcelNumber
@@ -97,10 +116,11 @@ export async function handler(ctx) {
     !settled.Account ||
     !settled.BillNum ||
     !/^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/.test(id) ||
-    history.body !==
-      'PropertySearchYear=0&PropertySearchType=parcel&SearchCriteria.Criteria1=' +
-        encodeURIComponent(id) ||
-    rows.length !== Number(raw[2]) ||
+    (history &&
+      (history.body !==
+        'PropertySearchYear=0&PropertySearchType=parcel&SearchCriteria.Criteria1=' +
+          encodeURIComponent(id) ||
+        rows.length !== Number(raw[2]))) ||
     !current.ParcelID ||
     rows.some(
       (row, i) =>
@@ -115,7 +135,7 @@ export async function handler(ctx) {
 
   // The bill page is optional: the source can leave it out to save a request.
   const hasBill = requests.has('taxbill')
-  if (captures.length !== (hasBill ? 3 : 2) || (hasBill && settled !== current)) return ctx.reject('INVALID_CAPTURE_METADATA')
+  if (captures.length !== 1 + (history ? 1 : 0) + (hasBill ? 1 : 0) || (hasBill && settled !== current)) return ctx.reject('INVALID_CAPTURE_METADATA')
   for (const page of hasBill ? ['Summary', 'TaxBill'] : ['Summary']) {
     const req = requests.get(page.toLowerCase())
     const query = req?.multiValueQueryString
@@ -130,7 +150,6 @@ export async function handler(ctx) {
       return ctx.reject('INVALID_CAPTURE_METADATA')
   }
 
-  const $ = load(await ctx.readCapture('summary'))
   const fields = new Map()
   for (const row of $('#collapseParcelInfo tr')) {
     const name = text($(row).children('th').text())
@@ -160,7 +179,7 @@ export async function handler(ctx) {
   }
   const put = async (name, value) => {
     await ctx.writeJson(name, value)
-    for (const source of ['history', 'summary'])
+    for (const source of history ? ['history', 'summary'] : ['summary'])
       await link(name + '_has_source_http_request', name, 'source_http_request_' + source)
   }
   await put('property', {

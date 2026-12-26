@@ -1,28 +1,99 @@
-async function acquireParcel({ input, params = {}, tools }) {
-  if (
-    !input ||
-    Object.keys(input).join() !== 'parcel_id' ||
-    typeof input.parcel_id !== 'string' ||
-    !/^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/.test(input.parcel_id) ||
-    Object.keys(params).some((k) => k !== 'skip_tax_bill' || params[k] !== true)
-  )
-    throw Error('Expected only the original string parcel_id')
-  const id = input.parcel_id
-  const root = 'https://forsythproperty.assurancegov.com/Property/'
+const root = 'https://forsythproperty.assurancegov.com/Property/'
+const PARCEL = /^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/
+const checkParams = (params) => {
+  if (Object.keys(params).some((k) => k !== 'skip_tax_bill' || params[k] !== true)) throw Error('Unknown parameter')
+}
+async function searchParcels(tools, year, criteria) {
   const search = await tools.http.request({
     url: root + 'Search',
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body:
-      'PropertySearchYear=0&PropertySearchType=parcel&SearchCriteria.Criteria1=' +
-      encodeURIComponent(id),
+      'PropertySearchYear=' + year + '&PropertySearchType=parcel&SearchCriteria.Criteria1=' +
+      encodeURIComponent(criteria),
   })
   const raw = /"data":\{"Data":(\[.*?\]),"Total":(\d+)/.exec(search.body.toString())
   if (search.status !== 200 || !raw) throw Error('Missing public tax history')
   const rows = JSON.parse(raw[1])
+  if (rows.length !== Number(raw[2])) throw Error('Incomplete parcel search')
+  return { search, rows }
+}
+
+// The site allows 120 searches an hour, but one search can return thousands of parcels.
+// This lists the paid bills of the tax year of `from`, by the first two characters of the
+// parcel number, as rows for fetch. A parcel that is not listed needs a search of its own.
+// The node reads direct sources from a file and never calls this. To write that file:
+// elephant-cli prepare list --prepare-zip <this handler.js as a ZIP> --from 2026-01-01 --to 2026-12-31 --timeout-ms 1200000
+export async function list({ from, to, params = {}, tools }) {
+  const { prefixes = ['0', '1', '2', '3', 'C'].flatMap((a) => [...'0123456789'].map((b) => a + b)), ...other } = params
+  if (
+    Object.keys(other).length ||
+    from.slice(0, 4) !== to.slice(0, 4) ||
+    !Array.isArray(prefixes) ||
+    !prefixes.every((p) => /^[A-Z0-9]{2,3}$/.test(p))
+  )
+    throw Error('Expected one tax year and optional parcel number prefixes')
+  const listed = new Map()
+  let total = 0
+  for (const prefix of prefixes) {
+    const { rows } = await searchParcels(tools, from.slice(0, 4), prefix + '%')
+    if (rows.some((r) => !r.ParcelNumber?.startsWith(prefix) || r.tyYEAR !== Number(from.slice(0, 4))))
+      throw Error('Search returned other parcels')
+    total += rows.length
+    for (const r of rows) listed.set(r.ParcelNumber, [...(listed.get(r.ParcelNumber) ?? []), r])
+  }
+  const rows = [...listed.values()]
+    .filter(
+      ([r, second]) =>
+        !second && r.BalanceDue === 0 && r.PropertyType === 'Real' && PARCEL.test(r.ParcelNumber) &&
+        /^[A-Z0-9]+$/.test(r.Account) && Number.isSafeInteger(r.ParcelInfoID),
+    )
+    .map(([r]) => ({ parcel_id: r.ParcelNumber, parcel_info_id: String(r.ParcelInfoID), account: r.Account }))
+  return { rows, portal_total: total, listed_count: rows.length, truncated: false, gaps: [] }
+}
+
+async function page(tools, name, { parcel_info_id, account }) {
+  const result = await tools.http.get(root + name + '?pcliID=' + parcel_info_id + '&pan=' + account)
+  if (result.status !== 200 || /__RequestVerificationToken/i.test(result.text()))
+    throw Error('Cannot archive public ' + name)
+  return result
+}
+
+// The bill was found by a wide search. The Summary itself must show that it is the newest
+// bill of this parcel, since no search page is stored with it.
+async function acquireListed({ input, params = {}, tools }) {
+  if (!PARCEL.test(input.parcel_id) || !/^[1-9]\d*$/.test(input.parcel_info_id) || !/^[A-Z0-9]+$/.test(input.account))
+    throw Error('Expected parcel_id, parcel_info_id and account of one bill')
+  checkParams(params)
+  const summary = await page(tools, 'Summary', input)
+  const $ = tools.cheerio.load(summary.text())
+  const fact = (name) =>
+    $('#collapseParcelInfo tr').filter((_, tr) => $(tr).children('th').text().trim() === name).children('td').text().trim()
+  const year = (selector) => $(selector).first().text().trim()
+  if (
+    fact('PARCEL') !== input.parcel_id ||
+    fact('ACCOUNT NUMBER') !== input.account ||
+    !/^\d{4}$/.test(year('#collapseTaxHistory td')) ||
+    year('#collapseTaxHistory td') !== year('#collapseTaxInfo tbody td:nth-child(2)')
+  )
+    throw Error('Not the newest bill of this parcel')
+  await tools.capture.save('summary', summary)
+  if (!params.skip_tax_bill) await tools.capture.save('taxbill', await page(tools, 'TaxBill', input))
+}
+
+async function acquireParcel({ input, params = {}, tools }) {
+  if (
+    !input ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    typeof input.parcel_id !== 'string' ||
+    !PARCEL.test(input.parcel_id)
+  )
+    throw Error('Expected only the original string parcel_id')
+  checkParams(params)
+  const id = input.parcel_id
+  const { search, rows } = await searchParcels(tools, 0, id)
   if (
     !rows.length ||
-    rows.length !== Number(raw[2]) ||
     rows.some((r) => r.ParcelNumber !== id || r.PropertyType !== 'Real')
   )
     throw Error('Incomplete or ambiguous parcel search')
@@ -35,22 +106,22 @@ async function acquireParcel({ input, params = {}, tools }) {
     throw Error('No public settled summary')
   if (/__RequestVerificationToken/i.test(search.text())) throw Error('Session-specific search form')
   await tools.capture.save('history', search)
-  const query = '?pcliID=' + settled.ParcelInfoID + '&pan=' + settled.Account
-  // The site allows about 30 requests a minute. Without the bill a parcel needs two
-  // instead of three and loses the current year's levies, exemptions and value
+  // Without the bill a parcel needs one request less and loses the current year's levies, exemptions and value
   // split, and for an exempt parcel its only market value.
-  for (const page of settled === sorted[0] && !params.skip_tax_bill ? ['Summary', 'TaxBill'] : ['Summary']) {
-    const result = await tools.http.get(root + page + query)
-    if (result.status !== 200 || /__RequestVerificationToken/i.test(result.text()))
-      throw Error('Cannot archive public ' + page)
-    await tools.capture.save(page.toLowerCase(), result)
-  }
+  const bill = { parcel_info_id: settled.ParcelInfoID, account: settled.Account }
+  for (const name of settled === sorted[0] && !params.skip_tax_bill ? ['Summary', 'TaxBill'] : ['Summary'])
+    await tools.capture.save(name.toLowerCase(), await page(tools, name, bill))
 }
 
 // Direct CSV selectors remain strings, including padding and leading zeroes.
 export async function fetch(context) {
   const row = context.input
   const keys = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row) : []
+  if (keys.join() === 'parcel_id,parcel_info_id,account' && keys.every((k) => typeof row[k] === 'string')) {
+    // A parcel that the wide search did not list has both columns empty.
+    if (row.parcel_info_id || row.account) return acquireListed(context)
+    return acquireParcel({ ...context, input: { parcel_id: row.parcel_id } })
+  }
   if (keys.length !== 1 || !['request_identifier', 'parcel_id'].includes(keys[0]) ||
       typeof row[keys[0]] !== 'string' || !row[keys[0]].trim()) {
     throw Error('INVALID_PARCEL_SELECTOR')
