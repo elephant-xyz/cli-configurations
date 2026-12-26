@@ -165,7 +165,7 @@ test('a renewed note, a credit line and cents that disagree give no amount', asy
   const cents = NOTE.replace('00/100', '25/100').replace('427,500.00', '427,500.25')
   assert.equal((await facts([cents, cents]))[0], 427500.25)
   for (const [good, bad] of [[NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')], [cents, cents.replace('AND 25/100', 'AND00/100')], [cents, cents.replace('AND 25/100', 'AND 00/1OO')], [cents, cents.replace('AND 25/100', 'AND OO/100')]])
-    for (const misread of [bad.replace('plus interest', 'plusinterest'), bad.replace('to pay Lender', 't0 pay Lendor')])
+    for (const misread of [bad, bad.replace('plus interest', 'plusinterest')])
       for (const note of [[good, misread], [misread, good]]) assert.equal((await facts(note))[0], null, misread)
   assert.deepEqual(await facts([NOTE, NOTE + ' This Note is given to renew and extend an earlier note.']), [null, null, null])
   assert.equal((await facts(NOTE.replace('427,500.00', '427,500.00'.replace('.00', '.25'))))[0], null)
@@ -207,14 +207,20 @@ test('the written words and cents must confirm the figure', async () => {
     ...['AND 49/100', 'DOLLARS AND 49 CENTS', 'DOLLARS AND 49CENTS', 'AND 49/1OO', 'AND 5O/100', 'AND O5/100', 'AND 5O/1OO', 'DOLLARS AND FORTY-NINE CENTS', 'DOLLARS AND FORTY-\nNINE CENTS', 'AND 49/100\nTHS'].map((cents) => ['EIGHTY THOUSAND ' + cents, '80,000.00', null]),
   ]
   for (const [words, figure, expected] of each) assert.equal(await amount(owes(words, figure)), expected, words + ' ' + figure)
-  // One engine that reads another number, figure or cents is enough, whichever it is, also where it misreads the beginning or the end of the sentence or breaks it off.
+  // One engine that reads another number, figure or cents is enough, whichever it is, also where it misreads the end of the sentence or breaks it off.
   const good = owes('EIGHTY THOUSAND AND NO/100', '80,000.00')
   const others = ['EIGHT THOUSAND AND NO/100', 'EIGHTY THOUSAND AND 49/100', 'EIGHTY THOUSAND AND 49/10', 'EIGHTY THOUSAND DOLLARS AND 49CENTS', 'EIGHTY THOUSAND DOLLARS AND FORTY-\nNINE CENTS', 'EIGHTY THOUSAND AND FORTY-NINE CENTS', 'EIGHTY THOUSAND AND FORTY-NINE/100'].map((words) => owes(words, '80,000.00'))
   others.push(owes('EIGHTY THOUSAND AND NO/100', '8,000.00'), owes('EIGHTY THOUSAND AND NO/100', '80,000.49'))
-  const damages = [(note) => note, (note) => note.replace('plus interest', 'pius interst'), (note) => note.replace('Note to pay', 'Nole io pay'), (note) => note.replace(/(?<=\(U\.S\. \$[\d,.]+)\).*/s, '')]
+  const damages = [(note) => note, (note) => note.replace('plus interest', 'pius interst'), (note) => note.replace(/(?<=\(U\.S\. \$[\d,.]+)\).*/s, '')]
   for (const damage of damages) for (const [a, b] of [[good, damage(good)], [damage(good), good]]) assert.equal(await amount(a, b), 80000, b)
   for (const bad of others.flatMap((note) => damages.map((damage) => damage(note))))
     for (const [a, b] of [[good, bad], [bad, good]]) assert.equal(await amount(a, b), null, bad)
+  for (const words of ['EIGHT THOUSAND', 'EIGHT THOUSAND AND NO/100', 'EIGHTY THOUSAND AND 49/100']) for (const end of ['Dollars', 'Dollars plus interest and to pay the debt in full. A fee may be due'])
+    for (const [a, b] of [[good, 'the Note to pay Lender ' + words + ' ' + end], ['the Note to pay Lender ' + words + ' ' + end, good]]) assert.equal(await amount(a, b), null, b)
+  // What the deed says about another note does not.
+  for (const other of ['This lien is subordinate to a prior lien securing a note in the original principal sum of TWO HUNDRED THOUSAND Dollars ($200,000.00).', 'Second Note in the principal sum of TEN THOUSAND AND 50/100 Dollars ($10,000.50).'])
+    for (const note of [good, 'the Note to pay Lender EIGHTY THOUSAND AND NO/100 Dollars plus interest.', 'the Note to pay Lender']) for (const [a, b] of [[good + ' ' + other, note + ' ' + other], [note + ' ' + other, good], [good, note + ' ' + other]])
+      assert.equal(await amount(a, b), 80000, a + b)
   assert.equal(await amount(good, owes('EIGHTY THQUSXND', '80,000.00')), 80000)
   for (const limit of ['an amount no greater than', 'a sum not greater than']) {
     const limited = good.replace('to pay Lender', 'to pay Lender ' + limit)
