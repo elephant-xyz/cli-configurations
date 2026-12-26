@@ -11,8 +11,8 @@ function addressFor(number, name, type) {
   if (type && !suffix) name += ' ' + type
   // The schema reads the S of GINGER'S as a direction.
   name = name.replace(/, JR\b/, ' JR').replace(/'S$/, 'S')
-  // Land without a number needs a street type or a highway number to be a street.
-  if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !/^[A-Z]/.test(name) || (!suffix && !/^HIGHWAY \d+(?:\/\d+)?$/.test(name))) ||
+  // Land without a number needs a street type or a highway number to be a street: CONYERS RD HWY 20.
+  if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !/^[A-Z]/.test(name) || (!suffix && !/^(?:(?!.*\b(?:OFF|NEAR|OF|AT|ON|CORNER)\b)[A-Z .]+ )?(?:HIGHWAY|HWY) \d+(?:\/\d+)?$/.test(name))) ||
       !/^[A-Z0-9][A-Z0-9 '.\/-]*$/.test(name) ||
       /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|P\.?O\.? BOX|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
       !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) ||
@@ -40,7 +40,11 @@ async function evidence({ input, writeJson, writeRelationship }, capture) {
 const notPerson =
   /\d|\b(?:AND|OR|AS|OF|IN|THE|AT|FOR|BY|C\/O|ET ?AL|ET ?UX|TRUS|TRUST|TRUSTEES?|LIVING|FAMILY|REVOCABLE|IRREVOCABLE|ESTATES?|LIFE|HEIRS|COUNTY|CITY|TOWN|STATES?|UNITED|GEORGIA|GA|USA?|MCDONOUGH|STOCKBRIDGE|LOCUST GROVE|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|COMMISSIONERS|BOARD|SCHOOLS?|HOUSING|HOUSE|WATER|SEWER(?:AGE)?|POWER|ELECTRIC|GAS|FEDERAL|NATIONAL|INTERNATIONAL|AMERICAN?|SOUTHERN|ASSOC|ASSN|ASSOCIATES?|ASSOCIATIONS?|HOA|OWNERS?|HOMEOWNERS?|BORROWER|COMMUNITY|CONDOMINIUMS?|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|FUNDING|CAPITAL|FINANCIAL|ACQUISITIONS?|PROPCO|SPE|SFR|CORPORATION|CORP|CO|COMPANY|LLL?P|LLC?|LC|LP|LIMITED|[A-Z]*BANK|FSB|LTD|INC|LEAS(?:E|ING)|HOMES?|PROPERT(?:Y|IES)|REAL|REALTY|RENTALS?|LAND|INVEST(?:MENTS?|ORS)?|HOLDINGS?|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES?|DEVELOP(?:MENTS?|ERS)|BUILDERS|CONSTRUCTION|CONTRACT(?:ING|ORS?)|MANAGEMENT|SERVICES?|SOLUTIONS|SYSTEMS?|INDUSTR(?:IAL|IES)|COMMERCIAL|CENTER|CENTRE|STATION|PLAZA|CHURCH|BAPTIST|METHODIST|PRESBYTERIAN|LUTHERAN|CATHOLIC|EPISCOPAL|CHRIST|TEMPLE|CHAPEL|MINISTR(?:Y|IES)|CEMETERY|LODGE|CLUB|SOCIETY|FOUNDATION|UNIVERSITY|COLLEGE|ACADEMY|HOSPITAL|MEDICAL|FARMS?|STORES?|FOODS?|AUTO|RAILROAD|RAILWAY|MASTER|PARK|LAKE|CREEK|OAKS|GROVE|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\b/i
 
+// A name that goes on after its legal form, "A LLC & B LLC", is a list of owners, not one company.
+const severalOwners = /\b(?:LLC|INC|CORP|CORPORATION|LP|LLP|LLLP|LTD|TRUST)\b\.?\s*(?:&|,\s*\S+ .*\b(?:LLC|INC|CORP|CORPORATION|LP|LLP|LLLP|LTD|TRUST)\b)/i
+
 async function parties(writeJson, link, cite, owner) {
+  if (severalOwners.test(owner)) return
   const isOrg = /\b(LLC|INC|CORP|LP|LLP|LLLP|LTD|TRUST|BANK|COMPANY|CHURCH|AUTHORITY)\b/i
   const names = isOrg.test(owner) || notPerson.test(owner) ? [owner] : owner.split(/\s*&(?:\s+|$)/)
   const surnames = names.map(n => clean(n).split(' ')[0].toUpperCase())
@@ -99,7 +103,7 @@ async function mapPreparedRecord(helpers) {
   const number = clean(a.STREET_NUM), name = clean(a.STREET_NAME), type = clean(a.STREET_TYPE)
   if (clean(a.UNIT) || clean(a.STREET_ADDRESS) !== [number, name, type].filter(Boolean).join(' '))
     throw invalidSourceRecord;
-  const address = addressFor(number.replace(/^0$/, ''), name, type)
+  const address = addressFor(number.replace(/^0$/, ''), name, type.toUpperCase())
   const property = {
     parcel_identifier: id, property_type: 'LandParcel', subdivision: clean(a.SUBDIVISION_NAME) || null,
     property_legal_description_text: [
