@@ -7,7 +7,7 @@ function situs(street, city = null, zip = null) {
   )
     throw invalidSourceRecord;
   // Land without a building can have no street number, or the number 0.
-  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG [A-Z0-9-]+))?$/.exec(
+  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG \d+))?$/.exec(
     street.toUpperCase().trim().replace(/\s+/g, ' '),
   );
   if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2]))
@@ -38,20 +38,20 @@ function situs(street, city = null, zip = null) {
     ' ',
   ))
     suffixes[x.toUpperCase()] = x;
-  // A number after the street type is a unit without its label. After HWY it is the highway.
-  const highway = /\b(?:HWY|HIGHWAY) \d+$/.test(parts.join(' '));
-  const bare =
-    !highway && !m[3] && !m[4] && parts.length > 2 && /^\d+$/.test(parts.at(-1)) && suffixes[parts.at(-2)]
-      ? parts.pop()
-      : null;
-  if (!highway && /^\d+$/.test(parts.at(-1))) throw invalidSourceRecord;
+  // A last number belongs to the road (HWY 5, COUNTY ROAD 123) or is a unit after the street type.
+  const road = /\b(?:HIGHWAY|HWY|ROUTE|RTE|RT|SR|CR|US|I|(?:COUNTY|STATE|FARM|FOREST|US|GA)(?: \S+)?) \d+$/.test(parts.join(' '));
+  let bare = null;
+  if (/ \d+$/.test(m[2]) && !road) {
+    if (m[3] || m[4] || parts.length < 3 || !suffixes[parts.at(-2)]) throw invalidSourceRecord;
+    bare = parts.pop();
+  }
   const suffix = parts.length > 1 ? suffixes[parts.at(-1)] || null : null;
   if (suffix) parts.pop();
   const number = m[1] === '0' ? null : (m[1] ?? null);
   // The schema reads the S of REBEL'S as a direction.
   const name = parts.join(' ').replace(/'S$/, 'S');
-  // Without a number only a street type or a highway number shows that this is a street.
-  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !highway)))) throw invalidSourceRecord;
+  // Without a number only a street type or a road number shows that this is a street.
+  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !road)))) throw invalidSourceRecord;
   if (
     city !== null &&
     (!/^[A-Z][A-Z '-]+$/i.test(city) || /^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city))
@@ -272,7 +272,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       // Only a reported living area and its habitable rooms are represented. DIGCLASS is the
       // tax class of the parcel: a farm or an exempt parcel can have a house with bedrooms.
       const area = Number(b.living_area?.replaceAll(',', ''));
-      if (!(b.DIGCLASS === 'R' || Number(b.bedrooms) > 0) || !Number.isSafeInteger(area) || area <= 0) continue;
+      const home = (b.DIGCLASS === 'R' || Number(b.bedrooms) > 0) && Number.isSafeInteger(area) && area > 0;
       function space(space_type, n) {
         return {
           flooring_material_type: null,
@@ -309,7 +309,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
           is_exterior: false,
         };
       }
-      const layout = { ...space('Building', i + 1), livable_area_sq_ft: area };
+      const layout = { ...space('Building', i + 1), livable_area_sq_ft: home ? area : null };
       if (/^(?:1[6789]|20)\d\d$/.test(b.year_built)) layout.built_year = Number(b.year_built);
       const building = await entity('layout', layout, '_building_' + i);
       await link('property_has_layout', 'property', building);
@@ -323,6 +323,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
             '_building_' + i,
           ),
         );
+      if (!home) continue;
       for (const [key, type] of [
         ['bedrooms', 'Bedroom'],
         ['baths', 'Full Bathroom'],

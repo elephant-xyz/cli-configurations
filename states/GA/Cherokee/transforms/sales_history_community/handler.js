@@ -7,7 +7,7 @@ function situs(street, city = null, zip = null) {
   )
     throw invalidSourceRecord;
   // Land without a building can have no street number, or the number 0.
-  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG [A-Z0-9-]+))?$/.exec(
+  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG \d+))?$/.exec(
     street.toUpperCase().trim().replace(/\s+/g, ' '),
   );
   if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2]))
@@ -38,20 +38,20 @@ function situs(street, city = null, zip = null) {
     ' ',
   ))
     suffixes[x.toUpperCase()] = x;
-  // A number after the street type is a unit without its label. After HWY it is the highway.
-  const highway = /\b(?:HWY|HIGHWAY) \d+$/.test(parts.join(' '));
-  const bare =
-    !highway && !m[3] && !m[4] && parts.length > 2 && /^\d+$/.test(parts.at(-1)) && suffixes[parts.at(-2)]
-      ? parts.pop()
-      : null;
-  if (!highway && /^\d+$/.test(parts.at(-1))) throw invalidSourceRecord;
+  // A last number belongs to the road (HWY 5, COUNTY ROAD 123) or is a unit after the street type.
+  const road = /\b(?:HIGHWAY|HWY|ROUTE|RTE|RT|SR|CR|US|I|(?:COUNTY|STATE|FARM|FOREST|US|GA)(?: \S+)?) \d+$/.test(parts.join(' '));
+  let bare = null;
+  if (/ \d+$/.test(m[2]) && !road) {
+    if (m[3] || m[4] || parts.length < 3 || !suffixes[parts.at(-2)]) throw invalidSourceRecord;
+    bare = parts.pop();
+  }
   const suffix = parts.length > 1 ? suffixes[parts.at(-1)] || null : null;
   if (suffix) parts.pop();
   const number = m[1] === '0' ? null : (m[1] ?? null);
   // The schema reads the S of REBEL'S as a direction.
   const name = parts.join(' ').replace(/'S$/, 'S');
-  // Without a number only a street type or a highway number shows that this is a street.
-  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !highway)))) throw invalidSourceRecord;
+  // Without a number only a street type or a road number shows that this is a street.
+  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !road)))) throw invalidSourceRecord;
   if (
     city !== null &&
     (!/^[A-Z][A-Z '-]+$/i.test(city) || /^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city))
