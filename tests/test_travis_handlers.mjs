@@ -57,13 +57,6 @@ test('deed types, and deeds that transferred nothing', async () => {
   assert.deepEqual(Object.values(sales.files).map((x) => x.ownership_transfer_date).filter(Boolean), ['2020-05-01', '2019-05-01'])
 })
 
-test('the lot is one whole lot', async () => {
-  const lots = { 2: '2', '2A': '2A', A: 'A', '11-12': null, '17; 18': null, '5; 2&3': null }
-  for (const [lot, expected] of Object.entries(lots))
-    for (const group of ['county', 'sales_history', 'tax'])
-      assert.equal((await portal(group, [first], { lot })).files.location.lot, expected, group + ' ' + lot)
-})
-
 const certified = (group, more) => {
   const url = 'https://traviscad.org/wp-content/largefiles/2026%20Certified%20Appraisal%20Export%20Supp%200_07182026.zip'
   const provenance = { source_id: 'certified_2026', member: 'PROP.TXT', selector: 'prop_id=7', lines: [1] }
@@ -78,10 +71,9 @@ const certified = (group, more) => {
     { parcel: { parcel_identifier: '7' }, captures: { request_identifier: '7' } })
 }
 
-test('the certified roll: one lot, and a cut unit from one unit of the same building', async () => {
+test('the certified roll: a cut unit from one unit of the same building', async () => {
   for (const group of ['county', 'tax']) {
-    assert.equal((await certified(group, { tract_or_lot: '11-12' })).files.location.lot, null)
-    const unit = async (situs_unit, legal_desc) => (await certified(group, { situs_unit, legal_desc })).files.normalized_address.unit_identifier
+    const unit = async (situs_unit, legal_desc, more) => (await certified(group, { situs_unit, legal_desc, ...more })).files.normalized_address.unit_identifier
     assert.equal(await unit('3-330', 'UNT 3-3304 EXAMPLE CONDOMINIUMS'), '3-3304')
     assert.equal(await unit('3-330', 'UNT 3-3304 BLD 3 EXAMPLE CONDOMINIUMS'), '3-3304')
     assert.equal(await unit('3-330', 'UNT 3-3304 BLD 4 EXAMPLE CONDOMINIUMS'), null)
@@ -89,6 +81,53 @@ test('the certified roll: one lot, and a cut unit from one unit of the same buil
     assert.equal(await unit('Q-293', 'UNT 293 BLD Q EXAMPLE CONDOMINIUMS'), 'Q-293')
     assert.equal(await unit('Q-293', 'UNT 293 BLD R EXAMPLE CONDOMINIUMS'), null)
     assert.equal(await unit('Q-293', 'UNT 293 EXAMPLE CONDOMINIUMS'), null)
+    assert.equal(await unit('115-V', 'UNT 115 BLD V EXAMPLE CONDOMINIUMS'), '115-V')
+    assert.equal(await unit('115-V', 'UNT 115 BLD W EXAMPLE CONDOMINIUMS'), null)
+    // Without a street number the parcel is published without the unit.
+    assert.equal(await unit('115-V', 'UNT 115 BLD V EXAMPLE CONDOMINIUMS', { situs_num: '' }), null)
     assert.equal(await unit('B 105', 'UNT B105 BLD B EXAMPLE CONDOMINIUMS'), 'B-105')
+  }
+})
+
+// lot field, block field, legal description: what is published as lot, block and subdivision
+const none = [null, null, null]
+const lots = [
+  ['2', 'A', 'LOT 2 BLK A EXAMPLE OAKS SEC 2', '2', 'A', 'EXAMPLE OAKS SEC 2'],
+  ['2A', '', 'LOT 2A OLT 26 DIV B EXAMPLE OAKS', '2A', null, 'EXAMPLE OAKS'],
+  ['11', 'AAA', 'LOT 11 BLK AAA EXAMPLE OAKS', '11', 'AAA', 'EXAMPLE OAKS'],
+  ['8', 'F', 'EXAMPLE OAKS (SMALL LOT) PHS 2 BLK F LOT 8', '8', 'F', null],
+  ['13', '', 'TRT 13 EXAMPLE OAKS', '13', null, null],
+  // The subdivision is a name: no survey, alley, outlot, block or measure.
+  ['2', 'A', 'LOT 2 BLK A EXAMPLE OAKS (1-D-1)', '2', 'A', 'EXAMPLE OAKS'],
+  ['2', 'A', 'LOT 2 BLK A EXAMPLE OAKS PLUS 1/2 ADJ VAC ALLEY', '2', 'A', null],
+  ['3', 'I', 'LOT 3 & 10 FT OF ADJ ALLEY BLK I EXAMPLE OAKS', '3', 'I', null],
+  ['4', '', 'LOT 4 (.50 AC) EXAMPLE OAKS', '4', null, null],
+  ['1', '', 'LOT 1 EXAMPLE OAKS & ABS 2 SUR 17 DOE J ACR 3.319', '1', null, null],
+  ['1', '', 'LOT 1 BLOCK 179 ORIGINAL CITY', '1', null, 'ORIGINAL CITY'],
+  ['1', '1', 'LOT 1 BLK 1 OLT 4 DIVISION A', '1', '1', null],
+  // Several lots, or a part of one.
+  ['11-12', '10', 'LOTS 11-12 BLK 10 EXAMPLE OAKS', ...none],
+  ['16', '', 'LOT 16 & 17 EXAMPLE OAKS', ...none],
+  ['1-10; 27-52', '13', 'LOT 1-10 LOT 27-52 BLK 13 EXAMPLE OAKS', ...none],
+  ['5', '', 'W PART OF LOT 5 EXAMPLE OAKS', ...none],
+  ['1', '4', 'S 1/2 OF LOT 1 BLK 4 EXAMPLE OAKS', ...none],
+  ['12', '4', 'W 50FT LOT 12 BLK 4 EXAMPLE OAKS', ...none],
+  ['5', 'A', 'LOT 5 LESS 830 SQ FT BLK A EXAMPLE OAKS', ...none],
+  ['17', '', 'LOT 17 * & PT OF ADJ RESERVE EXAMPLE OAKS', ...none],
+  // The legal description says something else. The field of a condominium holds the unit and its building.
+  ['45', 'I', 'LOT 5 BLK I EXAMPLE OAKS', ...none],
+  ['7', 'Z', 'LOT 7 BLK G EXAMPLE OAKS', ...none],
+  ['102', 'B', 'UNT 102 BLD B EXAMPLE CONDOMINIUMS PLUS 1.5 % INT IN COM AREA', ...none],
+]
+test('lot, block and subdivision need one whole lot in the legal description', async () => {
+  for (const [lot, block, legal, ...expected] of lots) {
+    const shown = ({ files: { location, property } }) => [location.lot, location.block, property.subdivision]
+    for (const group of ['county', 'sales_history', 'tax']) {
+      const result = await portal(group, [first], { lot, block, legalDescription: legal })
+      assert.deepEqual(shown(result), expected, group + ' ' + legal)
+      assert.equal(result.files.property.property_legal_description_text, legal)
+    }
+    for (const group of ['county', 'tax'])
+      assert.deepEqual(shown(await certified(group, { tract_or_lot: lot, block, legal_desc: legal })), expected, group + ' roll ' + legal)
   }
 })

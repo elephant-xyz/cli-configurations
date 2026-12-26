@@ -102,6 +102,38 @@ function day(timestamp) {
   return timestamp.slice(0, 10)
 }
 
+// The name after the lot, without a closing note such as "(1-D-1)". What still describes land is no name.
+const noName = /^[^A-Z0-9]|[#*+%]|\/\/|\([^)]{3,}|\)\)|\d ?(?:FT|AC|ACR|SQ)\b|\bMH \S*\d|\b(?:LO?TS?|BL|BLKS?|BLOCK|OLT|DIV|DIVISION|ABS|PLUS|ADJ|TITLE|RSB|COMMON AREA|OPEN SPACE|RESUB OF \d+)\b/
+function subdivisionOf(legal) {
+  const name = /^LOT \S+ (?:(?:BLK|BLOCK) \S+ )?(?:OLT \S+ DIV \S+ )?(.+?)(?: \([^()]*\)| \[[^\]]*\])*$/.exec(legal)?.[1]
+  return name && !noName.test(name) ? name : null
+}
+// The county's lot field can name several lots, a part of one, or an old number. The legal description decides: lot,
+// block and subdivision are published only when it names exactly one whole lot, tract or reserve and the fields agree.
+// Otherwise they stay empty, and the legal description keeps the facts.
+const designation = "((?!(?:OF|AT|IN|NO|ON|TO|PH)\\b)[A-Z]{1,2}|([A-Z])\\2\\2|(?=[A-Z-]*\\d)[A-Z0-9-]+)(?![\\w/'%-]|\\.\\d)"
+const lotNames = new RegExp('\\b(?:LO?TS?|TRACTS?|TRT?S?|RES) (?:# ?)?' + designation + '|\\bRESERVE ([A-Z](?:-?\\d+)?)(?![\\w-])', 'g')
+const blockNames = new RegExp('\\b(?:BLOCKS?|BLKS?|BKS?|BL) (?:# ?)?' + designation, 'g')
+// "LOT 4, 5-A" goes on with another lot, "TR 17, 3.3200 ACRES" does not.
+const another = /^ ?(?:,|&|;|\/|AND\b|THRU\b|TO\b) ?(?:[A-Z]|(?=[A-Z-]*\d)[A-Z0-9-]+)(?![\w'%-]|\.\d| ?(?:X|AC|ACR|ACRES?|FT|SQ|SQFT|FEET)\b)/
+const partial = new RegExp("\\*|\\b(?:PTS?(?! \\d)|PARTS?|PORTIONS?|LESS|EXC|EXCEPT|SAVE|UND|SPLIT|FOR (?:AG|TIM(?:BER)?)|OF (?:LO?TS?|TR(?:AC)?TS?)|[NSEW] ?1?\\/2)\\b" +
+  // "W 50FT LOT 12"
+  "|\\d ?(?:FT|AC|ACR|ACRES?|'|%)(?![A-Z]).*\\b(?:LO?TS?|TR(?:AC)?TS?)\\b")
+function legalLot(legalText, lotField, blockField) {
+  const legal = clean(legalText)
+  const only = (names) => {
+    const [found, ...others] = legal.matchAll(names)
+    const name = found?.[1] ?? found?.[3]
+    const range = /^(\d+)-(\d+)$/.exec(name)
+    return !name || others.length || another.test(legal.slice(found.index + found[0].length)) || (range && +range[1] < +range[2]) ? null : name
+  }
+  const plain = (text) => clean(text).replace(/^RES(?:ERVE)? /, '').replace(/(\d)-(?=[A-Z])|([A-Z])-(?=\d)/g, '$1$2')
+  const agrees = (names, field) => !clean(field) || plain(only(names)) === plain(field)
+  if (partial.test(legal) || !only(lotNames) || !agrees(lotNames, lotField) || !agrees(blockNames, blockField))
+    return { lot: null, block: null, subdivision: null }
+  return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: subdivisionOf(legal) }
+}
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
@@ -178,7 +210,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     parcel_identifier: p.tcad_id,
     property_type: !unit ? 'LandParcel' : bldg && !bldgUnit ? 'Building' : 'Unit',
     property_legal_description_text: p.legal_description || null,
-    subdivision: p.legal_description?.match(/^LOT \S+ (?:BLK \S+ )?(?:OLT \S+ DIV \S+ )?(.+)$/)?.[1] ?? null,
+    subdivision: legalLot(p.legal_description).subdivision,
   }
   if (['Residential', 'Commercial'].includes(p.permit_class_mapped))
     property.property_usage_type = p.permit_class_mapped
