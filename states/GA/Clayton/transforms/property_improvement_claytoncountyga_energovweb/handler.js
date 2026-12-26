@@ -22,6 +22,12 @@ function localDay(value) {
   const hours = t >= sunday(2, 8, 7) && t < sunday(10, 1, 6) ? 4 : 5
   return new Date(t - hours * 3600000).toISOString().slice(0, 10)
 }
+// Lexicon street types. Others, such as TURN, belong to the name.
+const suffixes = new Set('Aly Anx Arc Ave Bch Bg Bgs Blf Blfs Blvd Bnd Br Brg Brk Brks Btm Byp Byu Cir Cirs Clb Clf Clfs Cmn Cmns Cor Cors Cp Cpe Cres Crk Crse Crst Cswy Ct Ctr Ctrs Cts Curv Cv Cvs Cyn Dl Dm Dr Drs Dv Est Ests Expy Ext Exts Fall Fld Flds Fls Flt Flts Frd Frds Frg Frgs Frk Frks Frst Fry Ft Fwy Gdn Gdns Gln Glns Grn Grns Grv Grvs Gtwy Hbr Hbrs Hl Hls Holw Hts Hvn Hwy Inlt Is Isle Iss Jct Jcts Knl Knls Ky Kys Land Lck Lcks Ldg Lf Lgt Lgts Lk Lks Ln Lndg Loop Mall Mdw Mdws Mews Ml Mls Mnr Mnrs Msn Mt Mtn Mtns Mtwy Nck Opas Orch Oval Park Pass Path Pike Pkwy Pl Pln Plns Plz Pne Pnes Pr Prt Prts Psge Pt Pts Radl Ramp Rd Rdg Rdgs Rds Riv Rnch Row Rpd Rpds Rst Rte Rue Run Shl Shls Shr Shrs Skwy Smt Spg Spgs Spur Sq Sqs St Sta Stra Strm Sts Ter Tpke Trak Trce Trfy Trl Trlr Trwy Tunl Un Uns Upas Via Vis Vl Vlg Vlgs Vly Vlys Vw Vws Walk Wall Way Ways Wl Wls Xing Xrd Xrds'.split(' '))
+const longForms = {
+  STREET: 'St', ROAD: 'Rd', PLACE: 'Pl', DRIVE: 'Dr', TRACE: 'Trce', CIRCLE: 'Cir', AVENUE: 'Ave', COURT: 'Ct',
+  LANE: 'Ln', BOULEVARD: 'Blvd', TRAIL: 'Trl', PARKWAY: 'Pkwy', HIGHWAY: 'Hwy', TERRACE: 'Ter',
+}
 function address(r) {
   const a = r.MainAddressInfo
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
@@ -34,12 +40,13 @@ function address(r) {
     a.POBox ||
     a.RuralRoute ||
     clean(a.AddressLine3) ||
-    !/^([1-9]\d*[A-Z]?)$/.test(upper(a.AddressLine1)) ||
+    // Work on a road without a site is filed under the number 0.
+    !(/^[1-9]\d*[A-Z]?$/.test(upper(a.AddressLine1)) || (clean(a.AddressLine1) === '0' && clean(a.StreetType))) ||
     !/[A-Z]/.test(upper(a.AddressLine2)) ||
     !clean(a.City) ||
     /\b(?:UNK|NULL|NONE|UNKNOWN|TBD|UNINCORPORATED|UNASSIGNED)\b/.test(upper(a.City)) ||
     upper(a.State) !== 'GA' ||
-    !/^(?!00000)\d{5}(?:-\d{4})?$/.test(a.PostalCode) ||
+    !/^(?:(?!00000)\d{5}(?:-\d{4})?)?$/.test(clean(a.PostalCode)) ||
     /\b(UNKNOWN|VACANT|UNASSIGNED|NONE|NULL|N\/A|UNNAMED|TBD|NO ADDRESS|NOT ASSIGNED|UNAVAILABLE)\b/.test(
       upper(r.MainAddress),
     )
@@ -56,19 +63,25 @@ function address(r) {
     a.State,
     a.PostalCode,
   ].join(' ')
-  if (norm(r.MainAddress) !== norm(line)) throw invalidSourceRecord
-  const [postal_code, plus] = a.PostalCode.split('-')
+  // The printed address labels the unit. The address fields do not.
+  if (norm(upper(r.MainAddress).replace(/ UNIT\/SUITE: /, ' ')) !== norm(line)) throw invalidSourceRecord
+  const [postal_code, plus] = clean(a.PostalCode).split('-')
+  const streetType = upper(a.StreetType).replace(/\./g, '')
+  const type = longForms[streetType] ?? title(streetType)
+  const words = upper(a.AddressLine2).split(' ')
+  const pre = upper(a.PreDirection).replace(/\./g, '') || (words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)\.?$/.test(words[0]) ? words.shift().replace('.', '') : null)
+  if (type && !suffixes.has(type)) words.push(upper(type))
   return {
-    street_number: upper(a.AddressLine1),
-    street_name: upper(a.AddressLine2),
-    street_suffix_type: title(clean(a.StreetType)) || null,
-    street_pre_directional_text: upper(a.PreDirection) || null,
-    street_post_directional_text: upper(a.PostDirection) || null,
+    street_number: upper(a.AddressLine1).replace(/^0$/, '') || null,
+    street_name: words.join(' '),
+    street_suffix_type: suffixes.has(type) ? type : null,
+    street_pre_directional_text: pre,
+    street_post_directional_text: upper(a.PostDirection).replace(/\./g, '') || null,
     city_name: upper(a.City),
     state_code: upper(a.State),
-    postal_code,
+    postal_code: postal_code || null,
     plus_four_postal_code: plus || null,
-    unit_identifier: upper(a.UnitOrSuite) || null,
+    unit_identifier: upper(a.UnitOrSuite).replace(/^(?:(?:SUITE|STE|UNIT|APT)\b[ .:#-]*|#\s*)(?=\S)/, '') || null,
     route_number: null,
     county_name: 'Clayton',
     country_code: 'US',
@@ -217,7 +230,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }[upper(r.PermitStatus)] || null
   await emit(improvement, improvement, {
     permit_number: r.PermitNumber,
-    fee: cents[0] === 0 ? null : cents[0] / 100,
+    fee: cents[0] / 100,
     permit_issue_date: issued,
     ...(applied && applied <= issued ? { application_received_date: applied } : {}),
     ...(closed && closed >= issued ? { permit_close_date: closed } : {}),
