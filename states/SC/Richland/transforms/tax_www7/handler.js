@@ -41,8 +41,9 @@ function address(line) {
     !/[A-Z]/.test(name) ||
     !/^[A-Z0-9 '\-]+$/.test(name) ||
     /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
-    (number === null && /^(?:\d+(?!\d*(?:ST|ND|RD|TH)\b)|(?:OFF|REAR|NEAR|END|CORNER|COR)\b)/.test(name)) ||
-    /\b(?:APT|STE|UNIT|SUITE|LOT|TRACT|PARCEL|BLK|BLOCK|BOX|UNNAMED|NA|NO SITUS|NO NAME|REDACTED|WITHHELD|NOT ASSIGNED|UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|NOT AVAILABLE)\b/.test(
+    (number === null && /^(?:\d+(?!\d*(?:ST|ND|RD|TH)\b)|(?:OFF|REAR|NEAR|END|CORNER|COR)\b)|\b(?:LOT|TRACT|PARCEL|BLK|BLOCK|BOX) [A-Z]?\d/.test(name)) ||
+    /^(?:LOT|TRACT|PARCEL|BLK|BLOCK|(?:PO )?BOX)(?: [A-Z]?\d\S*)?$/.test(name) ||
+    /\b(?:APT|STE|UNIT|SUITE|UNNAMED|NA|NO SITUS|NO NAME|REDACTED|WITHHELD|NOT ASSIGNED|UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|NOT AVAILABLE)\b/.test(
       name,
     )
   )

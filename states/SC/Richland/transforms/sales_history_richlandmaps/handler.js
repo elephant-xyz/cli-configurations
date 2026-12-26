@@ -37,9 +37,10 @@ function address(number, line, city, state, zip) {
   if (
     !/[A-Z]/.test(name) ||
     !/^[A-Z0-9 '\-]+$/.test(name) ||
-    /\b(?:APT|STE|UNIT|SUITE|LOT|TRACT|PARCEL|BLK|BLOCK|BOX)\b/.test(name) ||
+    /\b(?:APT|STE|UNIT|SUITE)\b/.test(name) ||
     /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
-    (number === null && /^(?:OFF|REAR|NEAR|END|CORNER|COR)\b/.test(name)) ||
+    (number === null && /^(?:OFF|REAR|NEAR|END|CORNER|COR)\b|\b(?:LOT|TRACT|PARCEL|BLK|BLOCK|BOX) [A-Z]?\d/.test(name)) ||
+    /^(?:LOT|TRACT|PARCEL|BLK|BLOCK|(?:PO )?BOX)(?: [A-Z]?\d\S*)?$/.test(name) ||
     !/^[A-Z][A-Z '\-]*$/.test(city) ||
     !/^\d{5}(-\d{4})?$/.test(zip)
   )
