@@ -20,42 +20,37 @@ const street = (value) =>
       })[word]
   )
 
+// Words that stand where a place is not known. Such a part of the address stays empty.
+const unplaced = /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED|PO BOX)\b/
+
 function address(number, line, city, zip, county, unit = null) {
-  if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord
-  const words = street(line).split(' ')
+  // "INTERSTATE HY 35 BLDG B" is on Interstate Hy 35. "SPACE LN" is a street.
+  const words = street(clean(line).replace(/(?<=\S) ?(?:#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE)\b(?! [A-Z]{2,}$)).*$/, '')).split(' ')
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
-  const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // In "S H 45" (State Highway 45) the S is no direction.
+  const pre = words.length > 1 && !/^S H \d/.test(words.join(' ')) && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
   // TCAD prints "E 38 ST" for East 38th Street.
   const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
   if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
-  if (
-    !/^[1-9]\d*(?: ?[A-Z])?(?: 1\/2)?$/.test(number ?? '1') ||
-    !words.length ||
-    (!numbered && !/[A-Z]/.test(words.join(' '))) ||
-    /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
-      clean(line + ' ' + (city ?? ''))
-    ) ||
-    (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
-    (zip != null && !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip)) ||
-    /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
-  )
-    throw invalidSourceRecord
+  const named = (numbered || /[A-Z]/.test(words.join(' '))) && !unplaced.test(clean(line))
+  const town = clean(city)
+  const post = /^(?!00000|99999)(\d{5})(?:-(\d{4}))?$/.exec(zip ?? '')
   return {
-    street_number: number,
-    street_pre_directional_text: pre,
-    street_name: words.join(' '),
-    street_suffix_type: suffix ?? null,
+    street_number: /^[1-9]/.test(number ?? '') ? number : null,
+    street_pre_directional_text: named ? pre : null,
+    street_name: named ? words.join(' ') : null,
+    street_suffix_type: (named && suffix) || null,
     street_post_directional_text: null,
     route_number: null,
-    unit_identifier: unit,
-    city_name: clean(city) || null,
+    unit_identifier: /[A-Z0-9]/i.test(unit ?? '') && !/^(?:0+|UNKNOWN|NONE|NULL|NA|TBD)$/i.test(unit) ? unit : null,
+    city_name: /^[A-Z][A-Z '-]*$/.test(town) && !unplaced.test(town) ? town : null,
     state_code: 'TX',
     country_code: 'US',
-    postal_code: zip?.slice(0, 5) ?? null,
-    plus_four_postal_code: zip?.slice(6) || null,
+    postal_code: post?.[1] ?? null,
+    plus_four_postal_code: post?.[2] ?? null,
     ...(county ? { county_name: county } : {}),
   }
 }
@@ -110,9 +105,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const raw = await readCapture('certified')
   try { row = JSON.parse(raw) } catch { throw invalidSourceRecord }
   if (!row || Object.keys(row).length !== fields.length ||
-      fields.some(k => typeof row[k] !== 'string' || /[\x00-\x1f@]/.test(row[k])) ||
+      fields.some(k => typeof row[k] !== 'string' || /[\x00-\x1f]|[^\s@]@[^\s@]+\.[a-z]/i.test(row[k])) ||
       !/^\d{12}$/.test(row.prop_id) || row.prop_type_cd !== 'R' || row.prop_val_yr !== '02026' ||
-      row.sup_num !== '000000000000' || !/^\d{16}$/.test(row.legal_acreage))
+      row.sup_num !== '000000000000')
     throw invalidSourceRecord
   const id = row.prop_id.replace(/^0+/, '')
   const provenance = captures[0].provenance
@@ -123,7 +118,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       provenance.lines[0] < 1 || provenance.lines[0] > 493324)
     throw invalidSourceRecord
   const legal = [row.legal_desc, row.legal_desc2].filter(Boolean).join(' ')
-  const line = [row.situs_street_prefx, row.situs_street, row.situs_street_suffix].filter(Boolean).join(' ')
+  // Without a street the other columns are shifted or say nothing. The column of the street type can hold a direction.
+  const turn = /^(?:N|S|E|W|NE|NW|SE|SW)$/.exec(row.situs_street_suffix)?.[0] ?? null
+  const line = !row.situs_street ? '' : [row.situs_street_prefx, row.situs_street, turn ? '' : row.situs_street_suffix].filter(Boolean).join(' ')
   const number = /^0*$/.test(row.situs_num) ? null : clean(row.situs_num)
   // The export cuts the unit to five characters. Only the legal description says what such a unit is: "3-330" is
   // "UNT 3-3304" and "Q-293" is "UNT 293 BLD Q", but "BLDGD" is a building.
@@ -135,25 +132,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const buildings = named(/\bBLDG?S? ([A-Z0-9-]+)(?= |$)/g)
   const whole = units.length !== 1 || buildings.length > 1 ? null
     : !buildings.length || units[0].startsWith(buildings[0] + '-') ? units[0] : buildings[0] + '-' + units[0]
-  if (/^(?:BL?DG?|BUIL|APT|UNI?T|STE|SUIT)/.test(unit)) unit = null
+  if (!line || /^(?:BL?DG?|BUIL|APT|UNI?T|STE|SUIT)/.test(unit)) unit = null
   // "115-V" is complete when it is "UNT 115 BLD V". Without a street number the unit cannot be published.
   else if (row.situs_unit.length === 5 && (number == null || ![units.join(), units + '-' + buildings].map(plain).includes(plain(unit)))) unit = whole?.startsWith(unit) ? whole : null
-  if (!row.situs_street || (unit && !/^[A-Z0-9-]+$/.test(unit)) ||
-      // The lexicon accepts a missing number for a LandParcel only. Without number and suffix the name can be a subdivision,
-      // unless it is a highway ("F M RD 973", "STATE HY 71").
-      (number == null && (unit || !(row.situs_street_suffix || /\b(?:HY|(?:HY|RD) \d+)$/.test(clean(row.situs_street))))))
-    throw invalidSourceRecord
   const situs = address(number, line, row.situs_city || null, row.situs_zip || null, 'Travis', unit)
-  function amount(value) {
-    if (!/^\d{15}$/.test(value)) throw invalidSourceRecord
-    return Number(value)
-  }
-  const building = amount(row.imprv_hstd_val) + amount(row.imprv_non_hstd_val)
-  if (!/^\d{14}$/.test(row.market_value)) throw invalidSourceRecord
-  const market = Number(row.market_value)
+  if (situs.street_name) situs.street_post_directional_text = turn
+  // Every column has a fixed width. Another width is a value that cannot be read.
+  const amount = (value, width = 15) => (value.length === width && /^\d+$/.test(value) ? Number(value) : null)
+  const sum = (one, other) => (one == null || other == null ? null : one + other)
+  const building = sum(amount(row.imprv_hstd_val), amount(row.imprv_non_hstd_val))
+  const market = amount(row.market_value, 14)
   // Land under a farm or timber valuation is in the market value only, not in the two land columns.
-  const land = market - building
-  if (land < amount(row.land_hstd_val) + amount(row.land_non_hstd_val) || !Number.isSafeInteger(Number(row.legal_acreage))) throw invalidSourceRecord
+  const listed = sum(amount(row.land_hstd_val), amount(row.land_non_hstd_val))
+  const land = market != null && building != null && listed != null && market - building >= listed ? market - building : null
   const { subdivision, ...position } = legalLot(legal, row.tract_or_lot, row.block)
   const property = {
     parcel_identifier: id,
