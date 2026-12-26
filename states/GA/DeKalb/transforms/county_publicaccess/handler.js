@@ -12,9 +12,26 @@ const clean = (v) =>
     .trim()
     .replace(/\s+/g, ' ')
 const suffixes =
-  'Rd St Ct Ave Cir Dr Blvd Ln Trl Way Pl Ter Pkwy Hwy Cv Pt Bnd Trce Pass Walk Path Run Xing Sq Loop Gln Plz Ests Rdg'.split(
+  'Rd St Ct Ave Cir Dr Blvd Ln Trl Way Pl Ter Pkwy Hwy Cv Pt Bnd Trce Pass Walk Path Run Xing Sq Loop Gln Plz Ests Rdg Vw Hl Crk Grv Mnr Mdw Vly Park Hts Lndg Spgs Lk'.split(
     ' ',
   )
+// The words county_roll shortens, so one address gets one form.
+const aliases = {
+  STREET: 'ST',
+  ROAD: 'RD',
+  PLACE: 'PL',
+  DRIVE: 'DR',
+  TRACE: 'TRCE',
+  CIRCLE: 'CIR',
+  AVENUE: 'AVE',
+  COURT: 'CT',
+  LANE: 'LN',
+  BOULEVARD: 'BLVD',
+  TRAIL: 'TRL',
+  PARKWAY: 'PKWY',
+  HIGHWAY: 'HWY',
+  TERRACE: 'TER',
+}
 function street(line, city, state, postal, unit) {
   const match = /^([1-9]\d*) (.+)$/.exec(line)
   const zip = /^([0-9]{5})(?:-(\d{4})?)?$/.exec(postal)
@@ -32,22 +49,25 @@ function street(line, city, state, postal, unit) {
   const tokens = match[2].split(' ')
   const dir = (x) => /^(?:N|E|S|W|NE|NW|SE|SW)$/.test(x)
   const post = dir(tokens.at(-1)) ? tokens.pop() : null
-  const suffix = suffixes.find((s) => s.toUpperCase() === tokens.at(-1))
-  if (!suffix) throw Error('Unsupported street suffix or unit')
-  tokens.pop()
-  const pre = dir(tokens[0]) ? tokens.shift() : null
+  const last = aliases[tokens.at(-1)] ?? tokens.at(-1)
+  const suffix = tokens.length > 1 ? suffixes.find((s) => s.toUpperCase() === last) : undefined
+  if (suffix) tokens.pop()
+  // A whole word such as ENTRY or CLOSE belongs to the name, as in county_roll.
+  else if (!/^[A-Z]{3,}$/.test(tokens.at(-1) ?? '')) throw Error('Unsupported street suffix or unit')
+  const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
   if (
     !/[A-Z]/.test(name) ||
     bad.test(name) ||
     tokens.some(dir) ||
-    /\b(?:APT|UNIT|STE|SUITE|BLDG|FLOOR|PO BOX)\b|#/.test(name)
+    /\b(?:APT|UNIT|STE|SUITE|BLDG|FLOOR|PO BOX)\b|#/.test(name) ||
+    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(name)
   )
     throw invalidSourceRecord;
   return {
     street_number: match[1],
     street_name: name,
-    street_suffix_type: suffix,
+    street_suffix_type: suffix ?? null,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     unit_identifier: unit || null,
@@ -59,6 +79,9 @@ function street(line, city, state, postal, unit) {
     country_code: 'US',
   }
 }
+// The end of a company name that went on in the second field.
+const nameEnd =
+  /^(?:(?:AND|&|OF|ASSET|MANAGEMENT|SERVICES?|SOLUTIONS|GROUP|HOLDINGS?|PROPERT(?:Y|IES)|INVEST(?:MENTS?|ORS)|DEVELOP(?:MENT|ERS)|PARTNERS(?:HIP)?|VENTURES?|ENTERPRISES|LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)(?: |$))+$/i
 function table($, name) {
   const el = $('table[id="' + name + '"]')
   if (el.length !== 1) throw Error('Missing or duplicate ' + name)
@@ -102,6 +125,10 @@ function amount(raw) {
   if (!/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(raw)) throw Error('Invalid dollar amount')
   return Number(raw.replace(/[$,]/g, ''))
 }
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX|RAIL(?:ROAD|WAY)|ASSOCIATES|RESOURCES|CHAPEL|PENTECOSTAL|HOLINESS|AME|AFRICAN)\b/i
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + type + '_' + from + '_' + to })
@@ -179,7 +206,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await entity('file', 'file_' + key, { name: 'DeKalb County ' + key, original_url }, key)
   }
   const parcel = fields(data.land, 'Parcel')
-  if (parcel['Parcel ID'] !== id || parcel.Address !== streetLine || !('Unit' in parcel))
+  const { Address, Unit } = parcel
+  if (parcel['Parcel ID'] !== id || ![Address, Address + ' Unit ' + Unit].includes(streetLine) || Unit === undefined)
     throw invalidSourceRecord;
   const address = {
     ...street(parcel.Address, parcel.City, 'GA', parcel['Zip Code'], parcel.Unit),
@@ -198,6 +226,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const home = data.residential
   const dwelling =
     clean(home('.holder').text()) !== '-- No Data --' ? fields(home, 'Residential Structure') : null
+  if (home('div[name="RESIDENTIAL"] a[title="next page"]').length) throw invalidSourceRecord;
   if (dwelling) {
     property.property_structure_built_year = Number(dwelling['Year Built'])
     if (/^\d{4}$/.test(dwelling['Effective Year']))
@@ -209,7 +238,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_parcel', 'property', 'parcel')
   const land = fields(data.land, 'Land')
   const info = fields(data.profile, 'Parcel Information')
-  if (data.land('a.NavArrows[title="next page"]').length)
+  if (data.land('a[title="next page"]').length)
     throw Error('Multiple land cards are unsupported')
   if (
     land['Line Number'] !== '1' ||
@@ -241,7 +270,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_lot', 'property', 'lot')
 
   async function party(name, key, tag) {
-    if (!name || /^(?:\*|KNA |FKA |TRUSTEE$|UNKNOWN$|NONE$)/.test(name)) return
+    if (!name || /^(?:\*|KNA |FKA |AKA |TRUSTEE$|UNKNOWN$|NONE$)/.test(name)) return
     if (
       /\b(?:LLC|INC|CORP|LTD|COMPANY|CORPORATION|BANK|ASSOCIATES|ENTERPRISES|TRUST|LP)\b/.test(name)
     ) {
@@ -253,7 +282,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const words = name.replace(/ (?:BY ATTY|OR)$/, '')
     if (
       !/^[A-Z'-]+(?: [A-Z'-]+\.?){1,2}$/.test(words) ||
-      /\b(?:AND|OR|ET AL|JR|SR|II|III|ESTATE|HEIRS|TRUSTEE|MORTGAGE)\b/.test(words)
+      /\b(?:ET AL|JR|SR|II|III|HEIRS)\b/.test(words) ||
+      notPerson.test(words)
     )
       return
     const [last_name, first_name, middle_name = null] = words
@@ -562,11 +592,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     for (const role of ['Buyer', 'Seller']) {
       const first = detail[role + ' 1'],
         second = detail[role + ' 2']
-      if (first && /^(?:CORPORATION|INC|LLC|LTD|DEVELOPMENT)$/.test(second))
+      if (first && nameEnd.test(second) && !/\b(?:LLC|INC|CORP|LTD|LP)$/.test(first))
         names.add(first + ' ' + second)
+      // The trust is named in the second field.
+      else if (/ TRUSTEE OF$/.test(first)) continue
+      // One company over both fields, or a person and a company: not clear.
+      else if (/ (?:AND|&)$/.test(first) && /\b(?:LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)$/.test(second)) continue
       else {
         names.add(first)
-        names.add(second)
+        if (!nameEnd.test(second)) names.add(second)
       }
     }
     let n = 0
@@ -602,9 +636,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const billed = byYear(bills)
   if (billed.size !== appraised.length || assessment.size !== appraised.length)
     throw Error('Incomplete assessment or billing history')
-  const code = fields(data.profile, 'Parcel Information')['Exemption Codes']?.split('/')[0].trim()
+  const codes = fields(data.profile, 'Parcel Information')['Exemption Codes']
+    ?.split('/')
+    .map((code) => code.trim())
+    .filter(Boolean)
   const exempt = clean(data.exemptions('.holder').text()) !== '-- No Data --'
-  if (!billed.has(year) || code === undefined || Boolean(code) !== exempt)
+  if (!billed.has(year) || !codes || Boolean(codes.length) !== exempt)
     throw invalidSourceRecord;
   if (exempt) {
     const summary = rows(
@@ -612,12 +649,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       'Exemption Summary',
       'Homestead Code|Homestead Exemption|Year Applied|Base Year|Frozen Base Value|Const. Exempt Amt|HOST/DME Exempt Amt|Freeze Exempt Amt|Total Exempt Amt',
     )
+    // A home can have several homestead exemptions, such as the county's and
+    // its city's. A tax links to one exemption, so state their official total.
+    const total = summary.pop()
     if (
-      summary.length !== 2 ||
-      summary[0][0] !== code ||
-      summary[1][0] !== 'Total:' ||
-      summary[0][8] !== summary[1][8] ||
-      Number(summary[0][2]) > Number(year)
+      total?.[0] !== 'Total:' ||
+      JSON.stringify(summary.map((row) => row[0]).sort()) !== JSON.stringify(codes.sort()) ||
+      summary.some((row) => Number(row[2]) > Number(year)) ||
+      Math.round(amount(total[8]) * 100) !==
+        summary.reduce((sum, row) => sum + Math.round(amount(row[8]) * 100), 0)
     )
       throw invalidSourceRecord;
     await entity(
@@ -626,7 +666,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       {
         tax_year: Number(year),
         exemption_type: 'Homestead',
-        exemption_value: amount(summary[0][8]),
+        exemption_value: amount(total[8]),
       },
       'exemptions',
     )
