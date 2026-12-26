@@ -209,6 +209,25 @@ test('what speaks against a value counts from either reading', async () => {
   for (const words of ['AND00/100', 'AND 50/100', 'AND NO/100', 'XAND 50/100']) assert.equal(await amount(cents('AND 25/100'), cents(words), cover), null, words)
 })
 
+test('a limit empties the amount only where it speaks of the principal', async () => {
+  const amount = async (a, b = a, cover = COVER) => (await run([cover, [a + PLACE, b + PLACE]])).loan.loan_amount
+  const more = (words, clause = 'plus interest') => NOTE.replace('plus interest.', clause + ', ' + words + '.')
+  for (const words of ['at the maximum lawful rate', 'at a rate not to exceed the maximum rate permitted by law', 'and late charges not to exceed 5% of the overdue payment',
+    'and all other sums advanced hereunder to protect the security', 'and costs advanced by Lender', 'and fees up to $250.00', 'payable in payments drawn on a U.S. bank'])
+    for (const [a, b] of [[more(words)], [NOTE, more(words, 'pius interst')], [more(words, 'pius interst'), NOTE]]) assert.equal(await amount(a, b), 374155, words)
+  for (const words of ['the maximum amount that may be advanced', 'the maximum sum outstanding at any time', 'which may be advanced from time to time', 'up to the full principal'])
+    for (const [a, b] of [[more(words)], [NOTE, more(words, 'pius interst')], [more(words, 'pius interst'), NOTE]]) assert.equal(await amount(a, b), null, words)
+  // Before the figure a limit counts too, also where the reading misses the end of the clause.
+  for (const words of ['up to', 'not to exceed', 'not exceeding', 'no more than', 'never more than', 'a maximum of', 'limited to', 'an amount not in excess of']) {
+    const limited = NOTE.replace('owes Lender', 'owes Lender ' + words)
+    for (const [a, b] of [[limited], [NOTE, limited], [limited, NOTE], [NOTE, limited.replace('plus interest', 'pius interst')], [limited.replace('plus interest', 'pius interst'), NOTE]])
+      assert.equal(await amount(a, b), null, words)
+  }
+  const cover = COVER.replace('374,155.00', '374,155.25'), cents = (words) => NOTE.replace('AND NO/100*****', words).replace('374,155.00', '374,155.25')
+  assert.equal(await amount(cents('AND 25/100'), cents('AND 25/1OO').replace('plus interest', 'pius interst'), cover), 374155.25)
+  for (const words of ['AND 50/100', 'AND 50/1OO', 'AND OO/100', 'AND NO/100']) assert.equal(await amount(cents('AND 25/100'), cents(words).replace('plus interest', 'pius interst'), cover), null, words)
+})
+
 test('names no county when the land lies in another one', async () => {
   const county = async (land) => (await run([COVER, [].concat(land).map((l) => NOTE + ' ' + l + ' ' + PLACE)])).normalized_address
   for (const land of ['SITUATED IN THE COUNTY OF FULTON, STATE OF GEORGIA', 'property is located in Gwinnett County, Georgia', 'LOT 1, all that land lying in Fulton County, Georgia', 'Situated In Gwinnett County',
