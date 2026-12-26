@@ -83,7 +83,7 @@ function clerk(tools) {
       if (!pos || !cell(3).startsWith(date) || !/^\d+\/\d+$/.test(ref))
         throw Error('Missing image or inconsistent recording date')
       const [book, page] = ref.split('/')
-      const row = { date: cell(3).split(/\s/)[0], book, page, pages: parseInt(cell(13), 10) || null }
+      const row = { date: cell(3).split(/\s/)[0], book, page, pages: parseInt(cell(13), 10) }
       check(row)
       items.push({ row, position: pos[1] })
     })
@@ -99,8 +99,8 @@ function check(row) {
     typeof row.date !== 'string' ||
     !/^\d\d\/\d\d\/\d{4}$/.test(row.date) ||
     ![row.book, row.page].every((x) => typeof x === 'string' && /^\d{1,6}$/.test(x)) ||
-    // The clerk lists some new deeds before their page count.
-    (row.pages !== null && (!Number.isInteger(row.pages) || row.pages < 1))
+    !Number.isInteger(row.pages) ||
+    row.pages < 1
   )
     throw Error('Expected intact dated clerk row')
   const [month, day, year] = row.date.split('/')
@@ -134,7 +134,7 @@ export async function fetch({ input, params = {}, tools }) {
   const { daily, post, load, visit, viewer } = clerk(tools)
   const { result, items } = await daily(day)
   const matches = items.filter(({ row }) => row.book === input.book && row.page === input.page)
-  if (matches.length !== 1 || (input.pages !== null && matches[0].row.pages !== input.pages))
+  if (matches.length !== 1 || matches[0].row.pages !== input.pages)
     throw Error('Missing, ambiguous or conflicting security deed')
   const { row: record, position } = matches[0]
   const view = await post(result, {
@@ -147,8 +147,7 @@ export async function fetch({ input, params = {}, tools }) {
   if (
     !v('#PrintAllPages').length ||
     !/^[a-f\d-]{36}$/i.test(key) ||
-    !pages ||
-    (record.pages !== null && pages.length !== record.pages) ||
+    pages?.length !== record.pages ||
     !pages.every((x) => /^\d+$/.test(x))
   )
     throw Error('Deed viewer does not expose a complete public PDF')
@@ -159,7 +158,7 @@ export async function fetch({ input, params = {}, tools }) {
   if (pdf.type !== 'application/pdf') throw Error('No public PDF returned')
 
   await tools.capture.save(
-    ['sd', record.book, record.page, pages.length, day.replace(/-/g, '')].join('-'),
+    ['sd', record.book, record.page, record.pages, day.replace(/-/g, '')].join('-'),
     pdf,
   )
 }

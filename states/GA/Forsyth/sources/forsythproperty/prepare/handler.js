@@ -37,7 +37,8 @@ async function acquireParcel({ input, params = {}, tools }) {
   await tools.capture.save('history', search)
   const query = '?pcliID=' + settled.ParcelInfoID + '&pan=' + settled.Account
   // The site allows about 30 requests a minute. Without the bill a parcel needs two
-  // instead of three and loses the current year's levies, exemptions and value split.
+  // instead of three and loses the current year's levies, exemptions and value
+  // split, and for an exempt parcel its only market value.
   for (const page of settled === sorted[0] && !params.skip_tax_bill ? ['Summary', 'TaxBill'] : ['Summary']) {
     const result = await tools.http.get(root + page + query)
     if (result.status !== 200 || /__RequestVerificationToken/i.test(result.text()))

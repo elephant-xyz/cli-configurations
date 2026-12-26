@@ -26,6 +26,7 @@ function address(r) {
   const a = r.MainAddressInfo
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
   // The printed address labels the unit. The address fields do not.
+  const labelled = / UNIT\/SUITE: /.test(upper(r.MainAddress))
   const printed = norm(upper(r.MainAddress).replace(/ UNIT\/SUITE: /, ' '))
   if (
     !a ||
@@ -84,7 +85,8 @@ function address(r) {
     state_code: upper(a.State),
     postal_code: postal_code || null,
     plus_four_postal_code: plus || null,
-    unit_identifier: unit.replace(/^(?:SUITE|STE|UNIT|APT)\b[ .:#-]*(?=\S)/, '') || null,
+    // Without the label the unit keeps the form these records always had.
+    unit_identifier: (labelled ? unit.replace(/^(?:SUITE|STE|UNIT|APT)\b[ .:#-]*(?=\S)/, '') : unit) || null,
     route_number: null,
     county_name: 'Forsyth',
     country_code: 'US',

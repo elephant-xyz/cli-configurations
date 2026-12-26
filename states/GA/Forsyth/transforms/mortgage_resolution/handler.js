@@ -28,22 +28,23 @@ const suffixOf = (word) => {
 // Mailing cities of county parcels. OCR drops the comma before them.
 const CITIES = ['CUMMING', 'ALPHARETTA', 'SUWANEE', 'GAINESVILLE', 'DAWSONVILLE', 'BALL GROUND', 'DULUTH', 'JOHNS CREEK',
   'MILTON', 'CANTON', 'BUFORD', 'FLOWERY BRANCH', 'SUGAR HILL']
-const CITY_END = new RegExp('^(.*?)[\\s,.]+(' + CITIES.join('|').replace(/ /g, '\\s*') + ')$')
+const CITY_END = new RegExp('^(.*?)[\\s,.]+(' + CITIES.join('|').replace(/ /g, '\\s*') + ')$', 'i')
 const STATE = '\\bG(?:eorgia|\\.?A)\\b\\.?[\\s,]*'
+// Only clauses that speak of the property itself. A borrower's residence is no evidence.
 const CLAUSE = new RegExp(
-  '\\b(?:(?:which (?:currently )?has the|at the) address of|property address\\s*[:#]|(?:commonly|also|better|currently) known(?: and (?:addressed|numbered))? as:?|(?:property|premises|collateral)["”)]*(?: is)?,? (?:commonly )?(?:located|situated|known)(?: in Forsyth County)? (?:at|as)|(?<!\\bto (?:a )?)improved property known as(?: No\\.?)?)' +
+  '\\b(?:which (?:currently )?has the address of|property address\\s*[:#]|(?:property|premises|collateral)["”)]*(?: is)?,? (?:commonly )?(?:located|situated|known)(?: in Forsyth County)? (?:at|as))' +
     '[\\s:;,.]*(\\d[^:;$]{5,150}?)' + STATE + '(3[01]\\d{3})(?:(?:\\s?-\\s?)(\\d{4}))?(?!\\d)',
   'gi',
 )
 // Printed captions such as [Street] [City] stand between or after the parts.
 const CAPTIONS = /[[({|]\s*(?:S\w{4,5}|C\w{1,3}y|County|Z[il1]p(?: C\w{2,4})?)\s*[\])}|]+|(?:\[Street\]|\[City\]|\[Zip Code\])/gi
 // The address of a party, not of the property.
-const PARTY = /\b(?:lender|grantee|mortgagee|nominee|beneficiary|bank|notices?|mail(?:ed|ing)|offices?|place of business)\b(?:(?!property|premises)[^;]){0,80}$/i
+const PARTY = /\b(?:borrower|grantor|resid(?:es?|ing|ence)|lender|grantee|mortgagee|nominee|beneficiary|bank|notices?|mail(?:ed|ing)|offices?|place of business)\b[^;.]{0,60}$/i
 function site(printed, zip, plus) {
-  const left = upper(printed).replace(/[›»•„]/g, ',').replace(/[, ]*\b(?:FORSYTH|FULTON|HALL|CHEROKEE|DAWSON)(?: COUNTY)?[ ,.]*$/, '').replace(/[, _.:]*$/, '')
+  const left = text(printed).replace(/[›»•„]/g, ',').replace(/[, ]*\bFORSYTH(?: COUNTY)?[ ,.]*$/i, '').replace(/[, _.:]*$/, '')
   const known = CITY_END.exec(left)
   if (!known) return null
-  const [marked, unit] = known[1].replace(/\./g, '').split(/[\s,]+(?:APT|APARTMENT|UNIT|STE|SUITE|#)[\s#]*(?=[A-Z0-9-]+$)/)
+  const [marked, unit] = upper(known[1]).replace(/\./g, '').split(/[\s,]+(?:APT|APARTMENT|UNIT|STE|SUITE|#)[\s#]*(?=[A-Z0-9-]+$)/)
   const parts = marked.replace(/,$/, '').split(' ')
   const number = parts.shift()
   const post = parts.length > 2 && DIRECTIONS[parts.at(-1)] && suffixOf(parts.at(-2)) ? DIRECTIONS[parts.pop()] : null
@@ -60,7 +61,8 @@ function site(printed, zip, plus) {
     (!suffix && !/^(?:GA |GEORGIA )?(?:HWY|HIGHWAY) \d+$/.test(name) && parts.length > 3)
   )
     return null
-  return {
+  const literal = known[1].replace(/[, ]*$/, '') + ', ' + known[2] + ', Georgia ' + zip + (plus ? '-' + plus : '')
+  return { literal, site: {
     street_number: number,
     street_name: name,
     street_suffix_type: suffix,
@@ -68,28 +70,42 @@ function site(printed, zip, plus) {
     street_post_directional_text: post,
     unit_identifier: unit ?? null,
     route_number: null,
-    city_name: CITIES.find((c) => c.replace(/ /g, '') === known[2].replace(/\s/g, '')),
+    city_name: CITIES.find((c) => c.replace(/ /g, '') === upper(known[2]).replace(/ /g, '')),
     state_code: 'GA',
     country_code: 'US',
     postal_code: zip,
     plus_four_postal_code: plus ?? null,
     county_name: 'Forsyth',
-  }
+  } }
 }
 function situs(readings) {
-  const found = []
+  const found = [], unread = []
   for (const reading of readings) {
     const t = reading.replace(CAPTIONS, ' ').replace(/\s+/g, ' ')
     for (const m of t.matchAll(CLAUSE)) {
-      if (/^(?:at|commonly|also|better|currently)/i.test(m[0]) && PARTY.test(t.slice(Math.max(0, m.index - 100), m.index))) continue
+      if (!/^(?:which|property address)/i.test(m[0]) && PARTY.test(t.slice(Math.max(0, m.index - 100), m.index))) continue
       const s = site(m[1], m[2], m[3])
-      if (s) found.push({ site: s, literal: text(m[1]).replace(/ ,/g, ',').replace(/[ ,]*$/, '') + ', Georgia ' + m[2] + (m[3] ? '-' + m[3] : '') })
+      if (s) found.push(s)
+      else unread.push(m)
     }
   }
   const plus = new Set(found.map((f) => f.site.plus_four_postal_code).filter(Boolean))
   for (const f of found) f.site.plus_four_postal_code = plus.size === 1 ? [...plus][0] : null
-  return new Set(found.map((f) => JSON.stringify(f.site))).size === 1 ? found[0] : null
+  if (new Set(found.map((f) => JSON.stringify(f.site))).size !== 1) return null
+  // A clause that cannot be read in full must still name the same house and ZIP code.
+  const { street_number, postal_code } = found[0].site
+  return unread.every((m) => upper(m[1]).split(/[ ,]/)[0] === street_number && m[2] === postal_code) ? found[0] : null
 }
+// The county that the deed gives for the property. The recording stamp does not count.
+function counties(readings) {
+  return readings.map((t) => t.replace(/\b(?:(in the county) )?FOR ?SY ?TH\b/gi, (_, lead) => (lead ? lead + ' of ' : '') + 'Forsyth')).flatMap((t) =>
+    [
+      ...t.matchAll(/\b(?:located|situated?|lying|being)\b[^;$.]{0,60}?\bin the county\b(?: ?[[({|][^\])}|]{0,60}[\])}|])* of:? ([a-z]+)/gi),
+      ...t.matchAll(/\b(?:property|premises|collateral|lying|being|situated?|located|land lots?|district|section)\b[^;$]{0,90}?\b(?!(?:the|a|an|of|in|any|each|said|such|this|that|or|and) )([a-z]+) county\b/gi),
+    ].map((m) => upper(m[1])),
+  )
+}
+const SEVERAL_TRACTS = /\b(?:TRACT|PARCEL) (?:TWO|2|II|B)\b|\bTRACTS (?:ONE|1|I|A)\b/i
 
 function date(raw) {
   const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(raw)
@@ -105,37 +121,60 @@ const only = (values) => (new Set(values).size === 1 ? values[0] : null)
 const matches = (readings, re) => readings.flatMap((t) => [...t.matchAll(re)].map((m) => m[1]))
 
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
-const FIGURE =
-  /^[^$]{0,200}?(?:\$|\bU\.?\s?S\.?)[\s*]*(\d{1,3}(?:\s?[,.;]\s?\d{3})+|\d{4,8})(?:\s?[.:,]\s?(\d\d))?(?![\d]|\s?[,.]\s?\d|[ODQSIL]\b)/i
-// Fees, taxes, earlier loans and limits are not the principal of this loan.
+const FIGURE = '(?:\\$|\\bU\\.?\\s?S\\.?)[\\s*]*(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3})+|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
+// The places where a deed states its principal. Two different ones must agree, so
+// that two engines reading one line are not two pieces of evidence.
+const PRINCIPAL = {
+  label: new RegExp('\\b(?:original )?(?:loan|principal) amount(?: of (?:the )?(?:loan|note|debt|indebtedness))?\\s*[:(]\\s*' + FIGURE, 'gi'),
+  clause: new RegExp('\\b(?:principal (?:sum|amount)|original (?:loan )?amount) of (?:up to )?(?:the )?[^$;:]{0,120}?' + FIGURE, 'gi'),
+  note: new RegExp('\\b(?:owes|to pay)(?: to)? (?:the )?Lender [^$;:]{3,160}?' + FIGURE, 'gi'),
+}
+// Fees, taxes, insurance, earlier loans and limits are not the principal of this loan.
 const OTHER =
-  /\b(?:maximum|up to|not (?:to )?exceed|limit|advances?|unpaid|outstanding|install?ments?|monthly|payments?|tax(?:es)?|fees?|penalty|insurance|(?:first|prior|senior|superior|existing) (?:mortgage|lien|security deed))\b/i
+  /\b(?:maximum|up to|not (?:to )?exceed|limit|advances?|unpaid|outstanding|new|install?ments?|monthly|payments?|tax(?:es)?|fees?|penalty|insurance|coverage|(?:first|prior|senior|superior|existing) (?:mortgage|lien|security deed))\b/i
+const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
+const TENS = 'ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split(' ')
+function spelled(raw) {
+  let amount = 0, part = 0
+  for (const word of upper(raw).split(/[-, ]+/).filter(Boolean)) {
+    if (UNITS.includes(word)) part += UNITS.indexOf(word)
+    else if (TENS.includes(word)) part += TENS.indexOf(word) * 10
+    else if (word === 'HUNDRED') part *= 100
+    else if (word === 'THOUSAND' || word === 'MILLION') {
+      amount += part * (word === 'THOUSAND' ? 1000 : 1000000)
+      part = 0
+    } else if (word !== 'AND') return null
+  }
+  return amount + part
+}
 function principal(readings) {
-  const amounts = []
-  for (const t of readings)
-    for (const m of t.matchAll(
-      /\b(?:(?:original )?(?:loan|principal) amount(?: of(?: the)?(?: (?:loan|note|debt|indebtedness))?| \([^)]{1,120}\))?\s*[:(]?|principal sum of|(?:owes|to pay) (?:the )?Lender|in the (?:original |principal |stated )*(?:amount|sum) of)/gi,
-    )) {
-      const clause = t.slice(m.index + m[0].length, m.index + m[0].length + 260)
-      const figure = FIGURE.exec(clause)
-      if (!figure || OTHER.test(clause.slice(0, figure[0].length)) || /\b(?:new|unpaid|maximum|outstanding|up to(?: the)?)\s*$/i.test(t.slice(Math.max(0, m.index - 20), m.index))) continue
-      amounts.push(Number(figure[1].replace(/\D/g, '') + '.' + (figure[2] ?? '00')))
+  const found = { label: [], clause: [], note: [], words: [] }
+  for (const t of readings) {
+    for (const [kind, re] of Object.entries(PRINCIPAL))
+      for (const m of t.matchAll(re)) {
+        if (OTHER.test(t.slice(Math.max(0, m.index - 40), m.index) + m[0])) continue
+        found[kind].push(Number(m[1].replace(/\D/g, '') + '.' + (m[2] ?? '00')))
+      }
+    for (const m of t.matchAll(/\b(?:owes|to pay)(?: to)? (?:the )?Lender ["'*]*([A-Z, -]+?)(?: AND (NO|\d\d) ?\/ ?100)?["'*]* ?Dollars\b/gi)) {
+      const words = spelled(m[1])
+      if (words) found.words.push(words + (/\d/.test(m[2] ?? '') ? +m[2] / 100 : 0))
     }
-  // The deed prints the amount on its cover and in the note clause, and two engines read each.
-  const amount = only(amounts)
-  return amounts.length > 1 && amount >= 1000 ? amount : null
+  }
+  const amount = only(Object.values(found).flat())
+  return amount >= 1000 && Object.values(found).filter((v) => v.length).length > 1 ? amount : null
 }
 
-// One individual borrower, "FIRST M LAST". Anything else stays without a person.
+// One borrower, "FIRST M LAST", that the deed itself calls a man, a woman or an
+// individual. Anything else, such as a partnership, stays without a person.
 function person(readings) {
   const name = only(
     matches(
       readings,
-      /\([AB]\) ["'*“”]*Borrower["'*“”]*\s*is ([A-Z' -]{3,80}?)(?:,? (?:currently residing at|(?:A )?(?:SINGLE ?(?:MAN|WOMAN|PERSON)|UNMARRIED (?:MAN|WOMAN|PERSON)))[^.]{0,130}\.?|\.) ?Borrower is the grantor/gi,
+      /\([AB]\) ["'*]*Borrower["'*]*\s*is ([A-Z' -]{3,80}?),? (?:AN? )?(?:(?:SINGLE|UNMARRIED|MARRIED|DIVORCED|WIDOWED) ?(?:MAN|WOMAN|PERSON|INDIVIDUAL)|WIDOW(?:ER)?|INDIVIDUAL)(?:,? currently residing at (?:(?! AND |MARRIED|SINGLE)[^.]){1,110})?[.,]* ?Borrower is the grantor/gi,
     ).map(upper),
   )
   const names = name?.split(' ') ?? []
-  if (names.length < 2 || names.length > 3 || /\b(LLC|INC|AND|OR|TRUST|ET AL|JR|SR|I{2,3}|IV|CORP|COMPANY|TRUSTEE|A|AN)\b/.test(name))
+  if (names.length < 2 || names.length > 3 || names.at(-1).length < 2 || /\b(LLC|INC|LP|LTD|PARTNERSHIP|PARTNERS|FAMILY|ESTATE|AND|OR|TRUST|ET AL|AKA|JR|SR|I{2,3}|IV|CORP|COMPANY|TRUSTEE|AS)\b/.test(name))
     return null
   const title = (s) => s.toLowerCase().replace(/(^|[ '-])([a-z])/g, (v) => v.toUpperCase())
   return {
@@ -180,6 +219,7 @@ export async function handler(ctx) {
   const recording_date = [year, month, day].join('-')
   const pages = ocr(readCaptureBytes(name), { engines: true, pages: Math.min(4, +count) })
   if (pages.length !== Math.min(4, +count)) return reject('PDF_PAGE_COUNT_MISMATCH')
+  if (pages.some((p) => !Object.values(p).some(text))) return reject('UNREADABLE_PAGE')
   const readings = ['vision', 'livetext', 'tesseract']
     .filter((engine) => pages.some((p) => text(p[engine])))
     .map((engine) => text(pages.map((p) => p[engine]).join(' ')).replace(/[“”]/g, '"'))
@@ -189,17 +229,21 @@ export async function handler(ctx) {
   const stamps = fronts.flatMap((t) => [...t.matchAll(/\bBK\s*(\d+)\s*P[GA]\s*(\d+)\s*-\s*(\d+)/gi)])
   const dates = matches(fronts, /\bRecorded:\s*(?:\$[0-9.,]+ )?(\d{1,2}\/\d{1,2}\/\d{4})\b/gi).map(date)
   if (
-    !stamps.some((m) => m[1] === book && m[2] === page && +m[3] - Number(page) + 1 === Number(count)) ||
-    !dates.includes(recording_date) ||
+    !stamps.length ||
+    !stamps.every((m) => m[1] === book && m[2] === page && +m[3] - Number(page) + 1 === Number(count)) ||
+    only(dates) !== recording_date ||
     !fronts.some((t) => /Forsyth County,? GA/i.test(t))
   )
     return reject('RECORDING_STAMP_MISMATCH')
 
   // The Clerk files changes of earlier deeds under the same kind.
-  if (fronts.some((t) => NOT_A_NEW_LOAN.test(t))) return skip('NOT_A_NEW_LOAN')
+  if (fronts.some((t) => NOT_A_NEW_LOAN.test(t)) || pages.slice(1).some((p) => Object.values(p).some((t) => CHANGE_TITLE.test(text(t)))))
+    return skip('NOT_A_NEW_LOAN')
   // A credit limit does not establish a draw or a note amount.
   if (readings.some((t) => CREDIT_LINE.test(t))) return skip('CREDIT_LIMIT_NOT_PRINCIPAL')
   if (!readings.some((t) => /\b(?:SECURITY DEED|DEED TO SECURE DEBT)\b/i.test(t))) return reject('MISSING_MORTGAGE_TITLE')
+  if (readings.some((t) => SEVERAL_TRACTS.test(t))) return reject('SEVERAL_TRACTS')
+  if (only(counties(readings)) !== 'FORSYTH') return reject('PROPERTY_COUNTY_UNCLEAR')
   const property = situs(readings)
   if (!property) return reject('UNREADABLE_SITUS')
   const amount = principal(readings)
@@ -210,13 +254,13 @@ export async function handler(ctx) {
   const noted = day_('promissory note (?:signed by Borrower and )?dated\\.? ')
   const due = day_('(?:in full (?:not|no) later than|maturity date(?: for such debt)?\\s*:?) ')
   const note_date = noted && noted <= recording_date ? noted : null
-  const end_date = due && due > (note_date ?? recording_date) ? due : null
+  // A loan that ends in the year it began is a misread year.
+  const end_date = due && due.slice(0, 4) > year ? due : null
   const parcel = only(
     matches(
       readings,
       /\b(?:A\.?P\.?N\.?|PIN|TAX ID|(?:MAP(?: AND|\/| &)? )?PARCEL(?: (?:ID|IDENTIFICATION|NUMBER|NO))?(?: (?:NUMBER|NO))?|tax identification number is)(?:\(S\))?\s*[.:# ]*\s*([A-Z]?\d{2,3}[ -]?(?:000[ -]?)?\d{3})\b(?![ -]?\d)/gi,
-    ).map((v) => upper(v).replace(/[- ]/g, '').replace(/^(\w{3})000(?=\d{3}$)/, '$1')),
-    // The other groups print the parcel number with three spaces.
+    ).map((v) => upper(v).replace(/[- ]/g, '')),
   )
   const borrower = person(readings)
   const link = (type, from, to) => writeRelationship({ name: 'rel_' + from + '_' + to, type, from, to })
@@ -256,7 +300,7 @@ export async function handler(ctx) {
   await link('loan_has_address', 'loan', 'normalized_address')
   await link('loan_has_deed', 'loan', 'deed')
   if (parcel) {
-    await emit('parcel', { parcel_identifier: parcel.replace(/(?=\d{3}$)/, '   ') })
+    await emit('parcel', { parcel_identifier: parcel })
     await link('parcel_has_loan', 'parcel', 'loan')
   }
   if (borrower) {
@@ -266,5 +310,8 @@ export async function handler(ctx) {
 }
 const NOT_A_NEW_LOAN =
   /\bMODIFICATION AGREEMENT\b|\b(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION)S? (?:OF|TO) (?:THE |A )?(?:SECURITY DEED|DEED TO SECURE DEBT|SECURITY INSTRUMENT)\b/i
+// On a later page only a printed title counts, not the running text of a deed.
+const CHANGE_TITLE =
+  /\b(?:(?:LOAN )?MODIFICATION AGREEMENT|(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION) (?:OF|TO) (?:THE |A )?(?:SECURITY DEED|DEED TO SECURE DEBT|SECURITY INSTRUMENT))\b|^.{0,300}\b(?:ASSIGNMENT\b(?! OF (?:THE )?(?:RENTS|LEASES))|(?:Loan )?Modification Agreement|(?:Modification|Amendment|Assignment|Cancellation|Satisfaction|Release|Subordination|Extension) (?:of|to) (?:the |a )?(?:Security Deed|Deed to Secure Debt|Security Instrument))\b/
 const CREDIT_LINE =
   /\b(?:line of credit|equity line|credit line|credit limit|revolving (?:credit|loan|line)|open.end (?:credit|deed|line))\b/i
