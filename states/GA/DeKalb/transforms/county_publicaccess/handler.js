@@ -122,6 +122,10 @@ function amount(raw) {
   if (!/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(raw)) throw Error('Invalid dollar amount')
   return Number(raw.replace(/[$,]/g, ''))
 }
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL)\b/i
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + type + '_' + from + '_' + to })
@@ -218,7 +222,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const home = data.residential
   const dwelling =
     clean(home('.holder').text()) !== '-- No Data --' ? fields(home, 'Residential Structure') : null
-  if (home('div[name="RESIDENTIAL"] a.NavArrows[title="next page"]').length) throw invalidSourceRecord;
+  if (home('div[name="RESIDENTIAL"] a[title="next page"]').length) throw invalidSourceRecord;
   if (dwelling) {
     property.property_structure_built_year = Number(dwelling['Year Built'])
     if (/^\d{4}$/.test(dwelling['Effective Year']))
@@ -230,7 +234,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_parcel', 'property', 'parcel')
   const land = fields(data.land, 'Land')
   const info = fields(data.profile, 'Parcel Information')
-  if (data.land('a.NavArrows[title="next page"]').length)
+  if (data.land('a[title="next page"]').length)
     throw Error('Multiple land cards are unsupported')
   if (
     land['Line Number'] !== '1' ||
@@ -274,7 +278,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const words = name.replace(/ (?:BY ATTY|OR)$/, '')
     if (
       !/^[A-Z'-]+(?: [A-Z'-]+\.?){1,2}$/.test(words) ||
-      /\b(?:AND|OR|ET AL|JR|SR|II|III|ESTATE|HEIRS|TRUSTEE|MORTGAGE)\b/.test(words)
+      /\b(?:ET AL|JR|SR|II|III|HEIRS)\b/.test(words) ||
+      notPerson.test(words)
     )
       return
     const [last_name, first_name, middle_name = null] = words
