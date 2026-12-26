@@ -81,15 +81,12 @@ function isNewestBill(html, bill, years) {
   )
 }
 
-// What a tax bill says about itself: the whole field with its number, and the parameters of the link to its
+// What a tax bill says about itself: the number that its text shows, and the parameters of the link to its
 // payment history, sorted and as printed.
 function billIdentity(html, $) {
-  const fields = $('*').toArray().filter((el) => el.children.some((n) => n.type === 'text' && n.data.includes('Bill No:')))
-  const links = [...html.replaceAll('&amp;', '&').matchAll(/TaxHistory\?([^'"]*)/g)]
-  return [...new Set([
-    ...fields.map((el) => $(el).text().trim().replace(/\s+/g, ' ')),
-    ...links.map((m) => m[1].split('&').sort().join('&')),
-  ])].join(' ')
+  const numbers = [...$('body').text().matchAll(/Bill No:\s*(\S+)/g)].map((m) => m[1])
+  const links = [...html.replaceAll('&amp;', '&').matchAll(/(["'])[^"']*TaxHistory\?(.*?)\1/gs)]
+  return [...new Set([...numbers, ...links.map((m) => m[2].split('&').sort().join('&'))])].join(' ')
 }
 
 // The bill was found by a wide search. No search page is stored with it, so the pages themselves
@@ -122,7 +119,7 @@ async function acquireListed({ input, params = {}, tools }) {
   if (
     taxbill &&
     billIdentity(taxbill.text(), tools.cheerio.load(taxbill.text())) !==
-      'Bill No: ' + input.tax_year + '-' + input.bill_number + ' pan=' + input.account + '&pcliID=' + input.parcel_info_id
+      input.tax_year + '-' + input.bill_number + ' pan=' + input.account + '&pcliID=' + input.parcel_info_id
   )
     throw Error('Not the tax bill of this parcel')
   await tools.capture.save('summary', summary)
