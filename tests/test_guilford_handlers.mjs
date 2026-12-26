@@ -86,6 +86,24 @@ test('a parcel without a sale has no Sales History record', async () => {
   assert.equal((await run('county', { deeds: [] })).kind, 'completed')
 })
 
+test('a placeholder date costs only the date, and an old deed keeps its own', async () => {
+  const deed = (more) => ({ deeds: [{ ...card.deeds[0], ...more }] })
+  const sale = async (more) => {
+    const { files: { sales_history_0: s } } = await run('sales_history', deed(more))
+    return [s.ownership_transfer_date, s.purchase_price_amount]
+  }
+  for (const deedDate of ['1900-01-01T00:00:00', '1899-12-30T00:00:00', null]) {
+    assert.deepEqual(await sale({ deedDate, salePrice: 141000 }), [null, 141000])
+    assert.equal((await run('county', deed({ deedDate, salePrice: 141000 }))).files.sales_history_0.purchase_price_amount, 141000)
+    assert.equal((await run('sales_history', deed({ deedDate, salePrice: 0 }))).kind, 'skip')
+  }
+  // The sale line of the parcel gives an undated deed of the same price its date: one sale, not two.
+  const line = await run('sales_history', { ...deed({ deedDate: null, salePrice: 141000 }), packageSaleDate: '2003-04-05T00:00:00', packageSalePrice: 141000 })
+  assert.deepEqual(Object.keys(line.files).filter((f) => f.startsWith('sales_history_')), ['sales_history_0'])
+  assert.equal(line.files.sales_history_0.ownership_transfer_date, '2003-04-05')
+  assert.deepEqual((await sale({ deedDate: '1883-05-02T00:00:00', salePrice: 0 }))[0], '1883-05-02')
+})
+
 test('an amount that cannot be read costs only that value', async () => {
   const { files: { tax } } = await run('tax', { totalPropertyValue: null })
   assert.deepEqual([tax.property_assessed_value_amount, tax.property_land_amount, tax.property_building_amount], [undefined, 100, 200])

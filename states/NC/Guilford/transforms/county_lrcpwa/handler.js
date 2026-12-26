@@ -297,25 +297,27 @@ function partyNames(entry, business) {
       (names.length > 1 && !names.every((n) => new RegExp(`\\b${legalForm}$`).test(n))) ? [] : names
   })
 }
+// 1899-12-30 and 1900-01-01 are placeholders of the county's system, not dates.
+const day = (stamp) => /^\d{4}-\d\d-\d\d/.test(stamp) && !/^(1899-12-3[01]|1900-01-01|0)/.test(stamp) ? stamp.slice(0, 10) : null
 // Multiple owner history rows can refer to a single recorded deed.
 function transfers(p) {
   const listed = new Map()
-  for (const row of p.deeds) {
+  for (const row of p.deeds.map((d) => ({ ...d, deedDate: day(d.deedDate) }))) {
     if (/DEATH CERT|ANNEXATION|^ERROR$|DEED OF TRUST|PLAT|CORRECTION|SATISFACTION/.test(row.deedType))
       continue
     if (!/DEED|QUITCLAIM|CONVEYANCE|TRANSFER/.test(row.deedType)) continue
-    if (!(row.deedDate?.slice(0, 10) > '1900-01-01')) continue
+    if (!row.deedDate && !(row.salePrice > 0)) continue
     const key = row.book && row.page ? row.book + '/' + row.page : String(row.deedPk)
     listed.set(key, [...(listed.get(key) ?? []), row])
   }
   const byDeed = new Map()
   for (const [key, all] of listed) {
-    const datesOf = (rows) => new Set(rows.map((row) => row.deedDate.slice(0, 10)))
+    const datesOf = (rows) => new Set(rows.map((row) => row.deedDate).filter(Boolean))
     // Revenue stamps cost $1 per $500. A row whose stamps confirm its price is evidence of its own.
     // An entry of the same deed under another date does not contradict it, unless it has the same key.
     const sure = all.filter((row) => row.salePrice > 0 && Math.ceil(row.salePrice / 500) === row.revenueStamps)
     const rows = sure.length && datesOf(all).size > 1
-      ? all.filter((row) => sure.some((s) => s.deedPk === row.deedPk || s.deedDate.slice(0, 10) === row.deedDate.slice(0, 10))) : all
+      ? all.filter((row) => sure.some((s) => s.deedPk === row.deedPk || s.deedDate === row.deedDate)) : all
     const dates = datesOf(rows)
     const prices = new Set(all.map((row) => row.salePrice).filter((price) => price > 0))
     // A date or a price that differs between the rows is unknown. The sale stands.
@@ -328,9 +330,9 @@ function transfers(p) {
     [p.packageSaleDate, p.packageSalePrice],
     [p.landSaleDate, p.landSalePrice],
   ]) {
-    const date = stamp?.slice(0, 10)
-    if (!date || date <= '1900-01-01' || !(price > 0)) continue
-    const same = [...byDeed.values()].filter((t) => t.dates?.has(date))
+    const date = day(stamp)
+    if (!date || !(price > 0)) continue
+    const same = [...byDeed.values()].filter((t) => t.dates?.has(date) || (t.dates?.size === 0 && t.price === price))
     // The sale line of the parcel says which of two dates is the sale's.
     if (same.length === 1) same[0].date = date
     if (same.some((t) => t.price === price)) continue
