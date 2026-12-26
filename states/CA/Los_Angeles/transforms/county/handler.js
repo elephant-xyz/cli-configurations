@@ -1,6 +1,6 @@
 function address(street, city, zip) {
   if (typeof street !== 'string' || (city != null && typeof city !== 'string')) return null;
-  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '')
+  const parts = String(street || '').toUpperCase().replace(/\./g, '').replace(/,(?!\d)/g, ' ').trim()
     // The assessor writes 198th Street East as 198TH STE.
     .replace(/^(\d+ \d*(?:1ST|2ND|3RD|\dTH)) STE$/, '$1 ST E').split(/\s+/);
   const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
@@ -9,14 +9,17 @@ function address(street, city, zip) {
   const number = /^\d+[A-Z]?(?:-(?:\d+[A-Z]?|[A-Z]))?$/.test(parts[0]) ? parts.shift() : null;
   const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE|SUITE|APARTMENT)$|#)/.test(s));
   const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APARTMENT|APT|STE|SUITE|#)\s*/, '') : null;
-  if (unitAt >= 0 && !unit) return null;
   if (parts.length > 1) {
-    parts[0] = abbreviations[parts[0]] || parts[0];
+    // In 3976 EAST BLVD the direction is the name of the street.
+    if (parts.length > 2 || !/^(?:EAST|WEST|NORTH|SOUTH) (?:AVE|ST|BLVD|DR|RD)$/.test(parts.join(' ')))
+      parts[0] = abbreviations[parts[0]] || parts[0];
     const last = parts.length - 1;
     parts[last] = abbreviations[parts[last]] || parts[last];
   }
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
   const pre = direction.test(parts[0]) ? parts.shift() : null;
+  // In 100 E AVENUE N the letter is the name of the street.
+  if (/^AVE(?:NUE)? [NSEW]$/.test(parts.join(' '))) parts.splice(0, 2, 'AVENUE ' + parts[1]);
   const post = direction.test(parts[parts.length - 1]) ? parts.pop() : null;
   const suffix = ['Ave', 'St', 'Blvd', 'Dr', 'Rd', 'Ct', 'Way', 'Pl', 'Ln', 'Cir', 'Ter', 'Hwy', 'Pkwy', 'Trl']
     .find(s => s.toUpperCase() === parts[parts.length - 1]);
@@ -25,21 +28,21 @@ function address(street, city, zip) {
   return {
     street_number: number, street_pre_directional_text: pre, street_name: parts.join(' ') || null,
     street_suffix_type: suffix || null, street_post_directional_text: post,
-    unit_identifier: unit || null, route_number: null,
-    city_name: city?.toUpperCase().replace(/\s+CA$/, '').trim() || null,
+    unit_identifier: /^(?:UNKNOWN|N\/A|NONE)?$/.test(unit ?? '') ? null : unit, route_number: null,
+    city_name: city?.toUpperCase().replace(/[.,]/g, '').replace(/\s+CA\s*$/, '').trim() || null,
     county_name: 'Los Angeles', state_code: 'CA', country_code: 'US',
     postal_code: postal?.[1] || null, plus_four_postal_code: postal?.[2] || null,
   };
 }
 
 // On vacant land the assessor writes VAC/AVE R/VIC 22ND STW: on Avenue R, in the vicinity of 22nd Street West.
-// Without a building the lexicon needs the street, but no house number.
-function landAddress(parcel) {
-  const base = address('', parcel.SitusCity, parcel.SitusZipCode);
-  if (positiveInteger(parcel.SqftMain) || !base?.city_name || typeof parcel.SitusStreet !== 'string') return null;
-  const street = /^(?:VAC\/)?([^/]+)\/ ?VIC\b/.exec(parcel.SitusStreet.trim().toUpperCase())?.[1]
+// Some land has only the street: SAMPLE RD.
+function landAddress(parcel, city) {
+  const base = address('', city, parcel.SitusZipCode);
+  if (typeof parcel.SitusStreet !== 'string') return null;
+  const street = /^(?:VAC\/)?([^/]+)(?:\/ ?VIC\b|$)/.exec(parcel.SitusStreet.trim().toUpperCase())?.[1]
     .replace(/\((?:DRT|PAV|PVD|NOG|TR)\)/g, '').trim(); // notes on the road surface
-  const lettered = /^AVE(?:NUE)? ((?![NSEW]$)[A-Z]\d*)$/.exec(street);
+  const lettered = /^AVE(?:NUE)? ([A-Z]\d*)$/.exec(street);
   if (lettered) return { ...base, street_name: 'AVENUE ' + lettered[1] };
   const numbered = /^(\d+)(?:ST|ND|RD|TH)? ST ?([EW])$/.exec(street);
   if (numbered) {
@@ -47,7 +50,7 @@ function landAddress(parcel) {
     const ending = (!/1[123]$/.test(n) && { 1: 'ST', 2: 'ND', 3: 'RD' }[n.at(-1)]) || 'TH';
     return { ...base, street_name: n + ending, street_suffix_type: 'St', street_post_directional_text: side };
   }
-  const named = address(street, parcel.SitusCity, parcel.SitusZipCode);
+  const named = address(street, city, parcel.SitusZipCode);
   return named?.street_suffix_type && !named.street_number &&
     /^(?:[A-Z][A-Z ']{2,}|\d*(?:1ST|2ND|3RD|\dTH))$/.test(named.street_name) &&
     !/\b(?:VIC|VCI|COR|NEAR|OFF?|MILES?|MI|AND|AT|TO|NONE|VACANT|UNKNOWN|UNASSIGNED|PRIVATE|UNNAMED)\b/.test(street) ? named : null;
@@ -65,22 +68,20 @@ function assessor(input, parcel) {
       (input.parcel && (typeof input.parcel.parcel_identifier !== 'string' ||
         input.parcel.parcel_identifier.replace(/-/g, '') !== ain)))
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' };
-  // Some condo cards print the unit after a comma with no unit marker.
-  // Require one matching UNIT in the legal description on this same card.
-  let street = parcel.SitusStreet;
-  if (parcel.UseType === 'Condominium' && typeof street === 'string' && typeof parcel.LegalDescription === 'string') {
-    const tail = /^([^,#]+),\s*(?:NO\s+)?(\d+)\s*$/i.exec(street);
-    const units = [...parcel.LegalDescription.matchAll(/\bUNIT\s+([A-Z0-9-]+)/gi)];
-    if (tail && units.length === 1 && units[0][1] === tail[2])
-      street = tail[1] + ' UNIT ' + tail[2];
-  }
-  const situs = address(street, parcel.SitusCity, parcel.SitusZipCode);
+  // Some cards print the unit after a comma with no unit marker.
+  const street = typeof parcel.SitusStreet === 'string'
+    ? parcel.SitusStreet.replace(/,\s*\d{5}(?:-?\d{4})?\s*$/, '') // a ZIP code
+      .replace(/^((?!.*\b(?:UNIT|APT|STE|SUITE|APARTMENT)\b)[^,#]+),\s*(?:NO\s+)?([A-DF-MO-RT-VX-Z]|\d[A-Z0-9-]*)\s*$/i, '$1 UNIT $2') : null;
+  // LAS VEGAS NV is the owner's city.
+  const city = typeof parcel.SitusCity === 'string' && !/\s(?!CA$)[A-Z]{2}$/i.test(parcel.SitusCity.replace(/[.,]/g, '').trim()) ? parcel.SitusCity : null;
+  const situs = address(street, city, parcel.SitusZipCode);
   if (!situs?.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
       !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
-      !situs.city_name || /\s(?!CA$)[A-Z]{2}$/i.test(parcel.SitusCity.trim()) ||
-      (/,/.test(street) && !/\sCA$/i.test(parcel.SitusCity.trim())) ||
-      (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
-    return landAddress(parcel) || { reason: 'INVALID_SITUS_ADDRESS' };
+      ((/,\s*(?!(?:NO|UNIT|APT|STE|SUITE|BLDG)\b)[A-Z]/i.test(street) || /,\s*\d/.test(street) && !situs.unit_identifier) && !/\sCA$/i.test(city?.trim()))) {
+    // No street, or a note that names no single street: the street stays unknown, and only `validate` decides.
+    const local = landAddress(parcel, city) || address('', city, parcel.SitusZipCode);
+    return local.street_name || local.city_name || local.postal_code ? local : { reason: 'NO_LOCAL_ADDRESS' };
+  }
   return situs;
 }
 
