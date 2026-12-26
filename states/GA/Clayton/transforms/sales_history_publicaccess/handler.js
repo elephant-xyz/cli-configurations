@@ -44,7 +44,9 @@ function street(line) {
     )
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  if (!tokens.length || tokens.some(dir)) throw Error('Ambiguous street direction')
+  // A single letter inside a name with a street type is an initial.
+  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
+  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw Error('Ambiguous street direction')
   return {
     street_number,
     street_name: tokens.join(' '),
@@ -87,7 +89,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     throw invalidSourceRecord;
   const req = (n) => captures.find((c) => c.name === n).request
   const tables = {}
-  let id, year, site, primary
+  let id, year, site, primary, moreBuildings
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const source = (n) => 'source_http_request_' + n.replace(/-/g, '_')
@@ -137,7 +139,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     if (
       !$('div[id^="datalet_div"]').length &&
       !(
-        ['oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
+        ['residential', 'oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
         /-- No Data --/.test($('.holder').text())
       )
     )
@@ -159,6 +161,11 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       sections[key] = rows
       if (!prior) tables[key] = rows
     })
+    if (mode === 'residential') {
+      // The site says when a parcel has no residential card.
+      if (!sections.RESIDENTIAL && !/-- No Data --/.test($('.holder').text())) throw invalidSourceRecord;
+      moreBuildings = $('a[title="next page"]').length > 0
+    }
   }
   if (!id || !year) throw invalidSourceRecord;
   const fields = (k) => Object.fromEntries(tables[k] || [])
@@ -203,11 +210,11 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     await link('property_has_location', 'property', 'location')
   }
 
-  return { fields, year: +year, property, id, emit, link, req, readCapture }
+  return { fields, hasBuilding: Boolean(tables.RESIDENTIAL), moreBuildings, year: +year, property, id, emit, link, req, readCapture }
 }
 
 // CSVSales includes separate instruments even when dates and consideration coincide.
-async function transfers({ readCapture, req, fields, year, id, emit, link }) {
+async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit, link }) {
   const report = req('report'),
     download = req('transfers')
   const q = report.multiValueQueryString
@@ -247,9 +254,10 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
     })
     .sort((a, b) => (a.day === b.day ? b.key.localeCompare(a.key) : b.day.localeCompare(a.day)))
   const latest = fields('APPEAL_SALE_INFO')
-  // The portal may leave the summary blank even with dated CSV instruments.
+  // The portal may leave the summary blank even with dated CSV instruments,
+  // and a parcel without a residential card has none.
   // Keep ties ambiguous unless the supplied summary selects one instrument.
-  if (!Object.prototype.hasOwnProperty.call(latest, 'Latest Sale Date')) throw invalidSourceRecord
+  if (hasBuilding && !Object.prototype.hasOwnProperty.call(latest, 'Latest Sale Date')) throw invalidSourceRecord
   const day = date(latest['Latest Sale Date'])
   const price = number(latest['Sale Price'])
   const newest = sales[0].day
@@ -294,12 +302,14 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
 async function mapPreparedRecord(ctx) {
   const c = await cards(ctx)
   const home = c.fields('RESIDENTIAL')
-  if (number(home.Year) !== c.year) throw invalidSourceRecord;
-  const built = number(home['Year Built'])
+  if (c.hasBuilding && number(home.Year) !== c.year) throw invalidSourceRecord;
+  // Only the first building's card is captured. It does not speak for the others.
+  const built = c.moreBuildings ? null : number(home['Year Built'])
   await c.property({
-    property_usage_type: 'Residential',
+    // Without a residential card the parcel can be vacant, commercial or public.
+    ...(c.hasBuilding ? { property_usage_type: 'Residential' } : {}),
     ...(built > 0 && built <= c.year ? { property_structure_built_year: built } : {}),
-    ...(home['% Complete'] === '100%' ? { build_status: 'Improved' } : {}),
+    ...(!c.moreBuildings && home['% Complete'] === '100%' ? { build_status: 'Improved' } : {}),
   })
   await transfers(c)
 }

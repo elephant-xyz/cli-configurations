@@ -3,11 +3,20 @@ const tidy = (s) =>
     .replace(/\s+/g, ' ')
     .trim()
 const upper = (s) => tidy(s).toUpperCase()
+const isSuffix = (s) =>
+  /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(s)
+// "UNIT 3", "PHASE 2 UNIT 1 & 2", "PH II-A", "BLOCK E": names and numbers of plat sections only.
+const isPlatSection = (unit) => {
+  const words = unit.split(/[ &-]+/)
+  const word = /^(?:UNIT|PHASE|PH|SECTION|SEC|BLOCK|LOT|PARCEL|TRACT|TR)?(\d+[A-Z]?|[IVX]+[A-Z]?|[A-Z]\d*|ONE)?$/
+  return /^(?:UNIT|PH|SEC|BLOCK|LOT|PARCEL|TR)/.test(unit) && words.every((w) => word.test(w)) && words.some((w) => word.exec(w)[1])
+}
 function street(line) {
   const tokens = upper(line).replace(/\./g, '').split(' ')
-  const street_number = tokens.shift()
+  // Vacant land has a street but no number, or the number 0.
+  const street_number = /^\d+[A-Z]?$/.test(tokens[0]) ? tokens.shift().replace(/^0$/, '') || null : null
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(street_number) ||
+    (street_number !== null && !/^[1-9]\d*[A-Z]?$/.test(street_number)) ||
     !tokens.length ||
     !/[A-Z]/.test(tokens.join('')) ||
     /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(
@@ -36,14 +45,15 @@ function street(line) {
   }
   const last = tokens[tokens.length - 1]
   const suffix = suffixes[last] || last
-  const hasSuffix =
-    tokens.length > 1 &&
-    /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(
-      suffix,
-    )
+  const hasSuffix = tokens.length > 1 && isSuffix(suffix)
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  if (!tokens.length || tokens.some(dir)) throw invalidSourceRecord
+  // A single letter inside a name with a street type is an initial.
+  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
+  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw invalidSourceRecord
+  // Without a number only a suffix or a highway number shows that this is a street.
+  if (!street_number && !hasSuffix && !/^(?:(?:STATE )?(?:HIGHWAY|HWY|ROUTE) \d+|I-\d+)$/.test(tokens.join(' ')))
+    throw invalidSourceRecord
   return {
     street_number,
     street_name: tokens.join(' '),
@@ -68,7 +78,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const p = data.features?.[0]?.attributes
   if (data.error || data.exceededTransferLimit || data.features?.length !== 1 ||
       data.spatialReference?.wkid !== 4326 || p?.PARCELID !== id ||
-      p.PROPCARD !== 'https://publicaccess.claytoncountyga.gov/Datalets/Datalet.aspx?mode=&UseSearch=no&pin=' + encodeURIComponent(id) ||
+      // The link drops the last letter of a few parcel numbers.
+      ![id, id.replace(/[A-Z]$/, '')].some((pin) =>
+        p.PROPCARD === 'https://publicaccess.claytoncountyga.gov/Datalets/Datalet.aspx?mode=&UseSearch=no&pin=' + encodeURIComponent(pin)) ||
       !Number.isSafeInteger(p.OBJECTID) || p.OBJECTID <= 0)
     throw invalidSourceRecord
   const where = parcel.request.multiValueQueryString?.where
@@ -83,18 +95,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   const city = upper(p.SITECITY)
   const zip = tidy(p.SITEZIP5)
-  // UNIT is paired with LOT in the assessor's subdivision data. It can
-  // contain a plat phase even for detached homes. Do not infer a suite
-  // from it. Require a corroborated street and refuse ambiguous units.
+  // UNIT is paired with LOT in the assessor's subdivision data. It usually names the plat
+  // section, not a suite. Anything else, or a condominium's UNIT, can be a real unit.
   const unit = upper(p.UNIT)
-  const platPhase = upper(p.LANDUSED) === 'RESIDENTIAL 1 FAMILY' &&
-    /^LOT [0-9]+[A-Z]?$/.test(upper(p.LOT)) &&
-    /^(?:UNIT |PH(?:ASE)? ?)(?:[0-9]+[A-Z]?|[IVX]+)$/.test(unit)
+  const realUnit = unit && (/CONDO/.test(upper(p.LANDUSED)) || !isPlatSection(unit))
   const full = upper(p.SITEADDRES)
   const streetName = upper(p.STREETNAME)
   const number = upper(p.STREETNO)
-  if (!number || !streetName || (unit && !platPhase) ||
-      full !== number + ' ' + streetName ||
+  // STREETNAME holds 20 characters. The full address may only finish the cut word and add the street type.
+  const printed = tidy(number + ' ' + streetName)
+  const [, wordEnd, type] = /^([A-Z]*)(?: ([A-Z]+))?$/.exec(full.slice(printed.length)) ?? []
+  const wasCut = p.STREETNAME?.length === 20 && full.startsWith(printed) && (type ? isSuffix(type) : wordEnd) &&
+    (wordEnd || !isSuffix(streetName.split(' ').at(-1)))
+  if (!streetName || realUnit || !(full === printed || wasCut) ||
       (zip && !/^3\d{4}$/.test(zip)) ||
       (city && (!/^[A-Z][A-Z '-]+$/.test(city) || /^(UNKNOWN|NONE|NULL|TBD|VACANT|NA)$/.test(city))))
     throw invalidSourceRecord
@@ -109,7 +122,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     route_number: null,
     unit_identifier: null,
   }
-  if (address.street_number !== number) throw invalidSourceRecord
+  if ((address.street_number ?? '') !== number.replace(/^0$/, '')) throw invalidSourceRecord
   const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',

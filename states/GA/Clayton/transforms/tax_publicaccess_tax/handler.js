@@ -44,7 +44,9 @@ function street(line) {
     )
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  if (!tokens.length || tokens.some(dir)) throw Error('Ambiguous street direction')
+  // A single letter inside a name with a street type is an initial.
+  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
+  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw Error('Ambiguous street direction')
   return {
     street_number,
     street_name: tokens.join(' '),
@@ -126,11 +128,13 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     if (
       !$('div[id^="datalet_div"]').length &&
       !(
-        ['oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
+        (prior || ['oby', 'permits_summary', 'tax_by_authority'].includes(mode)) &&
         /-- No Data --/.test($('.holder').text())
       )
     )
       throw invalidSourceRecord;
+    // The parcel did not exist yet in that year.
+    if (prior && !$('div[id^="datalet_div"]').length) continue
     const sections = {}
     $('div[id^="datalet_div"]').each((_, div) => {
       const key = $(div).attr('name')
