@@ -54,8 +54,11 @@ const isCrossing = (street) => {
   return /[A-Z]{2} ?[&@/]/.test(street) || words.some((word, i) => word === 'AND' && i > 1 && suffixOf(words[i - 1]))
 }
 // A list or a range, such as "600/700", "A & B" or "224-226A", is not one unit. "C-12" is.
+// One building and its suite or floor, such as "BLDG 900, SUITE 904", are one unit too.
+const isSuiteOfBuilding = (unit) =>
+  /^(?:(?:BLDG|BUILDING) ?\w+[ ,/-]+(?:STE|SUITE|UNIT)[ -]*\w+|\w+\/BLDG \w+|\w+ \d+(?:ST|ND|RD|TH) FLOOR)$/.test(unit)
 const oneUnit = (unit) =>
-  /[&/,]| (?:AND|TO|THRU) |\d[A-Z]? ?- ?[A-Z]?\d|\d[A-Z]? [A-Z]?\d|^[A-Z] ?- ?[A-Z]$/.test(unit) ? null : unit || null
+  !isSuiteOfBuilding(unit) && /[&/,]| (?:AND|TO|THRU) |\d[A-Z]? ?- ?[A-Z]?\d|\d[A-Z]? [A-Z]?\d|^[A-Z] ?- ?[A-Z]$/.test(unit) ? null : unit || null
 
 // An address with every part in its own field, or null.
 function regularAddress(r) {
@@ -174,15 +177,19 @@ function address(r) {
   if (/^[1-9]\d*[A-Z]?$/.test(number) && !crossing) parts.street_number = number
   // Not a list or a range.
   const unit = field('UnitOrSuite').replace(/^(?:SUITE|STE|UNIT|APT)\b[ :#-]*(?=\S)/, '')
-  if (/^(?:BLDG )?(?:[A-Z]?[ -]?\d+[A-Z]?|[A-Z])$/.test(unit)) parts.unit_identifier = unit
+  if (/^(?:BLDG )?(?:[A-Z]?[ -]?\d+[A-Z]?|[A-Z])$/.test(unit) || isSuiteOfBuilding(unit)) parts.unit_identifier = unit
   const city = (field('City') || typed?.[2] || '').replace(/,? GA$|,$/, '')
   if (city && !/\b(?:UNK|NULL|NONE|UNKNOWN|TBD|UNINCORPORATED|UNASSIGNED)\b/.test(city)) parts.city_name = city
   const [, postal_code = null, plus = null] = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(field('PostalCode') || typed?.[3] || '') ?? []
   return { ...parts, postal_code, plus_four_postal_code: plus }
 }
 
-// "Change of Use / No Alteration" is no alteration: a negation counts up to the next punctuation mark.
-const affirmed = (s) => upper(s).replace(/\b(?:NO|NOT|WITHOUT)\b[^.,;:*()]*/g, '')
+// "Change of Use / No Alteration" is no alteration: a negation counts up to the end of its clause.
+// "09/30/2030REPLACE" is a date and a word. "Not limited to" is no negation.
+const affirmed = (s) =>
+  upper(s)
+    .replace(/(\d\/\d+\/\d+)(?=[A-Z])/g, '$1 ')
+    .replace(/\b(?:NO|NOT(?! LIMITED TO\b)|WITHOUT)\b(?:(?!\bANY ?MORE\b)[^.,;:*()–-])*/g, '')
 function classification(r) {
   const type = upper(r.PermitType),
     desc = affirmed(r.Description),

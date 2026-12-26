@@ -165,6 +165,13 @@ test('several units are not one unit', async () => {
       assert.equal((await parts(site({ ...address, UnitOrSuite }))).at(-1), unit, JSON.stringify([address, UnitOrSuite]))
 })
 
+test('a building with its suite is one unit', async () => {
+  const same = ['BLDG 900, SUITE 904', 'BLDG 100, STE 150', 'BUILDING C, SUITE A', 'BLDG300/SUITE 101', '150/BLDG 1100', '1100 4TH FLOOR']
+  for (const unit of same) assert.equal((await parts(site({ UnitOrSuite: unit })))[5], unit)
+  for (const unit of ['BLDG B & C', 'BLDG. A- SUITE A & B', 'BLDG 1000C/1000B', 'BLDG 900, SUITE 904, 905', 'BLDG 900, SUITE 904-906'])
+    assert.equal((await parts(site({ UnitOrSuite: unit })))[5], null, unit)
+})
+
 test('what a permit says it does not do is not its work', async () => {
   const work = async (more) => {
     const { improvement_type, improvement_action } = (await transform(site({}, more))).files.property_improvement
@@ -177,6 +184,12 @@ test('what a permit says it does not do is not its work', async () => {
   }), ['CommercialConstruction', null])
   for (const [Description, action] of [
     ['New sign, no replacement of the pole', null], ['Paint without additional rooms', null], ['Wiring - not an upgrade', null],
+    // The negation ends with its clause.
+    ['VOID-Permit not required-Panel replacement', 'Replacement'], ['No payment--HVAC replacement', 'Replacement'],
+    ['Not doing the project anymore Replace one window', 'Replacement'],
+    ['Work includes but is not limited to the replacement of millwork', 'Replacement'],
+    // A date without a space after it.
+    ['D.O.D.- 09/30/2030replace sign on canopy. Remove 2 others and not replace those', 'Replacement'],
     ['Replace deck, no stairs', 'Replacement'], ['No stairs. Replace deck', 'Replacement'], ['Service upgrade', 'Alteration'],
   ])
     assert.deepEqual(await work({ ...commercial, Description }), ['CommercialConstruction', action], Description)
