@@ -68,6 +68,16 @@ function address(number, line, city, zip, county, unit = null, direction = null)
   }
 }
 
+// The county's lot field can name several lots, or a part of one ("44,45 LOT", "12-15", "47 PT"). Publish only
+// one whole lot, reserve or block. The legal description keeps the rest.
+function single(value) {
+  const text = clean(value)
+  const range = /^(\d+)-(\d+)$/.exec(text)
+  return /^(?:RES(?:ERVE)? )?(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/.test(text) && !/\dPT$/.test(text) && !(range && +range[1] < +range[2])
+    ? text
+    : null
+}
+
 function situs(row) {
   let [number, line, city, zip, unit, direction] = [
     row.situs_num, [row.situs_street_prefx, row.situs_street, row.situs_street_suffix].filter(Boolean).join(' '),
@@ -78,15 +88,18 @@ function situs(row) {
   const whole = !number && !city && !zip &&
     /^(\d+) (.+? (?:DR|LN|ST|RD|CT|AVE|BLVD|TRL|CIR|PL|WAY|LOOP)) ([A-Z ]+) TX (\d{5}(?:-\d{4})?)$/.exec(clean(line))
   if (whole) [, number, line, city, zip] = whole
-  // The unit field holds the direction after the street ("LINNWOOD DR N"), or a unit cut to five characters
-  // ("APT 5" for unit 503). The legal description has the complete unit. Otherwise leave the unit out.
+  // The unit field holds the direction after the street ("MAPLE DR N"), or a unit cut to five characters
+  // ("APT 5" for unit 503). The legal description has the complete unit and its building,
+  // if it names only one. Otherwise leave the unit out.
   if (/^[NSEW]$/.test(unit)) [unit, direction] = [null, unit]
   else if (/^(?:APT|STE)\b/.test(unit)) {
     const part = unit.slice(4)
-    const full = /\bUNIT ([A-Z0-9-]+)$/.exec(clean([row.legal_desc, row.legal_desc2].filter(Boolean).join(' ')))?.[1]
-    unit = part && full?.startsWith(part) ? full : null
+    const legal = clean([row.legal_desc, row.legal_desc2].filter(Boolean).join(' '))
+    const named = legal.match(/\b(?:UNITS?|BLDG|BUILDING)\b/g) ?? []
+    const [, building, full] = /(?:\b(?:BLDG|BUILDING) ([A-Z0-9-]+),? )?\bUNIT ([A-Z0-9-]+)$/.exec(legal) ?? []
+    unit = part && full?.startsWith(part) && named.length === (building ? 2 : 1) ? (building ? 'BLDG ' + building + ' UNIT ' : '') + full : null
   }
-  if (unit && !/^[A-Z0-9-]+$/.test(unit)) throw invalidSourceRecord
+  if (unit && !/^(?:BLDG [A-Z0-9-]+ UNIT )?[A-Z0-9-]+$/.test(unit)) throw invalidSourceRecord
   // Land without a number still has its street. The lexicon accepts that for a LandParcel.
   return address(/^0*$/.test(number) ? null : clean(number), line, city ? clean(city).replace(' & ', ' AND ') : null, zip || null,
     'Montgomery', unit || null, direction)
@@ -153,7 +166,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('normalized_address', place)
   await emit('property', property)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', { block: row.block || null, lot: row.tract_or_lot || null, township: null, range: null, section: null })
+  await emit('location', { block: single(row.block), lot: single(row.tract_or_lot), township: null, range: null, section: null })
   await link('property_has_location', 'property', 'location')
   await emit('file', { name: 'MCAD 2026 certified appraisal roll', original_url: 'https://drive.usercontent.google.com/download?id=1lEns8GOonlUyrixsq4Wx2DfaslETwD8P&export=download&confirm=t' })
   await link('property_has_file', 'property', 'file')

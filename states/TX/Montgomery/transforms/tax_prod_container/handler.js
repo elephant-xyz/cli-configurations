@@ -11,6 +11,16 @@ const suffixes =
 const placeholder =
   /\b(?:UNKNOWN|UNNAMED|NO NAME|NOT AVAILABLE|NOT APPLICABLE|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|UNDETERMINED|NOT ASSIGNED|NO ADDRESS|NO SITUS|UNADDRESSED|PLACEHOLDER|VACANT|N A|NA)\b/
 
+// The county's lot field can name several lots, or a part of one ("44,45 LOT", "12-15", "47 PT"). Publish only
+// one whole lot, reserve or block. The legal description keeps the rest.
+function single(value) {
+  const text = clean(value)
+  const range = /^(\d+)-(\d+)$/.exec(text)
+  return /^(?:RES(?:ERVE)? )?(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/.test(text) && !/\dPT$/.test(text) && !(range && +range[1] < +range[2])
+    ? text
+    : null
+}
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (captures.length !== 1) throw invalidSourceRecord;
@@ -85,9 +95,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       (prefix && !direction.test(prefix)) ||
       !/^[A-Z0-9 .'-]*[A-Z][A-Z0-9 .'-]*$/.test(name) ||
       [name, city].some((v) => placeholder.test(v)) ||
-      // The lexicon accepts an initial ("ROBERT E LEE"), but no direction at either end.
+      // The lexicon accepts an initial ("JOHN Q SAMPLE"), but no direction at either end.
       /\b(?:APT|UNIT|STE|PMB|NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$/.test(name) ||
-      // Some streets have no suffix ("301 SHERMAN"). A suffix word left inside the name stays ambiguous.
+      // Some streets have no suffix ("301 CEDAR"). A suffix word left inside the name stays ambiguous.
       (suffix ? !type : suffixes.some((s) => name.split(' ').pop() === s.toUpperCase())) ||
       // Without a number, a name alone can be the subdivision.
       (/^0*$/.test(number) && !suffix && !post && !/^(?:FM|HIGHWAY|HWY|US HIGHWAY|LOOP|INTERSTATE) ?\d+$/.test(name)) ||
@@ -145,8 +155,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('property', 'property', property, 'roll')
   await emit('normalized_address', 'normalized_address', situs, 'roll')
   const location = {
-    lot: current.lot || null,
-    block: current.block || null,
+    lot: single(current.lot),
+    block: single(current.block),
     range: null,
     township: null,
     section: null,
