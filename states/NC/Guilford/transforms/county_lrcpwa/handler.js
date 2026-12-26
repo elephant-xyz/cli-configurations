@@ -280,12 +280,16 @@ const legalForm = '(?:LLC|INC|CORP|CORPORATION|LTD|LLP|LP)'
 // A name that is no complete name of one company. A missing party is better than an invented one.
 const unclear = new RegExp([
   // Two legal forms, or a bank or trust and somebody else, in one text: two names without a separator.
-  `\\S \\b${legalForm}\\b .+ ${legalForm}\\b`,
+  `\\S \\b${legalForm}\\b (?!HOLDINGS LLC$).+ ${legalForm}\\b`,
   '\\bLLC (?!SERIES\\b|TRUST\\b|DBA\\b)\\S',
   '\\bBANK (?!&|AND\\b|NATIONAL\\b).+ TRUST$|\\bBANK\\b.* TR (?!CO\\b)',
+  // A bank or partnership and something behind its name, or "DOE JANE & DOE FAMILY TRUST".
+  '\\bBANK (?!(?:&|AND|OF|NA|FSB|USA|NATIONAL|NTL|ASSOCIATION|TRUST|TR|MINNESOTA|NORTHWEST)(?: |$)|\\(USA\\)$)',
+  '\\bBANK(?:ING)?\\b.*(?: (?:NA|CO|COMPANY|ASSOCIATION|TR) (?!(?:NA|ND|CO|AMERICAS)$)|\\bINC\\b|\\d{4}-)|\\bLIMITED PARTNERSHIP .*\\bBANK\\b',
+  '^(?!THE )([A-Z]{3,}) [A-Z]+ \\S+ (?:.* )?\\1 .*(?:TRUST|PARTNERSHIP|INC)$',
   '\\bTRUST (?:[A-Z]+ )?[A-Z] [A-Z]{3,}(?: JR| SR)?$',
   // The rest of a longer name: "OF THE ACME TRUST", "TRUSTEE UNDER ...", "THE LIVING TRUST".
-  '^(?:OF|AND|FOR THE|UNDER|DBA|DATED|DTD|WILL OF|ESTATE OF)\\b|&$',
+  '^(?:OF|AND|FOR THE|UNDER|DBA|DATED|DTD|(?:THE )?(?:WILL|ESTATE) OF)\\b|&$|HOLDERS OF\\b| BLDG$',
   '(?<!^)\\bTRUSTEES\\b|\\b(?:TRUSTEE|CUSTODIAN|C?FBO|UNKNOWN|HEIRS|ETAL)\\b|\\bUNDER .*\\b(?:WILL|TRUST)\\b',
   `^(?:THE )?(?:(?:IR)?REVOCABLE |LIVING |FAMILY )*(?:TRUST|BANK|COMPANY|${legalForm})$`,
   // Shares, a person's retirement account, and a person with a company: "DOE, JOHN & ACME LLC".
@@ -302,10 +306,12 @@ function partyNames(entry, business) {
     if (!business && !company.test(name)) return [name]
     // "& ACME BANK TRUSTEE" or "ACME LLC SUITE C": the role and the address are not part of the name.
     const bare = name.replace(/^& */, '')
+      // "ACME INC, A NEVADA CORP"
+      .replace(new RegExp(`(?<=\\b${legalForm}),? AN? (?:[A-Z]+ ){1,2}(?:LIMITED LIABILITY COMPANY|${legalForm})$`), '')
       .replace(/(?: ETAL| (?:AS )?(?:(?:CO-?|SUCCESSOR |SUBSTITUTE )?(?:TRUSTEES?|TRS?)|CUSTODIAN(?: FBO)?))$/, '')
     // "JOHN DOE TRUSTEE" is filed as a business and is none.
     if (bare !== name && !company.test(bare) && !/\bCHURCH\b/.test(bare)) return []
-    const names = bare.replace(/,? (?:SUITE|STE|MAIL CODE|POB|PMB|ISAOA|ATTN)\b.*$/, '')
+    const names = bare.replace(/(?:(?<=\bAUTHORITY) .* BLDG)?,? (?:SUITE|STE|MAIL CODE|POB|PMB|ISAOA|ATTN)\b.*$/, '')
       .split(new RegExp(`(?<=\\b${legalForm}) *(?:&|\\bAND\\b) *`))
     return names.some((n) => unclear.test(n)) ||
       (names.length > 1 && !names.every((n) => new RegExp(`\\b${legalForm}$`).test(n))) ? [] : names
@@ -355,13 +361,13 @@ function transfers(p) {
 
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
-  /\b(?:AND|OR|AS|OF|FOR|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|HEIRS|LIFE|ETAL|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|EXECUT(?:OR|RIX)|ADMINISTRAT(?:OR|RIX)|GUARDIAN|CUSTODIAN|SURVIVORSHIP|DIOCESE|EMPLOYEES|COUNTY|CITY|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CO|LLP|LP|BANK|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|REALTORS?|RESTAURANT|DESIGNS|KIDS|UNIT)\b|, (?:WIFE|HUSBAND|JR|SR)\b|, \S.* IRA$/
+  /\b(?:AND|OR|AS|OF|FOR|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|HEIRS|ESTAT|LIFE|LIVING|ETALS?|TRT|DDS|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|EXECUT(?:OR|RIX)|ADMINISTRAT(?:OR|RIX)|GUARDIAN|CUSTODIAN|SURVIVORSHIP|DIOCESE|EMPLOYEES|COUNTY|CITY|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CO|LLP|LP|BANK|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|REALTORS?|RESTAURANT|DESIGNS|KIDS|UNIT)\b|, (?:WIFE|HUSBAND|JR|SR|BROTHERS)\b|, \S.* IRA$/
 
 async function ownership({ p, address, entity, link }) {
   const parties = new Map()
   async function party(key, owner) {
-    // The register puts ENTPAKA in the middle of some names and cuts them there.
-    if (/\bENTPAKA\b/.test(key)) return
+    // The register puts ENTPAKA or ENTPDBA in the middle of some names and cuts them there.
+    if (/\bENTP(?:AKA|DBA)\b/.test(key)) return
     if (parties.has(key)) return parties.get(key)
     let type, value
     if (owner?.businessName || company.test(key)) {
