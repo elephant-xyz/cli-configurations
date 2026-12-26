@@ -124,7 +124,7 @@ function amount(raw) {
 }
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
-  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL)\b/i
+  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX)\b/i
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) =>
@@ -266,7 +266,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_lot', 'property', 'lot')
 
   async function party(name, key, tag) {
-    if (!name || /^(?:\*|KNA |FKA |TRUSTEE$|UNKNOWN$|NONE$)/.test(name)) return
+    if (!name || /^(?:\*|KNA |FKA |AKA |TRUSTEE$|UNKNOWN$|NONE$)/.test(name)) return
     if (
       /\b(?:LLC|INC|CORP|LTD|COMPANY|CORPORATION|BANK|ASSOCIATES|ENTERPRISES|TRUST|LP)\b/.test(name)
     ) {
@@ -590,6 +590,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         second = detail[role + ' 2']
       if (first && /^(?:CORPORATION|INC|LLC|LTD|DEVELOPMENT)$/.test(second))
         names.add(first + ' ' + second)
+      // One company over both fields, or a person and a company: not clear.
+      else if (/ (?:AND|&)$/.test(first) && /\b(?:LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)$/.test(second)) continue
       else {
         names.add(first)
         names.add(second)
