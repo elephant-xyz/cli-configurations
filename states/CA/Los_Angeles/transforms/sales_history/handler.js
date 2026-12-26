@@ -70,7 +70,8 @@ function assessor(input, parcel) {
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' };
   // Some cards print the unit after a comma with no unit marker.
   const street = typeof parcel.SitusStreet === 'string'
-    ? parcel.SitusStreet.replace(/^((?!.*\b(?:UNIT|APT|STE|SUITE|APARTMENT)\b)[^,#]+),\s*(?:NO\s+|(?!\d{5}(?:-?\d{4})?\s*$))([A-DF-MO-RT-VX-Z]|\d[A-Z0-9-]*)\s*$/i, '$1 UNIT $2') : null;
+    ? parcel.SitusStreet.replace(/,\s*\d{5}(?:-?\d{4})?\s*$/, '') // a ZIP code
+      .replace(/^((?!.*\b(?:UNIT|APT|STE|SUITE|APARTMENT)\b)[^,#]+),\s*(?:NO\s+)?([A-DF-MO-RT-VX-Z]|\d[A-Z0-9-]*)\s*$/i, '$1 UNIT $2') : null;
   // LAS VEGAS NV is the owner's city.
   const city = typeof parcel.SitusCity === 'string' && !/\s(?!CA$)[A-Z]{2}$/i.test(parcel.SitusCity.replace(/[.,]/g, '').trim()) ? parcel.SitusCity : null;
   const situs = address(street, city, parcel.SitusZipCode);
