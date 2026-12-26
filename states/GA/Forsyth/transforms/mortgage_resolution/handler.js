@@ -40,8 +40,10 @@ const CLAUSE = new RegExp(
 const CAPTIONS = /[[({|]\s*(?:S\w{4,5}|C\w{1,3}y|County|Z[il1]p(?: C\w{2,4})?)\s*[\])}|]+|(?:\[Street\]|\[City\]|\[Zip Code\])/gi
 // The address of a party, not of the property.
 const PARTY = /\b(?:borrower|grantor|resid(?:es?|ing|ence)|lender|grantee|mortgagee|nominee|beneficiary|bank|notices?|mail(?:ed|ing)|offices?|place of business)\b[^;.]{0,60}$/i
+// "Borrower resides at a house which has the address of ..."
+const RESIDENCE = /\b(?:resid(?:es?|ing|ence)|dwells?|lives?|living)\b[^;]{0,100}$/i
 function site(printed, zip, plus) {
-  const left = text(printed).replace(/[›»•„]/g, ',').replace(/[, ]*\bFORSYTH(?: COUNTY)?[ ,.]*$/i, '').replace(/[, _.:]*$/, '')
+  const left = text(printed).replace(/[›»•„]/g, ',').replace(/[, ]*\bFORSYTH(?: COUNTY)?[ ,.]*$/i, '').replace(/[, _.:(]*$/, '')
   const known = CITY_END.exec(left)
   if (!known) return null
   const [marked, unit] = upper(known[1]).replace(/\./g, '').split(/[\s,]+(?:APT|APARTMENT|UNIT|STE|SUITE|#)[\s#]*(?=[A-Z0-9-]+$)/)
@@ -84,6 +86,8 @@ function situs(readings) {
     const t = reading.replace(CAPTIONS, ' ').replace(/\s+/g, ' ')
     for (const m of t.matchAll(CLAUSE)) {
       if (!/^(?:which|property address)/i.test(m[0]) && PARTY.test(t.slice(Math.max(0, m.index - 100), m.index))) continue
+      if (/^which/i.test(m[0]) && RESIDENCE.test(t.slice(Math.max(0, m.index - 120), m.index)) &&
+          !/^.{0,40}property address/i.test(t.slice(m.index + m[0].length))) continue
       const s = site(m[1], m[2], m[3])
       if (s) found.push(s)
       else unread.push(m)
@@ -122,8 +126,8 @@ const matches = (readings, re) => readings.flatMap((t) => [...t.matchAll(re)].ma
 
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
 const FIGURE = '(?:\\$|\\bU\\.?\\s?S\\.?)[\\s*]*(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3})+|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
-// The places where a deed states its principal. Two different ones must agree, so
-// that two engines reading one line are not two pieces of evidence.
+// The places where a deed states its principal. Two different ones must agree. Two engines
+// that read one line, or two patterns that end at one figure, are one piece of evidence.
 const PRINCIPAL = {
   label: new RegExp('\\b(?:original )?(?:loan|principal) amount(?: of (?:the )?(?:loan|note|debt|indebtedness))?\\s*[:(]\\s*' + FIGURE, 'gi'),
   clause: new RegExp('\\b(?:principal (?:sum|amount)|original (?:loan )?amount) of (?:up to )?(?:the )?[^$;:]{0,120}?' + FIGURE, 'gi'),
@@ -148,20 +152,29 @@ function spelled(raw) {
   return amount + part
 }
 function principal(readings) {
-  const found = { label: [], clause: [], note: [], words: [] }
+  const amounts = []
+  let agreed = false
   for (const t of readings) {
+    const places = new Map()
+    const add = (kind, m, amount) => {
+      amounts.push(amount)
+      const end = m.index + m[0].length
+      places.set(end, [...(places.get(end) ?? []), kind])
+    }
     for (const [kind, re] of Object.entries(PRINCIPAL))
       for (const m of t.matchAll(re)) {
         if (OTHER.test(t.slice(Math.max(0, m.index - 40), m.index) + m[0])) continue
-        found[kind].push(Number(m[1].replace(/\D/g, '') + '.' + (m[2] ?? '00')))
+        add(kind, m, Number(m[1].replace(/\D/g, '') + '.' + (m[2] ?? '00')))
       }
-    for (const m of t.matchAll(/\b(?:owes|to pay)(?: to)? (?:the )?Lender ["'*]*([A-Z, -]+?)(?: AND (NO|\d\d) ?\/ ?100)?["'*]* ?Dollars\b/gi)) {
+    // The written words end before the figure, so they are a statement of their own.
+    for (const m of t.matchAll(/\b(?:owes|to pay)(?: to)? (?:the )?Lender (?:the principal sum of )?["'*]*([A-Z, -]+?)(?: AND (NO|\d\d) ?\/ ?100(?:THS)?)?["'*]* ?Dollars\b/gi)) {
       const words = spelled(m[1])
-      if (words) found.words.push(words + (/\d/.test(m[2] ?? '') ? +m[2] / 100 : 0))
+      if (words) add('words', m, words + (/\d/.test(m[2] ?? '') ? +m[2] / 100 : 0))
     }
+    agreed ||= places.size > 1 && new Set([...places.values()].flat()).size > 1
   }
-  const amount = only(Object.values(found).flat())
-  return amount >= 1000 && Object.values(found).filter((v) => v.length).length > 1 ? amount : null
+  const amount = only(amounts)
+  return agreed && amount >= 1000 ? amount : null
 }
 
 // One borrower, "FIRST M LAST", that the deed itself calls a man, a woman or an
@@ -226,8 +239,11 @@ export async function handler(ctx) {
   const fronts = Object.values(pages[0]).map(text)
 
   // The Clerk's stamp ties the scan to the listed book, page, length and day.
-  const stamps = fronts.flatMap((t) => [...t.matchAll(/\bBK\s*(\d+)\s*P[GA]\s*(\d+)\s*-\s*(\d+)/gi)])
-  const dates = matches(fronts, /\bRecorded:\s*(?:\$[0-9.,]+ )?(\d{1,2}\/\d{1,2}\/\d{4})\b/gi).map(date)
+  // A later page may cite another deed's book, so there only a whole stamp counts.
+  const later = pages.slice(1).flatMap((p) => Object.values(p).map(text)).flatMap((t) => t.match(/\bRecorded:.{0,250}?\bBK\s*\d+\s*P[GA]\s*\d+\s*-\s*\d+/gi) ?? [])
+  const stamped = [...fronts, ...later]
+  const stamps = stamped.flatMap((t) => [...t.matchAll(/\bBK\s*(\d+)\s*P[GA]\s*(\d+)\s*-\s*(\d+)/gi)])
+  const dates = matches(stamped, /\bRecorded:\s*(?:\$[0-9.,]+ )?(\d{1,2}\/\d{1,2}\/\d{4})\b/gi).map(date)
   if (
     !stamps.length ||
     !stamps.every((m) => m[1] === book && m[2] === page && +m[3] - Number(page) + 1 === Number(count)) ||
@@ -260,7 +276,7 @@ export async function handler(ctx) {
     matches(
       readings,
       /\b(?:A\.?P\.?N\.?|PIN|TAX ID|(?:MAP(?: AND|\/| &)? )?PARCEL(?: (?:ID|IDENTIFICATION|NUMBER|NO))?(?: (?:NUMBER|NO))?|tax identification number is)(?:\(S\))?\s*[.:# ]*\s*([A-Z]?\d{2,3}[ -]?(?:000[ -]?)?\d{3})\b(?![ -]?\d)/gi,
-    ).map((v) => upper(v).replace(/[- ]/g, '')),
+    ).map((v) => upper(v).replace(/[- ]/g, '').replace(/^([A-Z0-9]\d{2})(\d{3})$/, '$1   $2')), // As the other groups print it.
   )
   const borrower = person(readings)
   const link = (type, from, to) => writeRelationship({ name: 'rel_' + from + '_' + to, type, from, to })
