@@ -17,7 +17,8 @@ export async function fetch({ input, tools }) {
   )
   if (response.status !== 200) throw Error('ARCC HTTP ' + response.status)
   const rows = response.json()
-  if (rows.length !== 1 || rows[0].Parcel_number !== apn)
-    throw Error('Expected one matching secured assessment')
+  // A parcel without a secured assessment has no rows. The transform says so.
+  if (!Array.isArray(rows)) throw Error('Unexpected ARCC answer: ' + (rows && Object.keys(rows).slice(0, 5)))
+  if (rows.some((row) => row?.Parcel_number !== apn)) throw Error('ARCC answered with another parcel')
   await tools.capture.save('assessment', response)
 }

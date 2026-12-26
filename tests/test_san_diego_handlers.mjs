@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runHandler } from './run_handler.mjs'
+import { fetch as fetchAssessment } from '../states/CA/San_Diego/sources/arcc/prepare/handler.js'
 
 const parcel = (transform, fields) => runHandler('CA/San_Diego/transforms/' + transform, { parcel: {
   request: {
@@ -72,4 +73,58 @@ test('San Diego permits: reads fractions and trailing units', async () => {
   }
   for (const line of ['100 E ST', '100 E ST 5', '100 SAMPLE OAK E WAY', '100 SAMPLE OAK DR 2ND DU', '100 SAMPLE OAK DR 92083', '100 SAMPLE OAK DR 920831234', '100 1/2 SAMPLE OAK PL 92083', '100 1/2 SAMPLE OAK ST A', '100 1/2 SAMPLE OAK ST ADU #2', '100 COUNTY RD 12', 'NO ADDRESS'])
     assert.equal((await permit(line)).kind, 'reject', line)
+})
+
+const assessment = {
+  Parcel_number: '1234567800', Assessment_year: '2026', Situs_state: 'CA', Situs_st_nbr: 100, Situs_st_name: 'SAMPLE OAK', Situs_st_type: 'DR',
+  Situs_Community: 'VISTA', Situs_zip: '92083', Situs_unit_nbr: '', Situs_prfx_dir: '', Situs_sffx_dir: '', Situs_fraction: '',
+  Land_Value: 100, Improvements_Value: 200, Total_assessed_value: 300, Total_exemptions_value: 0, Net_taxable_value: 300,
+}
+
+// Downloads the answer with the real source, so the transform reads what the source saves.
+async function tax(body, archive) {
+  const captures = {}
+  await fetchAssessment({ input: { parcel_id: '1234567800' }, tools: {
+    http: { get: async url => ({ status: 200, body, json: () => body, request: {
+      method: 'GET', url: url.split('?')[0], multiValueQueryString: { parcelNumber: [new URL(url).searchParams.get('parcelNumber')] },
+    } }) },
+    capture: { save: async (name, { request, body }) => { captures[name] = { request, body } } },
+  } })
+  return runHandler('CA/San_Diego/transforms/tax', captures, archive)
+}
+
+test('San Diego tax: comes from the assessor alone', async () => {
+  const { files, links } = await tax([assessment])
+  assert.deepEqual([files.tax.tax_year, files.tax.property_assessed_value_amount], [2026, 300])
+  assert.equal(files.property.parcel_identifier, '1234567800')
+  assert.deepEqual([files.normalized_address.street_number, files.normalized_address.postal_code, files.normalized_address.plus_four_postal_code], ['100', '92083', null])
+  assert.ok(links.includes('normalized_address > source_http_request_assessment'))
+})
+
+test('San Diego tax: a parcel without a secured assessment is skipped, several are rejected', async () => {
+  assert.deepEqual(await tax([]), { kind: 'skip', reason: 'NO_SECURED_ASSESSMENT' })
+  assert.deepEqual(await tax([assessment, { ...assessment, Assessment_year: '2025' }]), { kind: 'reject', reason: 'SEVERAL_ASSESSMENTS' })
+})
+
+test('San Diego tax: an archive or answer of another parcel is rejected', async () => {
+  const mismatch = { kind: 'reject', reason: 'PARCEL_IDENTIFIER_MISMATCH' }
+  for (const body of [[assessment], []]) {
+    for (const request_identifier of [null, '1234567800', '123-456-78-00'])
+      assert.notEqual((await tax(body, { captures: { request_identifier } })).reason, mismatch.reason)
+    assert.deepEqual(await tax(body, { captures: { request_identifier: '1234567801' } }), mismatch)
+    assert.deepEqual(await tax(body, { parcel: { parcel_identifier: '1234567801' } }), mismatch)
+  }
+  const request = number => ({ method: 'GET', url: 'https://www.sdarcc.gov/bin/cosd/parcel-request', multiValueQueryString: { parcelNumber: [number] } })
+  const transform = (number, body) => runHandler('CA/San_Diego/transforms/tax', { assessment: { request: request(number), body } })
+  assert.deepEqual(await transform(1234567800, [{ ...assessment, Parcel_number: 1234567800 }]), mismatch)
+  assert.deepEqual(await transform('1234567801', [assessment]), mismatch)
+  assert.deepEqual(await transform('1234567800', { error: 'down' }), mismatch)
+})
+
+test('San Diego arcc: any other answer is an error that names its shape', async () => {
+  await assert.rejects(tax([{ ...assessment, Parcel_number: '1234567801' }]), /another parcel/)
+  await assert.rejects(tax([assessment, { ...assessment, Parcel_number: '1234567801' }]), /another parcel/)
+  await assert.rejects(tax([null]), /another parcel/)
+  await assert.rejects(tax({ error: 'down' }), /error/)
+  await assert.rejects(tax(null), /null/)
 })
