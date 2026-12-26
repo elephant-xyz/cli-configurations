@@ -124,7 +124,7 @@ const money = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'
 // The sentence that states what this deed's own note owes, in the three forms that the deeds use.
 const OWED = new RegExp(
   '(?:\\bthe Note to pay Lender|\\bThe Note states that Borrower owes Lender|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of)' +
-    '((?:(?!\\b(?:up to|not to exceed|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
+    '((?:(?!\\b(?:up to|not to exceed|not exceeding|not in excess of|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
     '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by (?:Borrower.s note|that certain|a Promissory Note))',
   'gi',
 )
@@ -189,25 +189,20 @@ function lender(readings) {
   return names.length > 1 && names.every((v) => key(longest).startsWith(key(v))) ? longest : null
 }
 // The number directly after its own label, unless a second one follows.
-const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBERS?(?:\(S\))?| NOS?\b\.?| INFORMATION(?: \(IF APPLICABLE\))?)?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN)\s?#?\s?:?\s?(\d\d) ?-? ?(\d{3}) ?-? ?(\d\d) ?-? ?(\d{3})(?![\d-]|\s?(?:[;,&]|and)\s?\d\d[ -]?\d{3})/gi
+const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBERS?(?:\(S\))?| NOS?\b\.?| INFORMATION(?: \(IF APPLICABLE\))?)?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN)\s?#?\s?:?\s?(\d\d) ?-? ?(\d{3}) ?-? ?(\d\d) ?-? ?(\d{3})(?![\d-]|\s?(?:[;,&/]|and)\s?\d\d[ -]?\d{3}|\s\d\d ?-? ?\d{3} ?-? ?\d\d ?-? ?\d{3}\b)/gi
 const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)].map((m) => m.slice(1).join(' '))))
 
-// The title is the first line that starts with a kind of document. A cover sheet has none, then the next page has it.
-const TITLES = {
-  change: /^(?:(?!UPON|THE |THIS )[A-Z]+ ){0,5}?(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION) (?:AGREEMENT|TO|OF (?!CREDIT|RENTS|LEASES))\b/i,
-  other: /^(?:[A-Z]+ ){0,3}?(?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED\b|^ASSIGNMENT OF (?:RENTS|LEASES)\b/i,
-  loan: /^(?:[A-Z]+ ){0,3}?(?:SECURITY DEED|DEED TO SECURE|SECURITY INSTRUMENT|(?:CLAIMS?|SUPPLEMENT) MORTGAGE)\b(?! RECORD| IS\b)|^THIS DEED\b/i,
-}
+// The earliest title phrase decides, on page one or else, after a cover sheet, on page two. Without any it is
+// a loan, as the Clerk listed it. "Security Deed Recording" labels a line or a cover sheet.
+const DEED = '(?:SECURITY DEED|DEED TO SECURE DEBT)'
+const TITLE = new RegExp(
+  '\\b(?:((?:ASSIGNMENT|MODIFICATION|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION) (?:OF|TO) (?:THE )?' + DEED + '|' + DEED +
+    ' (?:MODIFICATION|AMENDMENT)|MODIFICATION AGREEMENT)|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORDING\\b))\\b',
+  'i',
+)
 function title(pages, engine) {
-  for (const page of pages) {
-    const lines = String(page[engine] ?? '').split('\n').map((v) => text(v).replace(/^(?:TITLE\S* OF DOCUMENT|MIN): ?[\d ]*/i, '')).filter(Boolean)
-    for (const [i, line] of lines.entries()) {
-      const block = lines.slice(i, i + 3).join(' ') // A heading may be broken over lines.
-      if (TITLES.change.test(block)) return 'change'
-      const kind = Object.keys(TITLES).find((k) => TITLES[k].test(line)) ?? Object.keys(TITLES).find((k) => TITLES[k].test(block))
-      if (kind) return kind
-    }
-  }
+  const [found, change, other] = pages.slice(0, 2).map((p) => TITLE.exec(text(p[engine]))).find(Boolean) ?? []
+  return found && (change ? 'change' : other ? 'other' : 'loan')
 }
 
 const STAMP = /\b(\d{8,}) DEED BOOK (\d+) (?:PG|PAGE) (\d+)\b/gi
