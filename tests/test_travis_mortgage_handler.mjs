@@ -97,6 +97,8 @@ test('names no county when the land lies in another one', async () => {
   for (const line of [
     'LOT 1, Williamson County, Texas ("Property"). The Real Property or its address is commonly known as 20 Sample Court, Leander, Texas 78641',
     'Public Records, Williamson County, Texas. The Real Property or its address i if commonly known as 20 Sample Court, Leander, Texas 78641',
+    'situated in the County of Williamson, State of Texas, which has the address of 20 Sample Court, Leander, Texas 78641 ("Property Address")',
+    'LOT 1, Williamson County, State of Texas ("Property"). Property Address: 20 Sample Court, Leander, Texas 78641',
     'situated in Williamson County, Texas; commonly known as 20 Sample Court, Leander, Texas 78641',
   ]) {
     const files = await run({ place: line })
@@ -132,6 +134,24 @@ test('a fact of a party, of another loan or of another recording is not a fact o
   assert.equal((await run({ header: 'no header' })).loan.loan_amount, null)
 })
 
+test('page one needs its own stamp, a reference in the text is none', async () => {
+  const REFERENCE = ' Subject to deed recorded as Instrument No. 2026000001'
+  for (const stamp of [STAMP.replace('Fee: $65.00 2026000001', 'Fee $65.00 2026000002') + REFERENCE, STAMP.replace(' Fee: $65.00 2026000001', '') + REFERENCE]) assert.equal(await run({ stamp }), 'reject RECORDING_STAMP_MISMATCH', stamp)
+  for (const stamp of [STAMP + ' renews the lien recorded 2025000001', STAMP.replace('Fee: $65.00 ', 'Fee: $65.00 Sample Holdings LLC ')]) assert.equal(typeof await run({ stamp }), 'object', stamp)
+})
+
+test('a trustee, a nominee or an earlier note gives no fact', async () => {
+  const OWES = '. Borrower owes Lender the principal sum of NINETY THOUSAND AND 00/100 Dollars (U.S. $90,000.00) plus interest.'
+  const given = async (to) => (await run({ note: 'This Security Instrument is given to ' + to + OWES })).loan.lender_name
+  assert.equal(await given('Sample Bank, whose address is 1 Main St'), 'Sample Bank')
+  for (const to of ['Example Title Company, Trustee, whose address is 1 Main St', 'Example Registry, solely as nominee for Lender, whose address is 1 Main St',
+    'Example Registry, whose address is 1 Main St, solely as nominee for Lender']) assert.equal(await given(to), null, to)
+  const { loan } = await run({ note: "This Note is given in renewal and extension of Borrower's note dated June 1, 2020, and extensions and renewals thereof (herein \"Note\"), " +
+    'in the principal sum of U.S. $20,500.00, with interest thereon, providing for monthly installments, if not sooner paid, due and payable on June 1, 2050.' })
+  assert.deepEqual([loan.loan_amount, loan.note_date, loan.end_date], [null, null, null])
+  assert.equal((await run({ note: `Borrower owes Lender the principal sum of Dollars (U.S. $1${',000'.repeat(103)}) plus interest` })).loan.loan_amount, null)
+})
+
 test('the earliest title phrase decides what the document is', async () => {
   for (const [expected, titles] of Object.entries({
     loan: [
@@ -144,6 +164,8 @@ test('the earliest title phrase decides what the document is', async () => {
       'ASSIGNMENT OF\nDEED OF TRUST', 'LOAN MODIFICATION\nAGREEMENT', 'Title of Document: Assignment of Deed of Trust', 'MODIFICATION OF DEED OF TRUST',
       'ASSIGNMENT OF NOTE AND DEED OF TRUST', 'MODIFICATION AND EXTENSION OF DEED OF TRUST', 'LOAN MODIFICATION AND EXTENSION AGREEMENT',
       'RENEWAL, EXTENSION AND MODIFICATION AGREEMENT', 'RENEWAL AND EXTENSION OF NOTE AND LIEN', 'MODIFICATION, RENEWAL & EXTENSION OF REAL ESTATE NOTE AND\nLIEN',
+      'SUBSTITUTION OF\nTRUSTEE', 'APPOINTMENT OF SUBSTITUTE TRUSTEE', 'RELEASE OF LIEN\nNote and Deed of Trust dated June 1, 2020', 'ASSIGNMENT OF NOTE &\nDEED OF TRUST',
+      'TRANSFER OF LIEN', 'SUBORDINATION AGREEMENT',
       'Original Deed of Trust Recorded: 10/14/2022\nLOAN MODIFICATION AGREEMENT',
     ],
     'reject NOT_A_MORTGAGE': ['SPECIAL WARRANTY\nDEED subject to a deed of trust'],
