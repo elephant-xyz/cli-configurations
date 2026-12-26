@@ -23,7 +23,7 @@ function onlyOne(legal, word) {
   const [, name, rest] = legal?.match(new RegExp(word + '\\s+([\\w-]+)(.*)', 'i')) ?? []
   const range = /^([1-9]\d*)-(\d+)$/.exec(name)
   return name && /^(?!(?:PT|NO|OF|TO)$)(?:[A-Z]{1,2}|[A-Z]-[A-Z]|(?=.*\d)[\w-]+)$/i.test(name) && !(range && +range[1] < +range[2]) &&
-    !/^\s*(?:[&,]|(?:AND|PT|PART|THRU|TO)\b|(?:\d{1,3}[A-Z]?|[A-Z])(?=\s|$)(?!\s*X))/i.test(rest) ? name : null
+    !/^\s*(?:(?:PT|PART|THRU)\b|(?:[&,]|(?:AND|TO)\b)\s*(?:(?:PT|PART|LOT) |\d{1,3}[A-Z]?\b(?!\s*X)|[A-Z]\b)|(?:\d{1,3}[A-Z]?|[A-Z])(?=[\s,&])(?!\s*X))/i.test(rest) ? name : null
 }
 // The number is null for land that has only a street, such as "E/S KINGVILLE RD"
 // (east side). Returns null when the line has no clear street.

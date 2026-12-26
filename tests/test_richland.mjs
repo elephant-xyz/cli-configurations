@@ -59,7 +59,7 @@ test('a lot in the street line is no part of the street', () => {
     assert.equal(parcel(group, { ...sale, again: '<TMS>R00001-01-02</TMS>' }).kind, 'reject')
     for (const [legal, lot, block] of [
       ['LOT 9 BLOCK A  10X20', '9', 'A'], ['LOT 9 10X20', '9', null], ['LOT 7-A', '7-A', null], ['LOT 9 BLOCK 0-1', '9', '0-1'], ['LOT 9 BLOCK M-M 6X11', '9', 'M-M'], ['LOT 9 F/K/A PT LOT 9', '9', null], ['LOT D 10 X 20', 'D', null],
-      ['LOT PT 9 FKA LOT 9', null, null], ['LOT 9 & 10 BLOCK 2 & 3', null, null], ['LOT 6 7 & 8', null, null], ['LOT B C', null, null], ['LOT 3-5', null, null], ['LOT PARCEL B', null, null],
+      ['LOT PT 9 FKA LOT 9', null, null], ['LOT 9 & 10 BLOCK 2 & 3', null, null], ['LOT 6 7 & 8', null, null], ['LOT B C & PT A', null, null], ['LOT 9 & PART LOT 5 BLOCK', null, null], ['LOT C, 170X65', 'C', null], ['LOT 9 BLOCK D  100', '9', 'D'], ['LOT 3-5', null, null], ['LOT PARCEL B', null, null],
     ]) {
       const { location } = parcel(group, { ...sale, legal }).files
       assert.deepEqual([location.lot, location.block], [lot, block], legal)
