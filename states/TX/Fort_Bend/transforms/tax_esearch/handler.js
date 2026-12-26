@@ -6,22 +6,47 @@ const numeric = s => {
   return /^-?\d+(?:\.\d+)?$/.test(value) ? Number(value) : null
 }
 
+const suffixes = 'DR BLVD LN ST RD CT WAY CIR TRL PKWY PL AVE TER PASS LOOP PARK CV XING RUN SQ BND PT PATH GROVE VW GLN TRCE HWY WALK COVE BAY FALLS RIDGE CRK ' +
+  'ALY BRK CRES CRST CTR ESTS EXPY FLD FWY GDNS GRN GRV HL HLS HOLW HTS KNL LNDG MDW MDWS MNR OVAL PLZ RDG ROW SPG SPGS SPUR VIS VLG VLY'
+
 function addressOf(raw) {
-  const line = tidy(raw).toUpperCase()
-  const match = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?) (DR|BLVD|LN|ST|RD|CT|WAY|CIR|TRL|PKWY|PL|AVE|TER|PASS|LOOP|PARK|CV|XING|RUN|SQ|BND|PT|PATH|GROVE|VW|GLN|TRCE|HWY|WALK|COVE|BAY|FALLS|RIDGE|CRK)(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX (\d{5})(?:-(\d{4}))?$/.exec(line)
+  // In "100 A S 9th ST" the A belongs to the number.
+  const line = tidy(raw).toUpperCase().replace(/^(\d+) ([A-Z]) (?=[NSEW] \d)/, '$1$2 ')
+  const match = new RegExp("^(?:(\\d+[A-Z]?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
+    "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX(?: (\\d{5})(?:-(\\d{4}))?)?$").exec(line)
   if (!match || /\b(?:APT|UNIT|STE|SUITE)\b|#/.test(match[3])) throw invalidSourceRecord;
-  const [, number, pre, street, suffix, post, unit, city, zip, plus] = match
+  const [, digits, pre, street, suffix, post, unit, city, zip, plus] = match
+  const number = parseInt(digits, 10) ? digits : null
   const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|UNDISCLOSED|UNDETERMINED|INVALID|NONE|NULL|TBD|PENDING|VACANT|CONFIDENTIAL|REDACTED|PRIVATE ADDRESS|NO (?:SITUS|ADDRESS)|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE))\b|^X+$/
-  if (!parseInt(number, 10) || !/[A-Z]/.test(street) || !/^[A-Z]/.test(city) ||
+  if (!/[A-Z]/.test(street) || !/^[A-Z]/.test(city) ||
       [street, city, unit || ''].some(value => placeholder.test(value)) || /^(00000|99999)$/.test(zip))
+    throw invalidSourceRecord;
+  // "Avenue D" and "Highway 36" have no suffix. In "Avenue E" the letter is the
+  // name, not a direction, and the schema has no way to write such a name.
+  const numbered = /^(?:AVENUE [A-Z]|(?:(?:US |STATE |OLD )?(?:HIGHWAY|HWY)|FM|SH|SPUR|(?:COUNTY|CO) (?:ROAD|RD)) \d+[A-Z]?)$/.test(street)
+  if (!suffix && (suffixes.split(' ').includes(street) || (!number && !numbered) || (post && !/\d/.test(street))))
     throw invalidSourceRecord;
   const abbr = ({ GROVE: 'GRV', COVE: 'CV', FALLS: 'FLS', RIDGE: 'RDG' })[suffix] || suffix
   return {
     country_code: 'US', state_code: 'TX', county_name: 'Fort Bend', city_name: city,
-    street_number: number, street_name: street, street_pre_directional_text: pre || null,
-    street_post_directional_text: post || null, street_suffix_type: abbr[0] + abbr.slice(1).toLowerCase(),
-    postal_code: zip, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
+    // The schema takes the S of "Haley's" at the end for a direction. Postal spelling has no apostrophe.
+    street_number: number, street_name: street.replace(/'S$/, 'S'), street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null, street_suffix_type: abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null,
+    postal_code: zip || null, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
   }
+}
+
+// The one lot or block that a legal description names. "LOT 1,2,3", "LOT 13-15" and "LOT 5 (S 22') & LOT 6" name several:
+// the field stays empty, and the legal description keeps them.
+function onlyOne(legal, word) {
+  const named = [...legal.matchAll(new RegExp('\\b' + word + '(S?)\\b\\s*([\\w-]*)(.*)', 'gi'))]
+  if (!named.length) return null
+  const [[, plural, name, rest]] = named
+  const range = /^(\d+)-(\d+)$/.exec(name)
+  if (plural || new RegExp('\\b' + word + 'S?\\b', 'i').test(rest) || (range && Number(range[1]) < Number(range[2])) ||
+      !/^(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/i.test(name) || /^PT$/i.test(name) ||
+      /^\s*(?:\([^)]*\)\s*)?(?:,|&|-|\b(?:AND|THRU|TO)\b)\s*(?:\([^)]*\)\s*)?\d{1,3}[A-Z]?(?![\w.'-]| X\b)/i.test(rest)) return null
+  return name
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -65,8 +90,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await entity('normalized_address', situs)
   const legal = field('GILegalDescription')
   if (!legal) throw Error('Missing CAD legal description')
-  const lot = legal.match(/\bLOT\s+([\w-]+)/i)?.[1] || null
-  const block = legal.match(/\bBLOCK\s+([\w-]+)/i)?.[1] || null
+  const lot = onlyOne(legal, 'LOT')
+  const block = onlyOne(legal, 'BLOCK')
   const segments = []
   $('[id^=tblSegments] td.segmentTableColumn1').each((_, td) => {
     const row = $(td).parent()
@@ -79,21 +104,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       building: 1 + Number($(td).closest('[id^=tblSegments]').attr('id').slice(11)) })
   })
   const mains = segments.filter(s => s.type === 'Main Area')
-  if (mains.length > 1 || $('.improvementTable').length > 1)
-    throw Error('Multiple CAD buildings need individual assessment')
-  const main = mains[0]
-  const state = tidy($('.improvementTable').first().text())
+  // Two buildings have two years. Facts of one building stay out of such a parcel.
+  const main = mains.length === 1 ? mains[0] : null
+  const codes = $('.improvementTable').toArray().map(table => /Market Value - ([A-Z]\d?[A-Z]?) - /.exec(tidy($(table).text()))?.[1])
   const town = /Townhome/i.test(main?.info.Class || '')
-  const single = /A1\s*-\s*Residential Single Family Houses/i.test(state)
-  if (!main && !single && !town && !/vacant|land only/i.test(field('GIPropertyType')))
-    throw Error('Insufficient evidence for CAD property type')
+  const single = mains.length < 2 && codes.includes('A1')
+  // CAD calls it land, or lists no improvement and no value for one.
+  const land = !mains.length && !single && (/vacant|land/i.test(field('GIPropertyType')) ||
+    (!codes.length && !numeric(field('VITotalImprovementMV'))))
+  if (!land && !situs.street_number) throw invalidSourceRecord;
   const prop = {
     parcel_identifier: id, property_legal_description_text: legal,
-    property_type: town ? 'Townhouse' : single ? 'SingleFamily' : main ? 'Building' : 'LandParcel',
+    property_type: town ? 'Townhouse' : single ? 'SingleFamily' : land ? 'LandParcel'
+      : codes.length === 1 && codes[0] === 'A2' ? 'ManufacturedHome'
+      : codes.includes('A3') && situs.unit_identifier ? 'Unit' : 'Building',
     property_structure_built_year: main?.year || null,
     subdivision: /,\s*BLOCK\b/i.test(legal) ? legal.split(/,\s*BLOCK\b/i)[0] : null,
   }
-  if (main) prop.build_status = 'Improved'
+  if (mains.length) prop.build_status = 'Improved'
   if (single || town || /Residential/.test(field('GIPropertyType'))) prop.property_usage_type = 'Residential'
   if (town) prop.structure_form = 'TownhouseRowhouse'
   await entity('property', prop)
@@ -114,7 +142,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'VITotalAppraisedValue', 'VIHomesteadCapLoss', 'VITotalAssessedValueRP'].every(key => field(key) === 'N/A')
   const values = [
     ...unpublished ? [] : [[String(year), field('VITotalImprovementMV'), field('VITotalLandMV'), field('VITotalMV'),
-      '', field('VIAgUse'), '', '', field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')]],
+      field('VILandAgMV'), field('VIAgUse'), field('VILandTimMV'), field('VITimUse'), field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')]],
     ...rows('tblValueHistoryDataRP'),
   ]
   const districts = rows('divEntitiesAndExemptionsData').map(([label, code, exemption, taxable]) => {
@@ -136,6 +164,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (!/^\d{4}$/.test(row[0]) || row.length !== 12 || [1, 2, 3, 11].some(i => numeric(row[i]) == null || numeric(row[i]) < 0)) throw invalidSourceRecord;
     if (numeric(row[1]) + numeric(row[2]) !== numeric(row[3]))
       throw invalidSourceRecord;
+    // CAD keeps the market value of farm and timber land out of the land and market columns, which then read $0 or $10.
+    // The appraised value proves it: it is the market column plus the values in use.
+    const special = numeric(row[4]) + numeric(row[6])
+    if (special && numeric(row[3]) + numeric(row[5]) + numeric(row[7]) !== numeric(row[8])) throw invalidSourceRecord;
     const item = { tax_year: Number(row[0]), property_building_amount: numeric(row[1]),
       monthly_tax_amount: null, period_start_date: null, period_end_date: null }
     for (const [k, index] of Object.entries({
@@ -143,7 +175,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       homestead_cap_loss_amount: 9, property_assessed_value_amount: 11,
     })) {
       const n = numeric(row[index])
-      if (n != null) item[k] = Math.abs(n)
+      if (n != null) item[k] = Math.abs(n) + ([2, 3].includes(index) ? special : 0)
     }
     if (item.tax_year === year) {
       for (const [name, category] of Object.entries({
