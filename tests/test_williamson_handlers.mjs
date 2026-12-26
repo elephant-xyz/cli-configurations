@@ -53,3 +53,111 @@ test('a cancelled deed is no transfer', async () => {
   assert.deepEqual(Object.values(files).map((x) => x.ownership_transfer_date).filter(Boolean), ['2010-05-01'])
   assert.equal((await sales(['2020-05-01', 'CANCELLATION'])).kind, 'skip')
 })
+
+const square = { type: 'MultiPolygon', coordinates: [[[[-97.7, 30.6], [-97.6, 30.6], [-97.6, 30.7], [-97.7, 30.7], [-97.7, 30.6]]]] }
+const layer = (more) => ({ request: page('an3x-cnmw', 'parcelid'), body: [{ parcelid: 'R000001', propertyid: '1', siteaddress: '100 MAPLE DR, TAYLOR, TX  76574', geometry: square, ...more }] })
+const deeds = (...entries) => ({ request: page('pvyy-mm8r', 'quickrefid'), body: entries.map((entry) => ({ quickrefid: 'R000001', propertyid: '1', instrumenttype: 'WD', ...entry })) })
+const roll = (more) => ({ request: page('ai3c-c9pf', 'quickrefid'), body: [{ ...certified, ...more }] })
+const transform = (name, captures) => runHandler('TX/Williamson/transforms/' + name, captures, parcel)
+
+test('each group reads the part of an address that the line states', async () => {
+  const none = [null, null, null, null, null, null, null, null]
+  const cases = {
+    '100 MAPLE DR, TAYLOR, TX  76574': ['100', null, 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
+    // Two roads, or no road at all.
+    '458/459 CR COUPLAND, TX 78615': [null, null, null, null, null, null, 'COUPLAND', '78615'],
+    'MAPLE/OAK ST TAYLOR, TX 76574': [null, null, null, null, null, null, 'TAYLOR', '76574'],
+    '243 FM N BURNET, TX 78611': [null, null, null, null, null, null, 'BURNET', '78611'],
+    '35 IH E/S GEORGETOWN, TX 78626': [null, null, null, null, null, null, 'GEORGETOWN', '78626'],
+    'MAPLE RD WEST OF OAK RD': none,
+    '100 424 HWY 79, THRALL, TX  76578': [null, null, null, null, null, null, 'THRALL', '76578'],
+    // A can be a unit.
+    '100 A S MAPLE ST, TAYLOR, TX  76574': ['100', null, null, null, null, null, 'TAYLOR', '76574'],
+    // The unit is unclear, the street is not.
+    '100 MAPLE BLVD, BLDG #Q UNIT 1-4, AUSTIN, TX  78750': ['100', null, 'MAPLE', 'Blvd', null, null, 'AUSTIN', '78750'],
+    'EXAMPLE AIRPORT, HNGR #C-10, TAYLOR, TX  76574': [null, null, null, null, null, 'HNGR C-10', 'TAYLOR', '76574'],
+    'MAPLE & SONS RD, TAYLOR, TX  76574': [null, null, null, null, null, null, 'TAYLOR', '76574'],
+    // Initials are no direction, and RM 620 is a road, not a room.
+    '100 J E SAMPLE LN, JARRELL, TX  76537': ['100', null, 'J E SAMPLE', 'Ln', null, null, 'JARRELL', '76537'],
+    '100 N RM 620 RD, AUSTIN, TX  78717': ['100', 'N', 'RM 620', 'Rd', null, null, 'AUSTIN', '78717'],
+    '100 MAPLE DR RM 620, AUSTIN, TX  78717': ['100', null, 'MAPLE', 'Dr', null, 'RM 620', 'AUSTIN', '78717'],
+    // The city stands behind the street without a comma, or TX is left out.
+    '100 MAPLE ST W ROUND ROCK, TX 78664': ['100', null, 'MAPLE', 'St', 'W', null, 'ROUND ROCK', '78664'],
+    '100 MAPLE ST, HUTTO  78634': ['100', null, 'MAPLE', 'St', null, null, 'HUTTO', '78634'],
+    '100 MAPLE DR': ['100', null, 'MAPLE', 'Dr', null, null, null, null],
+    '100 MAPLE DR, TAYLOR, TX  7/574': ['100', null, 'MAPLE', 'Dr', null, null, 'TAYLOR', null],
+    // The type of a numbered road stands behind its number.
+    '100 243 FM N BURNET, TX 78611': ['100', null, 'FM 243', null, 'N', null, 'BURNET', '78611'],
+    '0 CR 380, GRANGER, TX  76530': [null, null, 'CR 380', null, null, null, 'GRANGER', '76530'],
+    '100 17TH W ST, TAYLOR, TX  76574': ['100', null, '17TH', 'St', 'W', null, 'TAYLOR', '76574'],
+    // S can belong to the name.
+    '100 LAZY S RD, TAYLOR, TX  76574': ['100', null, null, null, null, null, 'TAYLOR', '76574'],
+    '100 MAPLE DR, UNIT #233, DRIVE B, TAYLOR, TX  76574': ['100', null, 'MAPLE', 'Dr', null, '233', 'TAYLOR', '76574'],
+    '100 S MAPLE BLVD #21 GARAGE, TAYLOR, TX  76574': ['100', 'S', 'MAPLE', 'Blvd', null, '21 GARAGE', 'TAYLOR', '76574'],
+    '100A/B MAPLE DR, TAYLOR, TX  76574': ['100', null, 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
+    '100 MAPLE DR A&B, TAYLOR, TX  76574': ['100', null, 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
+  }
+  for (const [line, expected] of [...Object.entries(cases), [undefined, none]])
+    for (const [group, captures] of Object.entries({
+      county_wcad: { parcel: layer({ siteaddress: line }) },
+      tax_wcad: { certified: roll({ situsaddress: line }) },
+      sales_history_wcad: { parcel: layer({ siteaddress: line }), sales: deeds({ deeddate: '2020-05-01T00:00:00.000' }) },
+    })) {
+      const { files: { normalized_address: a } } = await transform(group, captures)
+      assert.deepEqual([a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text,
+        a.unit_identifier, a.city_name, a.postal_code], expected, group + ' ' + line)
+    }
+})
+
+test('address parts that the roll states differently stay unknown', async () => {
+  const at = async (more) => {
+    const { files: { normalized_address: a } } = await transform('tax_wcad', { certified: roll(more) })
+    return [a.street_number, a.street_name, a.city_name, a.postal_code]
+  }
+  assert.deepEqual(await at({ streetnumber: '100', city: 'ROUND ROCK', zip: '78664' }), ['100', 'MAPLE', 'ROUND ROCK', '78664'])
+  assert.deepEqual(await at({ streetnumber: '200' }), [null, null, 'ROUND ROCK', '78664'])
+  assert.deepEqual(await at({ city: 'TAYLOR' }), ['100', 'MAPLE', null, '78664'])
+  assert.deepEqual(await at({ zip: '76574' }), ['100', 'MAPLE', 'ROUND ROCK', null])
+})
+
+test('an unreadable amount costs only that amount', async () => {
+  const amounts = async (more) => {
+    const { files: { tax } } = await transform('tax_wcad', { certified: roll(more) })
+    return [tax.property_market_value_amount, tax.property_land_amount, tax.property_building_amount, tax.property_assessed_value_amount]
+  }
+  assert.deepEqual(await amounts({}), [30, 10, 20, 30])
+  assert.deepEqual(await amounts({ totalimpmktvalue: '-5' }), [30, 10, null, 30])
+  assert.deepEqual(await amounts({ totalpropmktvalue: undefined }), [undefined, 10, 20, 30])
+  assert.deepEqual(await amounts({ totalassessedvalue: '' }), [30, 10, 20, undefined])
+  // The parts do not add up to the total.
+  assert.deepEqual(await amounts({ totalimpmktvalue: '25' }), [30, null, null, 30])
+})
+
+test('an account without a row on the certified roll has no tax record', async () => {
+  assert.deepEqual(await transform('tax_wcad', { parcel: layer({}) }), { kind: 'skip', reason: 'NO_APPRAISAL' })
+})
+
+test('an unusable boundary costs only the point', async () => {
+  for (const geometry of [undefined, { type: 'MultiPolygon', coordinates: [[[[0, 0], [1, 0], [1, 1], [0, 0]]]] }]) {
+    const { files } = await transform('county_wcad', { parcel: layer({ geometry }) })
+    assert.deepEqual([files.normalized_address.street_name, files.location.latitude, files.geometry], ['MAPLE', undefined, undefined])
+    assert.equal((await transform('tax_wcad', { certified: roll({}), parcel: layer({ geometry }) })).files.location.latitude, undefined)
+  }
+})
+
+test('an unreadable deed date costs only that deed', async () => {
+  const dates = async (...entries) => {
+    const result = await transform('sales_history_wcad', { parcel: layer({}), sales: deeds(...entries) })
+    return result.files ? Object.values(result.files).map((x) => x.ownership_transfer_date).filter(Boolean) : result.reason
+  }
+  const bad = { deeddate: '20-5-1', saledate: '2020-06-01T00:00:00.000' }, good = { deeddate: '2010-05-01T00:00:00.000' }
+  assert.deepEqual(await dates(bad, good), ['2010-05-01'])
+  assert.deepEqual(await dates(good, bad), ['2010-05-01'])
+  assert.equal(await dates(bad), 'NO_QUALIFYING_SALE')
+})
+
+test('the row of another account is refused', async () => {
+  assert.equal((await transform('county_wcad', { parcel: layer({ parcelid: 'R000002' }) })).reason, 'INVALID_SOURCE_EVIDENCE')
+  assert.equal((await transform('tax_wcad', { certified: roll({ quickrefid: 'R000002' }) })).reason, 'INVALID_SOURCE_EVIDENCE')
+  assert.equal((await transform('sales_history_wcad', { parcel: layer({}), sales: deeds({ quickrefid: 'R000002', deeddate: '2020-05-01T00:00:00.000' }) })).reason, 'INVALID_SOURCE_EVIDENCE')
+})

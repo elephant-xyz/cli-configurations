@@ -90,7 +90,10 @@ function parseSitus(text, { numberless = false } = {}) {
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     let found = null;
-    if (token.startsWith('#') && token.length > 1 && i === tokens.length - 1) found = token.slice(1);
+    // "100 N RM 620 RD": a road, not a room.
+    if (token === 'RM' && i === 1 && DIRECTIONS.has(tokens[0]) && /^\d{3,4}$/.test(tokens[2])) continue;
+    if (token.startsWith('#') && token.length > 1 && (i === tokens.length - 1 || tokens.slice(i + 1).join() === 'GARAGE'))
+      found = tokens.slice(i).join(' ').slice(1);
     else if (UNIT_DESIGNATOR.test(token) && i + 1 < tokens.length && i > 0)
       found = unitText(token, tokens.slice(i + 1).join(' ').replace(/^# ?/, ''));
     if (found == null) continue;
@@ -115,7 +118,8 @@ function parseSitus(text, { numberless = false } = {}) {
   const routeTokens = tokens.length >= 2 && DIRECTIONS.has(lastToken) ? tokens.slice(0, -1) : tokens;
   const isRoute = ROUTE.test(routeTokens.join(' '));
   let at = -1;
-  if (!isRoute) for (let i = tokens.length - 1; i >= 1; i--) if (isSuffix(i)) { at = i; break; }
+  // A last TR can be a trail or a trace, so it stays in the name.
+  if (!isRoute && tokens[end] !== 'TR') for (let i = tokens.length - 1; i >= 1; i--) if (isSuffix(i)) { at = i; break; }
   let suffix = null, post = null, nameTokens = tokens;
   if (at >= 1) {
     suffix = SUFFIX.get(tokens[at]);
@@ -130,10 +134,10 @@ function parseSitus(text, { numberless = false } = {}) {
     nameTokens = tokens.slice(0, -1);
   }
   const name = nameTokens.join(' ');
-  if (!name || !/[A-Z]/.test(name) || (unit != null && !UNIT_VALUE.test(unit))) return null;
-  // Initials are part of a name ("JOHN S SAMPLE"). Any other lone direction leaves the name unclear
+  if (!name || (!/[A-Z]/.test(name) && suffix !== 'St') || (unit != null && !UNIT_VALUE.test(unit))) return null;
+  // Initials are part of a name ("JOHN S SAMPLE", "J E SAMPLE"). Any other lone direction leaves the name unclear
   // ("100 FM N SAMPLE"), and the lexicon rejects one at an end.
-  if (!/^[A-Z]{3,} [NSEW] [A-Z]{3,}$/.test(name) && /\b(?:E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
+  if (!/^(?:[A-Z]{3,}|[F-MO-RT-VX-Z]) [NSEW] [A-Z]{3,}$/.test(name) && /\b(?:E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
   return {
     street_number: number,
     street_pre_directional_text: pre,
@@ -151,6 +155,50 @@ function parseSitus(text, { numberless = false } = {}) {
   };
 }
 
+// The towns in the district's address lines. In some lines the town stands behind the street without a comma.
+const TOWN = /,? (AUSTIN|BARTLETT|BERTRAM|BURNET|CEDAR PARK|COUPLAND|ELGIN|FLORENCE|GEORGETOWN|GRANGER|HUTTO|JARRELL|LEANDER|LIBERTY HILL|PFLUGERVILLE|ROUND ROCK|SCHWERTNER|TAYLOR|THORNDALE|THRALL|WALBURG|WEIR)$/;
+
+// Rewrites the district's other ways to print a line into the usual one, without a new fact.
+function usualForm(text) {
+  const [, line, zip] = /^(.*?)(?:,? TX(?: .*?)??)?(?: (7\d{4}(?:-?\d{4})?))?$/.exec(text.toUpperCase().replace(/\s+/g, ' ').trim().replace(/,+$/, ''));
+  return line.replace(TOWN, ', $1')
+    .replace(/^0+ /, '')
+    // "206A/B MAPLE ST", "901 MAPLE ST A&B": a duplex.
+    .replace(/^(\d+) ?[A-D][/&][A-D] /, '$1 ').replace(/ [A-D][/&][A-D](?=,|$)/, '')
+    // "100 243 FM N", "100 17TH W ST": the parts of the street in another order.
+    .replace(/^([\d/]+) (\d{1,4}) (HWY|CR|FM)\b(?! \d)/, '$1 $3 $2')
+    .replace(/ (\d+(?:ST|ND|RD|TH)) ([NSEW]) (ST|AVE)(?=,|$)/, ' $1 $3 $2')
+    .replace(/ RD RD(?=,|$)/, ' RD')
+    // "UNIT #233, DRIVE B": the drive inside the complex.
+    .replace(/(, UNIT #\d+), (?:DRIVE [A-Z]|[A-Z] DR)(?=,)/, '$1') + ', TX' + (zip ? ' ' + zip : '');
+}
+
+// The address with every part that the line states. A part that cannot be read stays null.
+function situs(text) {
+  const line = usualForm(typeof text === 'string' ? text : '');
+  // "458/459 CR" and "243 FM" are roads, not house numbers. "MAPLE RD WEST OF OAK RD" is no address.
+  const roads = /^\d+(?:\/\d+)? (?:CR|FM|RM|HWY|IH|LP|SPUR)\b(?! \d)|\b(?:OF|BETWEEN)\b/.test(line);
+  const address = parseSitus(text, { numberless: true }) ?? (roads ? null : parseSitus(line, { numberless: true }) ??
+    parseSitus(line.replace(/, (?:APT|UNIT|STE|SUITE|BLDG)\b[^,]*(?=,[^,]+, TX)/, ''), { numberless: true }));
+  if (address) return address;
+  const [, hangar, city, zip, plus] = /(?:, HNGR #*([A-Z0-9-]+))?(?:, ([A-Z][A-Z '-]*))?, TX(?: (7\d{4})(?:-?(\d{4}))?)?$/.exec(line);
+  return {
+    street_number: /^(\d+[A-Z]?) (?!(?:CR|FM|RM|HWY|IH|LP|SPUR)\b)[A-Z][^/]*$/.exec(line)?.[1] ?? null,
+    street_pre_directional_text: null,
+    street_name: null,
+    street_suffix_type: null,
+    street_post_directional_text: null,
+    unit_identifier: hangar ? unitText('HNGR', hangar) : null,
+    route_number: null,
+    city_name: city && !PLACEHOLDER.test(city) ? city : null,
+    county_name: 'Williamson',
+    state_code: 'TX',
+    country_code: 'US',
+    postal_code: zip ?? null,
+    plus_four_postal_code: plus && plus !== '0000' ? plus : null,
+  };
+}
+
 // District use codes (usecd) whose description states the use. C1..C6, CA and L state none.
 const USAGE = { RES: 'Residential', RAD: 'Residential', COM: 'Commercial', LTR: 'TransitionalProperty',
   LTRC: 'TransitionalProperty', LTRR: 'TransitionalProperty' };
@@ -162,16 +210,17 @@ function clean(value) {
 }
 
 // Rings of a GeoJSON MultiPolygon as [[lon, lat], ...] lists, first ring of each polygon is its outline.
+// Null when the row gives no usable boundary; the property then has no point.
 function polygons(geometry) {
   if (geometry?.type !== 'MultiPolygon' || !Array.isArray(geometry.coordinates) || !geometry.coordinates.length)
-    throw new Refused('Missing WCAD parcel boundary');
+    return null;
   for (const polygon of geometry.coordinates) {
-    if (!Array.isArray(polygon) || !polygon.length) throw new Refused('Invalid WCAD parcel boundary');
+    if (!Array.isArray(polygon) || !polygon.length) return null;
     for (const ring of polygon)
       if (!Array.isArray(ring) || ring.length < 4 || ring.some((point) => !Array.isArray(point) ||
           !Number.isFinite(point[0]) || !Number.isFinite(point[1]) ||
           point[0] < -98.3 || point[0] > -97.0 || point[1] < 30.3 || point[1] > 31.1))
-        throw new Refused('WCAD parcel boundary outside Williamson County');
+        return null;
   }
   return geometry.coordinates;
 }
@@ -198,7 +247,7 @@ function interiorPoint(parts) {
   const part = parts.reduce((a, b) => (Math.abs(ringArea(b[0])) > Math.abs(ringArea(a[0])) ? b : a));
   const ring = part[0];
   const area = ringArea(ring);
-  if (!area) throw new Refused('Degenerate WCAD parcel boundary');
+  if (!area) return null;
   // Sums are taken relative to the first vertex so that small parcels keep their precision.
   const [ox, oy] = ring[0];
   let cx = 0, cy = 0, twice = 0;
@@ -207,7 +256,7 @@ function interiorPoint(parts) {
     const cross = x1 * y2 - x2 * y1;
     twice += cross; cx += (x1 + x2) * cross; cy += (y1 + y2) * cross;
   }
-  if (!twice) throw new Refused('Degenerate WCAD parcel boundary');
+  if (!twice) return null;
   let x = ox + cx / (3 * twice);
   const y = oy + cy / (3 * twice);
   if (!inside(part, x, y)) {
@@ -224,7 +273,7 @@ function interiorPoint(parts) {
         widest = crossings[i + 1] - crossings[i];
         x = (crossings[i] + crossings[i + 1]) / 2;
       }
-    if (!widest || !inside(part, x, y)) throw new Refused('No point inside the WCAD parcel boundary');
+    if (!widest || !inside(part, x, y)) return null;
   }
   const round = (value) => Math.round(value * 1e7) / 1e7;
   return { latitude: round(y), longitude: round(x) };
@@ -270,8 +319,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // The County group requires the property's own address and a location.
   // The property is a LandParcel, so a situs without a house number ("CR 466", "CHANDLER RD") is written
   // with a null street number.
-  const address = parseSitus(row.siteaddress, { numberless: true });
-  if (!address) throw new Refused('WCAD parcel states no single site address');
+  const address = situs(row.siteaddress);
   const point = parts && interiorPoint(parts);
 
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
