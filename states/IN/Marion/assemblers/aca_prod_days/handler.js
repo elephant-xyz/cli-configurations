@@ -8,7 +8,9 @@ function parse(text) {
     line,
     fields: Array.from(line.matchAll(/(?:"([^"]*(?:""[^"]*)*)"|([^",\r\n]*)),/g), (m) => (m[1] ?? m[2]).replaceAll('""', '"').trim()),
   }))
-  if (lines.join('') !== text || rows[0]?.fields.join('|') !== header) throw Error('Unexpected or truncated Indy CSV')
+  if (lines.join('') !== text || rows[0]?.fields.join('|') !== header ||
+      rows.slice(1).some(({ fields }) => !/^\d\d\/\d\d\/\d{4}$/.test(fields[0])))
+    throw Error('Unexpected or truncated Indy CSV')
   return rows
 }
 

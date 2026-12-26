@@ -40,7 +40,7 @@ function readDates(text) {
   const lines = text.match(/(?:(?:"[^"]*(?:""[^"]*)*"|[^",\r\n]*),){6}\r?\n/g) || []
   if (lines.join('') !== text || lines[0]?.replaceAll('"', '').trim() !== header)
     throw Error('Unexpected or truncated Indy CSV')
-  return lines.slice(1).map((line) => line.split(',')[0].replaceAll('"', ''))
+  return lines.slice(1).map((line) => /^("?)(\d\d\/\d\d\/\d{4})\1,/.exec(line)?.[2])
 }
 
 // Needs no request: every day is one record.
@@ -73,9 +73,13 @@ export async function fetch({ input, params, tools }) {
     const table = $('body').text().replace(/\s+/g, ' ')
     const count = table.match(/Showing 1-\d+ of (\d+)(\+?)/i)
     const button = $('[id$="top4btnExport"]').length
-    if (!more && !count && !button && table.includes('Your search returned no results. Please modify your search criteria'))
+    // A day is only empty when the page itself says so, not a script, and shows no sign of a case.
+    $('script, style, noscript, template').remove()
+    const none = $('body').text().replace(/\s+/g, ' ').includes('Your search returned no results. Please modify your search criteria')
+    const row = $('[id="RecordId"], [id$="_hlPermitNumber"], a[href*="CapDetail" i]').length || /\d\d/.test($('[id*="gdvPermitList"]').text())
+    if (none && !more && !count && !button && !row)
       return tools.capture.save('none', found)
-    if (!count || !button || table.includes('Your search returned no results')) throw Error('No confirmed permit results')
+    if (!count || !button || none) throw Error('No confirmed permit results')
     const ready = await submit(tools, found, 'dgvPermitList$gdvPermitList$gdvPermitListtop4btnExport')
     if (ready.status !== 200) throw Error('Indy form HTTP ' + ready.status)
     const now = new Date()
