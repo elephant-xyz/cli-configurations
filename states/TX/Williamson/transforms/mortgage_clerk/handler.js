@@ -69,11 +69,11 @@ const CITIES = ['ROUND ROCK', 'GEORGETOWN', 'LEANDER', 'CEDAR PARK', 'HUTTO', 'T
 const CITY_END = new RegExp('^(.*?)[\\s,.*-]+(' + CITIES.join('|').replace(/ /g, '\\s*').replace(/[IL]/g, '[IL1|]') + ')$', 'i')
 const fold = (v) => upper(v).replace(/ /g, '').replace(/[I1|]/g, 'L')
 // The clauses that state the property's own address. "Has the address of" may follow a party as well, so the
-// deed must then call it the "Property Address", or go on with "together with all the improvements".
+// deed must then call it ("Property Address"), or go on with "together with all the improvements".
 const ADDRESS = '[\\s:;,.]*(\\d[^:;$]{5,150}?)\\b(Texas|TX|IX)\\b[\\s,./]*(7\\d{4})(?:(?:\\s?-\\s?)(\\d{4}))?(?!\\d)'
 const NAMED = new RegExp(
   '\\b(?:(?:which )?(?:currently )?has (?:the|an) address\\s?of|(?:premises|Property) located at)' + ADDRESS +
-    '(?=([^\\w.;]{0,4}\\w{0,3}[^\\w.;]{0,4}(?:herein |the )?\\W{0,2}(?:Property\\W{0,2}Addres(?!\\w*\\W{0,4}\\d)|(?<=(?:premises|Property) located at.{0,250})Property\\b)|[^.]{0,45}?\\bTOGETHER W[^.]{0,12}\\bimpro)?)',
+    '(?=([^\\w.;]{0,4}\\(\\W{0,2}(?:herein |the )?\\W{0,2}(?:Property\\W{0,2}Addres|(?<=(?:premises|Property) located at.{0,250})Property\\b)|(?:(?!Addres\\w*\\W{0,3}:)[^.\\d]){0,45}?\\bTOGETHER W[^.]{0,12}\\bimpro)?)',
   'gi',
 )
 const FIXED = new RegExp('\\b(?:Property Address\\s?:|Real Property or its address.{0,8}commonly known as|County, Texas[;.,]* (?:and )?(?:more )?commonly known as|(?:property is|Homestead) located in Williamson County at)' + ADDRESS, 'gi')
@@ -164,14 +164,13 @@ function situs(readings) {
   const said = key(found[0].written)
   if (!unread.every((m) => m[1].match(/^\d+/)[0] === street_number && m[3] === postal_code &&
     (upper(m[1]).match(/[A-Z]{4,}/g) ?? []).every((w) => said.includes(w) || oneOff(w, 'WILLIAMSON')))) return null
-  // The Clerk also records deeds of land that lies elsewhere.
+  // The Clerk also records deeds of land that lies elsewhere. Any other county named by either reading speaks against ours.
   const counties = [
-    /\b(?:property located in (?:the )?|in (?:the )?County (?:\[[^\]]*\] )?)of ([A-Z]{4,})/gi,
-    /\b(?:in|IN) (?!SAID|THIS|SUCH|EACH|THAT|WHICH)([A-Z][a-z]{3,}|[A-Z]{4,}) (?:County|COUNTY)\b/g,
-    /\b([A-Z]+) County,? (?:State of )?Texas["”') (*]{1,6}(?:the )?["“'(]{0,2}Property/gi,
-    /\b([A-Z]+) County, Texas[;.,]* (?:The Real Property or its address.{0,8}|(?:and )?(?:more )?)commonly known as/gi,
-  ].flatMap((re) => matches(readings, re))
-  if (counties.some((c) => !oneOff(upper(c), 'WILLIAMSON'))) delete found[0].site.county_name
+    /\b(?:in|of|at) (?:the )?([A-Z]{4,}?) ?County\b/gi,
+    /\b([A-Z]{4,}?) ?County\b,? (?:State of )?Texas\b/gi,
+    /\b(?:County (?:\[[^\]]*\] )?|property located in (?:the )?)of ([A-Z]{4,})/gi,
+  ].flatMap((re) => matches(readings, re)).map((v) => upper(v).replace(/^OF/, '')).filter((v) => !/^(?:SAID|THIS|SUCH|EACH|THAT|WHICH|OTHER|EVERY|ANOTHER|SAME|TEXAS)$/.test(v))
+  if (counties.some((v) => !oneOff(v, 'WILLIAMSON'))) delete found[0].site.county_name
   return { ...found[0], written: found[0].written + (plus.size === 1 ? '-' + [...plus][0] : '') }
 }
 
@@ -192,11 +191,12 @@ const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(
 // The sentence that states what this deed's own note owes, in the two forms that the deeds use.
 const OWED = new RegExp(
   '(?:\\bN[oa]te\\W{0,2}to[ -]pay Lender|\\bThe Note \\w{5,6} that Borrower owes Lender|\\bBorrower owes Lender ?the principal sum of)' +
-    '((?:(?!\\b(?:up to|not to exceed|not exceeding|not in excess of|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?L?S[.:]?|\\()[\\s$*_]*' + DIGITS + '[^\\w;]{0,5}(?:I )?(?:plus interest|This debt is |Lender is the Beneficiary)(?!.{0,160}?\\b(?:maximum|advanced?|drawn?)\\b)',
+    '([^$:;]{0,300}?)(?:\\(?U\\.?L?S[.:]?|\\()[\\s$*_]*' + DIGITS + '[^\\w;]{0,5}(?:I )?(?:plus interest|This debt is |Lender is the Beneficiary)(?=(.{0,200}))',
   'gi',
 )
-// A limit is not an amount lent.
-const CREDIT_LINE = /\b(?:lines? of credit|credit (?:line|limit|agreement)|maximum principal|open.end|revolving)\b/i
+// A limit is not an amount lent. It counts when either reading speaks of one, anywhere or around the figure.
+const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
+const LIMIT = /\b(?:up\W{0,3}to|not\W{0,3}to\W{0,3}exceed|not\W{0,3}exceeding|not\W{0,3}in\W{0,3}excess|maximum|advanced?|drawn?)\b/i
 // The second lien form states it once, in figures. Two engines must read it alike.
 const LIEN = new RegExp('\\band renewals thereof\\W{1,4}(?:herein |the )?\\W{0,3}Note\\W{1,4}in the principal sum of U\\.?S\\.?[\\s$]*' + DIGITS + ',? with interest thereon,? providing for', 'gi')
 const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
@@ -231,14 +231,17 @@ function principal(readings) {
   if (readings.some((t) => CREDIT_LINE.test(t))) return null
   const owed = readings.flatMap((t) => [...t.matchAll(OWED)])
   const lien = readings.flatMap((t) => [...t.matchAll(LIEN)])
+  if (owed.some((m) => LIMIT.test(m[1]) || LIMIT.test(m[4]))) return null
   const figure = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'))
   const amount = same([...owed.map((m) => figure(m, 2)), ...lien.map((m) => figure(m, 1))])
   // The written words must confirm the figure, and so must the cents where they can be read.
   const whole = Math.floor(amount)
-  const words = owed.map((m) => m[1].replace(/\W*DOLLARS\W*$/i, '').replace(/\W*(?:AND|&)?\W*(?:NO|[\dO]\d?) ?\/ ?[\dOQ]+(?:THS)?\W*$/i, ''))
+  const said = owed.map((m) => m[1].replace(/\W*DOLLARS\W*$/i, ''))
+  const CENTS = /\W*(?:AND|&)?\W*(NO|[\dO]\d?)(?: ?\/ ?[\dOQ]+(?:THS)?| CENTS)\W*$/i
+  const words = said.map((v) => v.replace(CENTS, ''))
     .map((raw) => (near(raw, whole) ? whole : spelled(raw))).filter(Boolean)
-  const cents = owed.map((m) => /\b(NO|\d\d) ?\/ ?100(?:THS?)?\W*(?:DOLLARS)?\W*$/i.exec(m[1])?.[1]).filter(Boolean)
-  if (cents.length && !cents.some((c) => (Number(c) || 0) === Math.round((amount - whole) * 100))) return null
+  const cents = said.map((v) => CENTS.exec(v)?.[1]).filter((v) => /^(?:NO|\d\d)$/i.test(v))
+  if (cents.some((c) => (Number(c) || 0) !== Math.round((amount - whole) * 100))) return null
   return amount && words.every((w) => w === whole) && (words.length || lien.length > 1) ? amount : null
 }
 
@@ -262,8 +265,8 @@ function named(readings, re) {
   const longest = names.reduce((a, b) => (key(b).length > key(a).length ? b : a), '')
   return names.length > 1 && names.every((v) => key(longest).startsWith(key(v))) ? longest : null
 }
-// MERS is a nominee, never the lender. The deed may also be given to the trustee, so it must say ("Lender").
-const LENDER = /\bLender\W{1,4}is ((?!an? |M\.? ?E\.? ?R\.? ?S\b|Mortgage Electronic )[^"]{2,110}?)(?: ?\. (?:[A-Z]\.){2,4}|\.* [A-Z]{1,3}(?= Initials))?[.,; ]* (?:Initials\W* )?(?:Lender is an?\b|TEXAS ?-)|\bSecurity Instrument is given to (?:the )?((?!M\.? ?E\.? ?R\.? ?S\b|Mortgage Electronic )(?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is (?:(?!\b(?:trustee|nominee|beneficiary)\b)[^(]){5,150}\(\W{0,2}Lender\b/gi
+// MERS is a nominee, never the lender. The deed may also be given to the trustee, so it must say ("Lender") right after the address.
+const LENDER = /\bLender\W{1,4}is ((?!an? |M\.? ?E\.? ?R\.? ?S\b|Mortgage Electronic )[^"]{2,110}?)(?: ?\. (?:[A-Z]\.){2,4}|\.* [A-Z]{1,3}(?= Initials))?[.,; ]* (?:Initials\W* )?(?:Lender is an?\b|TEXAS ?-)|\bSecurity Instrument is given to (?:the )?((?!M\.? ?E\.? ?R\.? ?S\b|Mortgage Electronic )(?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is (?:(?!\b(?:trustee|nominee|beneficiary|benefit|behalf|favor|for|to)\b)[^(]){5,150}\d{5}(?:-\d{4})?[^\w(]{0,3}\(\W{0,2}Lender\b/gi
 const TRUSTEE = /\bTrustee\W{1,4}is ((?!an? )[^"\d]{2,110}?)[.,; ]* (?:\W{0,3}\S{4,10} address is|The )/gi
 
 // The earliest title phrase decides, on page one or else, after a cover sheet, on page two. Without any it is
@@ -274,25 +277,24 @@ const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELL
 const TITLE = new RegExp(
   '\\b(?:((?<!\\bFOR )' + EARLIER + " (?:(?:OF|TO) (?:(?!RENTS|LEASES)[A-Z&'’]+ ){0,6}?" + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
     '|SUBORDINATION) AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE|MASTER DEED)' +
-    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|(?:PURCHASE MONEY )?' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
+    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|(?:PURCHASE MONEY )?' + DEED + '(?! REC[O0]RD(?:ING|ED)\\b))\\b',
   'i',
 )
 const ENGINES = ['vision', 'livetext', 'tesseract']
+// The two readings of a page are not aligned, so a change that one of them finds first is a change.
 function titles(pages) {
-  const found = ENGINES.map((engine) => pages.slice(0, 2).map((p, i) => {
-    const m = (!i || heads(p, HEAD).length) && TITLE.exec(text(p[engine]))
-    return m && { at: i * 1e6 + m.index, kind: m[1] ? 'change' : m[2] ? 'other' : 'loan', text: m[0] }
-  }).find(Boolean)).filter(Boolean)
-  // One engine may miss the title and find a later phrase. What stands first in the other one decides.
-  const loans = found.filter((t) => t.kind === 'loan')
-  const kinds = found.filter((t) => t.kind !== 'loan' && !loans.some((l) => l.at + 60 < t.at)).map((t) => t.kind)
-  return { kind: ['change', 'other'].find((kind) => kinds.includes(kind)), purchase: loans.some((t) => t.text.startsWith('PURCHASE')) }
+  const found = ENGINES.map((engine) => pages.slice(0, 2).map((p, i) => (!i || heads(p, HEAD).length) && TITLE.exec(text(p[engine]))).find(Boolean)).filter(Boolean)
+  return {
+    kind: found.some((m) => m[1]) ? 'change' : found.some((m) => m[2]) ? 'other' : null,
+// The words are a title when they fill a line that does not go on from the one before.
+    purchase: Object.values(pages[0]).some((t) => /^PURCHASE/.test(TITLE.exec(text(t))?.[0]) && /(?:^|[^A-Z\s]\s*|\bDATA\s*)\n\s*PURCHASE MONEY DEED OF TRUST\s*(?:\n|$)/i.test(plain(t))),
+  }
 }
 // The Clerk prints number, page and page count on every page, and the number in the first page's stamp.
-const HEAD = /\b(\d{10}) Page (\d+) of (\d+)\b/gi
-// It stands right after "Electronically recorded", or else right before the page count.
-const FIRST = /\b(?:(?<=ELECTRONICALLY RECORDED\W{0,3})|(?<!\bRECORDED\b.{0,90}|\b(?:of|No\.?|Number|Instrument|Document) )(?=\d{10}(?: Williamson County, Texas)? Total Pages: ?\d))(\d{10})\b/gi
-const heads = (page, re) => Object.values(page).map((t) => new Set([...text(t).matchAll(re)].map((m) => m.slice(1).join('/')))).filter((s) => s.size)
+const HEAD = /\b(\d{4}\W{0,3}\d{6}) Page (\d+) of (\d+)\b/gi
+// It stands right after "ELECTRONICALLY RECORDED", or else opens the page right before the page count.
+const FIRST = /(?:(?<=\bELECTRONICALLY RECORDED\W{0,3})|(?<=^\W{0,5})(?=[\d\W]{10,13}(?: Williamson County, Texas)? Total Pages: ?\d))\b(20\d\d\W{0,3}\d{6}|\d{10})\b/g
+const heads = (page, re) => Object.values(page).map((t) => new Set([...text(t).matchAll(re)].map((m) => m.slice(1).map((v) => v.replace(/\W/g, '')).join('/')))).filter((s) => s.size)
 const oneDigitOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length < 2
 // One engine may misread a digit of it, the other may not.
 const differs = (read, listed) => read.some((s) => s.size > 1) || (read.length && !(read.some((s) => s.has(listed)) && read.every((s) => oneDigitOff([...s][0], listed))))
@@ -304,7 +306,7 @@ const read = (pages) => ENGINES
   .filter((engine) => pages.some((p) => text(p[engine])))
   .map((engine) => text(pages.map((p, i) => (i && !heads(p, HEAD).length ? '' : text(p[engine]).replace(HEAD, ''))).join(' ')).replace(/[“”]/g, '"').replace(/[*+•＊:_\s]{4,}/g, ' ').replace(/[_\s]+/g, ' '))
 // "This Note is given in renewal and extension of Borrower's note dated ..." states the earlier note's terms.
-const RENEWS = /\b(?:in|is|are|being|given|made) (?:\w+ ){0,4}?(?:renewal|extension|modification|consolidation)s?\b(?! of credit)|\b(?:renews|extends|modifies|amends|rearranges|consolidates)\b/i
+const RENEWS = /\b(?:in|is|are|being|given|made) (?:\w+ ){0,4}?(?:renewal|extension|modification|consolidation)s?\b(?! of credit)|\b(?:renews|extends|modifies|amends|rearranges|consolidates|to (?:renew|rearrange|consolidate)|(?:given|made|executed) to (?:\w+ ){0,3}?(?:extend|modify|amend))\b/i
 function terms(readings, recorded) {
   if (readings.some((t) => RENEWS.test(t))) return { loan_amount: null, note_amount: null, note_date: null, end_date: null }
   const amount = principal(readings)
