@@ -115,3 +115,38 @@ test('the download takes a new parcel, and no other one', async () => {
   await assert.rejects(get({ pin: '1234567891', formattedPin: '1234-56-7891' }, { formattedPin: '1234-56-7890' }), /mismatch/)
   await assert.rejects(get({}, { reid: '8' }), /mismatch/)
 })
+
+test('a deed that is listed with two dates keeps its sale', async () => {
+  const deed = (deedPk, deedDate, salePrice, revenueStamps, more) =>
+    ({ ...card.deeds[0], deedPk, seq: deedPk, deedDate: deedDate + 'T10:00:00', salePrice, revenueStamps, ...more })
+  const sale = deed(1, '2021-03-10', 450000, 900), entry = deed(2, '2026-08-28', 0, 0, { ownerName: 'ROE, RICHARD' })
+  const cases = [
+    // The revenue stamps ($2 per $1,000) confirm the price, so the row stands on its own.
+    [[sale, entry], ['2021-03-10', 450000]],
+    [[sale, { ...entry, deedPk: 1 }], [null, 450000]],
+    [[deed(1, '2021-03-10', 450000, 100), entry], [null, 450000]],
+    [[deed(1, '2021-03-10', 0, 0), entry], [null, undefined]],
+    [[sale, deed(2, '2022-03-10', 500000, 1000)], [null, undefined]],
+    [[sale, deed(2, '2021-03-10', 500000, 1000)], ['2021-03-10', undefined]],
+    // One date: the $0 row belongs to the sale.
+    [[sale, deed(2, '2021-03-10', 0, 0)], ['2021-03-10', 450000]],
+    // The county's own sale line names one of the two dates.
+    [[deed(1, '2021-03-10', 0, 0), entry], ['2021-03-10', 7000], { packageSaleDate: '2021-03-10T00:00:00', packageSalePrice: 7000 }],
+  ]
+  for (const [deeds, expected, more] of cases)
+    for (const rows of [deeds, deeds.toReversed()])
+      for (const group of ['county', 'sales_history']) {
+        const { files } = await run(group, { deeds: rows, ...more })
+        const sales = Object.entries(files).filter(([name]) => name.startsWith('sales_history')).map(([, s]) => [s.ownership_transfer_date, s.purchase_price_amount])
+        assert.deepEqual(sales, [expected], group + ' ' + JSON.stringify(rows.map((d) => [d.deedPk, d.deedDate, d.salePrice])))
+      }
+  // The owner of the later entry is no party of the sale.
+  const { files } = await run('county', { deeds: [entry, sale] })
+  assert.deepEqual(Object.values(files).map((f) => f.last_name).filter(Boolean).filter((n) => /roe/i.test(n)), [])
+})
+
+test('a sale without a date comes after the dated ones', async () => {
+  const at = (deedPk, page, deedDate) => ({ ...card.deeds[0], deedPk, seq: deedPk, page, deedDate, salePrice: 0 })
+  const { files } = await run('sales_history', { deeds: [at(1, '2', '1990-01-02T00:00:00'), at(2, '2', '1991-01-02T00:00:00'), at(3, '3', '1980-01-02T00:00:00')] })
+  assert.deepEqual([files.sales_history_0.ownership_transfer_date, files.sales_history_1.ownership_transfer_date], ['1980-01-02', null])
+})

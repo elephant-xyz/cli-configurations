@@ -299,29 +299,30 @@ function partyNames(entry, business) {
 }
 // Multiple owner history rows can refer to a single recorded deed.
 function transfers(p) {
-  const byDeed = new Map()
+  const listed = new Map()
   for (const row of p.deeds) {
     if (/DEATH CERT|ANNEXATION|^ERROR$|DEED OF TRUST|PLAT|CORRECTION|SATISFACTION/.test(row.deedType))
       continue
     if (!/DEED|QUITCLAIM|CONVEYANCE|TRANSFER/.test(row.deedType)) continue
-    const date = row.deedDate?.slice(0, 10)
-    if (!date || date <= '1900-01-01') continue
+    if (!(row.deedDate?.slice(0, 10) > '1900-01-01')) continue
     const key = row.book && row.page ? row.book + '/' + row.page : String(row.deedPk)
-    if (!byDeed.has(key)) byDeed.set(key, { date, owners: new Set(), row })
-    const t = byDeed.get(key)
-    if (t.date !== date) t.redated = true
-    if (row.deedType !== t.row.deedType) t.mixed = true
-    if (row.salePrice > 0) {
-      if (t.price && t.price !== row.salePrice) t.repriced = true
-      t.price = row.salePrice
-    }
-    for (const name of partyNames(row.ownerName)) t.owners.add(name)
+    listed.set(key, [...(listed.get(key) ?? []), row])
   }
-  // The date of a deed that is listed under two dates is unknown, so is a
-  // price that differs between two rows. The other sales of the parcel stand.
-  for (const [key, t] of byDeed) {
-    if (t.redated) byDeed.delete(key)
-    if (t.repriced) t.price = undefined
+  const byDeed = new Map()
+  for (const [key, all] of listed) {
+    const datesOf = (rows) => new Set(rows.map((row) => row.deedDate.slice(0, 10)))
+    // Revenue stamps cost $1 per $500. A row whose stamps confirm its price is evidence of its own.
+    // An entry of the same deed under another date does not contradict it, unless it has the same key.
+    const sure = all.filter((row) => row.salePrice > 0 && Math.ceil(row.salePrice / 500) === row.revenueStamps)
+    const rows = sure.length && datesOf(all).size > 1
+      ? all.filter((row) => sure.some((s) => s.deedPk === row.deedPk || s.deedDate.slice(0, 10) === row.deedDate.slice(0, 10))) : all
+    const dates = datesOf(rows)
+    const prices = new Set(all.map((row) => row.salePrice).filter((price) => price > 0))
+    // A date or a price that differs between the rows is unknown. The sale stands.
+    const t = { dates, date: dates.size === 1 ? [...dates][0] : null, price: prices.size === 1 ? [...prices][0] : undefined,
+      repriced: prices.size > 1, mixed: rows.some((row) => row.deedType !== rows[0].deedType), owners: new Set(), row: rows[0] }
+    for (const row of rows) for (const name of partyNames(row.ownerName)) t.owners.add(name)
+    byDeed.set(key, t)
   }
   for (const [stamp, price] of [
     [p.packageSaleDate, p.packageSalePrice],
@@ -329,13 +330,15 @@ function transfers(p) {
   ]) {
     const date = stamp?.slice(0, 10)
     if (!date || date <= '1900-01-01' || !(price > 0)) continue
-    const same = [...byDeed.values()].filter((t) => t.date === date)
+    const same = [...byDeed.values()].filter((t) => t.dates?.has(date))
+    // The sale line of the parcel says which of two dates is the sale's.
+    if (same.length === 1) same[0].date = date
     if (same.some((t) => t.price === price)) continue
     if (same.length === 1) same[0].price = same[0].price || same[0].repriced ? undefined : price
     else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set() })
   }
   return Array.from(byDeed.values()).sort((a, b) =>
-    a.date < b.date ? 1 : a.date > b.date ? -1 : a.row.seq - b.row.seq,
+    (b.date ?? '').localeCompare(a.date ?? '') || a.row.seq - b.row.seq,
   )
 }
 
