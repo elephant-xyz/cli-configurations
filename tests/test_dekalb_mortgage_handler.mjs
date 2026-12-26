@@ -68,6 +68,8 @@ test('an amount that is contradictory, stated once or not of this note is left o
     deed({ cover: COVER.replace('$374,155.00', '$374,165.00') }),
     deed({ cover: 'SECURITY DEED\nLoan Amount: $5,000.00', note: '' }),
     deed({ cover: 'SECURITY DEED\nMAXIMUM LOAN AMOUNT: $80,000.00', note: 'Borrower is indebted to Lender in the principal sum of up to EIGHTY THOUSAND DOLLARS ($80,000.00), as evidenced by a Promissory Note' }),
+    deed({ cover: 'SECURITY DEED\nLoan Amount: $80,000.00', note: 'Borrower is indebted to Lender in the principal sum of not to exceed EIGHTY THOUSAND DOLLARS ($80,000.00), as evidenced by that certain Note' }),
+    deed({ cover: COVER + ' Home Equity Line of Credit Agreement' }),
     deed({ cover: COVER.replace('ORIGINAL LOAN', 'MAXIMUM LOAN') }),
     deed({ note: NOTE.replace('THREE HUNDRED SEVENTY', 'THREE HUNDRED SIXTY') }),
     ...[
@@ -192,6 +194,7 @@ test('only a number that the deed calls a parcel number is a parcel', async () =
   assert.equal(await parcel('Parcel ID: see Exhibit A Phone: 4045550123'), undefined)
   for (const label of ['APN #: 16-229-01-217', 'Map and Parcel Identification Information (if applicable): 16 229 01 217', 'Tax/Parcel #: 16 229 01 217', 'TAX ID#: 1622901217', 'PIN: 16 229 01 217'])
     assert.equal(await parcel(label), '16 229 01 217', label)
+  assert.equal(await parcel('Tax Parcel ID Nos: 1622901217, 1622901218'), undefined)
   assert.equal(await parcel('Tax Parcel ID Nos: 16 229 01 217; 16 229 01 218'), undefined)
 })
 
@@ -215,14 +218,14 @@ test('the title decides what the document is', async () => {
   for (const cover of ['LOAN MODIFICATION AGREEMENT\nOriginal Loan Amount: $247,350.00 of the Security Deed', 'SPREADER AND MODIFICATION AGREEMENT REGARDING DEED TO SECURE DEBT',
     'Original Security Instrument recorded on 11/22/2024\nLOAN MODIFICATION AGREEMENT',
     'Title(s) of Document: Assignment of Security Deed\nASSIGNMENT OF SECURITY DEED',
-    'DEED TO SECURE DEBT MODIFICATION AGREEMENT',
+    'DEED TO SECURE DEBT MODIFICATION AGREEMENT', 'DEED TO SECURE DEBT\nMODIFICATION AGREEMENT', 'ASSIGNMENT OF\nSECURITY DEED', 'LOAN MODIFICATION\nAGREEMENT',
     'Assignment of Security Deed\nAssignor transfers the Security Deed dated June 1, 2020.'])
     assert.equal(await run(deed({ cover })), 'skip NOT_A_NEW_LOAN')
   assert.equal(await run(['WARRANTY DEED\nsubject to an existing mortgage', 'conveys the land']), 'reject NOT_A_MORTGAGE')
   // A cover sheet has no title. The next page has it.
   assert.equal(await run(["CLERK'S COVER SHEET", 'LOAN MODIFICATION AGREEMENT']), 'skip NOT_A_NEW_LOAN')
   for (const title of ['PARTIAL CLAIM MORTGAGE', 'Deed to Secure Debt, Assignment of Rents', 'MIN: 100032412267628425 SECURITY DEED', 'Title(s) of Document: Security Deed',
-    'SECURITY DEED AND ASSIGNMENT OF RENTS', 'SECURITY DEED AND ASSIGNMENT OF LEASES AND RENTS',
+    'SECURITY DEED AND ASSIGNMENT OF RENTS', 'SECURITY DEED\nASSIGNMENT OF LEASES AND RENTS', 'SECURITY DEED AND ASSIGNMENT OF LEASES AND RENTS',
     'SECURITY DEED\nUPON RELEASE OF THE SECURITY DEED, LENDER SHALL RETURN THE NOTE.\nRELEASE OF THE SECURITY DEED'])
     assert.equal((await run(deed({ cover: COVER.replace('SECURITY DEED', title) }))).loan.loan_amount, 374155, title)
 })

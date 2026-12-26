@@ -124,7 +124,7 @@ const money = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'
 // The sentence that states what this deed's own note owes, in the three forms that the deeds use.
 const OWED = new RegExp(
   '(?:\\bthe Note to pay Lender|\\bThe Note states that Borrower owes Lender|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of)' +
-    '((?:(?!\\b(?:up to|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
+    '((?:(?!\\b(?:up to|not to exceed|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
     '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by (?:Borrower.s note|that certain|a Promissory Note))',
   'gi',
 )
@@ -147,8 +147,11 @@ function spelled(raw) {
   }
   return amount + part + (/\d/.test(cents) ? +cents / 100 : 0)
 }
+// A limit is not an amount lent.
+const CREDIT_LINE = /\b(?:lines? of credit|credit agreement|open.end|revolving)\b/i
 // The figure needs a second statement: its own words, or the loan amount on the cover. None may differ.
 function principal(readings) {
+  if (readings.some((t) => CREDIT_LINE.test(t))) return null
   const owed = readings.flatMap((t) => [...t.matchAll(OWED)])
   const cover = readings.flatMap((t) => [...t.matchAll(COVER)])
   const amount = same(owed.map((m) => money(m, 2)))
@@ -186,19 +189,25 @@ function lender(readings) {
   return names.length > 1 && names.every((v) => key(longest).startsWith(key(v))) ? longest : null
 }
 // The number directly after its own label, unless a second one follows.
-const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBERS?(?:\(S\))?| NOS?\b\.?| INFORMATION(?: \(IF APPLICABLE\))?)?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN)\s?#?\s?:?\s?(\d\d) ?-? ?(\d{3}) ?-? ?(\d\d) ?-? ?(\d{3})(?![\d-]|\s?(?:[;,&]|and)\s?\d\d[ -]\d{3})/gi
+const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBERS?(?:\(S\))?| NOS?\b\.?| INFORMATION(?: \(IF APPLICABLE\))?)?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN)\s?#?\s?:?\s?(\d\d) ?-? ?(\d{3}) ?-? ?(\d\d) ?-? ?(\d{3})(?![\d-]|\s?(?:[;,&]|and)\s?\d\d[ -]?\d{3})/gi
 const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)].map((m) => m.slice(1).join(' '))))
 
 // The title is the first line that starts with a kind of document. A cover sheet has none, then the next page has it.
 const TITLES = {
-  change: /^(?:[A-Z]+ ){0,5}?(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION) (?:AGREEMENT|TO|OF (?!CREDIT|RENTS|LEASES))\b/i,
+  change: /^(?:(?!UPON|THE |THIS )[A-Z]+ ){0,5}?(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION) (?:AGREEMENT|TO|OF (?!CREDIT|RENTS|LEASES))\b/i,
   other: /^(?:[A-Z]+ ){0,3}?(?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED\b|^ASSIGNMENT OF (?:RENTS|LEASES)\b/i,
   loan: /^(?:[A-Z]+ ){0,3}?(?:SECURITY DEED|DEED TO SECURE|SECURITY INSTRUMENT|(?:CLAIMS?|SUPPLEMENT) MORTGAGE)\b(?! RECORD| IS\b)|^THIS DEED\b/i,
 }
 function title(pages, engine) {
-  for (const page of pages)
-    for (const line of String(page[engine] ?? '').split('\n').map((v) => text(v).replace(/^(?:TITLE\S* OF DOCUMENT|MIN): ?[\d ]*/i, '')))
-      for (const [kind, re] of Object.entries(TITLES)) if (re.test(line)) return kind
+  for (const page of pages) {
+    const lines = String(page[engine] ?? '').split('\n').map((v) => text(v).replace(/^(?:TITLE\S* OF DOCUMENT|MIN): ?[\d ]*/i, '')).filter(Boolean)
+    for (const [i, line] of lines.entries()) {
+      const block = lines.slice(i, i + 3).join(' ') // A heading may be broken over lines.
+      if (TITLES.change.test(block)) return 'change'
+      const kind = Object.keys(TITLES).find((k) => TITLES[k].test(line)) ?? Object.keys(TITLES).find((k) => TITLES[k].test(block))
+      if (kind) return kind
+    }
+  }
 }
 
 const STAMP = /\b(\d{8,}) DEED BOOK (\d+) (?:PG|PAGE) (\d+)\b/gi
