@@ -282,6 +282,7 @@ const unclear = new RegExp([
   // Two legal forms, or a bank or trust and somebody else, in one text: two names without a separator.
   `\\S \\b${legalForm}\\b (?!HOLDINGS LLC$).+ ${legalForm}\\b`,
   '\\bLLC (?!SERIES\\b|TRUST\\b|DBA\\b)\\S',
+  `\\b${legalForm},? AN? .*LIMITED LIABILITY COMPANY$`,
   '\\bBANK (?!&|AND\\b|NATIONAL\\b).+ TRUST$|\\bBANK\\b.* TR (?!CO\\b)',
   // A bank or partnership and something behind its name, or "DOE JANE & DOE FAMILY TRUST".
   '\\bBANK (?!(?:&|AND|OF|NA|FSB|USA|NATIONAL|NTL|ASSOCIATION|TRUST|TR|MINNESOTA|NORTHWEST)(?: |$)|\\(USA\\)$)',
@@ -306,8 +307,8 @@ function partyNames(entry, business) {
     if (!business && !company.test(name)) return [name]
     // "& ACME BANK TRUSTEE" or "ACME LLC SUITE C": the role and the address are not part of the name.
     const bare = name.replace(/^& */, '')
-      // "ACME INC, A NEVADA CORP"
-      .replace(new RegExp(`(?<=\\b${legalForm}),? AN? (?:[A-Z]+ ){1,2}(?:LIMITED LIABILITY COMPANY|${legalForm})$`), '')
+      // "ACME INC, A NEVADA CORP", but "ACME INC A NEVADA LLC" contradicts itself.
+      .replace(/(?<=\b(?:INC|CORP|CORPORATION)),? AN? (?:[A-Z]+ ){1,2}(?:INC|CORP|CORPORATION)$|(?<=\bLLC),? AN? (?:[A-Z]+ ){1,2}(?:LLC|LIMITED LIABILITY COMPANY)$/, '')
       .replace(/(?: ETAL| (?:AS )?(?:(?:CO-?|SUCCESSOR |SUBSTITUTE )?(?:TRUSTEES?|TRS?)|CUSTODIAN(?: FBO)?))$/, '')
     // "JOHN DOE TRUSTEE" is filed as a business and is none.
     if (bare !== name && !company.test(bare) && !/\bCHURCH\b/.test(bare)) return []
