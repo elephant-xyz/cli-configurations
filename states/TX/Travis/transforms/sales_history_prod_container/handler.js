@@ -60,6 +60,16 @@ function address(number, line, city, zip, county, unit = null) {
   }
 }
 
+// The county's lot field can name several lots, or a part of one ("11-12", "5; 2&3"). Publish only one whole lot or
+// block. The legal description keeps the rest.
+function single(value) {
+  const text = clean(value)
+  const range = /^(\d+)-(\d+)$/.exec(text)
+  return /^(?:RES(?:ERVE)? )?(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/.test(text) && !/\dPT$/.test(text) && !(range && +range[1] < +range[2])
+    ? text
+    : null
+}
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (
@@ -164,8 +174,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await evidence('roll', 'property')
   await link('property_has_address', 'property', 'normalized_address')
   const location = {
-    block: site.block || null,
-    lot: site.lot || null,
+    block: single(site.block),
+    lot: single(site.lot),
     township: null,
     range: null,
     section: null,
@@ -195,11 +205,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'SUBSTITUTE TRUSTEE DEED': "Trustee's Deed",
     'TRUSTEE DEED': "Trustee's Deed",
     'QUITCLAIM DEED': 'Quitclaim Deed',
+    'QUIT CLAIM DEED': 'Quitclaim Deed',
+    // Texas law counts an executor among the personal representatives of an estate.
+    'EXECUTOR DEED': 'Personal Representative Deed',
     'GIFT DEED': 'Gift Deed',
   }
-  // Listing, divorce and miscellaneous entries alone do not establish a conveyance.
+  // Listing, divorce and miscellaneous entries alone do not establish a conveyance. A correction, a partition or an
+  // assumption of a loan has no exact type here. A deleted or voided deed transferred nothing.
   const transfers = deeds
-    .filter((d) => types[clean(d.deedDescription)] && d.deedDt)
+    .filter((d) => types[clean(d.deedDescription)] && d.deedDt && !/DELET|VOID/i.test(d.deedType))
     .sort((a, b) => b.deedDt.localeCompare(a.deedDt))
   if (!transfers.length) throw noPublishedTransfer;
   for (const [index, d] of transfers.entries()) {

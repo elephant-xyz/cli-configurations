@@ -68,6 +68,16 @@ const fields = [
   'land_hstd_val', 'land_non_hstd_val', 'imprv_hstd_val', 'imprv_non_hstd_val', 'appraised_val', 'market_value',
 ]
 
+// The county's lot field can name several lots, or a part of one ("11-12", "5; 2&3"). Publish only one whole lot or
+// block. The legal description keeps the rest.
+function single(value) {
+  const text = clean(value)
+  const range = /^(\d+)-(\d+)$/.exec(text)
+  return /^(?:RES(?:ERVE)? )?(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/.test(text) && !/\dPT$/.test(text) && !(range && +range[1] < +range[2])
+    ? text
+    : null
+}
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const query = captures[0]?.request
@@ -95,11 +105,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // The export cuts the unit to five characters. Only the legal description says what such a unit is: "3-330" is
   // "UNT 3-3304" and "Q-293" is "UNT 293 BLD Q", but "BLDGD" is a building.
   let unit = clean(row.situs_unit).replace(/^# ?/, '').replace(' ', '-') || null
-  const legalUnit = /\bUNT ([A-Z0-9-]+)(?: |$)/.exec(clean(legal))?.[1]
-  const plain = (text) => text?.replace(/-/g, '')
+  // Complete it only from one unit, and with the same building when the legal description names one.
+  const named = (word) => [...clean(legal).matchAll(word)].map((m) => m[1])
+  const plain = (text) => text.replace(/-/g, '')
+  const units = named(/\bUNI?TS? ([A-Z0-9-]+)(?= |$)/g)
+  const buildings = named(/\bBLDG?S? ([A-Z0-9-]+)(?= |$)/g)
+  const whole = units.length !== 1 || buildings.length > 1 ? null
+    : !buildings.length || units[0].startsWith(buildings[0] + '-') ? units[0] : buildings[0] + '-' + units[0]
   if (/^(?:BL?DG?|BUIL|APT|UNI?T|STE|SUIT)/.test(unit)) unit = null
-  else if (row.situs_unit.length === 5)
-    unit = legalUnit?.startsWith(unit) ? legalUnit : legalUnit && plain(unit).includes(plain(legalUnit)) ? unit : null
+  else if (row.situs_unit.length === 5 && plain(unit) !== plain(units.join())) unit = whole?.startsWith(unit) ? whole : null
   const number = /^0*$/.test(row.situs_num) ? null : clean(row.situs_num)
   if (!row.situs_street || (unit && !/^[A-Z0-9-]+$/.test(unit)) ||
       // The lexicon accepts a missing number for a LandParcel only. Without number and suffix the name can be a subdivision,
@@ -135,7 +149,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('normalized_address', situs)
   await emit('property', property)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', { block: row.block || null, lot: row.tract_or_lot || null, township: null, range: null, section: null })
+  await emit('location', { block: single(row.block), lot: single(row.tract_or_lot), township: null, range: null, section: null })
   await link('property_has_location', 'property', 'location')
   await emit('file', { name: 'TCAD 2026 certified appraisal roll', original_url: url })
   await link('property_has_file', 'property', 'file')

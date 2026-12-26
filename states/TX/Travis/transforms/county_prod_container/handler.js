@@ -83,7 +83,9 @@ function companies(name) {
 function person(raw, surnameFirst) {
   const parts = raw.split(' ')
   if (parts.length < 2 || parts.length > 4 || parts.some((x) => !/^[A-Z]+$/.test(x)) ||
-      /\b(?:JR|SR|II|III|IV|L ?P|L ?C|P ?C|N ?A)\b/.test(raw)) return null
+      /\b(?:JR|SR|II|III|IV|L ?P|L ?C|P ?C|N ?A)\b/.test(raw) ||
+      // "DE LA CRUZ MARIA": it is not clear where the surname ends.
+      (surnameFirst && /^(?:DEL?|DELA|LAS?|LOS|EL|AL|VAN|VON|DER|DEN|DA|DI|DOS|DU|SAN|SANTA|SAINT|ST|MC|MAC|O)$/.test(parts[0]))) return null
   const title = (x) => x[0] + x.slice(1).toLowerCase()
   const last = surnameFirst ? parts.shift() : parts.pop()
   return {
@@ -100,7 +102,8 @@ function person(raw, surnameFirst) {
 
 // The people and companies of one party, as [type, value]. `more` is the second name line of the roll: it names the
 // next owner when the first line ends in "&". A care-of line or a unit says nothing about the owner.
-function parties(label, more, cut = false) {
+// `sure` tells whether the first and the second person's name order is certain.
+function parties(label, more, cut = false, sure = () => true) {
   const second = /^(?:%|C\/O|ATTN|APT|UNIT|STE)/.test(clean(more)) ? '' : clean(more)
   const joined = [clean(label), second].filter(Boolean).join(' ').replace(/\s*&$/, '')
   if (/\b(?:LLC|INC|CORP|LTD|LP|CORPORATION)\b|\bMORTGAGE$/.test(joined))
@@ -109,10 +112,20 @@ function parties(label, more, cut = false) {
   const [primary, ...others] = joined.split(' & ')
   if (others.length > 1) return []
   // Deed parties are cut to 30 characters: the last name can be incomplete.
-  const found = cut && !others.length ? [] : [person(primary, true)]
-  // The second person can lack a surname, or have it first. Only "MOLLY T WHITE" is clear.
-  if (!cut && /^[A-Z]+ [A-Z] [A-Z]{2,}$/.test(others[0] ?? '')) found.push(person(others[0], false))
+  const found = (cut && !others.length) || !sure(primary, 0) ? [] : [person(primary, true)]
+  // The second person can lack a surname, or have it first. Only "MARY T SAMPLE" is clear.
+  if (!cut && /^[A-Z]+ [A-Z] [A-Z]{2,}$/.test(others[0] ?? '') && sure(others[0], 1)) found.push(person(others[0], false))
   return found.filter(Boolean).map((value) => ['person', value])
+}
+
+// The county's lot field can name several lots, or a part of one ("11-12", "5; 2&3"). Publish only one whole lot or
+// block. The legal description keeps the rest.
+function single(value) {
+  const text = clean(value)
+  const range = /^(\d+)-(\d+)$/.exec(text)
+  return /^(?:RES(?:ERVE)? )?(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/.test(text) && !/\dPT$/.test(text) && !(range && +range[1] < +range[2])
+    ? text
+    : null
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -221,8 +234,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await evidence('roll', 'property')
   await link('property_has_address', 'property', 'normalized_address')
   const location = {
-    block: site.block || null,
-    lot: site.lot || null,
+    block: single(site.block),
+    lot: single(site.lot),
     township: null,
     range: null,
     section: null,
@@ -290,6 +303,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     (site.deedDt && !deeds.some((d) => d.deedDt === site.deedDt))
   )
     throw invalidSourceRecord;
+  // The roll writes its first owner surname first, but the second owner given name first, and an owner can move from one
+  // place to the other. A deed prints either order, and leaves out that an owner is a trustee.
+  const lines = roll.results.map((x) => [clean(x.name), clean(x.nameSecondary)])
+  const first = (line) => line.split(' & ')[0].replace(/ &$/, '')
+  const seconds = new Set(lines.flatMap(([name, more]) => [more, ...name.split(' & ').slice(1)]))
+  const qualified = new Set(
+    lines.filter(([name, more]) => !parties(name, more).length && !parties(more).some(([type]) => type === 'company')).flatMap(([name]) => [name, first(name)]),
+  )
+  const owned = new Set(lines.filter(([name, more]) => parties(name, more)[0]?.[0] === 'person').map(([name]) => first(name)))
+  const initialLast = /^[A-Z]{2,}(?: [A-Z]{2,})?(?: [A-Z]){1,2}$/
+  const surname = (name) => name.split(' ')[0]
+  const ordered = (name) =>
+    !seconds.has(name) &&
+    !/^[A-Z]+ [A-Z] [A-Z]{2,}$/.test(name) &&
+    (initialLast.test(name) || ![...owned].some((other) => other !== name && surname(other) === name.split(' ').at(-1)))
+  const onRoll = (name, place) => place === 1 || ordered(name)
+  const onDeed = (name, place) =>
+    place === 1 ? seconds.has(name) : ordered(name) && !qualified.has(name) && (owned.has(name) || initialLast.test(name))
   const known = new Map()
   async function write(found) {
     const actors = []
@@ -304,7 +335,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }
     return actors
   }
-  const owners = [...new Set(await write(parties(site.name, site.nameSecondary)))]
+  const owners = [...new Set(await write(parties(site.name, site.nameSecondary, false, onRoll)))]
   const delivery = /^(\d\S*) (.+)$/.exec(clean(site.addrDeliveryLine))
   let mail =
     site.addrState === 'TX' &&
@@ -336,11 +367,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'SUBSTITUTE TRUSTEE DEED': "Trustee's Deed",
     'TRUSTEE DEED': "Trustee's Deed",
     'QUITCLAIM DEED': 'Quitclaim Deed',
+    'QUIT CLAIM DEED': 'Quitclaim Deed',
+    // Texas law counts an executor among the personal representatives of an estate.
+    'EXECUTOR DEED': 'Personal Representative Deed',
     'GIFT DEED': 'Gift Deed',
   }
-  // Listing, divorce and miscellaneous entries alone do not establish a conveyance.
+  // Listing, divorce and miscellaneous entries alone do not establish a conveyance. A correction, a partition or an
+  // assumption of a loan has no exact type here. A deleted or voided deed transferred nothing.
   const transfers = deeds
-    .filter((d) => types[clean(d.deedDescription)] && d.deedDt)
+    .filter((d) => types[clean(d.deedDescription)] && d.deedDt && !/DELET|VOID/i.test(d.deedType))
     .sort((a, b) => b.deedDt.localeCompare(a.deedDt))
   if (!transfers.length) throw invalidSourceRecord;
   for (const [index, d] of transfers.entries()) {
@@ -374,7 +409,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await evidence('deeds', 'deed', deed)
     const participants = new Set()
     const actors = []
-    for (const raw of [d.buyer, d.seller]) actors.push(...await write(parties(raw, '', clean(raw).length >= 30)))
+    for (const raw of [d.buyer, d.seller])
+      if (!qualified.has(clean(raw))) actors.push(...await write(parties(raw, '', clean(raw).length >= 30, onDeed)))
     for (const actor of actors) {
       if (participants.has(actor.key)) continue
       participants.add(actor.key)
