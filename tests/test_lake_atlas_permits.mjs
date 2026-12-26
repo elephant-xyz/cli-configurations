@@ -160,6 +160,9 @@ test('Lake Atlas permit: site addresses', async () => {
     'UNKNOWN, CLERMONT, FL 34711': [null, null, null, null, null, null, 'CLERMONT', '34711'],
     '10 OAK ST UNIT & 5, CLERMONT, FL 34711': ['10', null, 'OAK', 'St', null, null, 'CLERMONT', '34711'],
     '10 LIBBY NO 3 RD, CLERMONT, FL 34711': ['10', null, 'LIBBY NO 3', 'Rd', null, null, 'CLERMONT', '34711'],
+    '10 OAK ST,\nCLERMONT, FL 34711\r\n': ['10', null, 'OAK', 'St', null, null, 'CLERMONT', '34711'],
+    "BERT'S RD, CLERMONT, FL 34711": [null, null, "BERT'S", 'Rd', null, null, 'CLERMONT', '34711'],
+    'US HIGHWAY 27 # # 994D, CLERMONT, FL 34711': [null, null, 'US HIGHWAY 27', null, null, '994D', 'CLERMONT', '34711'],
     '10 OAK ST': ['10', null, 'OAK', 'St', null, null, null, null],
     '2437 PRAIRIE DUNES, CLERMONT, FL 34711': ['2437', null, 'PRAIRIE DUNES', null, null, null, 'CLERMONT', '34711'],
   }

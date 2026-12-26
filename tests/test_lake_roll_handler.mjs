@@ -38,6 +38,7 @@ test('Lake roll_property: the address forms of the roll', async () => {
     ['SAMPLE OAK RD LOT 5', null, null, 'SAMPLE OAK', 'Rd', '5'], ['SAMPLE OAK', null, null, 'SAMPLE OAK', null],
     // The number of a road is not a unit.
     ['100 W OLD US HWY 441', '100', 'W', 'OLD US HWY 441', null], ['100 US HIGHWAY 27/441', '100', null, 'US HIGHWAY 27/441', null],
+    ['E ST', null, null, 'E', 'St'], ['100 E ST', '100', null, 'E', 'St'], ['100 AVENUE E', '100', null, 'AVENUE E', null], ['100 E MAIN', '100', 'E', 'MAIN', null],
     ['100 SAMPLE NO 3 RD', '100', null, 'SAMPLE NO 3', 'Rd'], ["100 SAM'S RD", '100', null, "SAM'S", 'Rd'],
   ]) for (const NO_BULDNG of [0, 1, null]) {
     const { files } = await roll({ PHY_ADDR1: line, NO_BULDNG })
@@ -50,6 +51,9 @@ test('Lake roll_property: without a clear street only the city and ZIP are writt
   for (const line of ['', '0 SAMPLE OAK RD', '100-110SAMPLE OAK RD', 'SAMPLE NE OAK RD', 'UNKNOWN RD', 'UNNAMED RD', 'UNNAMED DIRT RD', 'RD',
     'LOT 5 SAMPLE RD', 'LOT5 SAMPLE RD', 'N 0 SAMPLE RD', 'N OF LAKE SAMPLE RD', 'OFF SAMPLE RD', 'US HWY', 'SAMPLE AVE AND OAK RD', '100 SAMPLE A & B'])
     assert.deepEqual(at((await roll({ PHY_ADDR1: line })).files), [null, null, null, null, null, 'CLERMONT', '34711'], line)
+  // Only a unit of the second line belongs to the street.
+  for (const [PHY_ADDR2, unit] of [['UNIT 5', '5'], ['SAMPLE PLAZA', null]])
+    assert.deepEqual(at((await roll({ PHY_ADDR1: '100 SAMPLE OAK RD', PHY_ADDR2 })).files), ['100', null, 'SAMPLE OAK', 'Rd', unit, 'CLERMONT', '34711'])
   const none = { PHY_CITY: ' ', PHY_ZIPCD: 0 }
   assert.equal((await roll({ PHY_ADDR1: '', ...none })).reason, 'NO_LOCAL_ADDRESS')
   assert.deepEqual(at((await roll({ PHY_ADDR1: '100 SAMPLE OAK RD', ...none })).files), ['100', null, 'SAMPLE OAK', 'Rd', null, null, null])

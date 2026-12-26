@@ -14,6 +14,8 @@ test('Lake property page: what cannot be read of the address stays null', () => 
   for (const [location, legal, ...expected] of [
     ['100 SAMPLE OAK DR # # 5D<br />EUSTIS FL, 32726-1234', undefined, '100', 'SAMPLE OAK', 'Dr', '5D', 'EUSTIS', '32726', '1234'],
     ['SAMPLE OAK DR<br />EUSTIS FL, 32726', undefined, null, 'SAMPLE OAK', 'Dr', null, 'EUSTIS', '32726', null],
+    ['100 SAMPLE OAK DR<br />EUSTIS FL,', undefined, '100', 'SAMPLE OAK', 'Dr', null, 'EUSTIS', null, null],
+    ['100 SAMPLE OAK DR<br />FL, 32726', undefined, '100', 'SAMPLE OAK', 'Dr', null, null, '32726', null],
     ['100 SAMPLE OAK DR<br />EUSTIS FL, 32726', 'SAMPLE CONDO UNIT 7', '100', 'SAMPLE OAK', 'Dr', null, 'EUSTIS', '32726', null],
   ]) {
     const a = run(location, legal).files?.normalized_address

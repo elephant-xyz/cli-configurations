@@ -28,9 +28,9 @@ function readSitus($) {
     .split(/<br\s*\/?>/i)
     .map((line) => load(line).text().trim().toUpperCase().replace(/\s+/g, ' '))
     .filter(Boolean);
-  const [, city, zip, plusFour] =
-    parts.at(-1)?.match(/^([A-Z][A-Z .'\-]*?),?\s+FL,?\s*(\d{5})(?:-(\d{4}))?$/) || [];
-  const line = city && parts.length === 2 ? parts[0] : '';
+  const [place, city, zip, plusFour] =
+    parts.at(-1)?.match(/^(?:([A-Z][A-Z .'\-]*?),?\s+)?FL,?(?:\s*(\d{5})(?:-(\d{4}))?)?$/) || [];
+  const line = place && parts.length === 2 ? parts[0] : '';
   const address = situs(line, city, zip, plusFour ?? null, cell('Property Description:').text());
   if (!address.street_name && !address.city_name && !address.postal_code)
     return { reason: 'NO_LOCAL_ADDRESS' };
@@ -56,8 +56,10 @@ function situs(line, city, zip, plusFour, legal) {
   const bare = new RegExp('^(?!(?:[NS]?[EW] |[NS] )?(?:OLD )?(?:(?:STATE|COUNTY|US) )?(?:ROAD|RD|HIGHWAY|HWY) ).+ (?:' + suffixes.join('|') + ')(?: [NS]?[EW]| [NS])? [A-Z]?\\d+[A-Z]?$', 'i')
   if (at < 0 && tokens.length > 1 && (tokens.at(-1) === planned || bare.test(tokens.join(' ')))) unit = tokens.pop()
   const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/
-  const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null
-  const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null
+  // E ST and AVENUE E are named by the letter.
+  const lettered = tokens.length === 2 && (/^(?:ST|AVE)$/.test(tokens[1]) || /^AVE(?:NUE)?$/.test(tokens[0]))
+  const pre = tokens.length > 1 && !lettered && dir.test(tokens[0]) ? tokens.shift() : null
+  const post = tokens.length > 1 && !lettered && dir.test(tokens.at(-1)) ? tokens.pop() : null
   const suffix = suffixes.find(s => s.toUpperCase() === tokens.at(-1))
   if (suffix && tokens.length > 1) tokens.pop()
   const street = tokens.join(' ')
@@ -66,8 +68,8 @@ function situs(line, city, zip, plusFour, legal) {
       : street !== suffix?.toUpperCase() && !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)) ||
       !/^[A-Z0-9](?:[A-Z0-9 .'-]|(?<=\b(?:HIGHWAY|HWY) \d+)\/(?=\d))*$/.test(street) || !/[A-Z]/.test(street) ||
       /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street) ||
-      // The lexicon's own rule for street_name: no direction words, except in E ST.
-      !(suffix && /^[NESW]$/.test(street)) && /\b(?:NE|NW|SE|SW)\b|^[NESW]\b(?! [A-Z]\b)|^[NS] [EW]\b|[^\w'][NESW]$/.test(street))
+      // The lexicon's own rule for street_name: no direction words, except in E ST and AVENUE E.
+      !(suffix ? /^[NESW]$/ : /^AVE(?:NUE)? [NESW]$/).test(street) && /\b(?:NE|NW|SE|SW)\b|^[NESW]\b(?! [A-Z]\b)|^[NS] [EW]\b|[^\w'][NESW]$/.test(street))
     return local
   return {
     ...local, street_number: number, street_name: street, street_pre_directional_text: pre, street_post_directional_text: post,
