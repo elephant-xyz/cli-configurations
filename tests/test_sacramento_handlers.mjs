@@ -166,7 +166,7 @@ for (const [name, permit] of Object.entries({
 test('Sacramento permits services1: an address without a city or ZIP', async () => {
   const sample = { ...local, street_number: '100', street_name: 'SAMPLE OAK', street_suffix_type: 'Way' }
   for (const [place, city_name, postal_code] of [
-    ['', null, null], [', CA', null, null], [', SACRAMENTO, CA', 'SACRAMENTO', null], [', SACRAMENTO, CA 0', 'SACRAMENTO', null], [', SACRAMENTO, CA N/A', 'SACRAMENTO', null], [', CARMICHAEL, CA 95608', 'CARMICHAEL', '95608'],
+    ['', null, null], [', CA', null, null], [', SACRAMENTO, CA', 'SACRAMENTO', null], [', SACRAMENTO, CA 0', 'SACRAMENTO', null], [', SACRAMENTO, CA N/A', 'SACRAMENTO', null], [', CARMICHAEL, CA 95608', 'CARMICHAEL', '95608'], [', N HIGHLANDS, CA 95660', 'N HIGHLANDS', '95660'],
   ]) assert.deepEqual((await services1('100 Sample Oak WAY', place)).files?.normalized_address, { ...sample, city_name, postal_code }, place)
   assert.deepEqual((await services1('100 Sample Oak WAY', ', UNIT A, CA')).files.normalized_address, { ...sample, unit_identifier: 'A', city_name: null, postal_code: null })
   for (const unit of ['4,5,6', '4,5,B', '19'])
