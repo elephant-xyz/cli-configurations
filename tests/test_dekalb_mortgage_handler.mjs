@@ -260,6 +260,8 @@ test('refuses a scan of another recording', async () => {
   // An unreadable stamp and a reference to the listed deed behind it, and a filing time before the stamp.
   assert.equal(await run(deed(), { stamp: (n) => `2026O00002 DEED BOOK 32937 PG ${317 + n} 2026000001 DEED BOOK 32937 PG ${317 + n}` }), 'reject RECORDING_STAMP_MISMATCH')
   assert.equal((await run(deed(), { stamp: (n) => `Filed and Recorded: 12/23/2026 10:01:00 AM 2026000001 DEED BOOK 32937 PG ${317 + n}` })).loan?.loan_amount, 374155)
+  for (const before of ['Page 1 of 4', '1 of 4', 'Filed and Recorded: 12/23/2026 10:01:00AM'])
+    assert.equal((await run(deed(), { stamp: (n) => `${before} 2026000001 DEED BOOK 32937 PG ${317 + n}` })).loan?.loan_amount, 374155, before)
   for (const lead of ['Correction of ', 'Instrument No. ', 'No.: ', 'See deed ', '2026 000099 DEED BOOK 32937 PG 317 Correction of ', '2026-000099 '])
     assert.equal(await run(deed(), { stamp: (n) => (n ? '' : lead) + `2026000001 DEED BOOK 32937 PG ${317 + n}` }), 'reject RECORDING_STAMP_MISMATCH', lead)
   assert.equal(await run(deed(), { stamp: (n) => ['2026000001', '2026 000099'].map((v) => `${v} DEED BOOK 32937 PG ${317 + n}`) }), 'reject RECORDING_STAMP_MISMATCH')

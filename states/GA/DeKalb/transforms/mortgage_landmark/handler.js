@@ -226,7 +226,7 @@ const STAMP = /\b(\d{4}\W{0,3}\d{6}|\d{8,}) DEED BOOK (\d+) (?:PG|PAGE) (\d+)\b/
 // another deed, unless the page has a stamp of its own.
 const stamped = (t) => {
   const found = [...t.matchAll(STAMP)]
-  const lead = t.slice(0, found[0]?.index).replace(/Filed and Recorded:?|\d\d?\/\d\d?\/\d{4}|\d\d?:\d\d(?::\d\d)?(?: [AP]M)?/gi, '')
+  const lead = t.slice(0, found[0]?.index).replace(/Filed and Recorded:?|\d\d?\/\d\d?\/\d{4}|\d\d?:\d\d(?::\d\d)?(?: ?[AP]M)?|\b(?:Page )?\d{1,3} of \d{1,3}\b/gi, '')
   return found.length && /^(?:[\W_]|Page\b|\w\b|\d{1,3}\b)*$/i.test(lead) ? found.map((m) => [m[1].replace(/\W/g, ''), +m[2], +m[3]].join('/')) : []
 }
 const oneDigitOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length < 2
