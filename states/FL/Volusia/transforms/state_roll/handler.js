@@ -59,11 +59,11 @@ function address(r) {
     route_number: null,
   }
   // (PAPER) marks a platted street that was never built. A second house number may follow: 98 IVY LN & 90.
-  const line = clean(clean(r.PHY_ADDR1) + (/^\s*(?:(?:UNIT|UT|APT|STE|SUITE)\b|#)/i.test(r.PHY_ADDR2) ? ' ' + r.PHY_ADDR2 : ''))
+  const line = clean(clean(r.PHY_ADDR1) + (/^\s*(?:(?:UNIT|UT|APT|STE|SUITE)(?![A-Z])|#)/i.test(r.PHY_ADDR2) ? ' ' + r.PHY_ADDR2 : ''))
     .toUpperCase()
     .replace(' (PAPER)', '')
-    .replace(/(?<=^\d(?!.* (?:UNIT|UT|APT|STE|SUITE) ).* [A-Z]+) & \d\S*$/, '')
-  const labelled = / (?:(?:UNIT|UT|APT|STE|SUITE) (?:# ?)?|# ?)([A-Z0-9]+(?:(?:-| ?[&,/] ?)[A-Z0-9]+)*)$/.exec(line)
+    .replace(/(?<=^\d(?!.* (?:(?:UNIT|UT|APT|STE|SUITE) |#)).* [A-Z]+) & \d\S*$/, '')
+  const labelled = / (?:(?:UNIT|UT|APT|STE|SUITE)(?: (?:# ?)?|(?=\d))|# ?)([A-Z0-9]+(?:(?:-| ?[&,/] ?)[A-Z0-9]+)*)$/.exec(line)
   const [, no, pre, rest] = /^(?:(0+|[1-9]\d*[A-Z]?) )?(?:(N|NE|E|SE|S|SW|W|NW) )?(.*)$/.exec(
     line.slice(0, labelled?.index),
   )

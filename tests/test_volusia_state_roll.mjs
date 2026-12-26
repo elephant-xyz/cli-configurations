@@ -155,6 +155,8 @@ for (const [line, change, expected] of [
   ['100 SAMPLE OAK DR APT #2', {}, { street_number: '100', street_name: 'SAMPLE OAK', unit_identifier: '2' }],
   [undefined, {}, { street_name: null }],
   ['', { PHY_ADDR2: 'UNITED SAMPLE BUILDING' }, { street_name: null }],
+  ['100 SAMPLE OAK DR', { PHY_ADDR2: 'APT5' }, { street_name: 'SAMPLE OAK', unit_identifier: '5' }],
+  ['100 SAMPLE OAK DR', { PHY_ADDR2: '# A & 3' }, { street_name: 'SAMPLE OAK', unit_identifier: 'A & 3' }],
   ['100 SAMPLE OAK DR UNIT A & 3', {}, { street_name: 'SAMPLE OAK', unit_identifier: 'A & 3' }],
   ['100 SAMPLE OAK DR UNIT N/A', {}, { street_name: 'SAMPLE OAK', unit_identifier: null }],
   ['100 SAMPLE OAK DR UNIT UNASSIGNED', {}, { street_name: 'SAMPLE OAK', unit_identifier: null }],
