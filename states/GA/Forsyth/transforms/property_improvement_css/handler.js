@@ -22,6 +22,13 @@ function localDay(value) {
   const hours = t >= sunday(2, 8, 7) && t < sunday(10, 1, 6) ? 4 : 5
   return new Date(t - hours * 3600000).toISOString().slice(0, 10)
 }
+// The old system called the address of the work "Billing". Its numbers have no dashes.
+// In the new system, since June 2020, people choose the type: it can be a real billing address.
+const oldBilling = (r) =>
+  upper(r.MainAddressInfo.AddressType) === 'BILLING' &&
+  /^[A-Z]*\d+$/.test(r.PermitNumber) &&
+  r.IssueDate < '2020-06' &&
+  clean(r.MainParcelNumber)
 function address(r) {
   const a = r.MainAddressInfo
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
@@ -31,7 +38,7 @@ function address(r) {
   if (
     !a ||
     a.AddressProtected ||
-    upper(a.AddressType) !== 'LOCATION' ||
+    (upper(a.AddressType) !== 'LOCATION' && !oldBilling(r)) ||
     a.POBox ||
     a.RuralRoute ||
     clean(a.AddressLine3) ||
@@ -81,7 +88,7 @@ function address(r) {
     street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    city_name: upper(a.City),
+    city_name: upper(a.City).replace(/,? GA$/, ''),
     state_code: upper(a.State),
     postal_code: postal_code || null,
     plus_four_postal_code: plus || null,
