@@ -5,9 +5,10 @@ const tidy = (s) =>
 const upper = (s) => tidy(s).toUpperCase()
 function street(line) {
   const tokens = upper(line).replace(/\./g, '').split(' ')
-  const street_number = tokens.shift()
+  // Vacant land has a street but no number, or the number 0.
+  const street_number = /^\d+[A-Z]?$/.test(tokens[0]) ? tokens.shift().replace(/^0$/, '') || null : null
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(street_number) ||
+    (street_number !== null && !/^[1-9]\d*[A-Z]?$/.test(street_number)) ||
     !tokens.length ||
     !/[A-Z]/.test(tokens.join('')) ||
     /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(
@@ -44,6 +45,9 @@ function street(line) {
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
   if (!tokens.length || tokens.some(dir)) throw invalidSourceRecord
+  // Without a number only a suffix or a highway number shows that this is a street.
+  if (!street_number && !hasSuffix && !/^(?:(?:STATE )?(?:HIGHWAY|HWY|ROUTE) \d+|I-\d+)$/.test(tokens.join(' ')))
+    throw invalidSourceRecord
   return {
     street_number,
     street_name: tokens.join(' '),
@@ -68,7 +72,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const p = data.features?.[0]?.attributes
   if (data.error || data.exceededTransferLimit || data.features?.length !== 1 ||
       data.spatialReference?.wkid !== 4326 || p?.PARCELID !== id ||
-      p.PROPCARD !== 'https://publicaccess.claytoncountyga.gov/Datalets/Datalet.aspx?mode=&UseSearch=no&pin=' + encodeURIComponent(id) ||
+      // The link drops the last letter of a few parcel numbers.
+      ![id, id.replace(/[A-Z]$/, '')].some((pin) =>
+        p.PROPCARD === 'https://publicaccess.claytoncountyga.gov/Datalets/Datalet.aspx?mode=&UseSearch=no&pin=' + encodeURIComponent(pin)) ||
       !Number.isSafeInteger(p.OBJECTID) || p.OBJECTID <= 0)
     throw invalidSourceRecord
   const where = parcel.request.multiValueQueryString?.where
@@ -83,18 +89,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   const city = upper(p.SITECITY)
   const zip = tidy(p.SITEZIP5)
-  // UNIT is paired with LOT in the assessor's subdivision data. It can
-  // contain a plat phase even for detached homes. Do not infer a suite
-  // from it. Require a corroborated street and refuse ambiguous units.
-  const unit = upper(p.UNIT)
-  const platPhase = upper(p.LANDUSED) === 'RESIDENTIAL 1 FAMILY' &&
-    /^LOT [0-9]+[A-Z]?$/.test(upper(p.LOT)) &&
-    /^(?:UNIT |PH(?:ASE)? ?)(?:[0-9]+[A-Z]?|[IVX]+)$/.test(unit)
+  // UNIT is paired with LOT in the assessor's subdivision data. It names the
+  // plat section, not a suite. Only a condominium's UNIT can be a real one.
+  const ambiguousUnit = /CONDO/.test(upper(p.LANDUSED)) && upper(p.UNIT)
   const full = upper(p.SITEADDRES)
   const streetName = upper(p.STREETNAME)
   const number = upper(p.STREETNO)
-  if (!number || !streetName || (unit && !platPhase) ||
-      full !== number + ' ' + streetName ||
+  // STREETNAME holds 20 characters. The full address goes on.
+  const printed = tidy(number + ' ' + streetName)
+  if (!streetName || ambiguousUnit ||
+      !(full === printed || (streetName.length >= 19 && full.startsWith(printed))) ||
       (zip && !/^3\d{4}$/.test(zip)) ||
       (city && (!/^[A-Z][A-Z '-]+$/.test(city) || /^(UNKNOWN|NONE|NULL|TBD|VACANT|NA)$/.test(city))))
     throw invalidSourceRecord
@@ -109,7 +113,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     route_number: null,
     unit_identifier: null,
   }
-  if (address.street_number !== number) throw invalidSourceRecord
+  if ((address.street_number ?? '') !== number.replace(/^0$/, '')) throw invalidSourceRecord
   const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
