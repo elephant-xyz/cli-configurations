@@ -161,3 +161,75 @@ test('the row of another account is refused', async () => {
   assert.equal((await transform('tax_wcad', { certified: roll({ quickrefid: 'R000002' }) })).reason, 'INVALID_SOURCE_EVIDENCE')
   assert.equal((await transform('sales_history_wcad', { parcel: layer({}), sales: deeds({ quickrefid: 'R000002', deeddate: '2020-05-01T00:00:00.000' }) })).reason, 'INVALID_SOURCE_EVIDENCE')
 })
+
+const version = { permitid: '1', adhoctaxyear: '2025', permitnumber: 'P-1', quickrefid: 'R000001', issuedate: '2025-01-02T00:00:00.000',
+  permittypecode: 'REM', permitdesc: 'REMODEL', permitstatuscode: 'A', amount: '5', situsaddress: '100 MAPLE DR, TAYLOR, TX  76574' }
+const permitOf = (...versions) => runHandler('TX/Williamson/transforms/property_improvement_permits', { permit: {
+  request: { method: 'GET', url: 'https://data.wcad.org/resource/fqhf-gyjx.json', multiValueQueryString: { permitid: ['1'] } },
+  body: versions.map((v) => ({ ...version, ...v })) } }, { captures: { request_identifier: '1' } })
+
+test('a permit without a real number keeps its other facts', async () => {
+  for (const permitnumber of ['.', 'SEP', '0000', 'conv-null', undefined]) {
+    const { files } = await permitOf({ permitnumber, issuingagencydescription: 'EXAMPLE CITY' })
+    assert.equal(files.property_improvement.permit_number, null)
+    assert.equal(files.property_improvement.permit_issue_date, '2025-01-02')
+    assert.equal(files.file.name, 'WCAD Building Permits - EXAMPLE CITY')
+  }
+})
+
+test('a fact on which the versions of a permit disagree is left out', async () => {
+  const facts = async (...versions) => {
+    const { files } = await permitOf(...versions)
+    const p = files.property_improvement
+    return [p.permit_number, p.permit_issue_date, p.improvement_action, files.parcel?.parcel_identifier, files.normalized_address.street_name]
+  }
+  const all = ['P-1', '2025-01-02', 'Alteration', 'R000001', 'MAPLE']
+  const without = (i) => all.map((v, at) => (at === i ? [null, null, null, undefined, null][i] : v))
+  const both = async (change, expected) => {
+    assert.deepEqual(await facts({}, change), expected)
+    assert.deepEqual(await facts(change, {}), expected)
+  }
+  await both({}, all)
+  await both({ permitnumber: 'P-2' }, without(0))
+  await both({ issuedate: '2025-01-03T00:00:00.000' }, without(1))
+  await both({ permittypecode: 'NS' }, without(2))
+  await both({ quickrefid: 'R000002' }, without(3))
+  await both({ situsaddress: '100 OAK DR, TAYLOR, TX  76574' }, without(4))
+  // Nothing of these is published.
+  await both({ amount: '6', permitstatuscode: 'I' }, all)
+  // The newest year states the address.
+  await both({ adhoctaxyear: '2024', situsaddress: '100 OAK DR, TAYLOR, TX  76574' }, all)
+  await assert.rejects(facts({}, { permitid: '2' }))
+})
+
+test('a permit of a business account has no parcel', async () => {
+  const { files, links } = await permitOf({ quickrefid: 'P000001' })
+  assert.deepEqual([files.parcel, links.some((l) => l.includes('parcel')), files.property_improvement.permit_number], [undefined, false, 'P-1'])
+})
+
+test('a permit is written with the part of its address that can be read', async () => {
+  for (const [situsaddress, expected] of Object.entries({
+    '100 MAPLE DR, TAYLOR, TX  76574': ['100', 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
+    '100 MAPLE DR, TAYLOR, TX': ['100', 'MAPLE', 'Dr', null, null, 'TAYLOR', null],
+    '100 1/2 MAPLE DR, TAYLOR, TX  76574': ['100 1/2', 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
+    '7TH/8TH ST E, TAYLOR, TX  76574': [null, null, null, null, null, 'TAYLOR', '76574'],
+    '458/459 CR COUPLAND, TX 78615': [null, null, null, null, null, 'COUPLAND', '78615'],
+    'EXAMPLE MALL, TAYLOR, TX  76574': [null, null, null, null, null, 'TAYLOR', '76574'],
+    'HIGH MAPLE, TAYLOR, TX  76574': [null, 'HIGH MAPLE', null, null, null, 'TAYLOR', '76574'],
+    'PR 901, TAYLOR, TX  76574': [null, 'PR 901', null, null, null, 'TAYLOR', '76574'],
+    '100 PARK, HUTTO, TX  78634': ['100', 'PARK', null, null, null, 'HUTTO', '78634'],
+    '100 183 HWY S, LEANDER, TX  78641': ['100', 'HWY 183', null, 'S', null, 'LEANDER', '78641'],
+    '100 MAPLE DR TAYLOR, TX 76574': ['100', 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
+    '100 LAZY S RD, TAYLOR, TX  76574': ['100', null, null, null, null, 'TAYLOR', '76574'],
+    '100 MAPLE DR #E-89, TAYLOR, TX  76574': ['100', 'MAPLE', 'Dr', null, 'E-89', 'TAYLOR', '76574'],
+    '100 MAPLE DR, UNIT #204,  DRIVE B, TAYLOR, TX  76574': ['100', 'MAPLE', 'Dr', null, '204', 'TAYLOR', '76574'],
+    '100 MAPLE DR, HNGR #F6, TAYLOR, TX  76574': ['100', 'MAPLE', 'Dr', null, 'HNGR F6', 'TAYLOR', '76574'],
+    '100 MAPLE DR, UNIT #3-A,4-B, TAYLOR, TX  76574': ['100', 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
+  })) {
+    // The description names a unit, but the line names several.
+    const { files: { normalized_address: a } } = await permitOf({ situsaddress, permitdesc: situsaddress.includes('3-A') ? 'STE 115 - SIGN' : 'REMODEL' })
+    assert.deepEqual([a.street_number, a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier, a.city_name, a.postal_code],
+      expected, situsaddress)
+  }
+  assert.equal((await permitOf({ situsaddress: undefined })).files.normalized_address.street_name, null)
+})
