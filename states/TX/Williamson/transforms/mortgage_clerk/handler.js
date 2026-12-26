@@ -166,8 +166,8 @@ function situs(readings) {
     (upper(m[1]).match(/[A-Z]{4,}/g) ?? []).every((w) => said.includes(w) || oneOff(w, 'WILLIAMSON')))) return null
   // The Clerk also records deeds of land that lies elsewhere.
   const counties = [
-    /\bproperty located in (?:the )?(?:County (?:\[[^\]]*\] )?)?of ([A-Z]{4,})/gi,
-    /\b([A-Z]+) County, Texas["”') (*]{1,6}(?:the )?["“'(]{0,2}Property/gi,
+    /\b(?:property located in (?:the )?|in (?:the )?County (?:\[[^\]]*\] )?)of ([A-Z]{4,})/gi,
+    /\b([A-Z]+) County,? (?:State of )?Texas["”') (*]{1,6}(?:the )?["“'(]{0,2}Property/gi,
     /\b([A-Z]+) County, Texas[;.,]* (?:The Real Property or its address.{0,8}|(?:and )?(?:more )?)commonly known as/gi,
   ].flatMap((re) => matches(readings, re))
   if (counties.some((c) => upper(c) !== 'WILLIAMSON')) delete found[0].site.county_name
@@ -187,7 +187,7 @@ function date(raw) {
 const dates = (readings, lead, tail = '') => matches(readings, new RegExp(lead + DATE + tail, 'gi')).map(date)
 
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
-const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3})+|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
+const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
 // The sentence that states what this deed's own note owes, in the two forms that the deeds use.
 const OWED = new RegExp(
   '(?:\\bN[oa]te\\W{0,2}to[ -]pay Lender|\\bThe Note \\w{5,6} that Borrower owes Lender|\\bBorrower owes Lender ?the principal sum of)' +
@@ -259,17 +259,19 @@ function named(readings, re) {
   const longest = names.reduce((a, b) => (key(b).length > key(a).length ? b : a), '')
   return names.length > 1 && names.every((v) => key(longest).startsWith(key(v))) ? longest : null
 }
-// MERS is a nominee, never the lender.
-const LENDER = /\bLender\W{1,4}is ((?!an? |MERS\b|Mortgage Electronic )[^"]{2,110}?)(?: ?\. (?:[A-Z]\.){2,4}|\.* [A-Z]{1,3}(?= Initials))?[.,; ]* (?:Initials\W* )?(?:Lender is an?\b|TEXAS ?-)|\bSecurity Instrument is given to (?:the )?((?!MERS\b|Mortgage Electronic )[^"]{2,110}?),?(?: and)? whose address is/gi
+// MERS is a nominee, never the lender. The deed may also be given to the trustee or another nominee.
+const LENDER = /\bLender\W{1,4}is ((?!an? |MERS\b|Mortgage Electronic )[^"]{2,110}?)(?: ?\. (?:[A-Z]\.){2,4}|\.* [A-Z]{1,3}(?= Initials))?[.,; ]* (?:Initials\W* )?(?:Lender is an?\b|TEXAS ?-)|\bSecurity Instrument is given to (?:the )?((?!MERS\b|Mortgage Electronic )(?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is(?![^"]{0,150}?\b(?:trustee|nominee|beneficiary)\b)/gi
 const TRUSTEE = /\bTrustee\W{1,4}is ((?!an? )[^"\d]{2,110}?)[.,; ]* (?:\W{0,3}\S{4,10} address is|The )/gi
 
 // The earliest title phrase decides, on page one or else, after a cover sheet, on page two. Without any it is
 // a loan, as the Clerk listed it. "Deed of Trust Recording/Recorded" labels a line or a cover sheet.
 const DEED = '(?:DEED\\W?OF ?TRUST|SECURITY INSTRUMENT)'
 const CHANGE = '(?:RENEWAL|EXTENSION|MODIFICATION)(?:(?:,? (?:AND|&)|,) (?:RENEWAL|EXTENSION|MODIFICATION))*'
+const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION)'
 const TITLE = new RegExp(
-  '\\b(?:((?:' + CHANGE + '|ASSIGNMENT|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION) (?:OF|TO) (?:THE )?(?:NOTE AND (?:THE )?)?' + DEED + '|' + DEED +
-    ' (?:MODIFICATION|AMENDMENT)|' + CHANGE + ' (?:AGREEMENT|OF (?:[A-Z]+ ){0,4}?LIENS?))|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
+  '\\b(?:(' + EARLIER + ' (?:(?:OF|TO) (?:THE )?(?:NOTE (?:AND|&) (?:THE )?)?' + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
+    '|SUBORDINATION) AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)' +
+    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
   'i',
 )
 const ENGINES = ['vision', 'livetext', 'tesseract']
@@ -282,20 +284,23 @@ function title(pages) {
 }
 // The Clerk prints number, page and page count on every page, and the number in the first page's stamp.
 const HEAD = /\b(\d{10}) Page (\d+) of (\d+)\b/gi
-const FIRST = /(?:\bRECORDED|\bFee: ?\$ ?[\d,.]+) (\d{10})\b/gi
+const FIRST = /\b(?:(?<=ELECTRONICALLY RECORDED\W{0,3})|(?=\d{10}\b.{0,70}?\bTotal Pages: ?\d))(\d{10})\b/gi
 const heads = (page, i) => Object.values(page).map((t) => new Set([...text(t).matchAll(i ? HEAD : FIRST)].map((m) => m.slice(1).join('/')))).filter((s) => s.size)
 const oneDigitOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length < 2
 // One engine may misread a digit of it, the other may not.
 const foreign = (pages, number, count) => pages.some((p, i) => {
   const listed = i ? [number, i + 1, count].join('/') : number
   const read = heads(p, i)
-  return read.some((s) => s.size > 1) || (read.length && !(read.some((s) => s.has(listed)) && read.every((s) => oneDigitOff([...s][0], listed))))
+  // Page one needs its stamp. A number in the text is only a reference to another deed.
+  return (!i && !read.length) || read.some((s) => s.size > 1) || (read.length && !(read.some((s) => s.has(listed)) && read.every((s) => oneDigitOff([...s][0], listed))))
 })
 // One text per engine, without the page headers. A page without a header may belong to another deed.
 const read = (pages) => ENGINES
   .filter((engine) => pages.some((p) => text(p[engine])))
   .map((engine) => text(pages.map((p, i) => (i && !heads(p, i).length ? '' : text(p[engine]).replace(HEAD, ''))).join(' ')).replace(/[“”]/g, '"').replace(/[*+•＊:_\s]{4,}/g, ' ').replace(/[_\s]+/g, ' '))
-function terms(readings, recorded) {
+function terms(all, recorded) {
+  // "This Note is given in renewal and extension of Borrower's note dated ..." goes on with the earlier note.
+  const readings = all.map((t) => t.replace(/\bin (?:\w+ )?(?:renewal|extension)\b.{0,600}/gi, ' '))
   const amount = principal(readings)
   // The same date must stand once more: read by the other engine, or at another place of the deed.
   const twice = (value) => (value && dates(readings, '').filter((d) => d === value).length > 1 ? value : null)
@@ -368,8 +373,7 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   const pages = ocr(readCaptureBytes('document'), { engines: true, pages: 4 })
   if (!pages.length || pages.length !== Math.min(4, index.count)) return reject('INCOMPLETE_SCAN')
   // The Clerk's stamp ties the scan to the listed deed.
-  const front = Object.values(pages[0]).map(text)
-  if (!front.some((t) => t.includes(index.number)) || foreign(pages, index.number, index.count)) return reject('RECORDING_STAMP_MISMATCH')
+  if (foreign(pages, index.number, index.count)) return reject('RECORDING_STAMP_MISMATCH')
   const readings = read(pages)
   // The Clerk files changes of earlier deeds under the same kind.
   const kind = title(pages)
