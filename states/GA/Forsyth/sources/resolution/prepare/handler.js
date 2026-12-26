@@ -71,27 +71,35 @@ function clerk(tools) {
     if (!match && /your search did not return any results/i.test(body)) return { result, items: [] }
     if (!match || match[1] !== match[2]) throw Error('Incomplete clerk search')
     const items = []
+    const other = {}
     let total = 0
     table('#ctl00_cphMain_lrrgResults_cgvResults tr').each((_, el) => {
       const cells = table(el).children('td')
       if (cells.length < 14 || cells.eq(2).text().trim() === 'Index') return
       total++
       const cell = (n) => cells.eq(n).text().trim()
-      if (cell(2) !== 'GLR' || cell(5) !== 'SD') return
+      // The search asks for security deeds only, so a row without its class is one too. Any other class is left out and logged.
+      if (!['GLR', ''].includes(cell(2)) || !['SD', ''].includes(cell(5))) {
+        const kind = cell(2) + '/' + cell(5)
+        other[kind] = (other[kind] ?? 0) + 1
+        return
+      }
       const ref = cell(10).replace(/\s/g, '')
       const pos = /Image\$(\d+)/.exec(cells.eq(13).find('a').attr('href') || '')
-      if (!pos || !cell(3).startsWith(date) || !/^\d+\/\d+$/.test(ref))
-        throw Error('Missing image or inconsistent recording date')
+      if (!cell(3).startsWith(date) || !/^\d+\/\d+$/.test(ref)) throw Error('Inconsistent recording date or reference')
       const [book, page] = ref.split('/')
-      const row = { date: cell(3).split(/\s/)[0], book, page, pages: parseInt(cell(13), 10) }
+      const row = { date: cell(3).split(/\s/)[0], book, page, pages: (pos && parseInt(cell(13), 10)) || null }
       check(row)
-      items.push({ row, position: pos[1] })
+      items.push({ row, position: pos?.[1] })
     })
     if (total !== Number(match[2])) throw Error('Incomplete clerk table ' + total + ' of ' + match[2])
+    if (Object.keys(other).length) tools.logger?.info?.('Forsyth ' + day + ' left out rows of other classes ' + JSON.stringify(other))
     return { result, items }
   }
   return { daily, post, visit, viewer, load }
 }
+// The Clerk lists some deeds without a page count or an image. They are listed too, with `pages: null`, so that only
+// their own download can fail and not the whole day.
 function check(row) {
   if (
     !row ||
@@ -99,8 +107,7 @@ function check(row) {
     typeof row.date !== 'string' ||
     !/^\d\d\/\d\d\/\d{4}$/.test(row.date) ||
     ![row.book, row.page].every((x) => typeof x === 'string' && /^\d{1,6}$/.test(x)) ||
-    !Number.isInteger(row.pages) ||
-    row.pages < 1
+    (row.pages !== null && !(Number.isInteger(row.pages) && row.pages > 0))
   )
     throw Error('Expected intact dated clerk row')
   const [month, day, year] = row.date.split('/')
@@ -134,9 +141,10 @@ export async function fetch({ input, params = {}, tools }) {
   const { daily, post, load, visit, viewer } = clerk(tools)
   const { result, items } = await daily(day)
   const matches = items.filter(({ row }) => row.book === input.book && row.page === input.page)
-  if (matches.length !== 1 || matches[0].row.pages !== input.pages)
+  if (matches.length !== 1 || (input.pages && matches[0].row.pages !== input.pages))
     throw Error('Missing, ambiguous or conflicting security deed')
   const { row: record, position } = matches[0]
+  if (!position) throw Error('The Clerk shows no image of this deed')
   const view = await post(result, {
     __EVENTTARGET: 'ctl00$cphMain$lrrgResults$cgvResults',
     __EVENTARGUMENT: 'Image$' + position,
@@ -147,8 +155,10 @@ export async function fetch({ input, params = {}, tools }) {
   if (
     !v('#PrintAllPages').length ||
     !/^[a-f\d-]{36}$/i.test(key) ||
-    pages?.length !== record.pages ||
-    !pages.every((x) => /^\d+$/.test(x))
+    !pages ||
+    (record.pages && pages.length !== record.pages) ||
+    !pages.every((x) => /^\d+$/.test(x)) ||
+    new Set(pages).size !== pages.length
   )
     throw Error('Deed viewer does not expose a complete public PDF')
   // The guest Print All Pages preview generates a PDF in the session.
@@ -158,7 +168,7 @@ export async function fetch({ input, params = {}, tools }) {
   if (pdf.type !== 'application/pdf') throw Error('No public PDF returned')
 
   await tools.capture.save(
-    ['sd', record.book, record.page, record.pages, day.replace(/-/g, '')].join('-'),
+    ['sd', record.book, record.page, pages.length, day.replace(/-/g, '')].join('-'),
     pdf,
   )
 }
