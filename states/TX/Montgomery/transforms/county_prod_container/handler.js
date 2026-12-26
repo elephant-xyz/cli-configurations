@@ -167,7 +167,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         x.confidentialName ||
         !/^\d{4}$/.test(x.pYear) ||
         x.propType !== 'R' ||
-        x.primarySitus !== 1 ||
         x.inactive !== 0 ||
         x.active !== 'Yes',
     )
@@ -175,72 +174,53 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
   const year = Math.max(...roll.map((x) => Number(x.pYear)))
   const owners = roll.filter((x) => Number(x.pYear) === year)
-  const current = owners[0]
-  // Use only MCAD's property address, from its component fields. The formatted line must agree with them.
+  // Several owners give one row each. A value on which their rows disagree is unknown.
+  const current = Object.fromEntries(
+    Object.entries(owners[0]).map(([k, v]) => [k, owners.every((x) => clean(x[k]) === clean(v)) ? v : null]),
+  )
+  // Use only MCAD's property address, from its component fields. A part that is missing or unclear stays null.
   function situsOf(x) {
-    const [number, prefix, name, suffix, secondary, city, state, zip] = [
-      x.streetNum, x.streetPrefix, x.streetName, x.streetSuffix, x.streetSecondary, x.city, x.state, x.zip,
-    ].map(clean)
-    // The unit field can hold the direction after the street ("LOOP 336" "E").
+    let [number, prefix, name, suffix, secondary, city, zip, primary, full] = [
+      x.streetNum, x.streetPrefix, x.streetName, x.streetSuffix, x.streetSecondary, x.city, x.zip, x.streetPrimary, x.fullSitus,
+    ].map((v) => clean(x.primarySitus === 1 ? v : null))
     const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
-    const post = direction.test(secondary) ? secondary : ''
-    const street = [number, prefix, name, suffix].filter(Boolean).join(' ')
+    // The county also prints the street and the whole address. A part that they dispute is unknown.
+    const line = [number, prefix, name, suffix].filter(Boolean).join(' ')
+    const [printed, ...place] = full.split(/ ?, ?/)
+    const street = (!primary || primary === line) && (!full || [line, clean(line + ' ' + secondary)].includes(printed))
+    const placed = !full || place.join() === [city, clean(x.state), zip].filter(Boolean).join()
+    // The first unit field can hold the direction after the street ("LOOP 336" "E").
+    const post = direction.test(secondary) ? secondary : null
+    const unit = (!post && secondary) || clean(x.primarySitus === 1 ? x.condoUnit || x.mhSpaceNum : null)
+    if (/^0*$/.test(number)) {
+      // Nothing says that a name alone is a street. It can hold the house number ("29135 FM 2978") or the subdivision.
+      const [, first, rest] = /^(\d{3,}) ((?!(?:FM|HIGHWAY|HWY|LOOP)$)[A-Z].+)$/.exec(name) ?? []
+      if (first && !suffix) [number, name] = [first, rest]
+      else if (!suffix && !post && !/^(?:FM|HIGHWAY|HWY|US HIGHWAY|LOOP|INTERSTATE) ?\d+$/.test(name) &&
+        ((!city && !zip) || clean(x.legalDescription).includes(name))) name = ''
+    }
     const type = suffixes.find((s) => s.toUpperCase() === suffix)
-    const postal = /^(?!00000|99999)(\d{5})(?:-(\d{4}))?$/.exec(zip)
-    if (
-      !/^(?:\d+[A-Z]?)?$/.test(number) ||
-      (prefix && !direction.test(prefix)) ||
-      !/^[A-Z0-9 .'-]*[A-Z][A-Z0-9 .'-]*$/.test(name) ||
-      [name, city].some((v) => placeholder.test(v)) ||
-      // The lexicon accepts an initial ("JOHN Q SAMPLE"), but no direction at either end.
-      /\b(?:APT|UNIT|STE|PMB|NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$/.test(name) ||
-      // Some streets have no suffix ("301 CEDAR"). A suffix word left inside the name stays ambiguous.
-      (suffix ? !type : suffixes.some((s) => name.split(' ').pop() === s.toUpperCase())) ||
-      // Without a number, a name alone can be the subdivision.
-      (/^0*$/.test(number) && !suffix && !post && !/^(?:FM|HIGHWAY|HWY|US HIGHWAY|LOOP|INTERSTATE) ?\d+$/.test(name)) ||
-      (secondary && !post && !/^(?:APT|UNIT|STE|#) ?[A-Z0-9-]+$/.test(secondary)) ||
-      clean(x.streetPrimary) !== street ||
-      ![[street], [street, secondary]].some(
-        (line) => clean(x.fullSitus) === clean([line.filter(Boolean).join(' '), city, state, zip].filter(Boolean).join(', ')),
-      ) ||
-      x.condoUnit ||
-      x.mhSpaceNum ||
-      (city && !/^[A-Z '-]+$/.test(city)) ||
-      state !== 'TX' ||
-      (zip && !postal) ||
-      (x.country && !['US', 'USA', 'UNITED STATES'].includes(clean(x.country))) ||
-      x.international
-    )
-      throw invalidSourceRecord;
+    const known = street && /[A-Z]/.test(name) && !placeholder.test(name)
+    city = city.replace(' & ', ' AND ')
+    const postal = placed ? /^(?!00000|99999)(\d{5})(?:-(\d{4}))?$/.exec(zip) : null
     return {
       country_code: 'US',
       county_name: 'Montgomery',
-      state_code: state,
+      state_code: 'TX',
       // The lexicon accepts a LandParcel without a number. The roll prints 0 for none.
-      street_number: /^0*[A-Z]?$/.test(number) ? null : number,
-      street_pre_directional_text: prefix || null,
-      street_name: name,
-      street_suffix_type: type ?? null,
-      street_post_directional_text: post || null,
-      unit_identifier: post ? null : secondary || null,
-      city_name: city || null,
+      street_number: street && /^(?!0+[A-Z]?$)\d[\dA-Z &/-]*$/.test(number) ? number : null,
+      street_pre_directional_text: known && direction.test(prefix) ? prefix : null,
+      street_name: known ? (type || !suffix ? name : name + ' ' + suffix) : null,
+      street_suffix_type: (known && type) || null,
+      street_post_directional_text: known ? post : null,
+      unit_identifier: /^(?:(?:APT|UNIT|STE|#) ?)?[A-Z0-9-]+$/.test(unit) && !placeholder.test(unit) ? unit : null,
+      city_name: placed && /^[A-Z '-]+$/.test(city) && !placeholder.test(city) ? city : null,
       postal_code: postal?.[1] ?? null,
       plus_four_postal_code: postal?.[2] ?? null,
       route_number: null,
     }
   }
   const situs = situsOf(current)
-  // Every row was checked to carry this property ID. Earlier rolls can have another address or legal
-  // description, before a split or a new street. Only the owners of the current roll must agree.
-  for (const x of owners) {
-    if (
-      JSON.stringify(situsOf(x)) !== JSON.stringify(situs) ||
-      ['geoID', 'legalDescription', 'lot', 'block', 'tract', 'additionalLegal', 'latitude', 'longitude', 'zoning'].some(
-        (k) => clean(x[k]) !== clean(current[k]),
-      )
-    )
-      throw invalidSourceRecord;
-  }
   const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -320,38 +300,23 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       if (mailing) await link(type + '_has_mailing_address', key, 'normalized_address_mail_' + i)
     }
   }
-  // The roll can repeat parcel values once per owner. Never add them together.
-  const assessments = new Map()
-  const readiness = new Map()
-  for (const x of roll) {
-    if (
-      ![0, 1].includes(x.valueReady) ||
-      (readiness.has(x.pYear) && readiness.get(x.pYear) !== x.valueReady)
-    )
-      throw Error('Inconsistent publication status')
-    readiness.set(x.pYear, x.valueReady)
-    if (!x.valueReady) continue
-    const year = Number(x.pYear)
-    const tax = {
-      tax_year: year,
-      property_land_amount: x.landValue,
-      property_building_amount: x.improvementValue,
-      property_assessed_value_amount: x.appraisedValue,
-      property_market_value_amount: x.marketValue,
+  // The roll can repeat parcel values once per owner. Never add them together. Values that disagree are unknown.
+  for (const pYear of new Set(roll.map((x) => x.pYear))) {
+    const rows = roll.filter((x) => x.pYear === pYear)
+    if (!rows.every((x) => x.valueReady === 1)) continue
+    // The lexicon has no null for an unknown assessed or market value. It is left out.
+    const value = (k) => (Number.isFinite(rows[0][k]) && rows.every((x) => x[k] === rows[0][k]) ? rows[0][k] : null)
+    const key = 'tax_' + pYear
+    await emit('tax', key, {
+      tax_year: Number(pYear),
+      property_land_amount: value('landValue'),
+      property_building_amount: value('improvementValue'),
+      property_assessed_value_amount: value('appraisedValue') ?? undefined,
+      property_market_value_amount: value('marketValue') ?? undefined,
       monthly_tax_amount: null,
       period_start_date: null,
       period_end_date: null,
-    }
-    if (![x.landValue, x.improvementValue, x.appraisedValue, x.marketValue].every(Number.isFinite))
-      throw Error('Incomplete roll values')
-    if (assessments.has(year) && JSON.stringify(assessments.get(year)) !== JSON.stringify(tax))
-      throw invalidSourceRecord;
-    assessments.set(year, tax)
-  }
-  if (!assessments.size) throw Error('No published assessments')
-  for (const [year, tax] of assessments) {
-    const key = 'tax_' + year
-    await emit('tax', key, tax, 'roll')
+    }, 'roll')
     await link('property_has_tax', 'property', key)
   }
   if (
@@ -364,26 +329,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const deeds = JSON.parse(await readCapture('deeds')).results
   if (!Array.isArray(deeds)) throw Error('Missing deed results')
   const days = new Map()
-  const seen = new Set()
-  let latest
-  for (const row of deeds) {
-    const key = String(row.deedID)
-    if (!/^\d+$/.test(key) || seen.has(key) || (row.pid != null && String(row.pid) !== id))
-      throw invalidSourceRecord;
-    seen.add(key)
+  // Rows with the same ID are one deed. If they contradict each other, it is unknown which one holds.
+  const said = (x) => JSON.stringify([x.deedDt, x.deedType, x.deedDescription, x.instrumentNum, x.book, x.page, x.volume, x.buyer, x.seller].map(clean))
+  const byId = new Map()
+  for (const [i, row] of deeds.entries()) {
+    if (row.pid != null && String(row.pid) !== id) throw invalidSourceRecord;
+    const key = row.deedID ?? 'row_' + i
+    byId.set(key, byId.has(key) && said(byId.get(key)) !== said(row) ? {} : row)
+  }
+  for (const [key, row] of byId) {
+    // A deed without a readable date costs only itself.
     const day = row.deedDt?.split(' ')[0]
-    if (!/^\d{4}-\d\d-\d\d$/.test(day) || new Date(day).toISOString().slice(0, 10) !== day)
-      throw invalidSourceRecord;
-    if (!latest || day > latest) latest = day
+    if (!day || new Date(day).toJSON()?.slice(0, 10) !== day) continue
     // The county keeps deleted deeds in the list. They transferred nothing.
     if (/DELET|VOID/i.test([row.deedType, row.deedDescription].join(' '))) continue
     if (!days.has(day)) days.set(day, [])
-    days.get(day).push(row)
+    days.get(day).push({ ...row, deedID: key })
   }
   const dates = [...days.keys()].sort().reverse()
-  // The roll can still name a deed that the county has deleted since.
-  if (owners.some((x) => x.deedDt && ![dates[0], latest].includes(x.deedDt.split(' ')[0])))
-    throw Error('Latest deed conflicts with property roll')
   for (const [index, day] of dates.entries()) {
     const sale = 'sales_history_' + (index + 1)
     await emit('sales_history', sale, { ownership_transfer_date: day }, 'deeds')
