@@ -209,19 +209,20 @@ function principal(raw) {
   if (!amount || alone.some((m) => m.groups.limit)) return null
   const whole = Math.floor(amount), rest = Math.round((amount - whole) * 100)
   const said = owed.map((m) => wording(m.groups.words))
-  // A clause that a reading begins or ends wrongly or breaks off confirms nothing, but its words, cents and figure still speak against it.
-  const head = '(?:' + LEAD + '|\\b(?:Lender|principal sum of)(?=\\W+(?:' + WORDS + ')))'
-  const clauses = readings.flatMap((t) => [...t.matchAll(new RegExp(head + '.{0,400}', 'gi'))].map((m) => m[0]))
-  const heard = clauses.map((t) => wording(new RegExp(head + '([^$:;(]{0,300})', 'i').exec(t)[1].replace(/\W*\bU\.?L?S\W*$/i, '')))
-  const figures = clauses.map((t) => new RegExp(head + '[^$:;]{0,300}?[($][\\s(USL.:$*_•]*' + DIGITS, 'i').exec(t)).filter(Boolean).map(figureOf)
-  // So does what stands around the figure.
+  // Against it speaks what any reading says in this note's clause, up to its figure, also if it misreads the rest or breaks off.
+  const clause = LEAD + '(?<words>(?:(?!\\b(?:Note|lien)\\b)[^$:;(]){0,300}?(?:/100(?!\\d)|\\bCENTS|DOLLARS(?!\\W*AND\\b)|(?=[$(])))(?:[^\\w$(]{0,20}(?:DOLLARS\\W{0,3})?(?:U\\.?S\\.?\\W{0,3})?[($][\\s(USL.:$*_•]*' + DIGITS + ')?'
+  const heard = readings.flatMap((t) => [...t.matchAll(new RegExp(clause, 'gi'))])
+  const stated = [...said, ...heard.map((m) => wording(m.groups.words))]
+  // So does a limit around the figure.
   const figure = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
   const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
-  const around = [...clauses, ...readings.flatMap((t) => [...t.matchAll(new RegExp(figure, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)))]
-  const cents = [...[...said, ...heard].flatMap((v) => v.cents), ...matches(around, new RegExp('(?<!\\d)(?:' + CENTS + ')', 'gi')).map(centsOf)]
+  const around = readings.flatMap((t) => [
+    ...[...t.matchAll(new RegExp(LEAD + '.{0,400}', 'gi'))].map((m) => m[0]),
+    ...[...t.matchAll(new RegExp(figure, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
+  ])
   if (
-    around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || figures.some((v) => v !== amount) || cents.some((v) => v !== rest) ||
-    [...said, ...heard].some((v) => v.numbers.length && !v.numbers.includes(whole))
+    around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || heard.some((m) => m.groups.whole && figureOf(m) !== amount) ||
+    stated.some((v) => v.cents.some((c) => c !== rest) || (v.numbers.length && !v.numbers.includes(whole)))
   )
     return null
   const confirmed = said.some((v) => v.numbers.length === 1)
