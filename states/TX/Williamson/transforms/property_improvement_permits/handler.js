@@ -10,7 +10,7 @@ function parseStreet(line, city, zip, plus = null) {
   // The lexicon reads the S of "Haley's" as a direction. The bulk transforms print no apostrophe either.
   // The district prints two streets in two ways: "RONALD W REAGAN" and "RONALD REAGAN", "A W GRIMES" and "AW GRIMES". The
   // records published first have the short form, so the short form is the street's one name.
-  // A duplex has two numbers ("1605/1607") or two units ("#A&B"): the numbers are a range, neither unit is its unit.
+  // A duplex has two numbers ("101/103") or two units ("#A&B"): the numbers are a range, neither unit is its unit.
   const tokens = upper(line).replace(/'S\b/g, 'S')
     .replace(/^(\d+)\/(\d+) /, (all, a, b) => (Math.abs(a - b) < 100 ? Math.min(a, b) + '-' + Math.max(a, b) + ' ' : all))
     .replace(/ #[A-Z] ?[/&] ?[A-Z]$/, '')
@@ -32,7 +32,7 @@ function parseStreet(line, city, zip, plus = null) {
   if (
     (number ? !/^[1-9]/.test(number) : !suffix && !street) ||
     (unit && !/^[A-Z0-9 -]+$/.test(unit)) || !tokens.length || !/[A-Z]/.test(name) ||
-    // Initials are part of a name ("ROBERT E LEE"). Any other lone direction leaves the name unclear ("1713 A S MAYS ST").
+    // Initials are part of a name ("JOHN S SAMPLE"). Any other lone direction leaves the name unclear ("100 A S MAPLE ST").
     !/^[A-Z]{3,} [NSEW] [A-Z]{3,}$/.test(name) && /\b(?:E|N|NE|NW|S|SE|SW|W)\b/.test(name) ||
     name !== 'ABOVE AND BEYOND' && tokens.some((t) => /^(?:APT|UNIT|STE|SUITE|BLDG|LOT|AND)$|[#;,/&]/.test(t))
   )
@@ -79,16 +79,20 @@ function permitType(r) {
   return { improvement_type, improvement_action }
 }
 
-// The unit that a description states like an address: "UNIT/STE# 220 //", "FREEBIRDS - STE 115 - SIGN", "BLDG 3, STE 500".
+// The buildings that a description names. "BUILDING A DECK" names none.
+const buildingsOf = (description) => new Set([...description
+  .matchAll(/\b(?:BLDG|BUILDING(?! A [A-Z\d]))(?![A-Z])[., ]*#? ?([A-Z]|[A-Z]?-?\d{1,3}[A-Z]?)\b(?!,?\d| ?(?:SQ|SF|STORY|UNITS|X)\b)/g)].map(m => m[1]))
+
+// The unit that a description states like an address: "UNIT/STE# 220 //", "SAMPLE GRILL - STE 115 - SIGN", "BLDG 3, STE 500".
 // A sentence ("SECONDARY OWNERS SUITE 2 BEDROOMS", "COMBINES SUITE 120 AND 130") and a part of a subdivision
-// ("QUAIL MEADOW UNIT 1") name no unit of the address. A building that is named goes with the unit, or neither is published.
+// ("EXAMPLE OAKS UNIT 1") name no unit of the address. A building that is named goes with the unit, or neither is published.
 function describedUnit(description, units, building) {
   const [unit] = units
   const alone = building ? 'BLDG ' + building : null
   const stated = new RegExp(String.raw`(?:^|[-/,.:()#\\]|\b(?:BLDG|BUILDING)[., ]*#?[A-Z0-9-]+,?) *(?:UNIT ?[-/] ?)?(?:UNIT|SUITE|STE|APT)\s*#?\s*${unit}(?! ?(?:&|AND\b|THRU\b|,? ?#?\d))`)
   if (units.size !== 1 || !/^[A-Z]{0,2}-?\d{1,5}(?:-?[A-Z])?$/.test(unit) || !stated.test(description) ||
       /\b(?:UNIT|SUITE|STE|APT)(?: ?# ?| )[A-Z]\b(?!-)/.test(description)) return alone
-  const buildings = new Set([...description.matchAll(/\b(?:BLDG|BUILDING)(?![A-Z])[., ]*#? ?([A-Z]|[A-Z]?-?\d{1,3}[A-Z]?)\b(?!,?\d| ?(?:SQ|SF|STORY|UNITS|X)\b)/g)].map(m => m[1]))
+  const buildings = buildingsOf(description)
   if (building) buildings.add(building)
   // "UNIT 17 // ROWHOUSE BLDG 17" is a whole building.
   if (buildings.size > 1 || buildings.has(unit)) return null
@@ -132,8 +136,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const description = upper(r.permitdesc)
   const units = new Set([...description.matchAll(/\b(?:UNIT|SUITE|STE|APT)\s*#?\s*((?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*)\b(?! ?(?:TON|BTU|SEER|KW|SQ|X|BED|BATH|ROOM|METER|STOR)(?:S|ROOMS?|IES|Y)?\b)/g)].map(m => m[1]))
   const own = inner || (building ? null : address.unit_identifier)
-  if (units.size && !own) address.unit_identifier = describedUnit(description, units, building?.includes('-') ? null : building)
-  else if (units.size && (units.size > 1 || !units.has(own))) address.unit_identifier = null
+  const whole = building?.includes('-') ? null : building
+  const buildings = buildingsOf(description)
+  if (whole) buildings.add(whole)
+  const [only] = buildings
+  if (units.size && !own) address.unit_identifier = describedUnit(description, units, whole)
+  else if (buildings.size > 1 || (own && units.size && (units.size > 1 || !(units.has(own) || units.has(own.replace(only + '-', ''))))))
+    address.unit_identifier = null
+  // "UNIT #808" with "BLDG 8, STE 808" is unit 808 of building 8. "2-203" and "STE 2" with "BLDG 2" have their building already.
+  // "7-B" or "#E" with another building does not fit together, so neither is published.
+  else if (own && !whole && only && only !== own && !own.startsWith(only + '-'))
+    address.unit_identifier = own.includes('-') || (/^[A-Z]$/.test(own) && !units.size) ? null : 'BLDG ' + only + ' UNIT ' + own
   const link = (type, from, to) => writeRelationship({ type, name: from + '_has_' + to, from, to })
   const source = 'source_http_request_permit'
   await writeJson(source, request)

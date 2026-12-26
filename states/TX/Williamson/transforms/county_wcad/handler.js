@@ -54,7 +54,7 @@ function unitText(designator, value) {
 const spellInitials = (text) => text.replace(/\bRONALD W REAGAN\b/, 'RONALD REAGAN').replace(/\bA W GRIMES\b/, 'AW GRIMES');
 const CUT_SUFFIX = { CI: 'CIR', LA: 'LN', LP: 'LOOP', VIL: 'VLG' };
 
-// A duplex is one parcel with two house numbers ("1201/1203 HYRIDGE ST") or two units ("#A/B"). The numbers are
+// A duplex is one parcel with two house numbers ("101/103 MAPLE ST") or two units ("#A/B"). The numbers are
 // written as a range. Both units belong to the parcel, so neither is its unit.
 const duplex = (text) => text
   .replace(/^(\d+)\/(\d+) (?=[^,]+,[^,]+,)/, (all, a, b) => (Math.abs(a - b) < 100 ? Math.min(a, b) + '-' + Math.max(a, b) + ' ' : all))
@@ -99,10 +99,10 @@ function parseSitus(text, { numberless = false } = {}) {
     tokens = tokens.slice(0, i);
     break;
   }
-  // "TAYLOR AIRPORT, HNGR #D-10" has no street.
+  // "EXAMPLE AIRPORT, HNGR #D-10" has no street.
   if (!tokens.length || (number == null && /^HNGR/.test(unit))) return null;
   const isSuffix = (i) => SUFFIX.has(tokens[i]);
-  // "WINDY PARK CI": the suffix is cut to two or three letters.
+  // "MAPLE PARK CI": the suffix is cut to two or three letters.
   const end = tokens.length - 1;
   if (end >= 2 && isSuffix(end - 1) && CUT_SUFFIX[tokens[end]]) tokens[end] = CUT_SUFFIX[tokens[end]];
   let pre = null;
@@ -131,8 +131,8 @@ function parseSitus(text, { numberless = false } = {}) {
   }
   const name = nameTokens.join(' ');
   if (!name || !/[A-Z]/.test(name) || (unit != null && !UNIT_VALUE.test(unit))) return null;
-  // Initials are part of a name ("ROBERT E LEE"). Any other lone direction leaves the name unclear
-  // ("243 FM N BURNET"), and the lexicon rejects one at an end.
+  // Initials are part of a name ("JOHN S SAMPLE"). Any other lone direction leaves the name unclear
+  // ("100 FM N SAMPLE"), and the lexicon rejects one at an end.
   if (!/^[A-Z]{3,} [NSEW] [A-Z]{3,}$/.test(name) && /\b(?:E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
   return {
     street_number: number,
