@@ -5,6 +5,7 @@
 // The row states the parcel id, its site address, the district's use code, the subdivision, the assessed
 // acreage and the parcel boundary. It carries no building, sale, owner or dated value facts, so none are
 // written. The location is a point inside the parcel boundary the row itself gives.
+// An account without such a row is described by its certified roll row instead, without a point.
 
 const DIRECTIONS = new Set(['N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW']);
 const DIRECTION_WORDS = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', NORTHEAST: 'NE', NORTHWEST: 'NW',
@@ -40,7 +41,7 @@ for (const [standard, forms] of Object.entries(SUFFIX_FORMS))
 const UNIT_DESIGNATOR = /^(APT|APARTMENT|UNIT|STE|SUITE|#|LOT|LT|TRLR|BLDG|RM|ROOM|SPC|SPACE|FL|FLOOR|PH|DEPT)$/;
 const UNIT_VALUE = /^[A-Z0-9]+(?:[- ][A-Z0-9]+)*$/;
 const TRAILING_UNIT = /^(?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*$|^[A-Z]$/;
-const HOUSE = /^(\d+[A-Z]?|\d+-\d+[A-Z]?|[A-Z]?\d+)$/;
+const HOUSE = /^(\d+[A-Z]?|\d+-\d+[A-Z]?|\d+-[A-Z]|[A-Z]?\d+)$/;
 const PLACEHOLDER = /\b(?:UNKNOWN|UNASSIGNED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NOT ASSIGNED|VACANT)\b/;
 
 // A designator that names something other than a unit stays in front of its value ("BLDG 4").
@@ -48,13 +49,26 @@ function unitText(designator, value) {
   return /^(BLDG|LOT|LT|SPC|SPACE|TRLR|RM|ROOM|FL|FLOOR|DEPT)$/.test(designator ?? '') ? designator + ' ' + value : value;
 }
 
+// Two roads whose signs carry initials. The lexicon reads a lone W as a direction and refuses the name.
+const spellInitials = (text) => text.replace(/\bRONALD W REAGAN\b/, 'RONALD REAGAN').replace(/\bA W GRIMES\b/, 'AW GRIMES');
+const CUT_SUFFIX = { CI: 'CIR', LA: 'LN', LP: 'LOOP', VIL: 'VLG' };
+
+// A duplex is one parcel with two house numbers ("1201/1203 HYRIDGE ST") or two units ("#A/B"). The numbers are
+// written as a range. Both units belong to the parcel, so neither is its unit.
+const duplex = (text) => text
+  .replace(/^(\d+)\/(\d+) (?=[^,]+,[^,]+,)/, (all, a, b) => (Math.abs(a - b) < 100 ? Math.min(a, b) + '-' + Math.max(a, b) + ' ' : all))
+  .replace(/^(\d+) [A-Z]\/[A-Z] /, '$1 ')
+  .replace(/ #([A-Z]|\d+) ?[/&] ?([A-Z]|\d+)(?=,)/, '');
+
 // The district prints a situs as "<number> <street>[, <unit>], <CITY>, TX  <ZIP>". Returns the lexicon fields,
 // or null when the line does not state one street address in Texas (a list, a placeholder). Land often has
 // no house number ("CR 466, COUPLAND, TX  78615"): with numberless set, such a street is returned with a
 // null street number (the lexicon allows that for a LandParcel only).
 function parseSitus(text, { numberless = false } = {}) {
-  if (typeof text !== 'string' || /[()&;/]/.test(text.replace(/\b\d\/\d\b/g, ''))) return null;
-  const parts = text.toUpperCase().replace(/[.]/g, '').replace(/\s+/g, ' ').trim().split(',').map((p) => p.trim());
+  if (typeof text !== 'string') return null;
+  text = spellInitials(duplex(text.trim().toUpperCase().replace(/ \(\d[A-Z]{2} FL\)/, '')));
+  if (/[()&;/]/.test(text.replace(/\b\d\/\d\b/g, ''))) return null;
+  const parts = text.replace(/[.]/g, '').replace(/\s+/g, ' ').trim().split(',').map((p) => p.trim());
   if (parts.length < 2 || parts.length > 4 || parts.some((p) => !p)) return null;
   const tail = /^TX(?: (7\d{4})(?:-?(\d{4}))?)?$/.exec(parts[parts.length - 1]);
   const city = parts.length >= 3 ? parts[parts.length - 2] : null;
@@ -62,7 +76,7 @@ function parseSitus(text, { numberless = false } = {}) {
       PLACEHOLDER.test(parts[0])) return null;
   let unit = null;
   if (parts.length === 4) {
-    const segment = /^(?:([A-Z]+) )?#? ?([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(parts[1]);
+    const segment = /^(?:([A-Z]+) )?#? ?([A-Z0-9]+(?:-[A-Z0-9]+)*(?: UNIT [A-Z0-9]+)?)$/.exec(parts[1]);
     if (!segment || (segment[1] && !UNIT_DESIGNATOR.test(segment[1]))) return null;
     unit = unitText(segment[1], segment[2]);
   }
@@ -86,6 +100,9 @@ function parseSitus(text, { numberless = false } = {}) {
   }
   if (!tokens.length) return null;
   const isSuffix = (i) => SUFFIX.has(tokens[i]);
+  // "WINDY PARK CI": the suffix is cut to two or three letters.
+  const end = tokens.length - 1;
+  if (end >= 2 && isSuffix(end - 1) && CUT_SUFFIX[tokens[end]]) tokens[end] = CUT_SUFFIX[tokens[end]];
   let pre = null;
   const first = DIRECTION_WORDS[tokens[0]] ?? tokens[0];
   const directionIsName = tokens[0] in DIRECTION_WORDS && isSuffix(1) && !tokens.slice(2).some((_, j) => isSuffix(j + 2));
@@ -222,28 +239,37 @@ function pageOf(input, name, url, key) {
   return { request, id };
 }
 
+// The parcel layer has no row for some rural accounts, mostly homes on somebody else's land. The certified roll
+// states the same facts for them, without a boundary, a use code or an acreage.
+async function parcelRow(input, readCapture) {
+  const layered = (input.captures?.captures ?? []).some((each) => each.name === 'parcel');
+  const name = layered ? 'parcel' : 'certified';
+  const { request, id } = layered ? pageOf(input, name, 'https://data.wcad.org/resource/an3x-cnmw.json', 'parcelid')
+    : pageOf(input, name, 'https://data.wcad.org/resource/ai3c-c9pf.json', 'quickrefid');
+  const document = input.capture_documents?.[name];
+  if (!document) throw new Refused('Need the embedded WCAD ' + name + ' capture');
+  const rows = JSON.parse(await readCapture(name));
+  let row = rows?.[0];
+  if (!layered && row) {
+    if (row.propertytypekey !== 'RP' || row.propertystatuscode !== 'A') throw new Refused('WCAD account is not active real property');
+    row = { parcelid: row.quickrefid, propertyid: row.propertyid, siteaddress: row.situsaddress,
+      cnvyname: row.propertylegaltype === 'S' ? row.legallocationdesc : null };
+  }
+  if (!Array.isArray(rows) || rows.length !== 1 || row?.parcelid !== id ||
+      (input.captures.request_identifier != null && input.captures.request_identifier !== row.parcelid))
+    throw new Refused('Missing, ambiguous or mismatched WCAD ' + name);
+  return { request, document, row, parts: layered ? polygons(row.geometry) : null };
+}
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
-  // The download is shared with sales and tax; property uses the parcel row alone.
-  const captures = (input.captures?.captures ?? []).filter((each) => each.name === 'parcel');
-  if (captures.length !== 1) throw new Refused('WCAD lists no single parcel for this account');
-  const { request, id } = pageOf(input, 'parcel', 'https://data.wcad.org/resource/an3x-cnmw.json', 'parcelid');
-  const asked = [id];
-  const document = input.capture_documents?.parcel;
-  if (!document) throw new Refused('Need the embedded WCAD parcel capture');
-  const rows = JSON.parse(await readCapture('parcel'));
-  const row = rows?.[0];
-  if (!Array.isArray(rows) || rows.length !== 1 || row?.parcelid !== asked[0] ||
-      (input.captures.request_identifier != null && input.captures.request_identifier !== row.parcelid) ||
-      (input.parcel && input.parcel.parcel_identifier !== row.parcelid))
-    throw new Refused('Missing, ambiguous or mismatched WCAD parcel');
+  const { request, document, row, parts } = await parcelRow(input, readCapture);
 
   // The County group requires the property's own address and a location.
   // The property is a LandParcel, so a situs without a house number ("CR 466", "CHANDLER RD") is written
   // with a null street number.
   const address = parseSitus(row.siteaddress, { numberless: true });
   if (!address) throw new Refused('WCAD parcel states no single site address');
-  const parts = polygons(row.geometry);
-  const point = interiorPoint(parts);
+  const point = parts && interiorPoint(parts);
 
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   const source = 'source_http_request';
@@ -292,7 +318,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await link('property_has_lot', 'property', 'lot');
   }
   // One outline without holes can be written as a polygon; several parts or holes cannot.
-  if (parts.length === 1 && parts[0].length === 1) {
+  if (parts?.length === 1 && parts[0].length === 1) {
     await writeJson('geometry', { polygon: parts[0][0].map(([longitude, latitude]) => ({ latitude, longitude })) });
     await cite('geometry');
     await link('parcel_has_geometry', 'parcel', 'geometry');
