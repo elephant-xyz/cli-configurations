@@ -1,0 +1,168 @@
+// All names, addresses and numbers here are made up.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { handler } from '../states/TX/Travis/transforms/mortgage_clerk/handler.js'
+
+const STAMP = 'FILED AND RECORDED OFFICIAL PUBLIC RECORDS Dyana Limon-Mercado, County Clerk Travis County, Texas Dec 22, 2026 10:53 AM Fee: $65.00 2026000001'
+const NOTE = '(B) "Lender" is Sample Lending, LLC. Lender is a Limited Liability Company. (C) "Trustee" is Sample Trustee. Trustee\'s address is 1 Main St. ' +
+  '(E) "Note" means the promissory note dated December 21, 2026, and signed by each Borrower. The Note evidences the legal obligation of each Borrower who signed the Note ' +
+  'to pay Lender FOUR HUNDRED SIXTEEN THOUSAND FIVE HUNDRED AND 00/100 Dollars (U.S. $ 416,500.00 ) plus interest and to pay the debt in full not later than January 1, 2057.'
+const PLACE = 'property located in the County of Travis: LOT 1 which currently has the address of 100 Sample Oak Drive [Street] Austin , Texas 78724-3348 ("Property Address"); [City] [Zip Code]'
+
+// Each part is one text, or [vision, livetext] when the two engines differ.
+async function run({ title = 'DEED OF TRUST', note = NOTE, place = PLACE, stamp = STAMP, header = '2026000001 Page 2 of 9' } = {}) {
+  const files = {}
+  let outcome
+  const page = (...parts) => Object.fromEntries(['vision', 'livetext'].map((engine, i) => [engine, parts.map((p) => [].concat(p)).map((p) => p[i] ?? p[0]).join('\n')]))
+  const name = 'deed-2026000001-2026-12-22-9'
+  await handler({
+    input: {
+      captures: { request_identifier: 'travis-or:2026000001', sourceUrl: 'https://www.tccsearch.org/Controls/printHelper.aspx?r=0.5', captures: [{ name, type: 'pdf',
+        request: { method: 'GET', url: 'https://www.tccsearch.org/Controls/printHelper.aspx', multiValueQueryString: { r: ['0.5'] } } }] },
+      capture_documents: { [name]: 'document' },
+    },
+    readCaptureBytes: () => Buffer.from('%PDF-1.4\n%%EOF'),
+    ocr: () => [page(stamp, title), page(header, note), page('2026000001 Page 3 of 9', place), page('2026000001 Page 4 of 9', 'UNIFORM COVENANTS')],
+    writeJson: async (file, data) => { files[file] = data },
+    writeRelationship: async ({ from, to }) => { files[from + ' > ' + to] = true },
+    reject: (reason) => { outcome = 'reject ' + reason }, skip: (reason) => { outcome = 'skip ' + reason },
+  })
+  return outcome ?? files
+}
+const street = (a) => a && [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.unit_identifier && '#' + a.unit_identifier,
+  a.city_name, a.postal_code, a.plus_four_postal_code].filter(Boolean).join(' ')
+const amount = async (note, more) => (await run({ note, ...more })).loan.loan_amount
+const place = async (...lines) => street((await run({ place: lines })).normalized_address)
+
+test('an ordinary deed gives every fact', async () => {
+  const files = await run()
+  const { loan } = files
+  assert.deepEqual([loan.loan_identifier, loan.loan_amount, loan.note_date, loan.end_date, loan.recording_date, loan.lender_name, loan.trustee_name],
+    ['48453:2026000001', 416500, '2026-12-21', '2057-01-01', '2026-12-22', 'Sample Lending, LLC', 'Sample Trustee'])
+  assert.equal(street(files.normalized_address), '100 SAMPLE OAK Dr AUSTIN 78724 3348')
+  assert.equal(files.normalized_address.county_name, 'Travis')
+  assert.ok(files['loan > normalized_address'] && files['loan > deed'] && files['source_http_request > document'])
+})
+
+test('reads other titles and a second lien form', async () => {
+  for (const title of ['PURCHASE MONEY DEED OF TRUST', 'DEED OF TRUST (SECURITY AGREEMENT, FINANCING STATEMENT)', 'Texas Home Equity Security Instrument'])
+    assert.equal((await run({ title })).loan.loan_amount, 416500)
+})
+
+test('reads the principal through the watermark', async () => {
+  const say = (words, figure) => `who signed the Note to pay Lender ${words} Dollars (U.S. ${figure}) plus interest.`
+  assert.equal(await amount(say('TWO HUNDRED SIXTHOUSAND AND NO/100****', '$206, 000. 00')), 206000)
+  // One letter misread. No single letter turns one written number into another.
+  assert.equal(await amount(say('ONE HUNDRED THIKTY- FIVE THOUSAND AND 00/100THS', '$135,000.00')), 135000)
+  assert.equal(await amount(say('ONE HUNDRED THIRTY FIVE THOUSAND AND 00/100', '$138,000.00')), null)
+  assert.equal(await amount([say('ONE HUNDRED THIRTY FIVE THOUSAND AND 00/100', '$135,000.00'), say('ONE HUNDRED', '$185,000.00')]), null)
+  // Only the sentence that states what this note owes counts.
+  assert.equal(await amount('in the principal sum of Ninety Thousand and 00/100 Dollars ($90,000.00) executed by Grantors'), null)
+  // The second lien form states it once, in figures. Two engines must read it alike.
+  const lien = (figure) => `and extensions and renewals thereof (herein "Note"), in the principal sum of U.S. ${figure}, with interest thereon, providing for monthly installments`
+  assert.equal(await amount(lien('$20, 500. 00')), 20500)
+  assert.equal(await amount([lien('$20,500.00'), lien('$26,500.00')]), null)
+  assert.equal(await amount('securing a note in the original principal amount of $138,750.00 payable to an earlier lender'), null)
+  // A limit is not an amount lent.
+  assert.equal(await amount(NOTE, { title: 'HOME EQUITY LINE OF CREDIT SECURITY DOCUMENT AND DEED OF TRUST' }), null)
+})
+
+test('reads the address as OCR and the forms print it', async () => {
+  for (const [line, expected] of [
+    ['which has the address of 46 SAMPLE LN, 324 AUSTIN, TX 78725 ("Property Address")', '46 SAMPLE Ln #324 AUSTIN 78725'],
+    ['LOT 10, TRAVIS COUNTY, TEXAS. And more commonly known as 87 SAMPLE BOHLS LN, PFLUGERVILLE, TEXAS 78660 Together with all', '87 SAMPLE BOHLS Ln PFLUGERVILLE 78660'],
+    ['which has an address of: 17 Sample Rd Pflugerville, TX 78660 ("Property Address")', '17 SAMPLE Rd PFLUGERVILLE 78660'],
+    ['The Real Property or its address is commonly known as 2911 A W SAMPLE BOULEVARD, UNIT 740, PFLUGERVILLE, TX 78660.', '2911 A W SAMPLE Blvd #740 PFLUGERVILLE 78660'],
+    ['which currently has the address of510 El Sample St #, A AUSTIN, TX 78704 ("Property Address")', '510 EL SAMPLE St #A AUSTIN 78704'],
+    ['which currently has the address of 10 Sample Sun Drive, Buda T$treet] [City] Texas 78610 ("Property Address")', '10 SAMPLE SUN Dr BUDA 78610'],
+    ['Property Address: 19 Sample-Road, Jonestown, TX 78645.', '19 SAMPLE Rd JONESTOWN 78645'],
+    ['which currently has the address of 83 Sample Bivd, *Austin ¡Street] [City] Texas 78745 TOGETHER WITH all the improvements', '83 SAMPLE Blvd AUSTIN 78745'],
+  ]) assert.equal(await place(line), expected)
+})
+
+test('an unclear address is left out and the deed is published', async () => {
+  for (const lines of [
+    ['which has the address of 7420 Sample Drive, Austin, Texas 78724 ("Property Address")', 'which has the address of 420 Sample Drive, Austin, Texas 78724 ("Property Address")'],
+    ['which has the address of 100 CAR MEL SAMPLE AVENUE, AUSTIN, Texas 78724 ("Property Address")', 'which has the address of 100 FRANCHO AVENUE, AUSTIN, Texas 78724 ("Property Address")'],
+    ['which has the address of 800 E 45Th 172 St, Austin, TX 78751 ("Property Address")'],
+    ['Borrower currently resides at 100 Sample Oak Drive, Austin, Texas 78724'],
+  ]) {
+    const files = await run({ place: lines })
+    assert.equal(files.normalized_address, undefined)
+    assert.equal(files.loan.loan_amount, 416500)
+  }
+})
+
+test('names no county when the land lies in another one', async () => {
+  for (const line of [
+    'LOT 1, Williamson County, Texas ("Property"). The Real Property or its address is commonly known as 20 Sample Court, Leander, Texas 78641',
+    'Public Records, Williamson County, Texas. The Real Property or its address i if commonly known as 20 Sample Court, Leander, Texas 78641',
+    'situated in Williamson County, Texas; commonly known as 20 Sample Court, Leander, Texas 78641',
+  ]) {
+    const files = await run({ place: line })
+    assert.equal(street(files.normalized_address), '20 SAMPLE Ct LEANDER 78641', line)
+    assert.ok(!('county_name' in files.normalized_address), line)
+  }
+})
+
+test('refuses a scan of another recording, and what is no new loan', async () => {
+  assert.equal(await run({ stamp: STAMP.replace('2026000001', '2026000002') }), 'reject RECORDING_STAMP_MISMATCH')
+  assert.equal(await run({ stamp: STAMP.replace('Dec 22', 'Dec 21') }), 'reject RECORDING_STAMP_MISMATCH')
+  assert.equal(await run({ header: '2026000002 Page 2 of 9' }), 'reject RECORDING_STAMP_MISMATCH')
+  assert.equal((await run({ stamp: [STAMP, STAMP.replace('2026000001', '2O26OOOOO1')] })).loan.loan_amount, 416500)
+  assert.equal(await run({ title: 'LOAN MODIFICATION AGREEMENT' }), 'skip NOT_A_NEW_LOAN')
+  assert.equal(await run({ title: 'WARRANTY DEED', note: 'conveys the land' }), 'reject NOT_A_MORTGAGE')
+})
+
+test('a fact of a party, of another loan or of another recording is not a fact of this deed', async () => {
+  for (const line of [
+    'Borrower is a corporation having a street address of 9 Other Street, Austin, Texas 78641. The Property is described below',
+    'solely as nominee for Lender, which has the address of 9 Other Street, Austin, Texas 78641.',
+    'Sample Holdings, a corporation. Street Address: 9 Other Street, Austin, Texas 78641.',
+  ]) assert.equal((await run({ place: line })).normalized_address, undefined, line)
+  for (const note of [
+    'subject to a prior loan in the principal amount of EIGHTY THOUSAND Dollars ($80,000.00)',
+    'another company holds a mortgage in the principal amount of EIGHTY THOUSAND Dollars ($80,000.00)',
+    'securing a note in the original principal amount of EIGHTY THOUSAND Dollars ($80,000.00) payable to a bank, recorded in Document No. 5',
+    'Borrower owes Lender the principal sum of EIGHTY THOUSAND Dollars ($80,000.00), which is the maximum amount that may be drawn',
+  ]) assert.equal((await run({ note })).loan.loan_amount, null, note)
+  for (const header of ['2026000001 Page 2 of 9 2026000099 Page 5 of 9', ['2026000001 Page 2 of 9', '2026000099 Page 5 of 9']])
+    assert.equal(await run({ header }), 'reject RECORDING_STAMP_MISMATCH')
+  assert.equal(await run({ stamp: STAMP + ' Fee: $5.00 2026000099' }), 'reject RECORDING_STAMP_MISMATCH')
+  assert.equal((await run({ header: 'no header' })).loan.loan_amount, null)
+})
+
+test('the earliest title phrase decides what the document is', async () => {
+  for (const [expected, titles] of Object.entries({
+    loan: [
+      'DEED OF TRUST\nFOR RELEASE OF LIEN CONTACT: Loan Servicing', 'DEED OF TRUST AND ASSIGNMENT OF RENTS', 'DEED OF TRUST\nASSIGNMENT OF LEASES AND RENTS',
+      'PURCHASE MONEY\nDEED OF TRUST', 'DEED OF TRUST\nUPON RELEASE OF THE DEED OF TRUST, LENDER SHALL RETURN THE NOTE', 'DEED OF TRUST\nThis is a renewal and extension of the lien',
+      'HOMESTEAD LIEN CONTRACT', // no phrase: as the Clerk listed it
+    ],
+    'skip NOT_A_NEW_LOAN': [
+      'STATE OF TEXAS\nDEED OF TRUST MODIFICATION AGREEMENT', 'THIS LOAN MODIFICATION AGREEMENT amends the Deed of Trust recorded in Document No. 1',
+      'ASSIGNMENT OF\nDEED OF TRUST', 'LOAN MODIFICATION\nAGREEMENT', 'Title of Document: Assignment of Deed of Trust', 'MODIFICATION OF DEED OF TRUST',
+      'ASSIGNMENT OF NOTE AND DEED OF TRUST', 'MODIFICATION AND EXTENSION OF DEED OF TRUST', 'LOAN MODIFICATION AND EXTENSION AGREEMENT',
+      'RENEWAL, EXTENSION AND MODIFICATION AGREEMENT', 'RENEWAL AND EXTENSION OF NOTE AND LIEN', 'MODIFICATION, RENEWAL & EXTENSION OF REAL ESTATE NOTE AND\nLIEN',
+      'Original Deed of Trust Recorded: 10/14/2022\nLOAN MODIFICATION AGREEMENT',
+    ],
+    'reject NOT_A_MORTGAGE': ['SPECIAL WARRANTY\nDEED subject to a deed of trust'],
+  })) for (const title of titles) { const r = await run({ title }); assert.equal(typeof r === 'string' ? r : 'loan', expected, title) }
+})
+
+test('a limit, an unreadable date and the nominee are left out', async () => {
+  const loan = async (note, title) => (await run({ note, title })).loan
+  for (const limit of ['not to exceed', 'not exceeding', 'not in excess of'])
+    assert.equal((await loan(NOTE.replace('to pay Lender', 'to pay Lender ' + limit))).loan_amount, null, limit)
+  assert.equal((await loan(NOTE + ' Home Equity Line of Credit Agreement')).loan_amount, null)
+  assert.equal((await loan(NOTE.replace(/dated December \d\d, 2026/, 'dated December 142026'))).note_date, null)
+  assert.equal((await loan(NOTE.replace('"Note" means', 'Original Note" means'))).note_date, null)
+  assert.equal((await loan([NOTE, NOTE.replace('January 1, 2057', 'January 1, 2051')])).end_date, null)
+  assert.equal((await loan(NOTE.replace('"Lender" is Sample Lending, LLC. Lender', '"Lender" is Mortgage Electronic Registration Systems, Inc. Lender'))).lender_name, null)
+})
+
+test('the address as written keeps the state and the ZIP+4 of the deed', async () => {
+  const written = async (line) => (await run({ place: line + ' ("Property Address")' })).loan.property_address_as_written
+  assert.equal(await written('which has the address of 100 SAMPLE ST, AUSTIN, TX 78641-1234'), '100 SAMPLE ST, AUSTIN, TX 78641-1234')
+  assert.equal(await written('which has the address of 100 NORTH SAMPLE LN [Street] Austin [City] Texas 78641'), '100 NORTH SAMPLE LN, Austin, Texas 78641')
+})
