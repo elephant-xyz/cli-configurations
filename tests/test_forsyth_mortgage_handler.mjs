@@ -1,0 +1,200 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { handler } from '../states/GA/Forsyth/transforms/mortgage_resolution/handler.js'
+
+const CLERK = 'Type: STATE LAND RECORDS Recorded: 12/23/2026 1:25:00 PM Fee Amt: $25.00 Page 1 of 20 Intangible Tax: $0.00 Forsyth County, GA Greg G. Allen Clerk Superior Ct '
+const STAMP = CLERK + 'BK 12015 PG 101 - 120 '
+const COVER = 'SECURITY DEED PIN: 105-000-638 ORIGINAL LOAN AMOUNT: $374,155.00 MATURITY DATE FOR SUCH DEBT: January 1, 2057 MIN: 100000000000000008 '
+const NOTE = '(B) "Lender" is Sample Lending, LLC. Lender is a Limited Liability Company. "Note" means the promissory note dated December 14, 2026, and signed by each Borrower ' +
+  'who signed the Note to pay Lender THREE HUNDRED SEVENTY FOUR THOUSAND ONE HUNDRED FIFTY FIVE AND NO/100***** Dollars (U.S. $374,155.00 ) plus interest. ' +
+  'Each Borrower has promised to pay this debt in regular monthly payments and to pay the debt in full not later than January 1, 2057. '
+const PLACE = 'which currently has the address of 100 Sample Oak Drive, Cumming [Street] [City] Georgia 30040 ("Property Address"); [Zip Code] TO HAVE AND TO HOLD this property '
+
+// pages: the text of each page, or [vision, livetext] when the two engines differ
+async function run(pages, { count = 20, name = `sd-12015-101-${count}-20261223` } = {}) {
+  const files = {}, asked = []
+  let outcome
+  await handler({
+    input: {
+      captures: { captures: [{ name, request: { url: 'https://resolution.forsythco.com/External/HTML5Viewer/wscottfilexfer.asmx/RetrieveCachedPDF' } }] },
+      capture_documents: { [name]: 'document' },
+    },
+    readCaptureBytes: () => Buffer.from('%PDF-'),
+    ocr: (_, { pages: most }) => {
+      asked.push(most)
+      return Array.from({ length: Math.min(most, count) }, (_, i) => { const [a, b = a] = [].concat(pages[i] ?? 'x'); return { vision: a, livetext: b } })
+    },
+    writeJson: async (file, data) => { files[file] = data },
+    writeRelationship: async ({ from, to }) => { files[from + ' > ' + to] = true },
+    reject: (reason) => { outcome = 'reject ' + reason }, skip: (reason) => { outcome = 'skip ' + reason },
+  })
+  return outcome ?? { ...files, asked }
+}
+const deed = ({ stamp = STAMP, cover = COVER, note = NOTE, place = PLACE } = {}) =>
+  run([[].concat(stamp).map((s, i) => s + ([].concat(cover)[i] ?? [].concat(cover)[0])), ...(Array.isArray(note) || Array.isArray(place) ? [[0, 1].map((i) => ([].concat(note)[i] ?? note) + ([].concat(place)[i] ?? place))] : [note + place])])
+const street = (a) => a && [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text,
+  a.unit_identifier && '#' + a.unit_identifier, a.city_name, a.postal_code, a.plus_four_postal_code].filter(Boolean).join(' ')
+
+test('an ordinary deed gives every fact', async () => {
+  const f = await deed()
+  const { loan_amount, note_amount, note_date, end_date, recording_date, lender_name, loan_identifier, property_address_as_written, mers_mortgage_identification_number } = f.loan
+  assert.deepEqual({ loan_amount, note_amount, note_date, end_date, recording_date, lender_name, loan_identifier, property_address_as_written, mers_mortgage_identification_number }, {
+    loan_amount: 374155, note_amount: 374155, note_date: '2026-12-14', end_date: '2057-01-01', recording_date: '2026-12-23', lender_name: 'SAMPLE LENDING, LLC',
+    loan_identifier: '13117:12015/101', property_address_as_written: '100 Sample Oak Drive, Cumming, Georgia 30040', mers_mortgage_identification_number: '100000000000000008' })
+  assert.equal(street(f.normalized_address), '100 SAMPLE OAK Dr CUMMING 30040')
+  assert.equal(f.normalized_address.county_name, 'Forsyth')
+  assert.equal(f.parcel.parcel_identifier, '105   638')
+  assert.ok(f['loan > normalized_address'] && f['loan > deed'] && f['parcel > loan'])
+  assert.deepEqual(f.asked, [4])
+})
+
+test('what cannot be read is left out, not the deed', async () => {
+  const f = await run([STAMP + 'DEED TO SECURE DEBT TRACT ONE and TRACT TWO', '', 'x', 'x'])
+  assert.equal(f.normalized_address, undefined)
+  assert.equal(f.parcel, undefined)
+  assert.deepEqual(Object.entries(f.loan).filter(([, v]) => v !== null), [['loan_identifier', '13117:12015/101'], ['recording_date', '2026-12-23']])
+  // A form without a title phrase is a loan, as the Clerk listed it.
+  assert.ok((await run([STAMP + 'PAYMENT SUPPLEMENT', NOTE])).loan)
+})
+
+test('reads the address as OCR and forms print it', async () => {
+  for (let [place, expected, written] of [
+    ['which currently has the address of 5425 Sample In, Cumming, Georgia 30040-7488', '5425 SAMPLE Ln CUMMING 30040 7488', '5425 Sample Ln, Cumming, Georgia 30040-7488'],
+    ['which has the address of 5425 SAMPLE IN, CUMMING, GA 30040', '5425 SAMPLE Ln CUMMING 30040', '5425 SAMPLE LN, CUMMING, Georgia 30040'],
+    ['which currently has the address of 3210 Sample Tr1, Cumming, Georgia 30041', '3210 SAMPLE Trl CUMMING 30041', '3210 Sample Trl, Cumming, Georgia 30041'],
+    ['which currently has the address of 5810 SAMPLE TRAIL [Street] CUMMING → Georgia 30040', '5810 SAMPLE Trl CUMMING 30040'],
+    ['which currently has the address of 5900 Sample Dr, Cumming [Steed [City! Georgia 30040', '5900 SAMPLE Dr CUMMING 30040'],
+    ['which has the address of 4240 Sample Lane (Street) Cumming , Georgia_ 30028', '4240 SAMPLE Ln CUMMING 30028'],
+    ['The Real Property or its address is commonly known as 1520 SAMPLE HILL RD, ALPHARETTA, GA 30005. The Real', '1520 SAMPLE HILL Rd ALPHARETTA 30005'],
+    ['Maturity Date: August 1, 2056 Property Address: 3025 Sample Dr Cumming, GA 30041 Parcel', '3025 SAMPLE Dr CUMMING 30041'],
+    ['the following described Property located at 3025 SAMPLE CT, CUMMING, GA 30040 iạiProperty, which is also located in: FORSYTH', '3025 SAMPLE Ct CUMMING 30040'],
+    // As the records published before this change.
+    ['which has the address of 4815 Sample Farm Overlook, Cumming, Georgia 30040', '4815 SAMPLE FARM OVERLOOK CUMMING 30040'],
+    ['which has the address of 3024 Sample Creek Dr # 32, Cumming, Georgia 30040', '3024 SAMPLE CREEK Dr #32 CUMMING 30040'],
+    ['which has the address of 100 NORTH SAMPLE RD, Cumming, Georgia 30040', '100 N SAMPLE Rd CUMMING 30040'],
+    ['which has the address of 100 HWY 9N, Cumming, Georgia 30040', '100 HWY 9N CUMMING 30040'],
+    ['which has the address of 100 A C SAMPLE RD, Cumming, Forsyth County, Georgia 30040', '100 A C SAMPLE Rd CUMMING 30040'],
+  ]) {
+    if (place.startsWith('which')) place += ' ("Property Address")'
+    const f = await deed({ place })
+    assert.equal(street(f.normalized_address), expected, place)
+    if (written) assert.equal(f.loan.property_address_as_written, written)
+  }
+})
+
+test('an unclear address is left out and the rest is published', async () => {
+  for (const place of ['Borrower is a person currently residing at 9 Other Street, Cumming, GA 30040.', 'whose mailing address is 9 OTHER LN, CUMMING, GA 30040-8317',
+    'solely as nominee for Lender, which has the address of 9 Other Street, Cumming, GA 30040.',
+    'Borrower resides at a house which has the address of 9 Other Street, Cumming, GA 30040. Property Address: See below',
+    'which has the address of 9 Other Street, Cumming, GA 30040 ("Property Manager")',
+    'which has the address of Tract 2 Sample Road, Cumming, Georgia 30041 ("Property Address")',
+    'which has the address of 5975 A PARKWAY NORTH BLVD, UNIT 300, CUMMING, GA 30040 ("Property Address")',
+    'which has the address of 100 FLAT5HOALS RD, CUMMING, GA 30040 ("Property Address")',
+    PLACE + 'Property Address: 200 Other Road, Cumming, Georgia 30040', [PLACE, PLACE.replace('Sample Oak', 'Sample Oat')],
+    [PLACE, PLACE.replace('Sample Oak', 'Sample Oat').replace(/\("Prop.*/, '')]]) {
+    const f = await deed({ place })
+    assert.equal(f.normalized_address, undefined, String(place))
+    assert.equal(f.loan.property_address_as_written, null)
+    assert.equal(f.loan.loan_amount, 374155)
+  }
+  // One engine loses the caption behind the clause.
+  assert.ok((await deed({ place: [PLACE, PLACE.replace('("Property Address"); [Zip Code] TO', 'IạProperty T0')] })).normalized_address)
+})
+
+test('names no county when the deed names another one', async () => {
+  const county = async (land) => (await deed({ note: [].concat(land).map((l) => NOTE + l + ' ') })).normalized_address
+  for (const land of ['STATE OF GEORGIA COUNTY OF GWINNETT', 'located in Dawson County, Georgia', 'lying in hall county', ['located in Forsyth County', 'located in Hall County']])
+    assert.ok(!('county_name' in await county(land)), String(land))
+  for (const land of ['located in the COUNTY of For sy th: SEE EXHIBIT A', 'located in the COUNTY of FoR rTH, State', 'in the county and state where the Property is', 'in said county', 'the COUNTY of [Type of Recording Jurisdiction] Forsyth', 'ATTENTION COUNTY CLERK:'])
+    assert.equal((await county(land)).county_name, 'Forsyth', land)
+})
+
+test('reads the principal from the clause of this note', async () => {
+  const amount = async (note, cover = '') => (await deed({ cover: 'SECURITY DEED ' + cover, note })).loan.loan_amount
+  const LIEN = "WHEREAS, Borrower is indebted to Lender in the principal sum of U.S. $125. 000. 00, which indebtedness is evidenced by Borrower's note dated APRIL 30, 2026 and extensions and renewals thereof"
+  assert.equal(await amount(LIEN, 'Loan Amount: $125,000.00'), 125000)
+  assert.equal(await amount(LIEN), 125000) // both engines
+  assert.equal(await amount([LIEN, 'x']), null) // figures only, read once
+  assert.equal(await amount("Borrower owes Lender the principal sum of EIGHTEEN THOUSAND ONE HUNDRED SIXTY DOLLARS AND 49 CENTS (U.S. $18,160.49). This debt is evidenced by Borrower's note"), 18160.49)
+  assert.equal(await amount('UNDER THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF SEVENTY THOUSAND & 00/100 DOLLARS ($70,000.00) WHICH HAS THE MATURITY DATE OF SEPTEMBER 30, 2031, THE RELATED DOCUMENTS'), 70000)
+  assert.equal(await amount('UNDER THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF $1,155,000.00 WHICH HAS THE MATURITY DATE OF'), 1155000)
+  assert.equal(await amount('evidenced by a certain promissory note in the principal sum of one hundred fifty-three thousand eight hundred and 00/100, Dollars (S153,800.00) executed by Borrower'), 153800)
+  assert.equal(await amount('by virtue of a commercial loan transaction (the "Loan") in the principal sum of Two Hundred Fourteen Thousand Five Hundred and 00/100 Dollars ($214,500.00) together with interest thereon'), 214500)
+  assert.equal(await amount('the Note to pay Lender TWO HUNDRED THIRTY SEVEN THOUSAND FIVE HUNDREDANDNO/100**** Dollars (U.S..$237, 500. 00) plus interest',
+    'loan amount (or amount of any outstanding principal and additional advance pursuant to a loan modification): $ 237,500.00'), 237500)
+})
+
+test('an amount that is contradictory, stated once or not of this note is left out, not the deed', async () => {
+  for (const change of [{ cover: COVER.replace('$374,155.00', '$374,165.00') }, { cover: COVER.replace('LOAN AMOUNT', 'MAXIMUM LOAN AMOUNT') }, { note: 'x' }, { cover: COVER + 'HOME EQUITY LINE OF CREDIT' },
+    { note: NOTE.replace('THREE HUNDRED SEVENTY', 'THREE HUNDRED SIXTY') }, { note: NOTE.replace('AND NO/100', 'AND 25/100') }, { note: NOTE.replace('AND NO/100', 'AND 25/1OO') },
+    { note: [NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')] }, { note: [NOTE, NOTE.replace('plus interest', 'plus interest, the maximum amount that may be advanced')] },
+    { note: NOTE + 'This Note is given in renewal and extension of an earlier note. ' }]) {
+    const f = await deed(change)
+    assert.deepEqual([f.loan.loan_amount, f.loan.note_amount], [null, null], JSON.stringify(change))
+    assert.ok(f.normalized_address)
+  }
+  for (const note of ['The amount refinances a prior loan in the original principal amount of EIGHTY THOUSAND AND NO/100 Dollars ($80,000.00), recorded in Book 1',
+    'Borrower promises to pay Lender FIVE THOUSAND Dollars ($5,000.00) as a prepayment penalty.']) assert.equal((await deed({ cover: 'SECURITY DEED', note })).loan.loan_amount, null)
+  // Ordinary sentences behind the clause are no limits of the principal.
+  for (const more of ['and for the payment of interest at the maximum lawful rate', 'and late charges not to exceed 5% of the overdue payment', 'and all other sums advanced to protect the security', 'and all renewals, extensions and modifications of the Note'])
+    assert.equal((await deed({ note: NOTE.replace('plus interest', 'plus interest, ' + more) })).loan.loan_amount, 374155, more)
+})
+
+test('lender, dates and parcel need two readings that agree', async () => {
+  const f = await deed({ cover: 'SECURITY DEED ', note: [NOTE, 'x'] })
+  assert.deepEqual([f.loan.lender_name, f.loan.note_date, f.loan.end_date], [null, null, null])
+  const lender = async (...names) => (await deed({ note: names.map((n) => NOTE.replace('"Lender" is Sample Lending, LLC', n)) })).loan.lender_name
+  assert.equal(await lender('"Lendert is Sample Lending, LIC', '"Lender\' is Sample Lending, LLC'), 'SAMPLE LENDING, LLC')
+  assert.equal(await lender('"Lender" is Sample Lending, Inc.'), 'SAMPLE LENDING, INC.')
+  assert.equal(await lender('"Lender" is Sample Lending, LLC', '"Lender" is Other Lending, LLC'), null)
+  assert.equal((await deed({ note: NOTE.replace('December 14, 2026', 'December 142026') })).loan.note_date, null)
+  assert.equal((await deed({ cover: COVER.replace('2057', '2047') })).loan.end_date, null)
+  // The check digit confirms a MERS number that one engine reads.
+  const min = async (...covers) => (await deed({ stamp: covers.map(() => STAMP), cover: covers })).loan.mers_mortgage_identification_number
+  assert.equal(await min(COVER, 'x'), '100000000000000008')
+  assert.equal(await min(COVER, COVER.replace('100000000000000008', '100000000000000016')), null)
+  assert.equal(await min(COVER.replace('100000000000000008', '100000000000000009')), null)
+})
+
+test('writes a parcel number as the County group does', async () => {
+  const parcel = async (cover) => (await deed({ cover: 'SECURITY DEED ' + cover })).parcel?.parcel_identifier
+  for (const [label, expected] of [['PIN: 177-000-407 2026', '177   407'], ['PIN: 177-000 - 211 Loan', '177   211'], ['APN #: C39-000-310 ORIGINAL', 'C39   310'], ['Tax Parcel ID: C13 146', 'C13   146'], ['Tax/Parcel #: 057074 Loan', '057   074'],
+    ['Map and Parcel Identification Information (if applicable): 251 137 Original', '251   137'], ['Parcel ID Number(s): 107 164 which', '107   164'], ['Map and Parcel ID No(s).: 063 271 5. Original', '063   271'],
+    ['Real Property tax identification number is 106 759. ', '106   759'],
+    ['APN #: 25-431 ORIGINAL', undefined], ['Parcel ID: 243 170, 205 115', undefined], ['Parcel ID Number(s): 190 022 & 190 021', undefined], ['Parcel Identification: C18-026 & 173-011', undefined], ['Parcel ID: 105 1090', undefined], ['PIN: 105 638 APN: 105 639', undefined]])
+    assert.equal(await parcel(label), expected, label)
+})
+
+test('refuses a scan of another recording', async () => {
+  const other = 'reject RECORDING_STAMP_MISMATCH'
+  for (const stamp of ['no stamp ', STAMP.replace('BK 12015', 'BK 11942'), STAMP.replace('101 - 120', '101 - 119'), STAMP.replace('12/23/2026', '8/24/2026'),
+    // The deed was recorded twice and the scan shows the first recording only.
+    STAMP.replace('12015 PG 101 - 120', '11942 PG 207 - 226') + 'RE-RECORDED as BK 12015 PG 101 - 120 ',
+    CLERK + 'Correction of deed BK 12015 PG 101 - 120 ', CLERK + 'Cross Reference: BK 12015 PG 101 - 120 ', [STAMP, STAMP.replace('12015', '11942')]])
+    assert.equal(await deed({ stamp }), other, String(stamp))
+  assert.equal(await run([STAMP + COVER, NOTE], { count: 21 }), other)
+})
+
+test('accepts the stamp as the Clerk and the engines print it', async () => {
+  for (const stamp of [
+    'Doc ID: 021183010013 Type: GLR Recorded: 12/23/2026 at 10:27:35 AM Fee Amt: $532.00 Page 1 of 20 After Recording Return To: Forsyth County,. Intangible Tax: $507.00 GA Greg G. Allen Clerk Superior Ct BK 12015 Pa 101-120 ',
+    [STAMP, STAMP.replace('120', '126')], [STAMP, 'unreadable '], STAMP.replace('BK 12015', '12015'), STAMP.replace('Forsyth County', 'Forsyth Çounty'),
+    // A re-recorded deed also shows its first stamp, and a cover sheet names the loan that is refinanced.
+    STAMP + 'Type: STATE LAND RECORDS Recorded: 12/16/2025 10:30:00 AM Greg G. Allen Clerk Superior Ct BK 11791 PG 509 - 533 ', STAMP + 'REFI BK 11576 PG 183-200 ',
+  ]) assert.equal((await deed({ stamp })).loan?.loan_identifier, '13117:12015/101', String(stamp))
+  assert.ok((await run([STAMP + COVER, STAMP.replace('BK 12015', 'BK 11830') + NOTE])).loan)
+})
+
+test('a deed that the Clerk hides by law gives no record', async () => {
+  const notice = 'GREG G. ALLEN CLERK SUPERIOR AND STATE COURTS FORSYTH COUNTY INFORMATION RESTRICTED IN COMPLIANCE WITH O.C.G.A. 15-5-112(b)'
+  for (const pages of [[notice, notice], [STAMP + COVER, NOTE, notice]]) assert.equal(await run(pages), 'reject RESTRICTED_BY_CLERK')
+})
+
+test('the title decides what the document is', async () => {
+  const kind = async (...pages) => { const r = await run([[].concat(pages[0]).map((t) => STAMP + t), ...pages.slice(1)]); return typeof r === 'string' ? r : 'loan' }
+  for (const title of ['SECURITY DEED AND ASSIGNMENT OF RENTS', 'Corrective Deed to Secure Debt', 'GEORGIA DEED OF TRUST', 'SECURITY DEED\nThe amount includes any additional advance pursuant to a loan modification'])
+    assert.equal(await kind(title, NOTE), 'loan', title)
+  for (const title of ['LOAN MODIFICATION AGREEMENT', 'ASSIGNMENT OF SECURITY DEED', 'Modification of Security Deed', ['LOAN MODIFICATION AGREEMENT', 'L0AN M0DIFICATION AGREEMENT']]) assert.equal(await kind(title, NOTE), 'skip NOT_A_NEW_LOAN', String(title))
+  assert.equal(await kind("SECURITY DEED COVER PAGE pursuant to O.C.G.A. 44-14-63", 'x', 'LOAN MODIFICATION AGREEMENT'), 'skip NOT_A_NEW_LOAN')
+  assert.equal(await kind('WARRANTY DEED', NOTE), 'reject NOT_A_MORTGAGE')
+})
