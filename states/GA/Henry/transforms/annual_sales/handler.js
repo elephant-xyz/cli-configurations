@@ -1,14 +1,26 @@
 const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim()
 const suffixes = 'Aly Anx Arc Ave Bch Bg Bgs Blf Blfs Blvd Bnd Br Brg Brk Brks Btm Byp Byu Cir Cirs Clb Clf Clfs Cmn Cmns Cor Cors Cp Cpe Cres Crk Crse Crst Cswy Ct Ctr Ctrs Cts Curv Cv Cvs Cyn Dl Dm Dr Drs Dv Est Ests Expy Ext Exts Fall Fld Flds Fls Flt Flts Frd Frds Frg Frgs Frk Frks Frst Fry Ft Fwy Gdn Gdns Gln Glns Grn Grns Grv Grvs Gtwy Hbr Hbrs Hl Hls Holw Hts Hvn Hwy Inlt Is Isle Iss Jct Jcts Knl Knls Ky Kys Land Lck Lcks Ldg Lf Lgt Lgts Lk Lks Ln Lndg Loop Mall Mdw Mdws Mews Ml Mls Mnr Mnrs Msn Mt Mtn Mtns Mtwy Nck Opas Orch Oval Park Pass Path Pike Pkwy Pl Pln Plns Plz Pne Pnes Pr Prt Prts Psge Pt Pts Radl Ramp Rd Rdg Rdgs Rds Riv Rnch Row Rpd Rpds Rst Rte Rue Run Shl Shls Shr Shrs Skwy Smt Spg Spgs Spur Sq Sqs St Sta Stra Strm Sts Ter Tpke Trak Trce Trfy Trl Trlr Trwy Tunl Un Uns Upas Via Vis Vl Vlg Vlgs Vly Vlys Vw Vws Walk Wall Way Ways Wl Wls Xing Xrd Xrds'.split(' ')
+// Postal variants. CR stays in the name: it can be a circle or a crescent.
+const variants = { AV: 'AVE', STR: 'ST', WY: 'WAY' }
+
+// The words before a number that is the road's own, not a unit: HIGHWAY 81, STATE RTE 20, COUNTY ROAD 5.
+const numberedRoad = /\b(?:HIGHWAY|HWY|ROUTE|RTE|RT|SR|CR|US|I|(?:COUNTY|STATE|FARM|FOREST|US|GA)(?: \S+)?)$/
 
 function addressFor(number, name, type, unit = null, pre = null, post = null) {
-  const suffix = suffixes.find(x => x.toUpperCase() === type)
-  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
-      /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
-      !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) || !suffix)
+  const suffix = suffixes.find(x => x.toUpperCase() === (variants[type] ?? type)) ?? null
+  if (type && !suffix) name += ' ' + type
+  // The schema reads the S of GINGER'S as a direction.
+  name = name.replace(/, JR\b/, ' JR').replace(/'S$/, 'S')
+  // Land without a number needs a street type or a highway number to be a street.
+  if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !/^[A-Z]/.test(name) || (!suffix && !/^HIGHWAY \d+(?:\/\d+)?$/.test(name))) ||
+      !/^[A-Z0-9][A-Z0-9 '.\/-]*$/.test(name) ||
+      /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|P\.?O\.? BOX|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
+      !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) ||
+      (!suffix && (suffixes.some(x => x.toUpperCase() === name) ||
+        (/ \S*\d\S*$/.test(name) && !numberedRoad.test(name.replace(/ \S+$/, ''))))))
     throw invalidSourceRecord;
   return {
-    street_number: number, street_name: name, street_suffix_type: suffix,
+    street_number: number || null, street_name: name, street_suffix_type: suffix,
     street_pre_directional_text: pre, street_post_directional_text: post, unit_identifier: unit,
     city_name: null, postal_code: null, plus_four_postal_code: null, route_number: null,
     county_name: 'Henry', state_code: 'GA', country_code: 'US',
@@ -53,7 +65,7 @@ function transfers(entries, id) {
 
 function parseSitus(situs) {
   const words = situs.toUpperCase().split(' ')
-  const number = words.shift()
+  const number = /^\d+[A-Z]?$/.test(words[0]) ? words.shift().replace(/^0$/, '') : null
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   let unit = null
   if (/^(?:UNIT|APT|STE|SUITE|#)$/.test(words.at(-2))) {
@@ -61,9 +73,16 @@ function parseSitus(situs) {
     words.pop()
     if (!/^(?=.*\d)[A-Z0-9-]+$/.test(unit) || /^0+$/.test(unit)) throw invalidSourceRecord;
   }
-  const post = direction.test(words.at(-1)) ? words.pop() : null
-  const type = words.pop()
-  const pre = direction.test(words[0]) ? words.shift() : null
+  const isType = word => suffixes.some(x => x.toUpperCase() === (variants[word] ?? word))
+  // A condominium unit follows the street type without a label.
+  if (words.length > 2 && /^(?:\d+[A-Z]?|[A-Z][/&][A-Z]|[A-DF-MO-RT-VX-Z])$/.test(words.at(-1)) && isType(words.at(-2)) &&
+      !numberedRoad.test(words.slice(0, -1).join(' '))) {
+    if (unit) throw invalidSourceRecord
+    unit = words.pop()
+  }
+  const post = words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null
+  const type = words.length > 1 && isType(words.at(-1)) ? words.pop() : ''
+  const pre = words.length > 1 && direction.test(words[0]) ? words.shift() : null
   return addressFor(number, words.join(' '), type, unit, pre, post)
 }
 

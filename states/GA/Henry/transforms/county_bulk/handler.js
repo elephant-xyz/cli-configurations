@@ -1,14 +1,26 @@
 const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim()
 const suffixes = 'Aly Anx Arc Ave Bch Bg Bgs Blf Blfs Blvd Bnd Br Brg Brk Brks Btm Byp Byu Cir Cirs Clb Clf Clfs Cmn Cmns Cor Cors Cp Cpe Cres Crk Crse Crst Cswy Ct Ctr Ctrs Cts Curv Cv Cvs Cyn Dl Dm Dr Drs Dv Est Ests Expy Ext Exts Fall Fld Flds Fls Flt Flts Frd Frds Frg Frgs Frk Frks Frst Fry Ft Fwy Gdn Gdns Gln Glns Grn Grns Grv Grvs Gtwy Hbr Hbrs Hl Hls Holw Hts Hvn Hwy Inlt Is Isle Iss Jct Jcts Knl Knls Ky Kys Land Lck Lcks Ldg Lf Lgt Lgts Lk Lks Ln Lndg Loop Mall Mdw Mdws Mews Ml Mls Mnr Mnrs Msn Mt Mtn Mtns Mtwy Nck Opas Orch Oval Park Pass Path Pike Pkwy Pl Pln Plns Plz Pne Pnes Pr Prt Prts Psge Pt Pts Radl Ramp Rd Rdg Rdgs Rds Riv Rnch Row Rpd Rpds Rst Rte Rue Run Shl Shls Shr Shrs Skwy Smt Spg Spgs Spur Sq Sqs St Sta Stra Strm Sts Ter Tpke Trak Trce Trfy Trl Trlr Trwy Tunl Un Uns Upas Via Vis Vl Vlg Vlgs Vly Vlys Vw Vws Walk Wall Way Ways Wl Wls Xing Xrd Xrds'.split(' ')
+// Postal variants. CR stays in the name: it can be a circle or a crescent.
+const variants = { AV: 'AVE', STR: 'ST', WY: 'WAY' }
+
+// The words before a number that is the road's own, not a unit: HIGHWAY 81, STATE RTE 20, COUNTY ROAD 5.
+const numberedRoad = /\b(?:HIGHWAY|HWY|ROUTE|RTE|RT|SR|CR|US|I|(?:COUNTY|STATE|FARM|FOREST|US|GA)(?: \S+)?)$/
 
 function addressFor(number, name, type) {
-  const suffix = suffixes.find(x => x.toUpperCase() === type)
-  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
-      /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
-      !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) || !suffix)
+  const suffix = suffixes.find(x => x.toUpperCase() === (variants[type] ?? type)) ?? null
+  if (type && !suffix) name += ' ' + type
+  // The schema reads the S of GINGER'S as a direction.
+  name = name.replace(/, JR\b/, ' JR').replace(/'S$/, 'S')
+  // Land without a number needs a street type or a highway number to be a street: CONYERS RD HWY 20.
+  if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !/^[A-Z]/.test(name) || (!suffix && !/^(?:(?!.*\b(?:OFF|NEAR|OF|AT|ON|CORNER)\b)[A-Z .]+ )?(?:HIGHWAY|HWY) \d+(?:\/\d+)?$/.test(name))) ||
+      !/^[A-Z0-9][A-Z0-9 '.\/-]*$/.test(name) ||
+      /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|P\.?O\.? BOX|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
+      !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) ||
+      (!suffix && (suffixes.some(x => x.toUpperCase() === name) ||
+        (/ \S*\d\S*$/.test(name) && !numberedRoad.test(name.replace(/ \S+$/, ''))))))
     throw invalidSourceRecord;
   return {
-    street_number: number, street_name: name, street_suffix_type: suffix,
+    street_number: number || null, street_name: name, street_suffix_type: suffix,
     street_pre_directional_text: null, street_post_directional_text: null, unit_identifier: null,
     city_name: null, postal_code: null, plus_four_postal_code: null, route_number: null,
     county_name: 'Henry', state_code: 'GA', country_code: 'US',
@@ -24,21 +36,37 @@ async function evidence({ input, writeJson, writeRelationship }, capture) {
   return { link, cite }
 }
 
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\d|\b(?:AND|OR|AS|OF|IN|THE|AT|FOR|BY|C\/O|ET ?AL|ET ?UX|TRUS|TRUST|TRUSTEES?|LIVING|FAMILY|REVOCABLE|IRREVOCABLE|ESTATES?|LIFE|HEIRS|COUNTY|CITY|TOWN|STATES?|UNITED|GEORGIA|GA|USA?|MCDONOUGH|STOCKBRIDGE|LOCUST GROVE|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|COMMISSIONERS|BOARD|SCHOOLS?|HOUSING|HOUSE|WATER|SEWER(?:AGE)?|POWER|ELECTRIC|GAS|FEDERAL|NATIONAL|INTERNATIONAL|AMERICAN?|SOUTHERN|ASSOC|ASSN|ASSOCIATES?|ASSOCIATIONS?|HOA|OWNERS?|HOMEOWNERS?|BORROWER|COMMUNITY|CONDOMINIUMS?|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|FUNDING|CAPITAL|FINANCIAL|ACQUISITIONS?|PROPCO|SPE|SFR|CORPORATION|CORP|CO|COMPANY|LLL?P|LLC?|LC|LP|LIMITED|[A-Z]*BANK|FSB|LTD|INC|LEAS(?:E|ING)|HOMES?|PROPERT(?:Y|IES)|REAL|REALTY|RENTALS?|LAND|INVEST(?:MENTS?|ORS)?|HOLDINGS?|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES?|DEVELOP(?:MENTS?|ERS)|BUILDERS|CONSTRUCTION|CONTRACT(?:ING|ORS?)|MANAGEMENT|SERVICES?|SOLUTIONS|SYSTEMS?|INDUSTR(?:IAL|IES)|COMMERCIAL|CENTER|CENTRE|STATION|PLAZA|CHURCH|BAPTIST|METHODIST|PRESBYTERIAN|LUTHERAN|CATHOLIC|EPISCOPAL|CHRIST|TEMPLE|CHAPEL|MINISTR(?:Y|IES)|CEMETERY|LODGE|CLUB|SOCIETY|FOUNDATION|UNIVERSITY|COLLEGE|ACADEMY|HOSPITAL|MEDICAL|FARMS?|STORES?|FOODS?|AUTO|RAILROAD|RAILWAY|MASTER|PARK|LAKE|CREEK|OAKS|GROVE|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\b/i
+
+// A name that goes on after its legal form, "A LLC & B LLC", is a list of owners, not one company.
+const severalOwners = /\b(?:LLC|INC|CORP|CORPORATION|LP|LLP|LLLP|LTD|TRUST)\b\.?\s*(?:&|,\s*\S+ .*\b(?:LLC|INC|CORP|CORPORATION|LP|LLP|LLLP|LTD|TRUST)\b)/i
+
 async function parties(writeJson, link, cite, owner) {
-  const names = /\b(?:LLC|INC|CORP|LTD|TRUST)\b/i.test(owner) ? [owner] : owner.split(/\s+&\s+/)
+  if (severalOwners.test(owner)) return
+  const isOrg = /\b(LLC|INC|CORP|LP|LLP|LLLP|LTD|TRUST|BANK|COMPANY|CHURCH|AUTHORITY)\b/i
+  // A list that is cut off, or a person ("SMITH JOHN A") together with a company.
+  const [first] = owner.split('&')
+  if (isOrg.test(owner) && (/&\s*$/.test(owner) || (/^[A-Z]{2,} [A-Z]{2,} [A-Z] $/i.test(first) && !notPerson.test(first)))) return
+  const names = isOrg.test(owner) || notPerson.test(owner) ? [owner] : owner.split(/\s*&(?:\s+|$)/)
+  const surnames = names.map(n => clean(n).split(' ')[0].toUpperCase())
   for (let i = 0; i < names.length; i++) {
     const raw = clean(names[i])
-    const org = /\b(LLC|INC|CORP|LP|LTD|TRUST|BANK|COMPANY|CHURCH|AUTHORITY)\b/i.test(raw)
+    const org = isOrg.test(raw)
     const type = org ? 'company' : 'person'
     const name = type + '_' + (i + 1)
     if (org) await writeJson(name, { name: raw, sunbiz_document_number: null })
+    // The surname comes first. "SMITH JOHN & MARY ANN" does not say that MARY is a surname.
+    else if (notPerson.test(owner) || surnames[i] !== surnames[0]) continue
     else {
       const parts = raw.toUpperCase().replace(/[.,]/g, '').split(' ')
       // Omit only the uncertain owner. Its original spelling remains in the capture.
       if (parts.some(p => !/^[A-Z]+(?:['-][A-Z]+)*$/.test(p))) continue
       const title = p => p.toLowerCase().replace(/(^|[-'])[a-z]/g, m => m.toUpperCase())
       const suffix = /^(JR|SR|II|III|IV)$/.test(parts.at(-1)) ? parts.pop() : null
-      if (parts.length < 2) continue
+      // A list of people, a surname of two words or initials only do not say which word is which.
+      if (parts.length < 2 || parts.length > 4 || /,/.test(raw) || /^(?:[A-Z]|DE|DEL|LA|VAN|VON|ST)$/.test(parts[0])) continue
       const surname = parts.shift()
       await writeJson(name, {
         first_name: title(parts.shift()), middle_name: parts.map(title).join(' ') || null, last_name: title(surname),
@@ -76,9 +104,9 @@ async function mapPreparedRecord(helpers) {
       input.captures.request_identifier !== id || input.parcel?.parcel_identifier !== id)
     throw invalidSourceRecord;
   const number = clean(a.STREET_NUM), name = clean(a.STREET_NAME), type = clean(a.STREET_TYPE)
-  if (clean(a.UNIT) || clean(a.STREET_ADDRESS) !== [number, name, type].join(' '))
+  if (clean(a.UNIT) || clean(a.STREET_ADDRESS) !== [number, name, type].filter(Boolean).join(' '))
     throw invalidSourceRecord;
-  const address = addressFor(number, name, type)
+  const address = addressFor(number.replace(/^0$/, ''), name, type.toUpperCase())
   const property = {
     parcel_identifier: id, property_type: 'LandParcel', subdivision: clean(a.SUBDIVISION_NAME) || null,
     property_legal_description_text: [
