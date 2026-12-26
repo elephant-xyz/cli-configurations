@@ -88,7 +88,7 @@ function address(r) {
     street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    city_name: upper(a.City).replace(/,? GA$/, ''),
+    city_name: upper(a.City).replace(oldBilling(r) ? /,? GA$/ : /, GA$/, ''),
     state_code: upper(a.State),
     postal_code: postal_code || null,
     plus_four_postal_code: plus || null,

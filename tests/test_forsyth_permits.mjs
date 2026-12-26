@@ -60,8 +60,8 @@ test('a billing address of the new system is refused', async () => {
 })
 
 test('an old billing address needs a parcel', async () => {
-  for (const MainParcelNumber of [null, '', '012 345 678'])
-    assert.equal((await transform(record({ MainParcelNumber }))).reason, 'INVALID_SOURCE_EVIDENCE')
+  for (const MainParcelNumber of [null, '', ' ']) await refused(record({ MainParcelNumber }))
+  assert.equal((await transform(record({ MainParcelNumber: '012 345 678' }))).reason, 'INVALID_SOURCE_EVIDENCE')
 })
 
 test('an old billing address must be a street address in Georgia', async () => {
@@ -72,6 +72,9 @@ test('an old billing address must be a street address in Georgia', async () => {
 test('the state is not part of the city', async () => {
   for (const City of ['CUMMING GA', 'CUMMING, GA'])
     assert.equal((await transform(record({}, { City }))).files.normalized_address.city_name, 'CUMMING')
+  // Permits of the new system are published with the city as it is.
+  const r = record({ PermitNumber: 'BLDGRES-21-0123', IssueDate: '2021-07-01T17:00:00Z' }, { AddressType: 'Location', City: 'CUMMING GA' })
+  assert.equal((await transform(r)).files.normalized_address.city_name, 'CUMMING GA')
 })
 
 test('a "Location" address needs no parcel and no old number', async () => {

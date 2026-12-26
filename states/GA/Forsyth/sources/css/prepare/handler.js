@@ -8,7 +8,8 @@ const tenant = {
 // The old system called the address of the work "Billing". Its numbers have no dashes.
 // In the new system, since June 2020, people choose the type: it can be a real billing address.
 const oldBilling = (r) =>
-  r.MainAddressInfo.AddressType === 'Billing' && /^[A-Z]*\d+$/.test(r.PermitNumber) && r.IssueDate < '2020-06'
+  r.MainAddressInfo.AddressType === 'Billing' && /^[A-Z]*\d+$/.test(r.PermitNumber) && r.IssueDate < '2020-06' &&
+  !!r.MainParcelNumber?.trim()
 const guid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 function check(row) {
   if (
