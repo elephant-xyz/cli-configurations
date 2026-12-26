@@ -35,33 +35,92 @@ const suffix = {
   RUN: 'Run',
   LOOP: 'Loop',
   XING: 'Xing',
+  CROSSING: 'Xing',
+  TR: 'Trl',
+  TRC: 'Trce',
+  TRCE: 'Trce',
+  RDG: 'Rdg',
+  PT: 'Pt',
+  WALK: 'Walk',
+  GLN: 'Gln',
+  HTS: 'Hts',
+  ROW: 'Row',
+  HL: 'Hl',
+  PASS: 'Pass',
+  PATH: 'Path',
+  CV: 'Cv',
+  LNDG: 'Lndg',
+  BND: 'Bnd',
+  BYP: 'Byp',
+  BLF: 'Blf',
+  HOLW: 'Holw',
+  PLZ: 'Plz',
+  KNL: 'Knl',
+  SQ: 'Sq',
+  CRST: 'Crst',
+  HVN: 'Hvn',
+  ALY: 'Aly',
+  ALLEY: 'Aly',
+  FRD: 'Frd',
+  FRST: 'Frst',
+  CRK: 'Crk',
+  MDW: 'Mdw',
+  EXT: 'Ext',
+  COVE: 'Cv',
+  POINT: 'Pt',
+  TRACE: 'Trce',
+  TERRACE: 'Ter',
+  RIDGE: 'Rdg',
+  LANDING: 'Lndg',
+  EXTENSION: 'Ext',
 }
+// Vacant land often has a street but no house number, and some streets have no
+// suffix ("3 INTREPID", "2404 HIGHWAY 160 W"). Absent parts stay null.
 function siteAddress(raw) {
   const line = norm(raw).replace(/ ,/g, ',').replace(/,$/, '')
-  const unit = line.match(/,? (?:APT|UNIT|STE|SUITE|#) *([A-Z0-9-]+)$/)
-  const parts = (unit ? line.slice(0, unit.index) : line).split(' ')
-  const street_number = parts.shift()
+  const unit = line.match(
+    /(?:,? (?:APT|UNIT|STE|SUITE)(?![A-Z])|,? ?#) *([A-Z0-9-]+(?: [A-Z0-9-]+)?)$/,
+  )
+  const parts = (unit ? line.slice(0, unit.index) : line)
+    .replace(/^(\d+) ?1\/2 /, '$1½ ')
+    .split(' ')
+  const street_number = /^[1-9]\d{0,6}[A-Z½]?$/.test(parts[0])
+    ? parts.shift().replace('½', ' 1/2')
+    : null
   const dir = (s) =>
     ({ NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' })[s] ||
     (/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s) ? s : null)
-  const street_post_directional_text = dir(parts.at(-1))
+  let street_post_directional_text = parts.length > 1 ? dir(parts.at(-1)) : null
+  // "VILLAGE WEST" is a name: a spelled direction needs a suffix or a route before it.
+  if (
+    parts.at(-1)?.length > 2 &&
+    !suffix[parts.at(-2)] &&
+    !/^\d+$/.test(parts.at(-2))
+  )
+    street_post_directional_text = null
   if (street_post_directional_text) parts.pop()
-  const street_suffix_type = suffix[parts.pop()]
+  const street_suffix_type =
+    (parts.length > 1 && suffix[parts.at(-1)]) || null
+  if (street_suffix_type) parts.pop()
   const street_pre_directional_text = parts.length > 1 ? dir(parts[0]) : null
   if (street_pre_directional_text) parts.shift()
   const street_name = parts.join(' ')
   if (
     parts
       .slice(0, -1)
-      .some((word, i) => suffix[word] && /^\d/.test(parts[i + 1]))
+      .some(
+        (word, i) =>
+          suffix[word] && !/^H(?:IGH)?WA?Y$/.test(word) && /^\d/.test(parts[i + 1]),
+      )
   )
     throw Error('Multiple numbered streets')
   if (
-    !/^[1-9]\d{0,6}[A-Z]?$/.test(street_number) ||
-    !street_suffix_type ||
     !/^[A-Z0-9'-]+(?: [A-Z0-9'-]+)*$/.test(street_name) ||
-    !/[A-Z]/.test(street_name) ||
-    /\b(?:UNKNOWN|UNK|NONE|NULL|VACANT|NOT AVAILABLE|UNDETERMINED|TBA|UNASSIGNED|UNNAMED|TBD|UNAVAILABLE|NOT ASSIGNED|NO ADDRESS|LOT|TRACT|BOX|UNIT|APT|MULTIPLE)\b/.test(
+    !/[A-Z]{2}/.test(street_name) ||
+    /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(street_name) ||
+    // Without a house number a leading digit must be a numbered street.
+    (!street_number && /^\d+(?!\d*(?:ST|ND|RD|TH)\b)/.test(street_name)) ||
+    /\b(?:UNKNOWN|UNK|NONE|NULL|VACANT|NOT AVAILABLE|UNDETERMINED|TBA|UNASSIGNED|UNNAMED|TBD|UNAVAILABLE|NOT ASSIGNED|NO ADDRESS|LOT|TRACT|BOX \d+|UNIT|APT|MULTIPLE)\b/.test(
       street_name,
     ) ||
     /^(?:UNKNOWN|NONE|NULL|TBD)$/.test(unit?.[1])
@@ -82,6 +141,27 @@ function siteAddress(raw) {
     unit_identifier: unit?.[1] || null,
     route_number: null,
   }
+}
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|THE|TRUST|TRUSTEES?|ESTATE|ET ?AL|COUNTY|CITY|TOWN|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|HOMEOWNERS|COMMUNITY|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|LP|LLP|GP|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|TEMPLE|BAPTIST|METHODIST|PRESBYTERIAN|MINISTRIES|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CO|HOA|TOWNHOUSES|TOWNHOMES|CONDOMINIUMS?|HEALTH|ALLIANCE|COMMUNICATIONS|CHIROPRACTIC|NATION)\b/i
+
+// The legal description can print the unit of the address in the form of the plan.
+function samePlanUnit({ street_number, unit_identifier }, legal) {
+  const plain = (s) => s.replace(/[ -]/g, '')
+  const site = plain(unit_identifier)
+  const [, unit, letter = ''] = legal.match(/^UNIT #?([A-Z0-9-]+)(?: ([A-Z])\b)?/)
+  const building = legal.match(/\bBLDG ([A-Z0-9]+)\b/)?.[1] ?? ''
+  return (
+    // "30 B" is UNIT 30-B or 30 B, "G 202" is UNIT 202 BLDG G and "C" at 1969 is UNIT 1969C.
+    [plain(unit), plain(unit) + letter, building + plain(unit)].includes(site) ||
+    street_number + site === plain(unit) ||
+    // Unit 404 is UNIT 404-D1: the plan adds a type to the door number.
+    (/^\d{3,}$/.test(site) && unit.startsWith(site + '-')) ||
+    // Door C of a building is its third unit: UNIT H-3, UNIT 3 or 4130-3.
+    (/^[A-Z]$/.test(site) &&
+      Number(unit.match(/^(?:[A-Z]-?)?(\d{1,2})$/)?.[1]) === site.charCodeAt(0) - 64)
+  )
 }
 
 function one(list, label) {
@@ -171,9 +251,9 @@ async function mapPreparedRecord({
   const legalUnit = norm(p.LegalDescription).match(
     /^UNIT #?([A-Z0-9-]+)\b/,
   )?.[1]
-  if (legalUnit && a.unit_identifier && legalUnit !== a.unit_identifier)
+  if (legalUnit && a.unit_identifier && !samePlanUnit(a, norm(p.LegalDescription)))
     throw Error('Conflicting parcel unit')
-  if (legalUnit) a.unit_identifier = legalUnit
+  if (legalUnit) a.unit_identifier ??= legalUnit
   if (
     /^RESIDENTIAL/.test(p.LandUseDesc) &&
     /^(?:MULTIPLE|VARIOUS)\b/.test(norm(p.LegalDescription))
@@ -275,9 +355,11 @@ async function mapPreparedRecord({
     )
   )
     throw Error('Conflicting parcel transfer')
+  // Without any transfer the parcel must name none either.
+  if (!history.length && (p.TransferBook || p.TransferPage || p.DateSold || p.SalePrice))
+    throw Error('Conflicting parcel transfer')
   if (new Set(history.map((r) => r.OBJECTID)).size !== history.length)
     throw Error('Repeated York deed row')
-  if (!history.length) throw Error('No York transfers')
   const primary =
     history.find(
       (r) => r.Book === p.TransferBook && r.Page === p.TransferPage,
@@ -306,7 +388,7 @@ async function mapPreparedRecord({
       // Party links are undirected as to buyer/seller. Do not turn a
       // historical party into a present owner.
       const organization =
-        /\b(?:LLC|INC|CORP|CO|LIMITED|PTNRSHIP|ENTERPRISES|PROPERTIES|CENTER|ESTATE|COMPANY|REALTY|PARTNERSHIP|APARTMENTS|BUILDERS AND DEVELOPERS|BANK|LTD|ASSOCIATES)\b/.test(
+        /\b(?:LLC|INC|CORP|CO|LIMITED|PTNRSHIP|ENTERPRISES|PROPERTIES|CENTER|(?<!LIFE )ESTATE|COMPANY|REALTY|PARTNERSHIP|APARTMENTS|BUILDERS AND DEVELOPERS|BANK|LTD|ASSOCIATES)\b/.test(
           name,
         ) ||
         [p.Owner1, p.Owner2, p.Owner3].some(
@@ -321,7 +403,7 @@ async function mapPreparedRecord({
         (p.Owner1 === name || p.Owner2 === name
           ? name.match(/^([A-Z]+) ([A-Z]+)(?: ([A-Z]+))?$/)
           : null)
-      if (!organization && !person) continue
+      if (!organization && (!person || notPerson.test(name))) continue
       const type = organization ? 'company' : 'person'
       const party = type + '_' + role + '_' + (i + 1)
       const title = (s) => s[0] + s.slice(1).toLowerCase()
@@ -354,17 +436,10 @@ async function mapPreparedRecord({
     (a, b) => a.BuildingSequence - b.BuildingSequence,
   )
   if (
-    !buildings.length ||
-    buildings.length !== p.BuildingCount ||
+    buildings.length !== (p.BuildingCount ?? 0) ||
     new Set(buildings.map((b) => b.BuildingID)).size !== buildings.length
   )
     throw Error('Incomplete building inventory')
-  if (
-    rows.BuildingSketchArea.some(
-      (s) => !buildings.some((b) => b.BuildingID === s.BuildingID),
-    )
-  )
-    throw invalidSourceRecord;
   const paving = rows.Sfyi.filter(
     (s) =>
       /PAVING/i.test(s.SfyiDescription) && s.UomDescription === 'Square Feet',
@@ -411,7 +486,7 @@ async function mapPreparedRecord({
       ...extra,
     }
     if (b) fields.building_number = b.BuildingSequence
-    if (b) fields.built_year = b.YearBuilt
+    if (b?.YearBuilt >= 1000) fields.built_year = b.YearBuilt
     await emit('layout', key, fields, source)
     if (source === 'buildingsketcharea')
       await link(
@@ -423,12 +498,7 @@ async function mapPreparedRecord({
     return key
   }
   for (const b of buildings) {
-    if (
-      !Number.isInteger(b.YearBuilt) ||
-      b.YearBuilt < 1000 ||
-      !(b.grossarea > 0)
-    )
-      throw Error('Undated or unsized construction')
+    if (!(b.grossarea > 0)) continue
     const sketch = rows.BuildingSketchArea.filter(
       (s) => s.BuildingID === b.BuildingID,
     )
@@ -598,15 +668,16 @@ async function mapPreparedRecord({
       )
   }
   const main = one(rows.PropMain, 'assessor account')
+  const mainNumber = a.street_number?.match(/^\d+/)[0]
   if (
     main.ParcelID !== id ||
     (main.LocationStartNumber != null &&
-      String(main.LocationStartNumber) !== a.street_number) ||
+      String(main.LocationStartNumber) !== mainNumber) ||
     (main.StreetName &&
-      main.LocationStartNumber != null &&
-      Object.entries(
-        siteAddress(main.LocationStartNumber + ' ' + main.StreetName),
-      ).some(([key, value]) => value !== null && a[key] !== value)) ||
+      Object.entries(siteAddress('1 ' + main.StreetName)).some(
+        ([key, value]) =>
+          key !== 'street_number' && value !== null && a[key] !== value,
+      )) ||
     (main.FormattedAddress &&
       JSON.stringify(siteAddress(main.FormattedAddress)) !==
         JSON.stringify(siteAddress(p.PropertyAddress)))
@@ -681,6 +752,7 @@ async function mapPreparedRecord({
       middle = middle?.trim()
       if (!owner) continue
       const human = !!first
+      if (human && notPerson.test([owner, first, middle].join(' '))) continue
       if (
         !human &&
         !/\b(?:LLC|INC|CORP|BANK|ENTERPRISES|PROPERTIES|COMPANY|LTD)\b/.test(
@@ -695,6 +767,12 @@ async function mapPreparedRecord({
           ?.trim()
           .toLowerCase()
           .replace(/(^|[ -])[a-z]/g, (c) => c.toUpperCase()) || null
+      // "Smith & Mary" or a typing error such as "A;exander" is no single name.
+      const plain = /^[A-Z][a-z]*(?:[ \-',.][A-Za-z][a-z]*)*$/
+      const [firstName, lastName] = [first, owner].map((s) =>
+        title(s)?.replace(/\.? +/g, ' '),
+      )
+      if (human && !(plain.test(firstName) && plain.test(lastName))) continue
       await emit(
         type,
         key,
@@ -704,9 +782,11 @@ async function mapPreparedRecord({
               prefix_name: null,
               us_citizenship_status: null,
               veteran_status: null,
-              first_name: title(first),
-              middle_name: title(middle),
-              last_name: title(owner),
+              first_name: firstName,
+              middle_name: /^[A-Z][A-Za-z '.,-]*$/.test(title(middle))
+                ? title(middle)
+                : null,
+              last_name: lastName,
               suffix_name:
                 { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[
                   norm(suffixName)
@@ -727,10 +807,10 @@ async function mapPreparedRecord({
         m &&
         suffix[m[3]] &&
         zip &&
-        r.City &&
+        /^[A-Z '-]+$/.test(norm(r.City)) &&
         r.StateProvince &&
         !r.ForeignAddressFlag &&
-        !/\b[NSEW]\b/.test(m[2])
+        !/\b(?:[NS]?[EW]|[NS])\b/.test(m[2])
       ) {
         const address = 'normalized_address_mail_' + i + '_' + n
         await emit(

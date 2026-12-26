@@ -41,14 +41,12 @@ function key(row) {
     row.STATUS?.trim() !== 'APPROVED'
   )
     throw Error('Invalid approved permit')
+  const printed = String(row.PermitNumber ?? '').trim()
   return {
     object_id: String(row.OBJECTID),
-    // Do not put malformed text in the selector or interpolate it into a query.
-    permit_number:
-      typeof row.PermitNumber === 'string' &&
-      permitNumber.test(row.PermitNumber)
-        ? row.PermitNumber
-        : null,
+    // Some approvals have no number yet ("TBD"). The transform does not publish
+    // them. The row changes when the number arrives, and is then fetched again.
+    permit_number: permitNumber.test(printed) ? printed : null,
     approved: new Date(row.DateApproved).toISOString().slice(0, 10),
   }
 }
@@ -72,7 +70,6 @@ export async function list({ from, to, params, tools }) {
     end +
     "' AND STATUS LIKE 'APPROVED%'"
   const keys = []
-  const gaps = []
   let cursor = 0
   for (;;) {
     const { rows, more } = await query(
@@ -89,14 +86,9 @@ export async function list({ from, to, params, tools }) {
       const record = key(row)
       if (record.approved < from || record.approved > to)
         throw Error('Inconsistent York approval date')
-      if (record.permit_number === null)
-        gaps.push(
-          'Missing or unsupported permit number at York OBJECTID ' +
-            record.object_id,
-        )
       keys.push(record)
     }
-    if (!more) return { rows: keys, listed_count: keys.length, gaps }
+    if (!more) return { rows: keys, listed_count: keys.length }
   }
 }
 export async function fetch({ input, params, tools }) {
@@ -118,9 +110,6 @@ export async function fetch({ input, params, tools }) {
     tools,
     'OBJECTID=' +
       input.object_id +
-      (input.permit_number === null
-        ? ''
-        : " AND PermitNumber='" + input.permit_number + "'") +
       " AND DateApproved >= DATE '" +
       input.approved +
       "' AND DateApproved < DATE '" +
