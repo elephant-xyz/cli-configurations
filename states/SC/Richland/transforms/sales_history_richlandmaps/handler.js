@@ -18,9 +18,13 @@ function street(s) {
     .replace(/\./g, '')
     .replace(/\b[A-Z]+$/, (w) => words[w] || w)
 }
-function address(line, city, state, zip) {
-  const parts = street(line).split(' ')
-  const number = parts.shift()
+// The number is null for land that has only a street. Returns null for an unclear address.
+function address(number, line, city, state, zip) {
+  // A unit has a digit or is one or two letters. Other text stays in the name, which is then refused.
+  const [, base, unit] = clean(line).match(
+    /^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)(?![A-Z])| ?#)(?: ?(\d[A-Z0-9-]*|[A-Z]{1,2}(?:-?\d[A-Z0-9-]*)?))?)?$/,
+  )
+  const parts = street(base).split(' ')
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 2 && direction.test(parts[0]) ? parts.shift() : null
   const post = parts.length > 1 && direction.test(parts.at(-1)) ? parts.pop() : null
@@ -29,27 +33,29 @@ function address(line, city, state, zip) {
       .split(' ')
       .find((v) => v.toUpperCase() === parts.at(-1))
   if (suffix) parts.pop()
+  const name = parts.join(' ')
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
-    !parts.length ||
-    !/[A-Z]/.test(parts.join(' ')) ||
-    !/^[A-Z0-9 '\-]+$/.test(parts.join(' ')) ||
-    /\b(?:APT|STE|UNIT|SUITE)\b|#/.test(line) ||
-    !/^[A-Z '\-]+$/.test(city) ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9 '\-]+$/.test(name) ||
+    /\b(?:APT|STE|UNIT|SUITE)\b/.test(name) ||
+    /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
+    (number === null && /^(?:OFF|REAR|NEAR|END|CORNER|COR)\b|\b(?:LOT|TRACT|PARCEL|BLK|BLOCK|BOX) [A-Z]?\d/.test(name)) ||
+    /^(?:LOT|TRACT|PARCEL|BLK|BLOCK|(?:PO )?BOX)(?: [A-Z]?\d\S*)?$/.test(name) ||
+    !/^[A-Z][A-Z '\-]*$/.test(city) ||
     !/^\d{5}(-\d{4})?$/.test(zip)
   )
-    throw invalidSourceRecord;
+    return null
   return {
     country_code: 'US',
     state_code: state,
     city_name: city,
     street_number: number,
-    street_name: parts.join(' '),
+    street_name: name,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     street_suffix_type: suffix ?? null,
     route_number: null,
-    unit_identifier: null,
+    unit_identifier: unit ?? null,
     postal_code: zip.slice(0, 5),
     plus_four_postal_code: zip.slice(6) || null,
   }
@@ -68,8 +74,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await writeJson(key, entity)
     await link(type + '_has_source_http_request', key, src)
   }
-  const $ = load(await readCapture('parcel'), { xmlMode: true })
-  if ($('Parcel').length !== 1) throw invalidSourceRecord;
+  const page = await readCapture('parcel')
+  const $ = load(page, { xmlMode: true })
+  if ($('Parcel').length !== 1 || !/<\/Parcel>\s*$/.test(page)) throw invalidSourceRecord;
   const field = (k) => {
     const el = $('Parcel > ' + k)
     if (el.length > 1) throw Error('Ambiguous GIS field ' + k)
@@ -87,32 +94,54 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // GIS supplies the city/ZIP in its situs slug. Never borrow mailing locality.
-  const slug = clean(field('Zillow_Addr')).match(/^(\d+[A-Z]?)-(.+?)-([A-Z '\-]+)-SC-(\d{5})$/)
+  // Land without a house number has no number, 0 or a side of the street ("E/S").
+  const number = clean(field('Address_Nu'))
+  const line = [field('Address_Di'), field('Address_Na')].filter(Boolean).join(' ')
+  const prefix = clean([number, field('Address_Di'), field('Address_Na')].filter(Boolean).join('-')) + '-'
+  const slug = clean(field('Zillow_Addr'))
+  const place = slug.startsWith(prefix) && slug.slice(prefix.length).match(/^([A-Z '\-]+)-SC-(\d{5})$/)
   if (
-    !slug ||
-    slug[1] !== field('Address_Nu') ||
-    !Number.parseInt(slug[1], 10) ||
+    !place ||
+    !/^(?:0*|(?:N|S|E|W|NE|NW|SE|SW)\/S|0*[1-9]\d*[A-Z]?)$/.test(number) ||
     !field('Address_Na') ||
     /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(
-      site + ' ' + slug[3],
+      site + ' ' + place[1],
     ) ||
-    !/^[A-Z][A-Z '\-]*$/.test(slug[3]) ||
     /\b(?:NA|UNNAMED|NOT ASSIGNED|NO NAME|NO SITUS|REDACTED|WITHHELD|ADDRESS UNKNOWN)\b/.test(
-      site + ' ' + slug[3],
+      site + ' ' + place[1],
     ) ||
-    /^(00000|99999)$/.test(slug[4]) ||
-    street(slug[1] + ' ' + slug[2]) !== site ||
-    street([field('Address_Nu'), field('Address_Di'), field('Address_Na')].join(' ')) !== site
+    /^(00000|99999)$/.test(place[2]) ||
+    street(number + ' ' + line) !== site
   )
     throw invalidSourceRecord;
-  const situs = { ...address(site, slug[3], 'SC', slug[4]), county_name: 'Richland' }
-  const parcelSource = await source('parcel')
-  await emit('normalized_address', 'normalized_address', situs, parcelSource)
+  const parsed = address(/[1-9]/.test(number) ? number : null, line, place[1], 'SC', place[2])
+  if (!parsed) throw invalidSourceRecord;
   const legal =
     ['Legal_Desc', 'Legal_De_1', 'Legal_De_2', 'Legal_De_3']
       .map(field)
       .filter((x) => x && x !== 'NA')
       .join(' ') || null
+  // "29 BATTERY WALK CT UNIT" lacks its unit. Take it from the legal description only if that names one.
+  const doors = [...clean(legal ?? '').matchAll(/\b(?:APT|UNIT)(?: (\d+(?:-?[A-Z])?|[A-Z])(?= #|$))?/g)]
+  const door = / UNIT$/.test(site) && doors.length === 1 && doors[0][1]
+  const situs = { ...parsed, unit_identifier: door || parsed.unit_identifier, county_name: 'Richland' }
+  const layerReq = request('layer')
+  const rows = JSON.parse(await readCapture('layer')).data
+  const row = rows?.[0]
+  if (
+    layerReq.method !== 'GET' ||
+    layerReq.url !== 'https://richlandmaps.com/apps/api/layers/GetParcels.php' ||
+    layerReq.multiValueQueryString.where.join() !== 'tms=' + id ||
+    rows?.length !== 1 ||
+    row.TMS !== id ||
+    street(row.Situs) !== site ||
+    row.optedout !== 'false' ||
+    !field('GID') ||
+    row.gid !== field('GID')
+  )
+    throw invalidSourceRecord;
+  const parcelSource = await source('parcel')
+  await emit('normalized_address', 'normalized_address', situs, parcelSource)
   const year = Number(field('Bldg1_YrBu'))
   const property = {
     parcel_identifier: id,
@@ -166,8 +195,18 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date))
   const lastDate = field('Last_Sale_')
   const lastPrice = field('Last_Sale1').replace(/[$,]/g, '')
+  // An empty history is normal only when the page and the map layer name no sale.
+  if (
+    !sales.length &&
+    ($('Parcel > MarkSeries').length !== 1 ||
+      !/^(?:|NA|January 1, 1970)$/.test(lastDate) ||
+      !/^(?:|NA|0)$/.test(lastPrice) ||
+      row.Sale_Date ||
+      Number(row.Sale_Price))
+  )
+    throw invalidSourceRecord;
+  if (!sales.length) throw noPublishedTransfer;
   if (lastDate && lastDate !== 'NA') {
-    if (!sales.length) throw noPublishedTransfer;
     const date = new Date(lastDate + ' UTC').toISOString().slice(0, 10)
     if (
       date !== sales[0].ownership_transfer_date ||
@@ -179,7 +218,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     )
       throw invalidSourceRecord;
   }
-  if (!sales.length) throw noPublishedTransfer;
+  // The map layer must name the same latest sale.
+  if (
+    !sales.some(
+      (sale) =>
+        sale.ownership_transfer_date.replace(/-/g, '') === row.Sale_Date &&
+        sale.ownership_transfer_date === sales[0].ownership_transfer_date &&
+        (sale.purchase_price_amount ?? 0) === Number(row.Sale_Price),
+    )
+  )
+    throw invalidSourceRecord;
   for (const [i, sale] of sales.entries()) {
     const key = 'sales_history_' + (i + 1)
     await emit('sales_history', key, sale, parcelSource)
@@ -201,11 +249,9 @@ export async function handler(context) {
       new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
     return context.reject('INVALID_CAPTURE_METADATA')
   }
-  // Other consumers use these captures from the same unchanged source archive.
-  const other = new Set(["layer"])
-  const captures = archive.captures.filter(capture => !other.has(capture.name.replace(/\d+/g, '#')))
-  if (!captures.length) return context.reject('MISSING_REQUIRED_CAPTURE')
-  const input = { ...context.input, captures: { ...archive, captures } }
+  if (!['parcel', 'layer'].every(name => archive.captures.some(c => c.name === name)))
+    return context.reject('MISSING_REQUIRED_CAPTURE')
+  const input = context.input
 
   // Validate the complete record before any host writes. Host failures propagate.
   const pending = []
