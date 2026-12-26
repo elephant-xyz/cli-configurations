@@ -92,10 +92,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord
   const legal = [row.legal_desc, row.legal_desc2].filter(Boolean).join(' ')
   const line = [row.situs_street_prefx, row.situs_street, row.situs_street_suffix].filter(Boolean).join(' ')
-  // The export cuts the unit to five characters. The legal description has the complete one ("UNT B-179").
+  // The export cuts the unit to five characters. Only the legal description says what such a unit is: "3-330" is
+  // "UNT 3-3304" and "Q-293" is "UNT 293 BLD Q", but "BLDGD" is a building.
   let unit = clean(row.situs_unit).replace(/^# ?/, '').replace(' ', '-') || null
-  const full = /^UNT ([A-Z0-9-]+)(?: |$)/.exec(clean(legal))?.[1]
-  if (row.situs_unit.length === 5 && full?.startsWith(unit)) unit = full
+  const legalUnit = /\bUNT ([A-Z0-9-]+)(?: |$)/.exec(clean(legal))?.[1]
+  const plain = (text) => text?.replace(/-/g, '')
+  if (/^(?:BL?DG?|BUIL|APT|UNI?T|STE|SUIT)/.test(unit)) unit = null
+  else if (row.situs_unit.length === 5)
+    unit = legalUnit?.startsWith(unit) ? legalUnit : legalUnit && plain(unit).includes(plain(legalUnit)) ? unit : null
   const number = /^0*$/.test(row.situs_num) ? null : clean(row.situs_num)
   if (!row.situs_street || (unit && !/^[A-Z0-9-]+$/.test(unit)) ||
       // The lexicon accepts a missing number for a LandParcel only. Without number and suffix the name can be a subdivision,

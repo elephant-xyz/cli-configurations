@@ -60,17 +60,30 @@ function address(number, line, city, zip, county, unit = null) {
   }
 }
 
+// Words that no person's name has here. They are looked for in the whole party, before it is split.
+// A missing owner is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|FOR|AT|BY|THE|TRUST|TRUSTEES?|TURSTEE|TTEE|TR|LIVING|REVOC(?:ABLE)?|FAMILY|ESTATES?|EST|EXEC(?:UTOR|UTRIX)?|ADMIN(?:ISTRATOR)?|HEIRS|WIFE|HUSBAND|SPOUSE|LIFE|LE|ET|ETAL|ETUX|UX|VIR|CUSTODIAN|GUARDIAN|[AFN]\/?KA|DBA|MRS?|COUNTY|CITY|TOWN|VILLAGE|TOWNSHIP|MUNICIPAL|STATES?|TEXAS|USA|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DIV|DISTRICT|DIST|COMMISSION|COMMISSIONERS?|SECRETARY|ADMINISTRATION|BUREAU|AGENCY|OFFICE|VETERANS|AFFAIRS|FEMA|HUD|FDIC|BOARD|SCHOOLS?|ISD|MUD|WCID|LID|HOUSING|URBAN|RURAL|WATER|UTILIT(?:Y|IES)|POWER|ELECTRIC|ENERGY|OIL|GAS|PIPELINE|FEDERAL|FED|NATIONAL|NATL|AMERICA|AMERICAN|INTERNATIONAL|FANNIE|FREDDIE|RCVR|RECVR|RECEIVER|ASSOC|ASSN|ASSOCIAT(?:ION|ES?)|ASSOCIATI|MORTGAGE|MTG|SAVINGS|SVGS|LOANS?|LENDING|CREDIT|FINANC(?:E|IAL)|FUND(?:ING)?|INSURANCE|ASSURANCE|ANNUITY|CORPORATION|CORPORAT|CORP|COMPAN(?:Y|IES)|COMP|CO|INC|INCORPORATED|LLC|LTD|LIMITED?|LLP|LP|PLLC|GP|JV|[A-Z]*BANK|BK|FSB|SSB|NA|REAL|LAND|RANCH|LEAS(?:E|ING)|HOMES?|HOMEBUILDERS|HOMEOWNERS|COMMUNITY|CIVIC|UNION|LOCAL|CAMP|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS?)|HOLDINGS?|ASSETS?|ACQUISITIONS?|CAPITAL|INTERESTS|PARTNERS(?:HIP)?|PARTNERSH|GROUP|VENTURES?|VENT|ENTERPRISES?|DEVELOP(?:MENTS?|ERS?)|BUILD(?:ERS?|INGS?)|CONSTRUCTION|CONTRACT(?:ORS?|ING)|DRILLING|EQUIPMENT|SUPPLY|INDUSTR(?:Y|IES|IAL)|MARINE|MOTORS|SYSTEMS?|TECHNOLOG(?:Y|IES)|MANAGEMENT|MGMT|SERVICES?|SVCS?|SOLUTIONS|RELOCATION|MOBILITY|CHURCH|IGLESIA|TEMPLE|TEMPLO|ASSEMBLY|BAPTIST|METHODIST|LUTHERAN|PRESBYTERIAN|CATHOLIC|DIOCESE|MINISTR(?:Y|IES)|MOSQUE|ISLAMIC|SOCIETY|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|ACADEMY|HOSPITAL|HEALTH|MEDICAL|CLINIC|CENTER|CENTRE|PLAZA|APARTMENTS?|TOWNHOMES|TOWNHOUSES|CONDOMINIUMS?|HOA|POA|RAILROAD|RAILWAY|RR|RESOURCES|TRADING|DESIGNS?|STORES?|GROCERY|OUTLET|FACTORY|PROJECT|MARKET|RESTAURANTS?|FITNESS|COVERS|ONE|TWO|THREE|FOUR|FIVE|SIX|UNKNOWN|CONFIDENTIAL|REDACTED)\b/
+const companyEnd = /\b(?:LLC|LTD|LP|INC|CORP|CORPORATION|MORTGAGE)\.?$/
+// Governments, trustees, estates, receivers and savings associations are no ordinary companies.
+const notCompany =
+  /\b(?:(?:CITY|COUNTY|STATE|TOWN|VILLAGE|ESTATE|EST) OF|LIFE ESTATE|UNITED STATES|DEPARTMENT|DEPT|AUTHORITY|SECRETARY|DISTRICT|DIST|ISD|TRUST|TRUSTEES?|TTEE|FDIC|RCVR|RECVR|RECEIVER|SAVINGS|SVGS|S&L|DBA|AS|ET|ETAL|ATTN|UNKNOWN|CONFIDENTIAL|REDACTED)\b|[/(%]|\b(?:LLC|LTD)[A-Z0-9]/
+
+// The companies of a party, or none when it is unclear where one ends. Each side of an "&" needs its own suffix.
+function companies(name) {
+  // "K & K CONSTRUCTION INC" is one name.
+  const parts = /^[A-Z](?: [A-Z])* & [^&]+$/.test(name) ? [name] : name.split(' & ')
+  const clear = !notCompany.test(name) && parts.every((part) => {
+    const [body, ...more] = part.split(/\b(?=(?:LLC|LTD|LP|INC|CORP|CORPORATION)\b)/)
+    return companyEnd.test(part) && more.length < 2 && !/,/.test(body.replace(/, ?$/, ''))
+  })
+  return clear ? parts : []
+}
+
 function person(raw, surnameFirst) {
-  const parts = clean(raw).split(' ')
-  if (
-    parts.length < 2 ||
-    parts.length > 4 ||
-    parts.some((x) => !/^[A-Z]+$/.test(x)) ||
-    /\b(?:INC|LLC|TRUST|BANK|LTD|COMPANY|MORTGAGE|CORP|UNKNOWN|CONFIDENTIAL|ET AL|JR|SR|III|II|LP|AND)\b/.test(
-      clean(raw)
-    )
-  )
-    return null
+  const parts = raw.split(' ')
+  if (parts.length < 2 || parts.length > 4 || parts.some((x) => !/^[A-Z]+$/.test(x)) ||
+      /\b(?:JR|SR|II|III|IV|L ?P|L ?C|P ?C|N ?A)\b/.test(raw)) return null
   const title = (x) => x[0] + x.slice(1).toLowerCase()
   const last = surnameFirst ? parts.shift() : parts.pop()
   return {
@@ -83,6 +96,23 @@ function person(raw, surnameFirst) {
     us_citizenship_status: null,
     veteran_status: null,
   }
+}
+
+// The people and companies of one party, as [type, value]. `more` is the second name line of the roll: it names the
+// next owner when the first line ends in "&". A care-of line or a unit says nothing about the owner.
+function parties(label, more, cut = false) {
+  const second = /^(?:%|C\/O|ATTN|APT|UNIT|STE)/.test(clean(more)) ? '' : clean(more)
+  const joined = [clean(label), second].filter(Boolean).join(' ').replace(/\s*&$/, '')
+  if (/\b(?:LLC|INC|CORP|LTD|LP|CORPORATION)\b|\bMORTGAGE$/.test(joined))
+    return companies(joined).map((name) => ['company', { name, sunbiz_document_number: null }])
+  if (!joined || notPerson.test(joined)) return []
+  const [primary, ...others] = joined.split(' & ')
+  if (others.length > 1) return []
+  // Deed parties are cut to 30 characters: the last name can be incomplete.
+  const found = cut && !others.length ? [] : [person(primary, true)]
+  // The second person can lack a surname, or have it first. Only "MOLLY T WHITE" is clear.
+  if (!cut && /^[A-Z]+ [A-Z] [A-Z]{2,}$/.test(others[0] ?? '')) found.push(person(others[0], false))
+  return found.filter(Boolean).map((value) => ['person', value])
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -260,22 +290,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     (site.deedDt && !deeds.some((d) => d.deedDt === site.deedDt))
   )
     throw invalidSourceRecord;
-  const parties = new Map()
-  async function party(raw, surnameFirst = true) {
-    const name = clean(raw).replace(/\s*&$/, '')
-    const company = /\b(?:LLC|INC|CORP|LTD|LP|MORTGAGE|CORPORATION)$/.test(name)
-    const value = company ? { name, sunbiz_document_number: null } : person(name, surnameFirst)
-    if (!value) return null
-    const signature = JSON.stringify(value)
-    if (!parties.has(signature)) {
-      const type = company ? 'company' : 'person'
-      const key = type + '_' + parties.size
-      await writeJson(key, value)
-      parties.set(signature, { key, type })
+  const known = new Map()
+  async function write(found) {
+    const actors = []
+    for (const [type, value] of found) {
+      const signature = JSON.stringify(value)
+      if (!known.has(signature)) {
+        const key = type + '_' + known.size
+        await writeJson(key, value)
+        known.set(signature, { key, type })
+      }
+      actors.push(known.get(signature))
     }
-    return parties.get(signature)
+    return actors
   }
-  const owners = [await party(site.name), await party(site.nameSecondary, false)].filter(Boolean)
+  const owners = [...new Set(await write(parties(site.name, site.nameSecondary)))]
   const delivery = /^(\d\S*) (.+)$/.exec(clean(site.addrDeliveryLine))
   let mail =
     site.addrState === 'TX' &&
@@ -345,15 +374,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await evidence('deeds', 'deed', deed)
     const participants = new Set()
     const actors = []
-    for (const raw of [d.buyer, d.seller]) {
-      const [primary, other] = clean(raw).split(' & ')
-      actors.push(await party(primary))
-      // Secondary names can omit their surname. Keep only complete
-      // given, middle and family names in this unstructured field.
-      if (other?.split(' ').length === 3) actors.push(await party(other, false))
-    }
+    for (const raw of [d.buyer, d.seller]) actors.push(...await write(parties(raw, '', clean(raw).length >= 30)))
     for (const actor of actors) {
-      if (!actor || participants.has(actor.key)) continue
+      if (participants.has(actor.key)) continue
       participants.add(actor.key)
       await link('sales_history_has_' + actor.type, key, actor.key)
       if (!cited.has(actor.key)) await evidence('deeds', actor.type, actor.key)
