@@ -89,9 +89,10 @@ export async function handler(ctx) {
     bill.tyYEAR !== Number(year) || bill.tyYEAR_BILLING !== bill.tyYEAR
   )
     return ctx.reject('AMBIGUOUS_PARCEL')
-  const situs = address(bill.PhysAddress)
+  // Some rows have the parcel number in the place of the address.
+  const situs = text(bill.PhysAddress) === text(id) ? null : address(bill.PhysAddress)
   if (!situs) return ctx.reject('INVALID_SITUS_ADDRESS')
-  if (!Number.isFinite(bill.TotalTax) || bill.TotalTax < 0 || !bill.Account) return ctx.reject('INVALID_TAX')
+  if (!Number.isFinite(bill.TotalTax) || bill.TotalTax < 0 || !/^[A-Z0-9]+$/.test(bill.Account)) return ctx.reject('INVALID_TAX')
 
   const source = 'source_http_request_search'
   const link = (type, from, to) => ctx.writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })

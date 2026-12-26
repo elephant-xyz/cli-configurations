@@ -7,6 +7,27 @@ const fields = [
   'TotalTax', 'BalanceDue', 'AmountPaid', 'PropertyType', 'TaxType', 'DueDate',
 ]
 
+// The grid's data is one JSON object, {"Data": rows, "Total": n}, inside the page's script. An answer that ends early, reports
+// an error or has another number of rows is refused. Messages never quote it: it has owner names.
+function searchRows(page) {
+  const data = /"data":(\{"Data":\[.*)/s.exec(page)?.[1] ?? ''
+  let depth = 0
+  for (const { 0: token, index } of data.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/g)) {
+    depth += token === '{' ? 1 : token === '}' ? -1 : 0
+    if (depth) continue
+    let answer
+    try {
+      answer = JSON.parse(data.slice(0, index + 1))
+    } catch {
+      break
+    }
+    const { Data: rows, Total: total, ...other } = answer
+    if (!Array.isArray(rows) || !rows.length || rows.length !== total || Object.values(other).some((v) => v !== null)) break
+    return rows
+  }
+  throw Error('Incomplete or failed parcel search')
+}
+
 export async function assemble({ sources, params, tools, emit }) {
   // Parcels published before the publication priority existed. Their records link several pages of the site, so they have
   // no place in it, and the node refuses a publication with a new record for one of them.
@@ -20,9 +41,7 @@ export async function assemble({ sources, params, tools, emit }) {
     const [, year, prefix] =
       /^PropertySearchYear=(20\d\d)&PropertySearchType=parcel&SearchCriteria\.Criteria1=([A-Z0-9]{2,3})%25$/.exec(cap.request?.body) ?? []
     if (captures.length !== 1 || cap.name !== 'search' || cap.request.url !== url || !prefix) throw Error('Expected one wide search')
-    const [, data, total] = /"data":\{"Data":(\[.*?\]),"Total":(\d+)\s*[,}]/.exec(tools.readText(cap)) ?? []
-    const rows = JSON.parse(data ?? '[]')
-    if (!rows.length || rows.length !== Number(total)) throw Error('Incomplete search ' + prefix)
+    const rows = searchRows(tools.readText(cap))
     const parcels = new Map()
     for (const row of rows) {
       const id = row.ParcelNumber
