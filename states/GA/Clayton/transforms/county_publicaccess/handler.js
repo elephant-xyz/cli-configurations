@@ -585,7 +585,12 @@ async function districts({ profiles, emit, link }) {
     }
   }
 }
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL)\b/i
+
 function person(name, surnameFirst = false) {
+  if (notPerson.test(name)) return null
   const parts = upper(name).replace(/[.,]/g, '').split(' ')
   const suffix = { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[parts[parts.length - 1]]
   if (suffix) parts.pop()
@@ -615,7 +620,7 @@ async function owners({ rows, emit, link }) {
     const names = continuation ? [first + ' ' + second] : [first, second].filter(Boolean)
     const supported = []
     for (const [j, owner] of names.entries()) {
-      const type = /\b(LLC|INC|CORP|LTD|LP|COMPANY)\b/i.test(owner) ? 'company' : 'person'
+      const type = /\b(LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)\b/i.test(owner) ? 'company' : 'person'
       const value = type === 'company' ? { name: owner, sunbiz_document_number: null } : person(owner, true)
       if (value) supported.push({ type, name: type + '_owner_' + i + '_' + j, value })
     }
@@ -745,7 +750,7 @@ async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit
       ['grantee', s.grantee],
     ]) {
       if (!party) continue
-      const company = /\b(LLC|INC|CORP|LTD|LP|BANK|COMPANY|INVESTMENT)\.?$/i.test(party)
+      const company = /\b(LLC|INC|CORP|CORPORATION|LTD|LP|BANK|COMPANY|INVESTMENT)\.?$/i.test(party)
       if (
         !company &&
         (/\b(OR|AND|SECRETARY|ESTATE|TRUST|ET AL)\b|&/.test(party) ||
