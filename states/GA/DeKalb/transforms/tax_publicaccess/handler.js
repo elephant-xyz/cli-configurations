@@ -178,7 +178,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await entity('file', 'file_' + key, { name: 'DeKalb County ' + key, original_url }, key)
   }
   const parcel = fields(data.land, 'Parcel')
-  if (parcel['Parcel ID'] !== id || parcel.Address !== streetLine || !('Unit' in parcel))
+  const { Address, Unit } = parcel
+  if (parcel['Parcel ID'] !== id || ![Address, Address + ' Unit ' + Unit].includes(streetLine) || Unit === undefined)
     throw invalidSourceRecord;
   const address = {
     ...street(parcel.Address, parcel.City, 'GA', parcel['Zip Code'], parcel.Unit),
