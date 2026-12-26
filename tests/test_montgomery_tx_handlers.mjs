@@ -56,11 +56,41 @@ test('an owner whom the roll calls a trustee is no plain person on a deed', asyn
   assert.deepEqual(people(await portal('county', deeds, { nameSecondary: 'JANE DOE, TRUSTEE' })), ['Paul Poe'])
 })
 
-const lots = { 2: '2', '43-D': '43-D', '124-8': '124-8', A: 'A', 'RES D-2': 'RES D-2', '12-15': null, '44,45': null, '3 & 4': null, '47 PT': null, '38PT': null, 'VARIOUS LOTS': null, '': null }
-test('the lot is one whole lot', async () => {
-  for (const [lot, expected] of Object.entries(lots))
-    for (const group of ['county', 'sales_history', 'tax'])
-      assert.equal((await portal(group, [deed(1, '2020-05-01')], { lot })).files.location.lot, expected, group + ' ' + lot)
+// lot field, block field, legal description: what is published as lot, block and subdivision
+const lots = [
+  ['2', '1', 'EXAMPLE OAKS, BLOCK 1, LOT 2', '2', '1', 'EXAMPLE OAKS'],
+  ['2', '', 'S100000 - EXAMPLE OAKS 03, LOT 2, 0.5000 ACRES', '2', null, 'EXAMPLE OAKS 03'],
+  ['2', '1', 'EXAMPLE RESERVE 30 BLK 1 LOT 2', '2', '1', undefined],
+  ['RES D-2', '', 'EXAMPLE OAKS, RES D-2, ACRES 1.5', 'RES D-2', null, undefined],
+  // A tract of a survey is no subdivision.
+  ['43-D', '', 'A0001 - DOE JOHN, TRACT 43-D, ACRES 2', '43-D', null, undefined],
+  ['17A', '', 'A0001 DOE JOHN, TR 17-A, 3.3200 ACRES', '17A', null, undefined],
+  ['28', '', 'A0001 DOE JOHN, LOT 28, 31.7520 ACRES', '28', null, undefined],
+  // Several lots or tracts, or a part of one.
+  ['12-15', '1', 'EXAMPLE OAKS, BLOCK 1, LOT 12-15', null, null, undefined],
+  ['4', '1', 'EXAMPLE OAKS, BLOCK 1, LOT 4, 5-A', null, null, undefined],
+  ['11', '', 'A0001 - DOE JOHN, TRACT 11, 75-A, ACRES 3.037', null, null, undefined],
+  ['18', '', 'A0001 - DOE JOHN, TRACT 18 (13.000 AC), A0002 - ROE JOHN, TRACT 49-B (17.000 AC), ACRES 30', null, null, undefined],
+  ['10-A', '', 'A0001 DOE JOHN, TRACT 44,45 LOT 10-A, ACRES 0.230', null, null, undefined],
+  ['53-C', '', 'A0001 DOE JOHN, TRACT 53-C PT, ACRES 0.5', null, null, undefined],
+  ['30-B', '', 'A0001 DOE JOHN, TRACT 30-B (SPLIT FOR AG), ACRES 10', null, null, undefined],
+  // The legal description says something else.
+  ['41', '', 'A0001 - DOE JOHN, TRACT 41-A, ACRES 1.202', null, null, undefined],
+  ['11', '', 'A0001 - DOE JOHN, TRACT 11, EXAMPLE OAKS BK 2 LOT 3-C, 4-A, ACRES 3.323', null, null, undefined],
+  ['2', '3', 'EXAMPLE OAKS, BLOCK 1, LOT 2', null, null, undefined],
+  ['VARIOUS LOTS', '', 'EXAMPLE OAKS', null, null, undefined],
+]
+test('lot, block and subdivision need one whole lot in the legal description', async () => {
+  for (const [lot, block, legalDescription, ...expected] of lots) {
+    const shown = ({ files: { location, property } }) => [location.lot, location.block, property.subdivision ?? undefined]
+    for (const group of ['county', 'sales_history', 'tax']) {
+      const result = await portal(group, [deed(1, '2020-05-01')], { lot, block, legalDescription })
+      assert.deepEqual(shown(result), expected, group + ' ' + legalDescription)
+      assert.equal(result.files.property.property_legal_description_text, legalDescription)
+    }
+    for (const group of ['county', 'tax'])
+      assert.deepEqual(shown(await certified(group, { tract_or_lot: lot, block, legal_desc: legalDescription })), expected, group + ' roll ' + legalDescription)
+  }
 })
 
 const certified = (group, more) => {
@@ -79,14 +109,16 @@ const certified = (group, more) => {
     { parcel: { parcel_identifier: '7' }, captures: { request_identifier: '7' } })
 }
 
-test('the certified roll: one lot, and one complete unit', async () => {
+test('the certified roll: one complete unit', async () => {
   for (const group of ['county', 'tax']) {
-    assert.equal((await certified(group, { tract_or_lot: '12-15' })).files.location.lot, null)
     const unit = async (legal_desc) => (await certified(group, { situs_unit: 'APT 5', legal_desc })).files.normalized_address.unit_identifier
     assert.equal(await unit('EXAMPLE CONDO, UNIT 503'), '503')
     assert.equal(await unit('EXAMPLE CONDO, UNIT 501, UNIT 503'), null)
     assert.equal(await unit('EXAMPLE CONDO, BLDG 3, UNIT 503'), 'BLDG 3 UNIT 503')
     assert.equal(await unit('EXAMPLE CONDO, BLDG 3, BLDG 4, UNIT 503'), null)
     assert.equal(await unit('EXAMPLE CONDO, UNIT 603'), null)
+    const type = async (situs_unit) => (await certified(group, { situs_unit, legal_desc: 'EXAMPLE CONDO, BLDG 3, UNIT 503' })).files.property.property_type
+    assert.equal(await type('APT 5'), 'Unit')
+    assert.equal(await type('BLDG'), 'LandParcel')
   }
 })

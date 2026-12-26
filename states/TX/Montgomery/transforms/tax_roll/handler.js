@@ -68,14 +68,30 @@ function address(number, line, city, zip, county, unit = null, direction = null)
   }
 }
 
-// The county's lot field can name several lots, or a part of one ("44,45 LOT", "12-15", "47 PT"). Publish only
-// one whole lot, reserve or block. The legal description keeps the rest.
-function single(value) {
-  const text = clean(value)
-  const range = /^(\d+)-(\d+)$/.exec(text)
-  return /^(?:RES(?:ERVE)? )?(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/.test(text) && !/\dPT$/.test(text) && !(range && +range[1] < +range[2])
-    ? text
-    : null
+// The county's lot field can name several lots, a part of one, or an old number. The legal description decides: lot,
+// block and subdivision are published only when it names exactly one whole lot, tract or reserve and the fields agree.
+// Otherwise they stay empty, and the legal description keeps the facts.
+const designation = "((?!(?:OF|AT|IN|NO|ON|TO|PH)\\b)[A-Z]{1,2}|([A-Z])\\2\\2|(?=[A-Z-]*\\d)[A-Z0-9-]+)(?![\\w/'%-]|\\.\\d)"
+const lotNames = new RegExp('\\b(?:LO?TS?|TRACTS?|TRT?S?|RES) (?:# ?)?' + designation + '|\\bRESERVE ([A-Z](?:-?\\d+)?)(?![\\w-])', 'g')
+const blockNames = new RegExp('\\b(?:BLOCKS?|BLKS?|BKS?|BL) (?:# ?)?' + designation, 'g')
+// "LOT 4, 5-A" goes on with another lot, "TR 17, 3.3200 ACRES" does not.
+const another = /^ ?(?:,|&|;|\/|AND\b|THRU\b|TO\b) ?(?:[A-Z]|(?=[A-Z-]*\d)[A-Z0-9-]+)(?![\w'%-]|\.\d| ?(?:X|AC|ACR|ACRES?|FT|SQ|SQFT|FEET)\b)/
+const partial = new RegExp("\\*|\\b(?:PTS?(?! \\d)|PARTS?|PORTIONS?|LESS|EXC|EXCEPT|SAVE|UND|SPLIT|FOR (?:AG|TIM(?:BER)?)|OF (?:LO?TS?|TR(?:AC)?TS?)|[NSEW] ?1?\\/2)\\b" +
+  // "W 50FT LOT 12"
+  "|\\d ?(?:FT|AC|ACR|ACRES?|'|%)(?![A-Z]).*\\b(?:LO?TS?|TR(?:AC)?TS?)\\b")
+function legalLot(legalText, lotField, blockField) {
+  const legal = clean(legalText)
+  const only = (names) => {
+    const [found, ...others] = legal.matchAll(names)
+    const name = found?.[1] ?? found?.[3]
+    const range = /^(\d+)-(\d+)$/.exec(name)
+    return !name || others.length || another.test(legal.slice(found.index + found[0].length)) || (range && +range[1] < +range[2]) ? null : name
+  }
+  const plain = (text) => clean(text).replace(/^RES(?:ERVE)? /, '').replace(/(\d)-(?=[A-Z])|([A-Z])-(?=\d)/g, '$1$2')
+  const agrees = (names, field) => !clean(field) || plain(only(names)) === plain(field)
+  if (partial.test(legal) || !only(lotNames) || !agrees(lotNames, lotField) || !agrees(blockNames, blockField))
+    return { lot: null, block: null, subdivision: null }
+  return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: /^(?!A\d{4}\b)(?:S\d+ - )?([^,#]+),\s*(?:BLOCK|LOT)\b/i.exec(legalText)?.[1] ?? null }
 }
 
 function situs(row) {
@@ -92,7 +108,7 @@ function situs(row) {
   // ("APT 5" for unit 503). The legal description has the complete unit and its building,
   // if it names only one. Otherwise leave the unit out.
   if (/^[NSEW]$/.test(unit)) [unit, direction] = [null, unit]
-  else if (/^(?:APT|STE)\b/.test(unit)) {
+  else if (/^(?:APT|STE|BLDG)\b/.test(unit)) {
     const part = unit.slice(4)
     const legal = clean([row.legal_desc, row.legal_desc2].filter(Boolean).join(' '))
     const named = legal.match(/\b(?:UNITS?|BLDG|BUILDING)\b/g) ?? []
@@ -148,12 +164,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const land = market - building
   if (land < amount(row.land_hstd_val) + amount(row.land_non_hstd_val) || !Number.isSafeInteger(Number(row.legal_acreage))) throw invalidSourceRecord
   const legal = [row.legal_desc, row.legal_desc2].filter(Boolean).join(' ')
+  const { subdivision, ...position } = legalLot(legal, row.tract_or_lot, row.block)
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: place.unit_identifier ? 'Unit' : 'LandParcel',
     property_legal_description_text: legal || null,
     zoning: null,
-    subdivision: legal.match(/^(?:S\d+ - )?([^,]+),\s*(?:BLOCK|LOT)\b/i)?.[1] ?? null,
+    subdivision,
   }
   const ref = 'source_http_request_certified'
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
@@ -166,7 +183,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('normalized_address', place)
   await emit('property', property)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', { block: single(row.block), lot: single(row.tract_or_lot), township: null, range: null, section: null })
+  await emit('location', { ...position, township: null, range: null, section: null })
   await link('property_has_location', 'property', 'location')
   await emit('file', { name: 'MCAD 2026 certified appraisal roll', original_url: 'https://drive.usercontent.google.com/download?id=1lEns8GOonlUyrixsq4Wx2DfaslETwD8P&export=download&confirm=t' })
   await link('property_has_file', 'property', 'file')
