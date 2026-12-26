@@ -133,6 +133,7 @@ const streetPattern = new RegExp("^(?:([1-9]\\d*[A-Z]?(?: 1/2)?) )?(?:(N|S|E|W|N
 
 // City and ZIP may be blank on the reports. A street without a known suffix
 // keeps its printed name, but then it needs a house number and a real word.
+// Land without a street keeps an empty one.
 function address(street,city,state,zip) {
   // The county marks some streets with a bare *, ?, +, ~ or #, and writes
   // "North Dr" as ND or NDR and "East Ln" as ELN.
@@ -141,17 +142,16 @@ function address(street,city,state,zip) {
   const m = streetPattern.exec(line);
   const z = /^(?!00000)(\d{5})(?:-(?!0000)(\d{4}))?/.exec(zip);
   const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|COMMON (?:AREA|PROPERTY)|UNIT|APT|STE(?! MARIE)|SUITE)\b|^OF\b|^0+$/i;
-  if (!m || !/^[A-Z]{2}$/.test(state) || (!m[4] && (!m[1] || !/[A-Z]{2}/.test(m[3]))) ||
-      [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
   // "FALL CREEK PKWY N DR": the direction belongs after the name.
-  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m[3]) || [,m[3]];
-  if (turn && m[5]) throw Error('Missing or ambiguous address');
+  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m?.[3]) || [,m?.[3]];
+  const land = m && unknown.test(m[3]);
+  const named = m && !land && (m[4] || (m[1] && /[A-Z]{2}/.test(m[3]))) && !(turn && m[5]);
   const town = clean(city).toUpperCase();
   return {
-    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
-    street_number:m[1]||null,street_pre_directional_text:m[2]||null,street_name:name,
-    street_suffix_type:suffixes[m[4]]||null,street_post_directional_text:m[5]||turn||null,
-    unit_identifier:m[6]||null,route_number:null
+    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town) && !unknown.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
+    street_number:(named || land) && m[1] || null,street_pre_directional_text:named && m[2] || null,street_name:named ? name : null,
+    street_suffix_type:named && suffixes[m[4]] || null,street_post_directional_text:named && (m[5] || turn) || null,
+    unit_identifier:named && m[6] && !unknown.test(m[6]) ? m[6] : null,route_number:null
   };
 }
 
@@ -194,37 +194,39 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
           page.slice(start+1,start+1+width).some(v=>v!==local)) throw Error('Foreign or incomplete tax history');
     }
   }
-  function field(key) {
+  function field(key,optional) {
     const cells=history.flat(), filled=cells.filter(s=>s.startsWith(key+': '));
-    const values=filled.length ? filled : cells.filter(s=>s===key+':');
+    // The report can repeat an entry.
+    const values=[...new Set(filled.length ? filled : cells.filter(s=>s===key+':'))];
+    if (values.length!==1 && optional) return '';
     if (values.length!==1) throw Error('Missing or conflicting '+key);
     return clean(values[0].slice(key.length+2));
   }
-  const id=field('State Parcel #'), street=field('Property Address'), city=field('City'), zip=field('Zip');
+  const id=field('State Parcel #'), street=field('Property Address'), city=field('City',true), zip=field('Zip',true);
   if (!/^49-\d{2}-\d{2}-\d{3}-\d{3}\.\d{3}-\d{3}$/.test(id) || field('Parcel #')!==local ||
-      field('State')!=='IN' || !/^(?:(?:4[67]\d{3}|00000)?(?:-\d{4})?)$/.test(zip) ||
       canon(field('Location'))!==canon(street) || field('Tax District')!==id.slice(-3)) throw invalidSourceRecord;
-  const site = address(street,city,'IN',zip);
+  const site = address(street,city,'IN',/^4[67]/.test(zip)?zip:'');
   await add('normalized_address',{...site,county_name:'Marion'});
   const info=history.flat();
   const start=info.findIndex(s=>s.startsWith('Legal Description: '));
   // A long list of charges can stand between the legal description and the section.
-  const end=info.findIndex((s,i)=>i>start && (s==='Type' || /^Section:/.test(s)));
-  if (start<0 || end<=start || end-start>12) throw Error('Unrecognized legal description');
-  const legal=clean(info.slice(start,end).join(' ').slice('Legal Description: '.length));
+  const end=info.findIndex((s,i)=>i>start && (s==='Type' || /^(?:Section:|(?:Penalty - )?(?:\d\d\/\d\d )?(?:Spring|Fall) (?:Tax|SA Base:))/.test(s)));
+  const legal=start<0 || end<=start || end-start>12 ? '' : clean(info.slice(start,end).join(' ').slice('Legal Description: '.length));
   // Vacant land has no year built, or keeps the year of a building that is gone.
-  const use=field('Use Code'), year=Number(field('Year Built')), improved=numeric(field('Improvements'))>0;
-  const vacant=!improved && /^(?:100|300|400|50\d)$/.test(use);
+  const use=field('Use Code'), year=Number(field('Year Built',true)), improved=numeric(field('Improvements',true))>0;
+  // Two different values of the improvements prove neither a building nor vacant land.
+  const certain=new Set(history.flat().filter(s=>s.startsWith('Improvements: '))).size<2;
+  const vacant=certain && !improved && /^(?:100|300|400|50\d)$/.test(use);
   const land=vacant || (!improved && !year);
   const built=!land && year>=1700 && year<=Number(field('Year')) ? year : null;
   const property={parcel_identifier:id,property_type:land?'LandParcel':'Building',property_legal_description_text:legal||null,
-    property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land?{}:{build_status:'Improved'})};
+    property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land || !certain?{}:{build_status:'Improved'})};
   if (!land && ['510','511'].includes(use)) property.property_usage_type='Residential';
 
   await add('property',property);
   await link('property_has_address','property','normalized_address');
   const lotNumber = /\bL(?:OT)?\s*(\d+[A-Z]?)$/i.exec(legal) || /\bLOTS\s+([0-9 ,&]+)$/i.exec(legal);
-  await add('location',{township:field('Township')||null,range:field('Range')||null,section:field('Section')||null,
+  await add('location',{township:field('Township',true)||null,range:field('Range',true)||null,section:field('Section',true)||null,
     block:null,lot:lotNumber?.[1]||null});
   await link('property_has_location','property','location');
 
@@ -239,7 +241,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const years = [];
   function tax(year,row) {
     const value = label => numeric(row[label]);
-    if (!/^\d{4}$/.test(year)) throw invalidSourceRecord;
+    if (!/^\d{4}$/.test(year)) return;
     // One incomplete year does not make the other years wrong.
     if (['Land Assessment','Improvements','Gross Assessment','Deductions/Exemptions','Net Assessment','Net Annual Tax']
       .some(label=>!/^-?\$?[\d,]+(?:\.\d{2})?$/.test(row[label]))) return;
@@ -261,6 +263,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   }
   const now = Object.fromEntries(details.map(s=>s.split(': ')));
   tax(now.Year,now);
+  if (!certain && years.length) years[0].property_building_amount=null;
+  const current = years.length;
   for (const page of history.slice(1)) {
     for (let i=0;i<page.length;i++) {
       if (page[i] !== 'Tax Year:') continue;
@@ -280,7 +284,6 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       });
     }
   }
-  if (!years.length) throw invalidSourceRecord;
   for (const [i,data] of years.entries()) {
     // Preserve repeated years as separate columns. A zero assessment
     // alongside a nonzero annual tax can be a separate billing period.
@@ -289,7 +292,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     await link('tax_has_file',key,'file_history');
   }
   const homestead = history.flat().find(s=>/Standard Deduction.*Homestead Amount:/i.test(s));
-  if (homestead) {
+  // The deduction belongs to the current year, also when that year itself is left out.
+  if (homestead && current) {
     const amount = numeric(homestead.split('Amount: ')[1]);
     if (amount>0) {
       await add('tax_exemption',{exemption_type:'Homestead',exemption_value:amount,tax_year:years[0].tax_year},'history');

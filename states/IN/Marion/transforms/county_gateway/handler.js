@@ -17,25 +17,26 @@ const streetPattern = new RegExp("^(?:([1-9]\\d*[A-Z]?(?: 1/2)?) )?(?:(N|S|E|W|N
 
 // City and ZIP may be blank or a placeholder. A street without a known suffix
 // keeps its printed name, but then it needs a house number and a real word.
+// Common land, railroads and places on the county's grid have no street: it stays empty.
 function address(street,city,state,zip) {
   // The county marks some streets with a bare *, ?, +, ~, @ or #, and writes
   // "North Dr" as ND or NDR and "East Ln" as ELN.
   const line = clean(clean(street).toUpperCase().replace(/[*?+~@]|#(?= [A-Z]{2,}$)/g,' ')).replace(/\bU S (?=\d|H)/,'US ')
-    .replace(/(?<=[A-Z]{2} |\d ?(?:ST|ND|RD|TH) )([NSEW])(?:DR?|(LN))$/,(_,turn,lane)=>turn+' '+(lane||'DR'));
+    .replace(/(?<=[A-Z]{2} |\d ?(?:ST|ND|RD|TH) )([NSEW])(?:DR?|(LN))$/,(_,turn,lane)=>turn+' '+(lane||'DR'))
+    .replace(/ # ([A-Z]) DR$/,' DR # $1');
   const m = streetPattern.exec(line);
   const z = /^(?!00000|99999)(\d{5})(?:-(?!0000|9999)(\d{4}))?/.exec(zip);
   const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|COMMON (?:AREA|PROPERTY)|UNIT|APT|STE(?! MARIE)|SUITE)\b|^OF\b|^0+$/i;
-  if (!m || m[3][0]==='-' || !/^[A-Z]{2}$/.test(state) || (!m[4] && (!m[1] || !/[A-Z]{2}/.test(m[3]))) ||
-      [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
   // "FALL CREEK PKWY N DR": the direction belongs after the name.
-  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m[3]) || [,m[3]];
-  if (turn && m[5]) throw Error('Missing or ambiguous address');
+  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m?.[3]) || [,m?.[3]];
+  const land = m && unknown.test(m[3]);
+  const named = m && !land && m[3][0]!=='-' && (m[4] || (m[1] && /[A-Z]{2}/.test(m[3]))) && !(turn && m[5]);
   const town = clean(city).toUpperCase();
   return {
-    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
-    street_number:m[1]||null,street_pre_directional_text:m[2]||null,street_name:name,
-    street_suffix_type:suffixes[m[4]]||null,street_post_directional_text:m[5]||turn||null,
-    unit_identifier:m[6]||null,route_number:null
+    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town) && !unknown.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
+    street_number:(named || land) && m[1] || null,street_pre_directional_text:named && m[2] || null,street_name:named ? name : null,
+    street_suffix_type:named && suffixes[m[4]] || null,street_post_directional_text:named && (m[5] || turn) || null,
+    unit_identifier:named && m[6] && !unknown.test(m[6]) ? m[6] : null,route_number:null
   };
 }
 
@@ -80,9 +81,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const id = row.parcel.replace(/^(..)(..)(..)(...)(...)(...)(...)$/,'$1-$2-$3-$4-$5.$6-$7');
   if (id!==input.parcel?.parcel_identifier || id!==input.captures.request_identifier || provenance?.source_id!=='gateway_real' ||
       provenance.member!=='RealParcel_Marion_49_2025P2026.txt' || provenance.selector!=='parcel='+row.parcel) throw invalidSourceRecord;
-  // Land without a street stays out: an address is never made up.
-  let site;
-  try { site = address(row.street,row.city,'IN',/^4[67]/.test(row.zip)?row.zip:''); } catch { throw invalidSourceRecord; }
+  const site = address(row.street,row.city,'IN',/^4[67]/.test(row.zip)?row.zip:'');
 
   const source = 'source_http_request_parcel';
   const link = (type,from,to) => writeRelationship({ type, from, to, name:'relationship_'+from+'_'+to });
@@ -129,8 +128,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const {company,people} = cut ? {people:[]} : owners(owner);
   let mailing;
   if ((company || people.length) && /^(?:USA?)?$/.test(row.owner_country)) {
-    try { mailing = address(row.owner_street,row.owner_city,row.owner_state,row.owner_zip); } catch {} // not a street address
-    if (!mailing?.street_number || !mailing.street_suffix_type || !mailing.city_name) mailing = undefined;
+    mailing = address(row.owner_street,row.owner_city,row.owner_state,row.owner_zip);
+    if (!mailing.street_number || !mailing.street_suffix_type || !mailing.city_name || !/^[A-Z]{2}$/.test(row.owner_state)) mailing = undefined; // not a street address
   }
   if (mailing) await add('normalized_address',mailing,'normalized_address_mailing');
   for (const [type,data,key] of [...(company?[['company',{name:company,sunbiz_document_number:null},'company']]:[]),
