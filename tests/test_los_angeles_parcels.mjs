@@ -40,9 +40,9 @@ for (const transform of ['county', 'tax', 'sales_history']) {
       ['VAC/111 STE/VIC AVE O', '111TH', 'St', 'E'],
       ['VAC/SAMPLE FARGO AVE/VIC 164TH ST', 'SAMPLE FARGO', 'Ave', null],
       ['VAC/25TH PL EAST/VIC AVE R8', '25TH', 'Pl', 'E'],
-      ['SAMPLE DR/VIC SPANISH DAGGER', 'SAMPLE', 'Dr', null],
-    ])
-      assert.deepEqual(await address({ SitusStreet }), [null, null, ...street, null, 'LANCASTER', '93534'], SitusStreet)
+      ['SAMPLE DR/VIC SPANISH DAGGER', 'SAMPLE', 'Dr', null], ['SAMPLE RD', 'SAMPLE', 'Rd', null],
+    ]) for (const SqftMain of [0, 900]) // a building needs its number, but that is for `validate` to say
+      assert.deepEqual(await address({ SitusStreet, SqftMain }), [null, null, ...street, null, 'LANCASTER', '93534'], SitusStreet)
   })
 
   test(`Los Angeles ${transform}: without one clear street only the city and ZIP are written`, async () => {
@@ -56,8 +56,6 @@ for (const transform of ['county', 'tax', 'sales_history']) {
       ['', { SitusZipCode: ' ' }, 'LANCASTER', null],
       ['', { SitusCity: ' ' }, null],
       ['', { SitusCity: 'LAS VEGAS NV' }, null],
-      // a building needs its number, but that is for `validate` to say
-      ['VAC/AVE R/VIC 22ND STW', { SqftMain: 900 }],
     ])
       assert.deepEqual(await address({ SitusStreet, ...detail }), [null, null, null, null, null, null, city, zip], JSON.stringify([SitusStreet, detail]))
     for (const SitusStreet of ['', 'VAC/VIC AVE P8/77TH STE'])
@@ -80,8 +78,12 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     assert.deepEqual(await address({ SitusCity: '', SitusZipCode: '' }), ['100', null, 'SAMPLE', 'Ave', null, null, null, null])
     assert.deepEqual(await address({ SitusCity: 'LAS VEGAS NV' }), ['100', null, 'SAMPLE', 'Ave', null, null, null, '93534'])
     assert.deepEqual(await address({ SitusStreet: 'VAC/AVE R/VIC 22ND STW', SitusCity: 'LAS VEGAS NV' }), [null, null, 'AVENUE R', null, null, null, null, '93534'])
-    for (const unit of ['APT UNKNOWN', 'APT', '#'])
-      assert.deepEqual(await address({ SitusStreet: '100 SAMPLE AVE ' + unit }), ['100', null, 'SAMPLE', 'Ave', null, null, 'LANCASTER', '93534'])
+    assert.equal((await address({ SitusCity: 'LAS VEGAS, NV.' }))[6], null)
+    assert.equal((await address({ SitusStreet: '100 SAMPLE AVE, 93534' }))[5], null) // a ZIP code
+    for (const line of ['100 E AVE N', '100 E AVENUE N'])
+      assert.deepEqual(await address({ SitusStreet: line }), ['100', 'E', 'AVENUE N', null, null, null, 'LANCASTER', '93534'])
+    for (const unit of [' APT UNKNOWN', ', APT UNKNOWN', ' APT', ' #'])
+      assert.deepEqual(await address({ SitusStreet: '100 SAMPLE AVE' + unit, SitusCity: 'LANCASTER' }), ['100', null, 'SAMPLE', 'Ave', null, null, 'LANCASTER', '93534'])
     assert.deepEqual(await address({ SitusStreet: '100 SAMPLE AVE UNIT 3, LANCASTER', SitusCity: 'LANCASTER' }), [null, null, null, null, null, null, 'LANCASTER', '93534'])
     assert.deepEqual(await address({ SitusStreet: '100 EAST BLVD' }), ['100', null, 'EAST', 'Blvd', null, null, 'LANCASTER', '93534'])
     assert.deepEqual(await address({ SitusStreet: '100 EAST SAMPLE BLVD' }), ['100', 'E', 'SAMPLE', 'Blvd', null, null, 'LANCASTER', '93534'])
