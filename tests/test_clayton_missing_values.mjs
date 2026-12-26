@@ -167,6 +167,43 @@ test('tax years: contradictory amounts are left out, a year without amounts has 
   assert.equal(files.tax_2025.yearly_tax_amount, 800)
 })
 
+test('values that do not add up are left out, a total that the profile states too stays', () => {
+  const history = {
+    VALUE_HISTORY_MAIN: [
+      ['Year', 'Land', 'Building', 'Billing Value', 'Total'], ['2026', '20,000', '80,000', '100,000', '100,000'],
+      ['2025', '22,000', '70,000', '0', '0'], ['2024', '30,000', '0', '50,000', '50,000'], ['2023', '30,000', '0', '50,000', '50,000'],
+    ],
+    VALUE_HIST_ASMT: [['Year', 'Land', 'Building', 'Total'], ['2026', '', '', '40,000'], ['2025', '8,800', '28,000', ''], ['2024', '', '', '20,000'], ['2023', '', '', '20,000']],
+  }
+  const stated = (year, total) => {
+    const pages = profile(year, '')
+    pages.DEK_PROF_C7 = [['Original', `100% ${total} 40%`], [`100% ${total}`.trim(), '', '40%'], ['Total Taxable/Billing Value', '0 0'], ['0', '', '']]
+    return pages
+  }
+  const pages = { 'value-history-main': history, 'dek-profile-2025': stated('2025', ''), 'dek-profile-2024': stated('2024', '50,000') }
+  for (const { files } of [county(pages), tax(pages)]) {
+    const values = (year) => ['land', 'building', 'market_value'].map((part) => files['tax_' + year][`property_${part}_amount`] ?? null)
+    assert.deepEqual(values(2026), [20000, 80000, 100000])
+    assert.deepEqual(values(2025), [null, null, null])
+    assert.equal(files.tax_2025.yearly_tax_amount, 800)
+    assert.deepEqual(values(2024), [null, null, 50000])
+    assert.deepEqual(values(2023), [null, null, null])
+    assert.equal(files.tax_2023.property_assessed_value_amount, 20000)
+  }
+})
+
+test('bills of a parcel without a current profile come from the archived ones', () => {
+  const pages = { 'dek-profile': null, 'dek-profile-2025': profile('2025', ''), 'dek-profile-2024': profile('2024', '') }
+  for (const { files } of [county(pages), tax(pages)]) {
+    assert.equal(files.tax_2025.yearly_tax_amount, 800)
+    const sources = Object.keys(files).filter((name) => /tax_2026_to_source/.test(name)).map((name) => name.split('_to_')[1])
+    assert.deepEqual(sources.sort(), ['source_http_request_dek_profile_2025', 'source_http_request_value_history_main'])
+  }
+  // Archived profiles that disagree state no bill.
+  pages['dek-profile-2024'].DEK_PROF_C6[2][2] = '801.00'
+  assert.equal(tax(pages).files.tax_2025.yearly_tax_amount ?? null, null)
+})
+
 test('several instruments on the latest day', () => {
   const latest = (rows, summary) => {
     const { files } = sales({ transfers: rows, residential: residential({}, summary) })

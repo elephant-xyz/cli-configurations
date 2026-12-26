@@ -67,7 +67,9 @@ function separate(a) {
   let type = upper(a.StreetType).replace(/\./g, '')
   const typeLabel = isUnitLabel(type) ? type : ''
   if (typeLabel) type = ''
-  let [street, label, text] = cutUnit(line.replace(/\b([A-Z]+) OR \1S\b/, '$1'))
+  // OFF after the street type is a remark: CITIZENS PKWY OFF.
+  const remark = /^(.* ([A-Z]+)) OFF$/.exec(line)
+  let [street, label, text] = cutUnit((remark && streetTypeOf(remark[2]) ? remark[1] : line).replace(/\b([A-Z]+) OR \1S\b/, '$1'))
   if (typeLabel && field && street.endsWith(' ' + field)) street = street.slice(0, -field.length - 1)
   let unit = clean((label || typeLabel) + ' ' + (text || field))
   if (!text && (!field || isUnitLabel(field.split(' ')[0]))) unit = field

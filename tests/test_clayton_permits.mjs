@@ -88,6 +88,7 @@ test('what contradicts the other fields is left out', async () => {
     ['MAPLE DRIVE', {}, 'MAPLE DRIVE', '-|-|MAPLE|Dr|-|-'],
     ['12 999', {}, '12 999', '12|-|-|-|-|-'],
     ['12 MAPLE PKWY 100', {}, '12 MAPLE PKWY 100', '12|-|MAPLE|Pkwy|-|-'],
+    ['MAPLE PKWY OFF', {}, 'MAPLE PKWY OFF', '-|-|MAPLE|Pkwy|-|-'],
     ['12 HIGHWAY 100', {}, '12 HIGHWAY 100', '12|-|HIGHWAY 100|-|-|-'],
     ['12 N', {}, '12 N', '12|-|N|-|-|-'],
     ['0 MAPLE', {}, '0 MAPLE', '-|-|MAPLE|-|-|-'],

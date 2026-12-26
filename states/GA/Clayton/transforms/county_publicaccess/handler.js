@@ -173,6 +173,8 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       profiles.set(y, {
         source: key,
         rate: status?.length === 2 && /^Total *Millage Rate$/.test(status[0][5]) ? number(status[1][5]) : null,
+        bills: (sections.DEK_PROF_C6 || []).slice(1).filter((row) => !/^Total:?$/i.test(row[0])),
+        appraised: number(/^100% ([\d,.]+)$/.exec(sections.DEK_PROF_C7?.[1]?.[0])?.[1]),
         assessed: number(sections.DEK_PROF_C7?.slice(-1)[0]?.[2]),
         district: summary['Tax District/Description'],
         code: Object.fromEntries(sections.DEK_PROF_C2_2 || []).Exemptions,
@@ -487,16 +489,21 @@ async function assessments({ rows, emit, link, profiles }) {
       })
     return totals.get(y)
   }
+  // Every profile lists the bills of all years. Without a current one, those that the archived ones agree on count.
+  const printed = [...profiles.values()].filter((profile) => profile.bills.length)
+  const billing =
+    printed.find((profile) => profile.source === 'dek-profile') ??
+    (new Set(printed.map((profile) => JSON.stringify(profile.bills))).size === 1 ? printed[0] : null)
   // The rows of one key, each once. A year has four digits.
   const listed = (table, key) => {
     const groups = new Map()
-    for (const row of new Map(rows(table).map((row) => [JSON.stringify(row), row])).values())
+    for (const row of new Map(table.map((row) => [JSON.stringify(row), row])).values())
       if (/^\d{4}$/.test(row[0])) groups.set(key(row), [...(groups.get(key(row)) || []), row])
     return groups.values()
   }
   // A year has several cycles. One that is unreadable or billed twice leaves the year's sum unknown.
   const billed = new Map()
-  for (const cycle of listed('DEK_PROF_C6', (row) => row[0] + '/' + row[1])) {
+  for (const cycle of listed(billing?.bills ?? [], (row) => row[0] + '/' + row[1])) {
     const y = cycle[0][0]
     const amount = cycle.length === 1 ? number(cycle[0][2]) : null
     const sum = billed.has(y) ? billed.get(y) : 0
@@ -508,14 +515,17 @@ async function assessments({ rows, emit, link, profiles }) {
     if (sum !== null && rate != null) entry(y).millage_rate = rate
   }
   // A year with two different rows has no known values.
-  for (const [[y, land, building, , total], other] of listed('VALUE_HISTORY_MAIN', (row) => row[0])) {
+  for (const [[y, land, building, , total], other] of listed(rows('VALUE_HISTORY_MAIN'), (row) => row[0])) {
     if (other) continue
     const tax = entry(y)
-    tax.property_building_amount = number(building)
-    if (number(land) !== null) tax.property_land_amount = number(land)
-    if (number(total) !== null) tax.property_market_value_amount = number(total)
+    const [parts, sum] = [[number(land), number(building)], number(total)]
+    // Of values that do not add up, only a total that the year's profile states too is known.
+    const adds = [...parts, sum].includes(null) || parts[0] + parts[1] === sum
+    if (adds) tax.property_building_amount = parts[1]
+    if (adds && parts[0] !== null) tax.property_land_amount = parts[0]
+    if (sum !== null && (adds || sum === profiles.get(y)?.appraised)) tax.property_market_value_amount = sum
   }
-  for (const [[y, , , assessed], other] of listed('VALUE_HIST_ASMT', (row) => row[0])) {
+  for (const [[y, , , assessed], other] of listed(rows('VALUE_HIST_ASMT'), (row) => row[0])) {
     const own = profiles.get(y)?.assessed
     if (other || number(assessed) === null || (own != null && own !== number(assessed))) continue
     entry(y).property_assessed_value_amount = number(assessed)
@@ -524,15 +534,15 @@ async function assessments({ rows, emit, link, profiles }) {
     const sources = []
     const profile = profiles.get(y)
     if (profile && profile.source !== 'dek-profile') sources.push(profile.source)
-    if (tax.yearly_tax_amount != null) sources.push('dek_profile')
-    if (tax.property_market_value_amount != null || tax.property_assessed_value_amount != null)
+    if (tax.yearly_tax_amount != null) sources.push(billing.source)
+    if (['market_value', 'land', 'building', 'assessed_value'].some((part) => tax[`property_${part}_amount`] != null))
       sources.push('value_history_main')
     if (!sources.length) {
       totals.delete(y)
       continue
     }
     const name = 'tax_' + y
-    await emit('tax', name, tax, ...sources)
+    await emit('tax', name, tax, ...new Set(sources))
     await link('property_has_tax', 'property', name)
   }
   // The district of a year without any amount has no tax record to belong to.
