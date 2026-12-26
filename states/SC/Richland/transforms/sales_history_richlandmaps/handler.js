@@ -41,8 +41,8 @@ function address(number, line, city, state, zip) {
     /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
     (number === null && /^(?:OFF|REAR|NEAR|END|CORNER|COR)\b|\b(?:LOT|TRACT|PARCEL|BLK|BLOCK|BOX) [A-Z]?\d/.test(name)) ||
     /^(?:LOT|TRACT|PARCEL|BLK|BLOCK|(?:PO )?BOX)(?: [A-Z]?\d\S*)?$/.test(name) ||
-    !/^[A-Z][A-Z '\-]*$/.test(city) ||
-    !/^\d{5}(-\d{4})?$/.test(zip)
+    (city !== null && !/^[A-Z][A-Z '\-]*$/.test(city)) ||
+    (zip !== null && !/^\d{5}(-\d{4})?$/.test(zip))
   )
     return null
   return {
@@ -56,8 +56,8 @@ function address(number, line, city, state, zip) {
     street_suffix_type: suffix ?? null,
     route_number: null,
     unit_identifier: unit ?? null,
-    postal_code: zip.slice(0, 5),
-    plus_four_postal_code: zip.slice(6) || null,
+    postal_code: zip?.slice(0, 5) ?? null,
+    plus_four_postal_code: zip?.slice(6) || null,
   }
 }
 
@@ -94,28 +94,39 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // GIS supplies the city/ZIP in its situs slug. Never borrow mailing locality.
-  // Land without a house number has no number, 0 or a side of the street ("E/S").
+  // Land without a house number has no number, 0, a side of the street ("E/S"), a block ("1000BK") or a neighbour:
+  // "NX821" is next to 821 and "R5" is behind 5. A neighbour's number is not the number of this parcel.
   const number = clean(field('Address_Nu'))
   const line = [field('Address_Di'), field('Address_Na')].filter(Boolean).join(' ')
-  const prefix = clean([number, field('Address_Di'), field('Address_Na')].filter(Boolean).join('-')) + '-'
+  const prefix = clean([number, field('Address_Di'), field('Address_Na'), ''].filter((v, i, all) => v || (i === 3 && all.some(Boolean))).join('-'))
   const slug = clean(field('Zillow_Addr'))
   const place = slug.startsWith(prefix) && slug.slice(prefix.length).match(/^([A-Z '\-]+)-SC-(\d{5})$/)
-  if (
-    !place ||
-    !/^(?:0*|(?:N|S|E|W|NE|NW|SE|SW)\/S|0*[1-9]\d*[A-Z]?)$/.test(number) ||
-    !field('Address_Na') ||
-    /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(
-      site + ' ' + place[1],
-    ) ||
-    /\b(?:NA|UNNAMED|NOT ASSIGNED|NO NAME|NO SITUS|REDACTED|WITHHELD|ADDRESS UNKNOWN)\b/.test(
-      site + ' ' + place[1],
-    ) ||
-    /^(00000|99999)$/.test(place[2]) ||
-    street(number + ' ' + line) !== site
-  )
-    throw invalidSourceRecord;
-  const parsed = address(/[1-9]/.test(number) ? number : null, line, place[1], 'SC', place[2])
-  if (!parsed) throw invalidSourceRecord;
+  const unknown =
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE|NA|UNNAMED|NOT ASSIGNED|NO NAME|NO SITUS|REDACTED|WITHHELD)\b/
+  const city = place && !unknown.test(place[1]) ? place[1] : null
+  const zip = place && !/^(00000|99999)$/.test(place[2]) ? place[2] : null
+  const house = /^(?:0*[1-9]\d*[A-Z]?|[1-9]\d*(?:-[A-Z0-9]+|\/\d+))$/.test(number) ? number : null
+  // "N OF POLO RD" and "OFF MINGER RD" name a street where the parcel is not. The two spellings of the page must agree.
+  const named = !unknown.test(site) && !/\b(?:OF|OFF|NEAR|LOT)\b/.test(number) && street(number + ' ' + line) === site
+  // The schema takes the S of "SALLEY'S" at the end for a direction. A unit that cannot be read is left out.
+  const simple = clean(line)
+    .replace(/^(?:[NSEW]{1,2}|B)\/S /, '')
+    .replace(/'S(?= [A-Z]+$|$)/, 'S')
+    .replace(/ (?:APT|STE|UNIT|SUITE)\b.*$/, '')
+  const parsed = (named && (address(house, line, city, 'SC', zip) ?? address(house, simple, city, 'SC', zip))) || {
+    country_code: 'US',
+    state_code: 'SC',
+    city_name: city,
+    street_number: house,
+    street_name: null,
+    street_pre_directional_text: null,
+    street_post_directional_text: null,
+    street_suffix_type: null,
+    route_number: null,
+    unit_identifier: null,
+    postal_code: zip,
+    plus_four_postal_code: null,
+  }
   const legal =
     ['Legal_Desc', 'Legal_De_1', 'Legal_De_2', 'Legal_De_3']
       .map(field)
@@ -134,7 +145,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     layerReq.multiValueQueryString.where.join() !== 'tms=' + id ||
     rows?.length !== 1 ||
     row.TMS !== id ||
-    street(row.Situs) !== site ||
+    street((row.Situs ?? '').replace(/&#0*39;/g, "'").replace(/&amp;/g, '&')) !== site ||
     row.optedout !== 'false' ||
     !field('GID') ||
     row.gid !== field('GID')
@@ -182,52 +193,30 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       const fields = text.split('†')
       const [date, price, code] = fields
       const parts = date.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
-      if (fields.length !== 3 || !parts || !/^\d+(?:\.\d+)?$/.test(price))
-        throw invalidSourceRecord;
+      // One unreadable transfer does not cost the parcel its others.
+      if (fields.length !== 3 || !parts) return null
       const iso = [parts[3], parts[1].padStart(2, '0'), parts[2].padStart(2, '0')].join('-')
-      if (new Date(iso + 'T00:00:00Z').toISOString().slice(0, 10) !== iso)
-        throw invalidSourceRecord;
+      if (Number.isNaN(Date.parse(iso)) || !new Date(iso).toISOString().startsWith(iso)) return null
       const item = { ownership_transfer_date: iso }
       if (Number(price) > 0) item.purchase_price_amount = Number(price)
       if (code === 'Q') item.sale_type = 'TypicallyMotivated'
       return item
     })
+    .filter(Boolean)
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date))
-  const lastDate = field('Last_Sale_')
-  const lastPrice = field('Last_Sale1').replace(/[$,]/g, '')
-  // An empty history is normal only when the page and the map layer name no sale.
-  if (
-    !sales.length &&
-    ($('Parcel > MarkSeries').length !== 1 ||
-      !/^(?:|NA|January 1, 1970)$/.test(lastDate) ||
-      !/^(?:|NA|0)$/.test(lastPrice) ||
-      row.Sale_Date ||
-      Number(row.Sale_Price))
-  )
-    throw invalidSourceRecord;
-  if (!sales.length) throw noPublishedTransfer;
-  if (lastDate && lastDate !== 'NA') {
-    const date = new Date(lastDate + ' UTC').toISOString().slice(0, 10)
-    if (
-      date !== sales[0].ownership_transfer_date ||
-      !sales.some(
-        (sale) =>
-          sale.ownership_transfer_date === date &&
-          (!lastPrice || lastPrice === 'NA' || (sale.purchase_price_amount ?? 0) === Number(lastPrice)),
-      )
-    )
-      throw invalidSourceRecord;
+  // The history can lack the latest sale. Take it when the page and the map layer name the same one.
+  const lastDate = Date.parse(field('Last_Sale_') + ' UTC')
+  const lastPrice = Number(field('Last_Sale1').replace(/[$,]/g, ''))
+  const last = lastDate ? new Date(lastDate).toISOString().slice(0, 10) : null
+  if (last && last.replace(/-/g, '') === row.Sale_Date && lastPrice === Number(row.Sale_Price)) {
+    const same = sales.filter((sale) => sale.ownership_transfer_date === last)
+    if (!same.length) sales.push({ ownership_transfer_date: last, ...(lastPrice > 0 && { purchase_price_amount: lastPrice }) })
+    // The history and the latest sale state different prices for one day: none is certain.
+    else if (!same.some((sale) => (sale.purchase_price_amount ?? 0) === lastPrice))
+      for (const sale of same) delete sale.purchase_price_amount
+    sales.sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date))
   }
-  // The map layer must name the same latest sale.
-  if (
-    !sales.some(
-      (sale) =>
-        sale.ownership_transfer_date.replace(/-/g, '') === row.Sale_Date &&
-        sale.ownership_transfer_date === sales[0].ownership_transfer_date &&
-        (sale.purchase_price_amount ?? 0) === Number(row.Sale_Price),
-    )
-  )
-    throw invalidSourceRecord;
+  if (!sales.length) throw noPublishedTransfer;
   for (const [i, sale] of sales.entries()) {
     const key = 'sales_history_' + (i + 1)
     await emit('sales_history', key, sale, parcelSource)

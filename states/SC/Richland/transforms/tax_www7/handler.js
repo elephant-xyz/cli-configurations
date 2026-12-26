@@ -26,7 +26,7 @@ function address(line) {
     /^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)(?![A-Z])| ?#)(?: ?(\d[A-Z0-9-]*|[A-Z]{1,2}(?:-?\d[A-Z0-9-]*)?))?)?$/,
   )
   const parts = street(base).split(' ')
-  const number = /^0*[1-9]\d*[A-Z]?$/.test(parts[0]) ? parts.shift() : null
+  const number = /^0*[1-9]\d*(?:[A-Z]|-[A-Z0-9]+)?$/.test(parts[0]) ? parts.shift() : null
   if (/^(?:0+|(?:N|S|E|W|NE|NW|SE|SW)\/S)$/.test(parts[0])) parts.shift()
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 2 && direction.test(parts[0]) ? parts.shift() : null
@@ -81,6 +81,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // Location is the property street. The receipt's city and ZIP belong to the owner.
   // The newest bill with a clear street gives the address. Older bills can spell it differently.
   let id, situs
+  const unclear = []
   const bills = input.captures.captures.filter((c) => c.name.startsWith('bill-'))
   if (!bills.length || bills.length !== input.captures.captures.length)
     throw invalidSourceRecord;
@@ -188,7 +189,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       await link('property_has_location', 'property', 'location')
     }
     if (!situs) {
-      situs = address(label('Location'))
+      const line = clean(label('Location'))
+      situs = address(line)
+      // Without a house number: the side ("S/W WALLACE DR"), the block ("1000BK") or the rear of a street.
+      const rest = address(line.replace(/^(?:\/?[A-Z&]{1,3}\/[A-Z]{1,2}|\d+ ?BL?K|REAR) /, ''))
+      // "S/W OF BLUFF RD" names a street where the parcel is not.
+      if (!situs && rest && !/^(?:OF|OFF|NEAR)\b/.test(rest.street_name)) unclear.push([rest, src])
       if (situs) {
         await emit('normalized_address', 'normalized_address', situs, src)
         await link('property_has_address', 'property', 'normalized_address')
@@ -224,7 +230,29 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       firstExemption = false
     }
   }
-  if (!situs) throw invalidSourceRecord;
+  if (!situs) {
+    // Some bills cut the street off ("CARRIAGE HOUSE R"): prefer one with its type.
+    const [address, src] = unclear.find(([a]) => a.street_suffix_type) ?? unclear[0] ?? [
+      {
+        country_code: 'US',
+        state_code: 'SC',
+        county_name: 'Richland',
+        city_name: null,
+        street_number: null,
+        street_name: null,
+        street_pre_directional_text: null,
+        street_post_directional_text: null,
+        street_suffix_type: null,
+        route_number: null,
+        unit_identifier: null,
+        postal_code: null,
+        plus_four_postal_code: null,
+      },
+      'source_http_request_' + bills[0].name.replace(/-/g, '_'),
+    ]
+    await emit('normalized_address', 'normalized_address', address, src)
+    await link('property_has_address', 'property', 'normalized_address')
+  }
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
