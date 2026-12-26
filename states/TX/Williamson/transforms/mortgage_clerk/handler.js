@@ -229,9 +229,10 @@ function count(letters) {
   return amount + part
 }
 // The numbers that written words may mean. OCR joins words, "SIXTHOUSAND". Words that are no number may have one letter
-// misread, missing or added: "THIKTY" is only THIRTY, but "EIGHTI" is EIGHT or EIGHTY.
+// misread, missing or added: "THIKTY" is only THIRTY, but "EIGHTI" is EIGHT or EIGHTY. A digit among them means nothing.
 function spelled(raw) {
   const letters = upper(raw).replace(/[^A-Z]/g, '')
+  if (/\d/.test(raw)) return []
   if (SPELLED.test(letters)) return [count(letters)]
   const found = new Set()
   for (let i = 0; i <= letters.length; i++)
@@ -240,34 +241,50 @@ function spelled(raw) {
         if (SPELLED.test(letters.slice(0, i) + letter + rest)) found.add(count(letters.slice(0, i) + letter + rest))
   return [...found]
 }
-const CENTS = '(N[O0]|[\\dO]{1,2})(?: ?/ ?[1IL]? ?[0OQ]{2}(?![\\d/])(?:THS?)?| ?CENTS)|\\bDOLLARS\\W*AND\\W*((?:(?:' + WORDS + ')\\W?)+)CENTS'
-const centsOf = (v) => (/^[N\dO]{1,2}$/i.test(v) ? Number(upper(v).replace(/^N[O0]$/, '0').replace(/O/g, '0')) : count(upper(v).replace(/[^A-Z]/g, '')))
+// Every pattern below reads the text in one form: no break behind a hyphen, no letters O, I, l or Q for digits, "50/100".
+const digits = (v) => v.replace(/[OQ]/gi, '0').replace(/[Il]/g, '1')
+const normal = (t) =>
+  text(t).replace(/(?<=\w)- (?=\w)/g, '-').replace(/(?<![A-Z\d])\d[\dOQIl]*(?:[.,][\dOQIl]+|[.,] [\dOQ]{2,3})*(?![A-Z])/gi, digits)
+    .replace(/(?<![A-Z\d])(N[O0]|[\dOQIl]{1,2}|[A-Z]{3,}) ?\/ ?([1Il] ?[0OQ] ?[0OQ])(?![\d/])(?: ?THS?\b)?/gi, (_, c) => (/^N[O0]$/i.test(c) ? 'NO' : /[A-Z]{3}/i.test(c) ? c : digits(c)) + '/100')
+    .replace(/(?<=\d)(?=CENTS\b)/gi, ' ')
+const CENTS = '(NO|\\d{1,2})(?:/100| CENTS)|((?:(?:' + WORDS + ')\\W?)+)(?:/100|CENTS)'
+const centsOf = (v) => (/^(?:NO|\d+)$/i.test(v) ? Number(v.replace(/NO/i, '0')) : count(upper(v).replace(/[^A-Z]/g, '')))
+// What the words of a note clause say. A fraction that is not of 100, "49/10", leaves them unread, but its cents still speak.
+function wording(raw) {
+  const said = raw.replace(/\W*(?:DOLLARS|\bLawful money.*)\W*$/i, '')
+  const [tail, ...cents] = new RegExp('\\W*(?:(?<!\\d)(NO|\\d{1,2}) ?/ ?\\d{0,3}|(?:' + CENTS + '))\\W*$', 'i').exec(said) ?? ['']
+  const value = cents.filter(Boolean).map(centsOf)
+  const whole = said.slice(0, said.length - tail.length).replace(/\W*DOLLARS(?:\W*AND)?\W*$/i, '')
+  return { cents: value, numbers: /\//.test(tail) && !/\/100\b/.test(tail) ? [] : spelled(whole) }
+}
 // The figure needs a second statement, and none may differ. The same goes for cents that are not zero.
-function principal(readings) {
+function principal(raw) {
+  const readings = raw.map(normal)
   if (readings.some((t) => CREDIT_LINE.test(t))) return null
   const owed = readings.flatMap((t) => [...t.matchAll(OWED)])
   const alone = readings.flatMap((t) => [...t.matchAll(ALONE)])
-  const amount = same([...owed, ...alone].map(({ groups: g }) => Number(g.whole.replace(/\D/g, '') + '.' + (g.cents ?? '00'))))
+  const figureOf = ({ groups: g }) => Number(g.whole.replace(/\D/g, '') + '.' + (g.cents ?? '00'))
+  const amount = same([...owed, ...alone].map(figureOf))
   if (!amount || alone.some((m) => m.groups.limit)) return null
   const whole = Math.floor(amount), rest = Math.round((amount - whole) * 100)
-  const said = owed.map((m) => m.groups.words.replace(/\W*(?:DOLLARS|\bLawful money.*)\W*$/i, ''))
-  const written = matches(said, new RegExp('(?<![\\dO])(?:' + CENTS + ')\\W*$', 'gi')).map(centsOf)
-  const words = said.map((v) => spelled(v.replace(new RegExp('\\W*(?:' + CENTS + ')\\W*$', 'i'), '').replace(/\W*DOLLARS(?:\W*AND)?\W*$/i, '')))
-  // What stands around the figure or after the clause's first words speaks against it, also where a reading misses the rest.
+  const said = owed.map((m) => wording(m.groups.words))
+  // A clause that a reading begins or ends wrongly or breaks off confirms nothing, but its words, cents and figure still speak against it.
+  const head = '(?:' + LEAD + '|\\b(?:Lender|principal sum of)(?=\\W+(?:' + WORDS + ')))'
+  const clauses = readings.flatMap((t) => [...t.matchAll(new RegExp(head + '.{0,400}', 'gi'))].map((m) => m[0]))
+  const heard = clauses.map((t) => wording(new RegExp(head + '([^$:;(]{0,300})', 'i').exec(t)[1].replace(/\W*\bU\.?L?S\W*$/i, '')))
+  const figures = clauses.map((t) => new RegExp(head + '[^$:;]{0,300}?[($][\\s(USL.:$*_•]*' + DIGITS, 'i').exec(t)).filter(Boolean).map(figureOf)
+  // So does what stands around the figure.
   const figure = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
   const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
-  const around = readings.flatMap((t) => [
-    ...[...t.matchAll(new RegExp(figure, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
-    ...[...t.matchAll(new RegExp(LEAD + '.{0,400}', 'gi'))].map((m) => m[0]),
-  ])
+  const around = [...clauses, ...readings.flatMap((t) => [...t.matchAll(new RegExp(figure, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)))]
+  const cents = [...[...said, ...heard].flatMap((v) => v.cents), ...matches(around, new RegExp('(?<!\\d)(?:' + CENTS + ')', 'gi')).map(centsOf)]
   if (
-    around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) ||
-    words.some((w) => w.length && !w.includes(whole)) ||
-    [...written, ...matches(around, new RegExp('(?<![\\dO])(?:' + CENTS + ')', 'gi')).map(centsOf)].some((c) => c !== rest)
+    around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || figures.some((v) => v !== amount) || cents.some((v) => v !== rest) ||
+    [...said, ...heard].some((v) => v.numbers.length && !v.numbers.includes(whole))
   )
     return null
-  const confirmed = words.some((w) => w.length === 1)
-  return (confirmed || SECOND(owed, alone)) && (!rest || written.length || alone.length || !confirmed) ? amount : null
+  const confirmed = said.some((v) => v.numbers.length === 1)
+  return (confirmed || SECOND(owed, alone)) && (!rest || said.some((v) => v.cents.length) || alone.length || !confirmed) ? amount : null
 }
 
 function minNumber(readings) {
