@@ -6,6 +6,12 @@ sources:
   aca_prod:
     mode: list
     host: aca-prod.accela.com
+  gateway_real:
+    mode: bulk
+    host: gateway.ifionline.org
+  gateway_tax:
+    mode: bulk
+    host: gateway.ifionline.org
 datasets:
   maps:
     sources:
@@ -13,6 +19,14 @@ datasets:
   aca_prod:
     sources:
     - aca_prod
+  gateway_real:
+    sources:
+    - gateway_real
+    assemble: gateway_real
+  gateway_tax:
+    sources:
+    - gateway_tax
+    assemble: gateway_tax
 transforms:
   county_maps:
     dataset: maps
@@ -22,14 +36,29 @@ transforms:
     dataset: maps
   property_improvement_aca_prod:
     dataset: aca_prod
+  county_gateway:
+    dataset: gateway_real
+  tax_gateway:
+    dataset: gateway_tax
 publications:
   County:
   - county_maps
+  - county_gateway
   Sales History:
   - sales_history_maps
   Tax:
   - tax_maps
+  - tax_gateway
   Property Improvement:
   - property_improvement_aca_prod
 publication_identities:
   County: [parcel_identifier]
+  Tax: [parcel_identifier]
+publication_priority:
+  # The assessor's own page has the building, the sales and every tax year.
+  County:
+  - {transform: county_maps, hosts: [maps.indy.gov]}
+  - {transform: county_gateway, hosts: [gateway.ifionline.org]}
+  Tax:
+  - {transform: tax_maps, hosts: [maps.indy.gov]}
+  - {transform: tax_gateway, hosts: [gateway.ifionline.org]}
