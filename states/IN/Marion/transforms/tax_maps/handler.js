@@ -196,12 +196,13 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   }
   function field(key,optional) {
     const cells=history.flat(), filled=cells.filter(s=>s.startsWith(key+': '));
-    const values=filled.length ? filled : cells.filter(s=>s===key+':');
+    // The report can repeat an entry.
+    const values=[...new Set(filled.length ? filled : cells.filter(s=>s===key+':'))];
     if (values.length!==1 && optional) return '';
     if (values.length!==1) throw Error('Missing or conflicting '+key);
     return clean(values[0].slice(key.length+2));
   }
-  const id=field('State Parcel #'), street=field('Property Address'), city=field('City'), zip=field('Zip');
+  const id=field('State Parcel #'), street=field('Property Address'), city=field('City',true), zip=field('Zip',true);
   if (!/^49-\d{2}-\d{2}-\d{3}-\d{3}\.\d{3}-\d{3}$/.test(id) || field('Parcel #')!==local ||
       canon(field('Location'))!==canon(street) || field('Tax District')!==id.slice(-3)) throw invalidSourceRecord;
   const site = address(street,city,'IN',/^4[67]/.test(zip)?zip:'');
@@ -260,6 +261,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   }
   const now = Object.fromEntries(details.map(s=>s.split(': ')));
   tax(now.Year,now);
+  const current = years.length;
   for (const page of history.slice(1)) {
     for (let i=0;i<page.length;i++) {
       if (page[i] !== 'Tax Year:') continue;
@@ -287,7 +289,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     await link('tax_has_file',key,'file_history');
   }
   const homestead = history.flat().find(s=>/Standard Deduction.*Homestead Amount:/i.test(s));
-  if (homestead && years.length) {
+  // The deduction belongs to the current year, also when that year itself is left out.
+  if (homestead && current) {
     const amount = numeric(homestead.split('Amount: ')[1]);
     if (amount>0) {
       await add('tax_exemption',{exemption_type:'Homestead',exemption_value:amount,tax_year:years[0].tax_year},'history');

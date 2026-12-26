@@ -222,12 +222,13 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   }
   function field(key,optional) {
     const cells=history.flat(), filled=cells.filter(s=>s.startsWith(key+': '));
-    const values=filled.length ? filled : cells.filter(s=>s===key+':');
+    // The report can repeat an entry.
+    const values=[...new Set(filled.length ? filled : cells.filter(s=>s===key+':'))];
     if (values.length!==1 && optional) return '';
     if (values.length!==1) throw Error('Missing or conflicting '+key);
     return clean(values[0].slice(key.length+2));
   }
-  const id=field('State Parcel #'), street=field('Property Address'), city=field('City'), zip=field('Zip');
+  const id=field('State Parcel #'), street=field('Property Address'), city=field('City',true), zip=field('Zip',true);
   if (!/^49-\d{2}-\d{2}-\d{3}-\d{3}\.\d{3}-\d{3}$/.test(id) || field('Parcel #')!==local ||
       canon(field('Location'))!==canon(street) || field('Tax District')!==id.slice(-3)) throw invalidSourceRecord;
   const site = address(street,city,'IN',/^4[67]/.test(zip)?zip:'');
@@ -254,14 +255,18 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const at = (cells,y,left,right,tol=1.3) => cells.filter(c=>Math.abs(c.y-y)<tol && c.x>=left && c.x<right).sort((u,v)=>u.x-v.x).map(c=>c.value).join(' ');
   if (card.some((p,i)=>!p.some(c=>c.value==='Page '+(i+1)+' of '+card.length)))
     throw Error('Incomplete card pages');
+  const drawing = cells => {
+    const rest = cells.filter(s=>!/^(?:INDIANA PROPERTY RECORD CARD|Page \d+ of \d+|Report Created on .*)$/.test(s));
+    return !rest.length || (rest.includes('Total Sqft.') && !rest.some(s=>/\d{7}|^49-|Parcel|Address|Dwelling|Residential|Agriculture|Commercial|Industrial/.test(s)));
+  };
   const label = front.find(c=>c.value==='Property Address' && c.x<100);
   if (front.filter(c=>c.value==='Property Address' && c.x<100).length!==1 ||
       at(front,505,70,189)!==field('Tax District') || at(front,578,70,189)!=='Marion, IN' || at(front,515,70,189)!==field('Use Code') ||
       at(front,587,0,110)!==local || at(front,524,70,189)!==id ||
       // A long unit stands on the line below the street.
       ![at(front,label.y-9.8,0,189),at(front,label.y-9.8,0,189)+at(front,label.y-18.8,0,189)].some(s=>canon(s)===canon(street)) ||
-      // A page with only the rest of a drawing has no parcel number.
-      card.slice(1).some(p=>(p.some(c=>c.value==='Parcel Number') && !p.some(c=>c.value===local)) ||
+      // Only a page with nothing but the rest of a drawing has no parcel number.
+      card.slice(1).some(p=>(!p.some(c=>c.value===local) && !drawing(p.map(c=>c.value))) ||
         (p.some(c=>c.value==='Property Address') && !p.some(c=>canon(c.value)===canon(street))))) throw invalidSourceRecord;
 
   const blank = keys => Object.fromEntries(keys.split(' ').map(k=>[k,null]));
@@ -312,8 +317,10 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     for (const c of floorRows) {
       const size = numeric(at(b,c.y,94,125)), printed = numeric(at(b,c.y,169,210));
       if (!size) continue;
-      if (printed > size) unclear = true; // more than the floor has: this part and the sums stay out
-      const finished = printed > size ? 0 : printed;
+      // More finished area than the floor has: neither number is proven. The schema has no "not known" for a
+      // finished space, so this floor stays out, and the sums with it.
+      if (printed > size) { unclear = true; continue; }
+      const finished = printed;
       const type = c.value==='Basement' || c.value==='Attic' ? c.value : 'Floor';
       space(type,size,finished ? {livable_area_sq_ft:finished,is_finished:finished===size} : {});
       if (finished && type!=='Basement') living+=finished;
@@ -322,12 +329,14 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       if (finished && type==='Basement') structure.finished_basement_area=finished;
     }
     if (unclear) delete structure.finished_upper_story_area;
-    dwelling='layout_'+(features.length+1);
     const conditioned=b.find(c=>c.x>=130 && c.x<160 && c.value.startsWith('Air Conditioning'));
     const cooled=conditioned && numeric(at(b,conditioned.y,105,130,0.3));
     const air=cooled<=house.size ? cooled : 0;
-    space('Building',house.size,{built_year:house.year,is_finished:living>0 || unclear,
-      ...(living && !unclear?{livable_area_sq_ft:living}:{}),...(air>0?{area_under_air_sq_ft:air}:{})});
+    if (living || !unclear) {
+      dwelling='layout_'+(features.length+1);
+      space('Building',house.size,{built_year:house.year,is_finished:living>0,
+        ...(living && !unclear?{livable_area_sq_ft:living}:{}),...(air>0?{area_under_air_sq_ft:air}:{})});
+    }
 
     for (const row of rows) {
       const type = row.use==='Swimming Pool' ? 'Pool Area' :
@@ -546,7 +555,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     await link('property_has_layout','property',layout);
   }
   for (const [index,data] of features.entries()) {
-    if (['Floor','Basement','Attic','Bedroom','Full Bathroom','Half Bathroom / Powder Room','Family Room',
+    if (dwelling && ['Floor','Basement','Attic','Bedroom','Full Bathroom','Half Bathroom / Powder Room','Family Room',
         'Dining Room','Attached Garage','Attached Carport'].includes(data.space_type))
       await link('layout_has_layout',dwelling,'layout_'+(index+1));
   }
@@ -554,7 +563,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     if (!Object.values(data).some(v=>v!==null)) continue;
     await add(type,data,'report');
     await link('property_has_'+type,'property',type);
-    await link('layout_has_'+type,dwelling,type);
+    if (dwelling) await link('layout_has_'+type,dwelling,type);
   }
   // Mailing information belongs to owners, not to the collateral address.
   const line=at(front,524,190,395).replace(/(\d) (TH|ND|RD|ST)\b/g,'$1$2');

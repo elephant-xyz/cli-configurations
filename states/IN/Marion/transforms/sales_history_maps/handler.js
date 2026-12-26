@@ -195,12 +195,13 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   }
   function field(key,optional) {
     const cells=history.flat(), filled=cells.filter(s=>s.startsWith(key+': '));
-    const values=filled.length ? filled : cells.filter(s=>s===key+':');
+    // The report can repeat an entry.
+    const values=[...new Set(filled.length ? filled : cells.filter(s=>s===key+':'))];
     if (values.length!==1 && optional) return '';
     if (values.length!==1) throw Error('Missing or conflicting '+key);
     return clean(values[0].slice(key.length+2));
   }
-  const id=field('State Parcel #'), street=field('Property Address'), city=field('City'), zip=field('Zip');
+  const id=field('State Parcel #'), street=field('Property Address'), city=field('City',true), zip=field('Zip',true);
   if (!/^49-\d{2}-\d{2}-\d{3}-\d{3}\.\d{3}-\d{3}$/.test(id) || field('Parcel #')!==local ||
       canon(field('Location'))!==canon(street) || field('Tax District')!==id.slice(-3)) throw invalidSourceRecord;
   const site = address(street,city,'IN',/^4[67]/.test(zip)?zip:'');
@@ -224,14 +225,18 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const at = (cells,y,left,right,tol=1.3) => cells.filter(c=>Math.abs(c.y-y)<tol && c.x>=left && c.x<right).sort((u,v)=>u.x-v.x).map(c=>c.value).join(' ');
   if (card.some((p,i)=>!p.some(c=>c.value==='Page '+(i+1)+' of '+card.length)))
     throw Error('Incomplete card pages');
+  const drawing = cells => {
+    const rest = cells.filter(s=>!/^(?:INDIANA PROPERTY RECORD CARD|Page \d+ of \d+|Report Created on .*)$/.test(s));
+    return !rest.length || (rest.includes('Total Sqft.') && !rest.some(s=>/\d{7}|^49-|Parcel|Address|Dwelling|Residential|Agriculture|Commercial|Industrial/.test(s)));
+  };
   const label = front.find(c=>c.value==='Property Address' && c.x<100);
   if (front.filter(c=>c.value==='Property Address' && c.x<100).length!==1 ||
       at(front,505,70,189)!==field('Tax District') || at(front,578,70,189)!=='Marion, IN' || at(front,515,70,189)!==field('Use Code') ||
       at(front,587,0,110)!==local || at(front,524,70,189)!==id ||
       // A long unit stands on the line below the street.
       ![at(front,label.y-9.8,0,189),at(front,label.y-9.8,0,189)+at(front,label.y-18.8,0,189)].some(s=>canon(s)===canon(street)) ||
-      // A page with only the rest of a drawing has no parcel number.
-      card.slice(1).some(p=>(p.some(c=>c.value==='Parcel Number') && !p.some(c=>c.value===local)) ||
+      // Only a page with nothing but the rest of a drawing has no parcel number.
+      card.slice(1).some(p=>(!p.some(c=>c.value===local) && !drawing(p.map(c=>c.value))) ||
         (p.some(c=>c.value==='Property Address') && !p.some(c=>canon(c.value)===canon(street))))) throw invalidSourceRecord;
 
   await add('property',property);

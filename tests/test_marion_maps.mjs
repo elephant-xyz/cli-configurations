@@ -20,7 +20,7 @@ const facts = {
 }
 const deed = ['Deed Type: WARRANTY DEED', 'Deed Date: 1/2/2020 12:00:00 AM', 'File Date: 1/3/2020 12:00:00 AM']
 const legal = ['Legal Description: MAPLE ADD L1', 'Section: 01', 'Township: 15', 'Range: 03']
-function run(transform, { history = {}, text = [...legal, ...deed, 'Type'], card = {}, dwelling = {}, more = [], tail } = {}) {
+function run(transform, { history = {}, text = [...legal, ...deed, 'Type'], card = {}, dwelling = {}, more = [], tail, past } = {}) {
   const f = { ...facts, ...history }, c = { city: 'INDIANAPOLIS, IN 46201', street: f['Property Address'], ...card }, d = { finished: '900', air: '1,000', ...dwelling }
   const pages = [[
     [11, 587, local], [74, 577.5, 'Marion, IN'], [74, 523.5, id], [74, 514.5, f['Use Code']], [74, 505.5, '101'],
@@ -31,7 +31,7 @@ function run(transform, { history = {}, text = [...legal, ...deed, 'Type'], card
   ], ...(tail ? [tail] : [])]
   const capture = (kind, body) => ({ request: { method: 'GET', url: endpoint, multiValueQueryString: { [`${service}${kind}/${local}`]: [''] } }, body })
   return runHandler('IN/Marion/transforms/' + transform, {
-    history: capture('TaxHistoryReport', pdf([[...Object.entries(f).map(([k, v]) => [1, 1, v ? `${k}: ${v}` : `${k}:`]), ...text.map(s => [1, 1, s])]])),
+    history: capture('TaxHistoryReport', pdf([[...Object.entries(f).map(([k, v]) => [1, 1, v ? `${k}: ${v}` : `${k}:`]), ...text.map(s => [1, 1, s])], ...(past ? [past.map(s => [1, 1, s])] : [])])),
     report: capture('PropertyCard', pdf(pages.map((p, i) => [...p, [400, 10, `Page ${i + 1} of ${pages.length}`]]))),
   })
 }
@@ -87,17 +87,46 @@ test('charges directly behind the legal description are not part of it', async (
 })
 
 test('one impossible area leaves only that area out', async () => {
-  for (const [dwelling, expected] of [[{ finished: '1,001' }, [1000, undefined, undefined, true, 1000]], [{ air: '1,001' }, [1000, 900, 900, true, undefined]]]) {
-    const { files } = await run('county_maps', { dwelling })
-    const floor = Object.values(files).find(v => v.space_type === 'Floor'), house = Object.values(files).find(v => v.space_type === 'Building')
-    assert.deepEqual([floor.size_square_feet, floor.livable_area_sq_ft, house.livable_area_sq_ft, house.is_finished, house.area_under_air_sq_ft], expected)
+  const layouts = async dwelling => {
+    const { files, links } = await run('county_maps', { dwelling })
+    assert.ok(files.property.property_structure_built_year)
+    assert.ok(!links.some(l => l.includes('undefined')))
+    return ['Floor', 'Building'].map(type => Object.values(files).find(v => v.space_type === type))
+      .map(v => v && [v.size_square_feet, v.livable_area_sq_ft, v.is_finished, v.area_under_air_sq_ft])
+  }
+  assert.deepEqual(await layouts({ air: '1,001' }), [[1000, 900, false, undefined], [1000, 900, true, undefined]])
+  // More finished area than the floor has: it is not known whether the floor or the house is finished.
+  assert.deepEqual(await layouts({ finished: '1,001' }), [undefined, undefined])
+})
+
+test('only a drawing page may have no parcel number', async () => {
+  assert.ok((await run('county_maps', { tail: [[100, 300, 'OMP'], [100, 290, '120'], [100, 280, 'Total Sqft.'], [1, 1, 'INDIANA PROPERTY RECORD CARD']] })).files)
+  for (const transform of ['county_maps', 'sales_history_maps']) for (const tail of [
+    [[11, 577, 'Parcel Number'], [11, 564, '1000002']],
+    // The card of another parcel without the caption.
+    [[11, 564, '1000002'], [10, 400, 'Residential'], [250, 250, 'Dwelling'], [104, 523, '700'], [143, 523, '1.00'], [100, 280, 'Total Sqft.']],
+    [[10, 400, 'Residential'], [250, 250, 'Dwelling'], [104, 523, '700'], [143, 523, '1.00']],
+  ]) assert.equal((await run(transform, { tail })).kind, 'reject')
+})
+
+test('an entry that the report repeats is read once', async () => {
+  for (const transform of all) {
+    const repeated = await run(transform, { text: [...legal, ...deed, 'City: INDIANAPOLIS', 'Type'] })
+    assert.equal(repeated.files?.normalized_address.city_name, 'INDIANAPOLIS')
+    const other = await run(transform, { text: [...legal, ...deed, 'City: SPEEDWAY', 'Type'] })
+    assert.equal(other.files?.normalized_address.city_name, null)
   }
 })
 
-test('a drawing page without a parcel number belongs to the card, a page of another parcel does not', async () => {
-  assert.ok((await run('county_maps', { tail: [[100, 300, 'Total Sqft.']] })).files)
-  for (const transform of ['county_maps', 'sales_history_maps'])
-    assert.equal((await run(transform, { tail: [[11, 577, 'Parcel Number'], [11, 564, '1000002']] })).kind, 'reject')
+test('the homestead deduction belongs to the current year only', async () => {
+  const text = [...legal, 'Standard Deduction (Homestead) Homestead Amount: $600.00', 'Type']
+  const past = { 'Parcel#': local, 'Land Assessment': '$1.00', Improvements: '$1.00', 'Gross Assessment': '$2.00', 'Deductions/Exemptions': '$0.00',
+    'Net Assessment': '$2.00', 'Tax Rate': '2.0', 'Gross Tax': '$1.00', 'Net Annual Tax': '$1.00', 'Half Year Tax': '$0.50' }
+  const tail = ['Tax Year:', '2024', ...Object.entries(past).flatMap(([k, v]) => [k + ':', v])]
+  assert.equal((await run('tax_maps', { text, past: tail })).files.tax_exemption.tax_year, 2026)
+  const { files } = await run('tax_maps', { text, past: tail, history: { Year: '' } })
+  assert.equal(files.tax_1.tax_year, 2024)
+  assert.equal(files.tax_exemption, undefined)
 })
 
 test('an unreadable day or tax year is left out', async () => {
