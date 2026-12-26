@@ -27,8 +27,14 @@ function address(row) {
   )
     throw invalidSourceRecord;
   // Some permits have the whole street in the first line: "2474 Millwood Avenue Unit A".
-  const whole = !name && number.match(/^(\d+[A-Z]?) (.+) (STREET|ST|AVENUE|AVE|ROAD|RD|DRIVE|DR|LANE|LN)(?: (UNIT|APT|STE) (\S+))?$/)
-  if (whole) [, number, name, suffix, qualifier = '', unit = ''] = whole
+  const whole = !name && !suffix && !pre && !post && number.match(/^(\d+[A-Z]?) (.+) (STREET|ST|AVENUE|AVE|ROAD|RD|DRIVE|DR|LANE|LN)(?: (UNIT|APT|STE) (\S+))?$/)
+  if (whole) {
+    const [, , , , word = '', id = ''] = whole
+    if ((id && unit && id !== unit) || (word && qualifier && word !== qualifier)) throw invalidSourceRecord;
+    ;[, number, name, suffix] = whole
+    qualifier ||= word
+    unit ||= id
+  }
   number = number.replace(/^(\d+)\.5$/, '$1 1/2')
   const dir = /^(N|S|E|W|NE|NW|SE|SW)?$/
   if (
@@ -132,17 +138,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const site = address(row)
   const issued = date(row.IssueDate)
   if (!issued) throw invalidSourceRecord;
-  // Leave out a date that contradicts the issue date.
-  const applied = [date(row.ApplyDate)].find((d) => d && d <= issued) ?? null
-  const [completed, closed] = [row.CompleteDate, row.ClosedDate].map((d) => (date(d) >= issued ? date(d) : null))
+  const [applied, completed, closed] = [row.ApplyDate, row.CompleteDate, row.ClosedDate].map(date)
   const work = clean(row.CaseWorkclass)
   const improvement = {
     permit_number: row.CaseNumber,
-    application_received_date: applied,
+    // Leave out a date that contradicts the issue date.
+    application_received_date: applied <= issued ? applied : null,
     permit_issue_date: issued,
     // A permit final date does not establish an approved inspection.
-    completion_date: completed,
-    permit_close_date: closed,
+    completion_date: completed >= issued ? completed : null,
+    permit_close_date: closed >= issued ? closed : null,
     improvement_status:
       { Issued: 'Permitted', Completed: 'Completed', Cancelled: 'Cancelled', 'On Hold': 'OnHold' }[
         row.CaseStatus

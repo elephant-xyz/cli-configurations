@@ -10,8 +10,9 @@ async function acquireParcel({ input, params = {}, tools }) {
   if (!input || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'parcel_id'))
     throw Error('Expected only parcel_id')
   const id = parcelId(input.parcel_id)
-  // Each year costs one request. The site seems to hold no older bills: in 572
-  // parcels searched back to 1900 the oldest was from 1993. A run can set another year.
+  // Each year costs one request, so the search stops at 1990. An older bill would
+  // be missed: in 572 parcels searched back to 1900 the oldest was from 1993.
+  // Set start_year to go further back.
   const end = new Date().getUTCFullYear()
   if (!params || typeof params !== 'object' || Array.isArray(params) ||
       Object.keys(params).some((key) => key !== 'start_year'))

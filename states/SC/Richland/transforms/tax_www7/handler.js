@@ -21,7 +21,10 @@ function street(s) {
 // The number is null for land that has only a street, such as "E/S KINGVILLE RD"
 // (east side). Returns null when the line has no clear street.
 function address(line) {
-  const [, base, unit] = clean(line).match(/^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)| ?#)(?: ?([A-Z0-9-]+))?)?$/)
+  // A unit has a digit or is one or two letters. Other text stays in the name, which is then refused.
+  const [, base, unit] = clean(line).match(
+    /^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)(?![A-Z])| ?#)(?: ?(\d[A-Z0-9-]*|[A-Z]{1,2}(?:-?\d[A-Z0-9-]*)?))?)?$/,
+  )
   const parts = street(base).split(' ')
   const number = /^0*[1-9]\d*[A-Z]?$/.test(parts[0]) ? parts.shift() : null
   if (/^(?:0+|(?:N|S|E|W|NE|NW|SE|SW)\/S)$/.test(parts[0])) parts.shift()
@@ -39,7 +42,7 @@ function address(line) {
     !/^[A-Z0-9 '\-]+$/.test(name) ||
     /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
     (number === null && /^(?:\d+(?!\d*(?:ST|ND|RD|TH)\b)|(?:OFF|REAR|NEAR|END|CORNER|COR)\b)/.test(name)) ||
-    /\b(?:APT|STE|UNIT|SUITE|UNNAMED|NA|NO SITUS|NO NAME|REDACTED|WITHHELD|NOT ASSIGNED|UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|NOT AVAILABLE)\b/.test(
+    /\b(?:APT|STE|UNIT|SUITE|LOT|TRACT|PARCEL|BLK|BLOCK|BOX|UNNAMED|NA|NO SITUS|NO NAME|REDACTED|WITHHELD|NOT ASSIGNED|UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|NOT AVAILABLE)\b/.test(
       name,
     )
   )
@@ -104,16 +107,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const notice = label('Notice #'),
       year = label('Tax Year')
     const tms = label('Tax Map #')
-    const legal = doc('strong')
-      .filter((_, e) => doc(e).text().trim() === 'Location')
-      .parent()
-      .next()
-      .next()
-      .next('.col-md-9')
-      .text()
-      .trim()
-    const lotNo = legal.match(/^LOT\s+([\w-]+)/i)?.[1]
-    const blockNo = legal.match(/\b(?:BLOCK|BLK)\s+([\w-]+)/i)?.[1]
     const r = capture.request
     if (
       !/^R-\d{4}-\d+$/.test(notice) ||
@@ -160,6 +153,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (billed >= 0 && Math.abs(net - billed) <= 2) tax.yearly_tax_amount = billed / 100
     const src = await source(capture.name)
     if (i === 0) {
+      const legal = doc('strong')
+        .filter((_, e) => doc(e).text().trim() === 'Location')
+        .parent()
+        .next()
+        .next()
+        .next('.col-md-9')
+        .text()
+        .trim()
       await emit(
         'property',
         'property',
@@ -175,8 +176,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         'location',
         'location',
         {
-          lot: lotNo ?? null,
-          block: blockNo ?? null,
+          lot: legal.match(/^LOT\s+([\w-]+)/i)?.[1] ?? null,
+          block: legal.match(/\b(?:BLOCK|BLK)\s+([\w-]+)/i)?.[1] ?? null,
           township: null,
           section: null,
           range: null,

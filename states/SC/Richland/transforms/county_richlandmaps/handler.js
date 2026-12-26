@@ -21,7 +21,10 @@ function street(s) {
 }
 // The number is null for land that has only a street. Returns null for an unclear address.
 function address(number, line, city, state, zip) {
-  const [, base, unit] = clean(line).match(/^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)| ?#)(?: ?([A-Z0-9-]+))?)?$/)
+  // A unit has a digit or is one or two letters. Other text stays in the name, which is then refused.
+  const [, base, unit] = clean(line).match(
+    /^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)(?![A-Z])| ?#)(?: ?(\d[A-Z0-9-]*|[A-Z]{1,2}(?:-?\d[A-Z0-9-]*)?))?)?$/,
+  )
   const parts = street(base).split(' ')
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 2 && direction.test(parts[0]) ? parts.shift() : null
@@ -35,7 +38,7 @@ function address(number, line, city, state, zip) {
   if (
     !/[A-Z]/.test(name) ||
     !/^[A-Z0-9 '\-]+$/.test(name) ||
-    /\b(?:APT|STE|UNIT|SUITE)\b/.test(name) ||
+    /\b(?:APT|STE|UNIT|SUITE|LOT|TRACT|PARCEL|BLK|BLOCK|BOX)\b/.test(name) ||
     /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
     (number === null && /^(?:OFF|REAR|NEAR|END|CORNER|COR)\b/.test(name)) ||
     !/^[A-Z][A-Z '\-]*$/.test(city) ||
@@ -58,6 +61,10 @@ function address(number, line, city, state, zip) {
   }
 }
 
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|THE|TRUST|TRUSTEES?|ESTATE|ET ?AL|COUNTY|CITY|TOWN|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|HOMEOWNERS|COMMUNITY|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|LP|LLP|GP|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|TEMPLE|BAPTIST|METHODIST|PRESBYTERIAN|MINISTRIES|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CO|HOA|TOWNHOUSES|TOWNHOMES|CONDOMINIUMS?|HEALTH|ALLIANCE|COMMUNICATIONS|CHIROPRACTIC|NATION)\b/
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const request = (name) => input.captures.captures.find((c) => c.name === name).request
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
@@ -71,8 +78,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await writeJson(key, entity)
     await link(type + '_has_source_http_request', key, src)
   }
-  const $ = load(await readCapture('parcel'), { xmlMode: true })
-  if ($('Parcel').length !== 1) throw invalidSourceRecord;
+  const page = await readCapture('parcel')
+  const $ = load(page, { xmlMode: true })
+  if ($('Parcel').length !== 1 || !/<\/Parcel>\s*$/.test(page)) throw invalidSourceRecord;
   const field = (k) => {
     const el = $('Parcel > ' + k)
     if (el.length > 1) throw Error('Ambiguous GIS field ' + k)
@@ -178,8 +186,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // heated area, keep the heated area only if the total is zero (not recorded).
   if (!Number.isFinite(total) || !(heated >= 0)) throw Error('Invalid building areas')
   if (!situs.unit_identifier && !/ UNIT$/.test(site)) {
-    if (total > 0 && total >= heated) property.total_area = String(total)
-    if (heated > 0 && (total === 0 || total >= heated)) property.area_under_air = String(heated)
+    // The lexicon holds no area below 10.
+    if (total >= 10 && total >= heated) property.total_area = String(total)
+    if (heated >= 10 && (total === 0 || total >= heated)) property.area_under_air = String(heated)
   }
   await emit('property', 'property', property, parcelSource)
   await link('property_has_source_http_request', 'property', layerSource)
@@ -197,9 +206,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_location', 'property', 'location')
   if (center) await link('location_has_source_http_request', 'location', layerSource)
   const wkt = row.wkt_geom ?? ''
-  if (wkt && !/^(?:MULTI)?POLYGON\s*\(/.test(wkt)) throw invalidSourceRecord;
-  // One geometry for each part. The lexicon has no holes, so leave out such a shape.
-  const rings = /\)\s*,\s*\((?!\()/.test(wkt) ? [] : [...wkt.matchAll(/\(([^()]+)\)/g)]
+  // One geometry for each part. Leave out a shape that is cut off or has holes,
+  // which the lexicon cannot hold.
+  const whole =
+    /^(?:POLYGON\s*\(\([^()]+\)\)|MULTIPOLYGON\s*\(\(\([^()]+\)\)(?:\s*,\s*\(\([^()]+\)\))*\))$/.test(wkt)
+  const rings = whole ? [...wkt.matchAll(/\(([^()]+)\)/g)] : []
   for (const [i, ring] of rings.entries()) {
     const polygon = ring[1].split(',').map((pair) => {
       const [longitude, latitude] = pair.trim().split(/\s+/).map(Number)
@@ -233,13 +244,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await link('property_has_lot', 'property', 'lot')
   }
   // GIS identifies the current owner, not the buyer of a specific transfer.
-  const owner = clean(field('Owner_Name')).replace(/\s+\/JTWRS$/, '')
+  const owner = clean(field('Owner_Name')).replace(/\s+\/?JTWRS$/, '')
   const company = /\b(LLC|INC|CORP|CORPORATION|LP|LTD|COMPANY)\b/.test(owner)
   const person = owner.match(/^([A-Z'-]+) ([A-Z'-]+)(?: ([A-Z'-]+))?$/)
   const title = (s) => s.toLowerCase().replace(/\b[a-z]/g, (x) => x.toUpperCase())
   if (
     !/[&/]|\b(UNKNOWN|NONE|REDACTED|WITHHELD|AND|OR|ETAL|ET AL)\b/.test(owner) &&
-    (company || (person && !/\b(TRUST|HEIRS|ESTATE|JR|SR|II|III)\b/.test(owner)))
+    (company || (person && !notPerson.test(owner) && !/\b(HEIRS|JR|SR|II|III)\b/.test(owner)))
   ) {
     const type = company ? 'company' : 'person'
     await emit(
@@ -328,9 +339,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date))
   const lastDate = field('Last_Sale_')
   const lastPrice = field('Last_Sale1').replace(/[$,]/g, '')
-  // The epoch date without any transfer means that no sale is on record.
-  if (lastDate && lastDate !== 'NA' && (sales.length || lastDate !== 'January 1, 1970')) {
-    if (!sales.length) throw invalidSourceRecord;
+  // An empty history is normal only when the page and the map layer name no sale.
+  if (
+    !sales.length &&
+    ($('Parcel > MarkSeries').length !== 1 ||
+      !/^(?:|NA|January 1, 1970)$/.test(lastDate) ||
+      !/^(?:|NA|0)$/.test(lastPrice) ||
+      row.Sale_Date ||
+      Number(row.Sale_Price))
+  )
+    throw invalidSourceRecord;
+  if (sales.length && lastDate && lastDate !== 'NA') {
     const date = new Date(lastDate + ' UTC').toISOString().slice(0, 10)
     if (
       date !== sales[0].ownership_transfer_date ||
