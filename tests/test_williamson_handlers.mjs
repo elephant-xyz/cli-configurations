@@ -74,6 +74,12 @@ test('each group reads the part of an address that the line states', async () =>
     'CR 437 THORNDALE, TX 76577-8702': [null, null, 'CR 437', null, null, null, 'THORNDALE', '76577'],
     '437 CR THORNDALE, TX 76577': [null, null, 'CR 437', null, null, null, 'THORNDALE', '76577'],
     '243 FM N BURNET, TX 78611': [null, null, 'FM 243', null, 'N', null, 'BURNET', '78611'],
+    // Only a road, its number first: no house number.
+    '195 HWY, FLORENCE, TX  76527': [null, null, 'HWY 195', null, null, null, 'FLORENCE', '76527'],
+    '95 SH, COUPLAND, TX  78615': [null, null, 'SH 95', null, null, null, 'COUPLAND', '78615'],
+    '304 CR W, JARRELL, TX  76537': [null, null, 'CR 304', null, 'W', null, 'JARRELL', '76537'],
+    '286 CR SPUR, LIBERTY HILL, TX  78642': [null, null, 'CR 286', 'Spur', null, null, 'LIBERTY HILL', '78642'],
+    '100 HWY 195, FLORENCE, TX  76527': ['100', null, 'HWY 195', null, null, null, 'FLORENCE', '76527'],
     '100 TAYLOR, TX 76574': ['100', null, 'TAYLOR', null, null, null, null, '76574'],
     '100 OLD TAYLOR RD, HUTTO, TX  78634': ['100', null, 'OLD TAYLOR', 'Rd', null, null, 'HUTTO', '78634'],
     '35 IH E/S GEORGETOWN, TX 78626': [null, null, null, null, null, null, 'GEORGETOWN', '78626'],
