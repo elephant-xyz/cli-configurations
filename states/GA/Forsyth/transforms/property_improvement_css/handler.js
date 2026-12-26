@@ -17,7 +17,7 @@ function localDay(value) {
   if (!value) return null
   const t = Date.parse(value)
   const y = +value.slice(0, 4)
-  if (!Number.isFinite(t) || !/Z$/.test(value) || y < 2007) throw Error('Unsupported permit timestamp')
+  if (!Number.isFinite(t) || !/Z$/.test(value) || y < 2007) return null
   const sunday = (m, d, h) => Date.UTC(y, m, d + ((7 - new Date(Date.UTC(y, m, d)).getUTCDay()) % 7), h)
   const hours = t >= sunday(2, 8, 7) && t < sunday(10, 1, 6) ? 4 : 5
   return new Date(t - hours * 3600000).toISOString().slice(0, 10)
@@ -29,7 +29,28 @@ const oldBilling = (r) =>
   /^[A-Z]*\d+$/.test(r.PermitNumber) &&
   r.IssueDate < '2020-06' &&
   clean(r.MainParcelNumber)
-function address(r) {
+// Every code of the lexicon's street_suffix_type.
+const SUFFIXES = (
+  'Rds Blvd Lk Pike Ky Vw Curv Psge Ldg Mt Un Mdw Via Cor Kys Vl Pr Cv Isle Lgt Hbr Btm Hl Mews Hls Pnes Lgts Strm Hwy Trwy ' +
+  'Skwy Is Est Vws Ave Exts Cvs Row Rte Fall Gtwy Wls Clb Frk Cpe Fwy Knls Rdg Jct Rst Spgs Cir Crst Expy Smt Trfy Cors ' +
+  'Land Uns Jcts Ways Trl Way Trlr Aly Spg Pkwy Cmn Dr Grns Oval Cirs Pt Shls Vly Hts Clf Flt Mall Frds Cyn Lndg Mdws Rd ' +
+  'Xrds Ter Prt Radl Grvs Rdgs Inlt Trak Byu Vlgs Ctr Ml Cts Arc Bnd Riv Flds Mtwy Msn Shrs Rue Crse Cres Anx Drs Sts Holw ' +
+  'Vlg Prts Sta Fld Xrd Wall Tpke Ft Bg Knl Plz St Cswy Bgs Rnch Frks Ln Mtn Ctrs Orch Iss Brks Br Fls Trce Park Gdns Rpds ' +
+  'Shl Lf Rpd Lcks Gln Pl Path Vis Lks Run Frg Brg Sqs Xing Pln Glns Blfs Plns Dl Clfs Ext Pass Gdn Brk Grn Mnr Cp Pne Spur ' +
+  'Opas Upas Tunl Sq Lck Ests Shr Dm Mls Wl Mnrs Stra Frgs Frst Flts Ct Mtns Frd Nck Ramp Vlys Pts Bch Loop Byp Cmns Fry ' +
+  'Walk Hbrs Dv Hvn Blf Grv Crk'
+).split(' ')
+// The county prints some types in full, and some that the lexicon has no code for: those belong to the name.
+const FULL = {
+  ROAD: 'Rd', LANE: 'Ln', DRIVE: 'Dr', STREET: 'St', COURT: 'Ct', CIRCLE: 'Cir', PARKWAY: 'Pkwy', TRAIL: 'Trl', HIGHWAY: 'Hwy',
+  AVENUE: 'Ave', PLACE: 'Pl', TERRACE: 'Ter', TRACE: 'Trce', POINT: 'Pt', PTE: 'Pt',
+}
+const NAMES = { OVLK: 'OVERLOOK', CHSE: 'CHASE', PND: 'POND', CONN: 'CONNECTOR', CLOS: 'CLOSE' }
+const suffixOf = (word) => FULL[word] ?? SUFFIXES.find((v) => v.toUpperCase() === word) ?? null
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+
+// An address with every part in its own field, or null.
+function regularAddress(r) {
   const a = r.MainAddressInfo
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
   // The printed address labels the unit. The address fields do not.
@@ -37,7 +58,6 @@ function address(r) {
   const printed = norm(upper(r.MainAddress).replace(/ UNIT\/SUITE: /, ' '))
   if (
     !a ||
-    a.AddressProtected ||
     (upper(a.AddressType) !== 'LOCATION' && !oldBilling(r)) ||
     a.POBox ||
     a.RuralRoute ||
@@ -52,7 +72,7 @@ function address(r) {
       upper(r.MainAddress),
     )
   )
-    throw invalidSourceRecord;
+    return null
   const line = [
     a.AddressLine1,
     a.PreDirection,
@@ -64,10 +84,9 @@ function address(r) {
     a.State,
     a.PostalCode,
   ].join(' ')
-  if (printed !== norm(line)) throw Error('Conflicting street, unit or locality')
+  if (printed !== norm(line)) return null
   // Newer records place the suffix and the directions inside AddressLine2.
   const words = upper(a.AddressLine2).split(' ')
-  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const post = upper(a.PostDirection) || (words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null)
   const pre = upper(a.PreDirection) || (words.length > 1 && direction.test(words[0]) ? words.shift() : null)
   let suffix = title(clean(a.StreetType)) || null
@@ -79,7 +98,8 @@ function address(r) {
     )
   )
     suffix = title(words.pop())
-  if (/\b(?:APT|STE|SUITE|UNIT)\b|#/.test(words.join(' '))) throw invalidSourceRecord;
+  if (/\b(?:APT|STE|SUITE|UNIT)\b|#/.test(words.join(' '))) return null
+  if ((suffix && !SUFFIXES.includes(suffix)) || /^[NSEW]\./.test(words[0])) return null
   const [postal_code, plus] = clean(a.PostalCode).split('-')
   const unit = upper(a.UnitOrSuite)
   return {
@@ -99,6 +119,60 @@ function address(r) {
     country_code: 'US',
   }
 }
+
+// The parts that can be read when people typed the address into other fields. The rest stays null.
+function address(r) {
+  const regular = regularAddress(r)
+  if (regular) return regular
+  const a = r.MainAddressInfo ?? {}
+  const field = (name) => upper(a[name]).replace(/\./g, '')
+  const parts = {
+    street_number: null, street_name: null, street_suffix_type: null, street_pre_directional_text: null, street_post_directional_text: null,
+    city_name: null, state_code: 'GA', postal_code: null, plus_four_postal_code: null, unit_identifier: null, route_number: null,
+    county_name: 'Forsyth', country_code: 'US',
+  }
+  const letters = (s) => s.replace(/UNIT\/SUITE:|[^A-Z0-9]/g, '')
+  const all = ['AddressLine1', 'PreDirection', 'AddressLine2', 'StreetType', 'PostDirection', 'UnitOrSuite', 'AddressLine3', 'City', 'State', 'PostalCode']
+  if (
+    // Not the address of the work, or not one.
+    (field('AddressType') !== 'LOCATION' && !(a.AddressType && oldBilling(r) && !clean(a.AddressLine3))) ||
+    a.POBox || a.RuralRoute || /\bP ?O BOX\b/.test(field('AddressLine1') + ' ' + field('AddressLine2')) ||
+    !/^(?:GA)?$/.test(field('State')) ||
+    letters(upper(r.MainAddress)) !== letters(all.map((name) => upper(a[name])).join('')) ||
+    /\b(UNKNOWN|VACANT|UNASSIGNED|NONE|NULL|N\/A|UNNAMED|TBD|NO ADDRESS|NOT ASSIGNED|UNAVAILABLE)\b/.test(upper(r.MainAddress))
+  )
+    return parts
+
+  // "4110, 4120 ESSEX POND": the numbers, then the street.
+  const split = (s) => /^((?:\d+(?:[A-Z]| [A-Z]$)?(?:[,/ -]+|$))*)(.*)$/.exec(s).slice(1)
+  const first = split(field('AddressLine1')), second = split(field('AddressLine2'))
+  const number = (first[0] || second[0]).trim().replace(/^(\d+) ([A-Z])$/, '$1$2')
+  // The first line can repeat the second. Without any number it is another street.
+  const crossing = /^\D+$/.test(first[1]) && !first[0] && second[1]
+  const typed = /^(.*?),? (CUMMING|ALPHARETTA|SUWANEE|GAINESVILLE|BALL GROUND|DAWSONVILLE|DULUTH),? GA (\d{5})$/.exec(second[1] || first[1])
+  const street = (typed?.[1] ?? (second[1] || first[1])).replace(/,.*| (?:STE|SUITE|UNIT|APT)\b.*/, '')
+  let words = [...street.split(' '), ...field('StreetType').split(' ')].filter(Boolean)
+  const post = field('PostDirection') || (words.length > 1 && direction.test(words.at(-1)) ? words.at(-1) : null)
+  while (words.length > 1 && words.at(-1) === post) words.pop()
+  const pre = field('PreDirection') || (words.length > 2 && direction.test(words[0]) && !direction.test(words[1]) ? words.shift() : null)
+  const suffix = words.length > 1 ? suffixOf(words.at(-1)) : null
+  // "JOT EM DOWN ROAD" and the type "RD".
+  while (suffix && words.length > 1 && suffixOf(words.at(-1)) === suffix) words.pop()
+  words = words.map((word, i) => (i && i === words.length - 1 && NAMES[word]) || word)
+  if (/[A-Z]/.test(words.join('')) && !crossing && !/ ROUNDABOUT$/.test(street))
+    Object.assign(parts, {
+      street_name: words.join(' '), street_suffix_type: suffix, street_pre_directional_text: pre, street_post_directional_text: post,
+    })
+  if (/^[1-9]\d*[A-Z]?$/.test(number)) parts.street_number = number
+  // Not a list or a range.
+  const unit = field('UnitOrSuite').replace(/^(?:SUITE|STE|UNIT|APT)\b[ :#-]*(?=\S)/, '')
+  if (/^(?:BLDG )?(?:[A-Z]?[ -]?\d+[A-Z]?|[A-Z])$/.test(unit)) parts.unit_identifier = unit
+  const city = (field('City') || typed?.[2] || '').replace(/,? GA$|,$/, '')
+  if (city && !/\b(?:UNK|NULL|NONE|UNKNOWN|TBD|UNINCORPORATED|UNASSIGNED)\b/.test(city)) parts.city_name = city
+  const [, postal_code = null, plus = null] = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(field('PostalCode') || typed?.[3] || '') ?? []
+  return { ...parts, postal_code, plus_four_postal_code: plus }
+}
+
 function classification(r) {
   const type = upper(r.PermitType),
     desc = upper(r.Description),
@@ -194,15 +268,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   if (input.captures.captures.length !== 2) throw invalidSourceRecord;
+  if (r.MainAddressInfo?.AddressProtected) throw invalidSourceRecord;
   if (upper(r.PermitType) === 'FILM PERMIT') throw notAnImprovement
   const site = address(r)
-  const pin = r.MainParcelNumber?.trim()
-  if (
-    pin &&
-    (!/^[A-Z0-9]{3,5} [A-Z0-9]{3,6}$/.test(clean(pin)) ||
-      (r.MainAddressInfo.ParcelNumber && clean(r.MainAddressInfo.ParcelNumber) !== clean(pin)))
-  )
-    throw invalidSourceRecord;
+  // Another text, or two different numbers, names no parcel.
+  const other = clean(r.MainAddressInfo?.ParcelNumber)
+  const pin =
+    /^(?=[A-Z]*\d)[A-Z0-9]{3,5}(?: [A-Z0-9]+){1,2}$/.test(clean(r.MainParcelNumber)) && (!other || other === clean(r.MainParcelNumber))
+      ? r.MainParcelNumber.trim() : null
   const issued = localDay(r.IssueDate)
   const applied = localDay(r.ApplyDate)
   const closed = localDay(r.FinalizeDate)

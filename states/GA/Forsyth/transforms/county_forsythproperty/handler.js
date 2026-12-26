@@ -24,10 +24,32 @@ const streetKey = (v) =>
         })[x],
     )
 
+// The county's address line ends with the unit, cut after five characters: "2450 ATLANTA HW 1203", "110 SAMARITAN DR 101,1".
+// Returns the line without it, and the unit: null for a cut one, a list, a range or a lot.
+function splitUnit(line) {
+  const words = line.split(' ')
+  const type = words.findLastIndex((word, i) => i > (/^\d/.test(line) ? 1 : 0) &&
+    /^(?:ROAD|LANE|DRIVE|WY|TRAIL|COURT|STREET|AVENUE|TRACE|ST|AVE?|BLVD|BV|CIR|CR|CT|DR|LN|PKWY|PW|PL|RD|TER?|TRL|TR|TL|WAY|WA|HWY?|SQ)$/.test(word))
+  // "HAW CREEK CIR E 603"
+  const end = type + (/^[NSEW]$/.test(words[type + 1]) && words.length > type + 2 && /^\d/.test(words[type + 2]) ? 2 : 1)
+  const tail = words.slice(end).join(' ')
+  if (
+    type < 0 || !tail || /^(?:[NSEW]|NE|NW|SE|SW)$/.test(tail) ||
+    // "GEORGIA HWY 400": a road, not a unit.
+    (/^HWY?$/.test(words[type]) && /^(?:GEORGIA|GA|STATE|US)$/.test(words[type - 1])) ||
+    !tail.split(/[ ,&/-]+/).every((word) => /^(?:|[A-Z]|[A-Z]?\d+[A-Z]?|\d+UN\d*|3RD|APT|UN|LOT|STE|BLDG?)$/.test(word))
+  )
+    return [line, null]
+  const [, unit, building] = /^(?:(?:APT|UN) )?(?:(\d+(?:[ -]?[A-Z])?|[A-Z](?:-?\d+)?)(?: STE)?|(\d+)[ -]BLD)$/.exec(tail) ?? []
+  return [words.slice(0, end).join(' '), building ? 'BLDG ' + building : unit ?? null]
+}
+
+// The parts that the line states. A part that cannot be read stays null.
 function address(line) {
-  const parts = streetKey(line).split(' ')
-  // Vacant land and common areas have a street but no number.
-  const numbered = /^\d/.test(parts[0])
+  const [street, unit] = splitUnit(streetKey(line))
+  const parts = streetKey(street).split(' ')
+  // Vacant land and common areas have a street but no number. "11TH ST" is a street.
+  const numbered = /^\d+(?!\d*(?:ST|ND|RD|TH)$)/.test(parts[0])
   const number = numbered ? parts.shift() : null
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const post = direction.test(parts.at(-1)) ? parts.pop() : null
@@ -37,25 +59,19 @@ function address(line) {
       .split(' ')
       .find((v) => upper(v) === parts.at(-1))
   if (suffix) parts.pop()
-  if (
-    (numbered
-      ? !/^[1-9]\d*[A-Z]?$/.test(number)
-      : !suffix && !/ (?:AV|CR|HW|HL|OV|PS|PW|RU|TE|TL|TR|WA|XI)$| HWY? \d+$/.test(' ' + parts.join(' '))) ||
-    !parts.length ||
-    /\b(UNIT|STE|APT|SUITE)\b|#/.test(upper(line)) ||
-    !/^[A-Z0-9 '-]*[A-Z][A-Z0-9 '-]*$/.test(parts.join(' ')) ||
-    /\b(UNKNOWN|UNASSIGNED|TBD|UNNAMED|NOT ASSIGNED|NO ADDRESS|NULL|NONE|VACANT|UNAVAILABLE|UNDETERMINED|MULTIPLE|LOT|TRACT|PO BOX)\b/.test(
-      upper(line),
-    )
-  )
-    return null
+  // Two streets, a list or a place without a street are no street name.
+  const named =
+    /^[A-Z0-9 '-]*[A-Z][A-Z0-9 '-]*$/.test(parts.join(' ')) &&
+    (numbered || suffix || !/\b(?:OR|0R|ETAL|ROADS|MOBILE HOME PARK)\b/.test(street)) &&
+    !/\b(UNIT|STE|APT|SUITE|UNKNOWN|UNASSIGNED|TBD|UNNAMED|NOT ASSIGNED|NO ADDRESS|NULL|NONE|VACANT|UNAVAILABLE|UNDETERMINED|MULTIPLE|LOT|TRACT|PO BOX)\b/.test(street)
   return {
-    street_number: number,
-    street_name: parts.join(' '),
-    street_suffix_type: suffix ?? null,
-    street_pre_directional_text: pre,
-    street_post_directional_text: post,
-    unit_identifier: null,
+    street_number: named && /^[1-9]\d*[A-Z]?$/.test(number) ? number : null,
+    street_name: named ? parts.join(' ') : null,
+    street_suffix_type: (named && suffix) || null,
+    street_pre_directional_text: named ? pre : null,
+    street_post_directional_text: named ? post : null,
+    // Without a house number, "NEAL CT 4" can be a unit or a number.
+    unit_identifier: named && number ? unit : null,
     route_number: null,
     city_name: null,
     state_code: 'GA',
@@ -127,11 +143,10 @@ export async function handler(ctx) {
   const id = current?.ParcelNumber
   if (
     !settled ||
-    typeof id !== 'string' ||
+    !text(id) ||
     !Number.isSafeInteger(settled.ParcelInfoID) ||
     !settled.Account ||
     !settled.BillNum ||
-    !/^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/.test(id) ||
     (history &&
       (history.body !==
         'PropertySearchYear=0&PropertySearchType=parcel&SearchCriteria.Criteria1=' +
@@ -173,18 +188,18 @@ export async function handler(ctx) {
     if (fields.has(name)) return ctx.reject('AMBIGUOUS_PARCEL')
     fields.set(name, text($(row).children('td').text()))
   }
-  const legal = fields.get('LEGAL DESCRIPTION')
+  const legal = fields.get('LEGAL DESCRIPTION')?.replace(/^(?:NONE|UNKNOWN|N\/A|NULL)$/i, '') || null
   if (
-    !legal ||
-    /^(?:NONE|UNKNOWN|N\/A|NULL)$/i.test(legal) ||
     fields.get('PARCEL') !== text(id) ||
     fields.get('ACCOUNT NUMBER') !== settled.Account ||
     fields.get('BILL NUMBER') !== settled.BillNum
   )
     return ctx.reject('INVALID_SOURCE_EVIDENCE')
-  const situs = address(current.PhysAddress)
-  if (!situs || streetKey(fields.get('PROPERTY ADDRESS')) !== streetKey(current.PhysAddress))
-    return ctx.reject('INVALID_SITUS_ADDRESS')
+  // Some rows have the parcel number in the place of the address. Two different addresses are none.
+  const situs = address(
+    text(current.PhysAddress) === text(id) || streetKey(fields.get('PROPERTY ADDRESS')) !== streetKey(current.PhysAddress)
+      ? '' : current.PhysAddress,
+  )
 
   const link = (type, from, to) =>
     ctx.writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
@@ -207,7 +222,7 @@ export async function handler(ctx) {
   await put('normalized_address', situs)
   await link('property_has_parcel', 'property', 'parcel')
   await link('property_has_address', 'property', 'normalized_address')
-  const lots = [...legal.matchAll(/\b(?:LT|LOT)\s*(\d+)\b/gi)]
+  const lots = [...(legal ?? '').matchAll(/\b(?:LT|LOT)\s*(\d+)\b/gi)]
   const lot = lots.length === 1 ? lots[0][1] : null
   await put('location', { township: null, range: null, section: null, block: null, lot })
   await link('property_has_location', 'property', 'location')
