@@ -28,8 +28,8 @@ function addressOf(raw) {
   const abbr = ({ GROVE: 'GRV', COVE: 'CV', FALLS: 'FLS', RIDGE: 'RDG' })[suffix] || suffix
   return {
     country_code: 'US', state_code: 'TX', county_name: 'Fort Bend', city_name: city,
-    // The schema takes the S of "King's" for a direction. Postal spelling has no apostrophe.
-    street_number: number, street_name: street.replace(/'S\b/g, 'S'), street_pre_directional_text: pre || null,
+    // The schema takes the S of "Haley's" at the end for a direction. Postal spelling has no apostrophe.
+    street_number: number, street_name: street.replace(/'S$/, 'S'), street_pre_directional_text: pre || null,
     street_post_directional_text: post || null, street_suffix_type: abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null,
     postal_code: zip || null, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
   }

@@ -12,8 +12,8 @@ function address(row) {
   const number = lines.shift()
   // Some rows repeat the direction in the street.
   const lead = /^[NS][EW]?$|^[EW]$/.test(lines[0]) && lines.length > 1 ? lines.shift() : ''
-  // The schema takes the S of "Annie's" for a direction. Postal spelling has no apostrophe.
-  const street = lines.join(' ').replace(/'S\b/g, 'S')
+  // The schema takes the S of "Annie's" at the end for a direction. Postal spelling has no apostrophe.
+  const street = lines.join(' ').replace(/'S$/, 'S')
   const city = text(row.CITY)
   const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(text(row.POSTALCODE))
   // "Level 2" and "GEN" (a generator) name no unit.
@@ -25,7 +25,7 @@ function address(row) {
   const post = suffix || (lead && last === lead) ? '' : last
   const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNNAMED|UNAVAILABLE|INVALID|NONE|NULL|TBD|VACANT|PENDING|REDACTED|NO (?:SITUS|ADDRESS)|NOT (?:ASSIGNED|AVAILABLE))\b|^X+$/
   if (!/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) || !/[A-Z]/.test(street) ||
-      /\b(?:UNIT|APT|SUITE|STE|LEVEL|[NS][EW]?|[EW])\b/.test(street) || (lead && pre !== lead) ||
+      /\b(?:UNIT|APT|SUITE|STE|LEVEL|NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$/.test(street) || (lead && pre !== lead) ||
       placeholder.test(street) || placeholder.test(unit) ||
       [pre, post].some(d => d && !/^(?:[NS][EW]?|[EW])$/.test(d)) ||
       city !== 'SUGAR LAND' || text(row.STATE) !== 'TX' ||

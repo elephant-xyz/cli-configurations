@@ -29,11 +29,55 @@ function addressOf(raw) {
   const abbr = ({ GROVE: 'GRV', COVE: 'CV', FALLS: 'FLS', RIDGE: 'RDG' })[suffix] || suffix
   return {
     country_code: 'US', state_code: 'TX', county_name: 'Fort Bend', city_name: city,
-    // The schema takes the S of "King's" for a direction. Postal spelling has no apostrophe.
-    street_number: number, street_name: street.replace(/'S\b/g, 'S'), street_pre_directional_text: pre || null,
+    // The schema takes the S of "Haley's" at the end for a direction. Postal spelling has no apostrophe.
+    street_number: number, street_name: street.replace(/'S$/, 'S'), street_pre_directional_text: pre || null,
     street_post_directional_text: post || null, street_suffix_type: abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null,
     postal_code: zip || null, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
   }
+}
+
+// Words that no person's name has here. They are looked for in the whole party, before it is split.
+// A missing owner is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|FOR|AT|BY|THE|TRUST|TRUSTEES?|TURSTEE|TTEE|TR|LIVING|REVOC(?:ABLE)?|FAMILY|ESTATES?|EST|EXEC(?:UTOR|UTRIX)?|ADMIN(?:ISTRATOR)?|HEIRS|WIFE|HUSBAND|SPOUSE|LIFE|LE|ET|ETAL|ETUX|UX|VIR|CUSTODIAN|GUARDIAN|[AFN]\/?KA|DBA|MRS?|COUNTY|CITY|TOWN|VILLAGE|TOWNSHIP|MUNICIPAL|STATES?|TEXAS|USA|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DIV|DISTRICT|DIST|COMMISSION|COMMISSIONERS?|SECRETARY|ADMINISTRATION|BUREAU|AGENCY|OFFICE|VETERANS|AFFAIRS|FEMA|HUD|FDIC|BOARD|SCHOOLS?|ISD|MUD|WCID|LID|HOUSING|URBAN|RURAL|WATER|UTILIT(?:Y|IES)|POWER|ELECTRIC|ENERGY|OIL|GAS|PIPELINE|FEDERAL|FED|NATIONAL|NATL|AMERICA|AMERICAN|INTERNATIONAL|FANNIE|FREDDIE|RCVR|RECVR|RECEIVER|ASSOC|ASSN|ASSOCIAT(?:ION|ES?)|ASSOCIATI|MORTGAGE|MTG|SAVINGS|SVGS|LOANS?|LENDING|CREDIT|FINANC(?:E|IAL)|FUND(?:ING)?|INSURANCE|ASSURANCE|ANNUITY|CORPORATION|CORPORAT|CORP|COMPAN(?:Y|IES)|COMP|CO|INC|INCORPORATED|LLC|LTD|LIMITED?|LLP|LP|PLLC|GP|JV|[A-Z]*BANK|BK|FSB|SSB|NA|REAL|LAND|RANCH|LEAS(?:E|ING)|HOMES?|HOMEBUILDERS|HOMEOWNERS|COMMUNITY|CIVIC|UNION|LOCAL|CAMP|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS?)|HOLDINGS?|ASSETS?|ACQUISITIONS?|CAPITAL|INTERESTS|PARTNERS(?:HIP)?|PARTNERSH|GROUP|VENTURES?|VENT|ENTERPRISES?|DEVELOP(?:MENTS?|ERS?)|BUILD(?:ERS?|INGS?)|CONSTRUCTION|CONTRACT(?:ORS?|ING)|DRILLING|EQUIPMENT|SUPPLY|INDUSTR(?:Y|IES|IAL)|MARINE|MOTORS|SYSTEMS?|TECHNOLOG(?:Y|IES)|MANAGEMENT|MGMT|SERVICES?|SVCS?|SOLUTIONS|RELOCATION|MOBILITY|CHURCH|IGLESIA|TEMPLE|TEMPLO|ASSEMBLY|BAPTIST|METHODIST|LUTHERAN|PRESBYTERIAN|CATHOLIC|DIOCESE|FELLOWSHIP|MISSIONARY|REV|MINISTR(?:Y|IES)|MOSQUE|ISLAMIC|SOCIETY|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|ACADEMY|HOSPITAL|HEALTH|MEDICAL|CLINIC|CENTER|CENTRE|PLAZA|APARTMENTS?|TOWNHOMES|TOWNHOUSES|CONDOMINIUMS?|HOA|POA|RAILROAD|RAILWAY|RR|RESOURCES|TRADING|DESIGNS?|STORES?|GROCERY|OUTLET|FACTORY|PROJECT|MARKET|RESTAURANTS?|FITNESS|COVERS|ONE|TWO|THREE|FOUR|FIVE|SIX|UNKNOWN|CONFIDENTIAL|REDACTED)\b/
+const companyEnd = /\b(?:LLC|LTD|LP|INC|CORP|CORPORATION|LLP|COMPANY|ASSOCIATION|BANK(?:,? N\.? ?A)?)\.?$/
+// Governments, trustees, estates, receivers and savings associations are no ordinary companies.
+const notCompany =
+  /\b(?:(?:CITY|COUNTY|STATE|TOWN|VILLAGE|ESTATE|EST) OF|LIFE ESTATE|UNITED STATES|DEPARTMENT|DEPT|AUTHORITY|SECRETARY|DISTRICT|DIST|ISD|TRUST|TRUSTEES?|TTEE|FDIC|RCVR|RECVR|RECEIVER|SAVINGS|SVGS|S&L|DBA|AS|ET|ETAL|ATTN|UNKNOWN|CONFIDENTIAL|REDACTED)\b|[/(%]|\b(?:LLC|LTD)[A-Z0-9]/
+
+// The companies of a party, or none when it is unclear where one ends. Each side of an "&" needs its own suffix.
+function companies(name) {
+  // "K & K CONSTRUCTION INC" is one name.
+  const parts = /^[A-Z](?: [A-Z])* & [^&]+$/.test(name) ? [name] : name.split(' & ')
+  const clear = !notCompany.test(name) && parts.every((part) => {
+    const [body, ...more] = part.split(/\b(?=(?:LLC|LTD|LP|LLP|INC|CORP|CORPORATION)\b)/)
+    return companyEnd.test(part) && more.length < 2 && !/,/.test(body.replace(/, ?$/, ''))
+  })
+  return clear ? parts : []
+}
+
+const title = word => word.toLowerCase().replace(/(^|[ '-])[a-z]/g, s => s.toUpperCase())
+// The people and companies of a party, as [type, value]. CAD writes one person as "SURNAME, GIVEN MIDDLE" and a couple as
+// "SURNAME GIVEN M & GIVEN M". A single name without a comma is mostly an organisation, and in "SURNAME GIVEN & GIVEN
+// SURNAME" the order of the names is not certain. A page can also glue a second name on: "EVERHOME2 MORTGAGE".
+function partiesOf(raw) {
+  const printed = tidy(raw)
+  const text = printed.toUpperCase()
+  const name = text.replace(/,?\s+ET\s*AL\.?$/, '').replace(/\s*&$/, '')
+  if (/[A-Z]{3,}\d|\d[A-Z]{3,}/.test(name.replace(/\b\d*(?:1ST|2ND|3RD|\dTH)\b/g, ''))) return []
+  if (/\b(?:LLC|LTD|INC|CORP|CORPORATION|LP|LLP|COMPANY|BANK|ASSOCIATION)\b/.test(name))
+    return companies(name).map(company => ['company', { name: printed.substr(text.indexOf(company), company.length), sunbiz_document_number: null }])
+  if (notPerson.test(name)) return []
+  const part = "([A-Z'-]{2,})(?: ([A-Z'-]+))?(?: (JR|SR|II|III|IV))?"
+  const one = new RegExp("^([A-Z'-]{2,}), " + part + '$').exec(name)
+  const two = new RegExp("^([A-Z'-]{2,}) " + part + " & ([A-Z'-]{2,})(?: ([A-Z]))?$").exec(name)
+  const [, last, first, middle, suffix, first2, middle2] = one || two || []
+  if (!last || [last, first, middle, first2].some(word => /^(?:JR|SR|II|III|IV)$/.test(word) || /^-|-$/.test(word))) return []
+  const person = (first, middle, suffix) => ['person', {
+    first_name: title(first), last_name: title(last), middle_name: middle ? title(middle) : null, birth_date: null, prefix_name: null,
+    suffix_name: suffix ? ({ JR: 'Jr.', SR: 'Sr.' })[suffix] || suffix : null, veteran_status: null, us_citizenship_status: null,
+  }]
+  return first2 ? [person(first, middle, suffix), person(first2, middle2)] : [person(first, middle, suffix)]
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -139,25 +183,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const transfers = found.filter(t => !(dates.get(t.number)?.size > 1))
   transfers.sort((a, b) => b.iso.localeCompare(a.iso))
   const parties = new Map()
-  const title = word => word.toLowerCase().replace(/(^|[ '-])[a-z]/g, s => s.toUpperCase())
   async function identify(raw) {
-    const name = tidy(raw.replace(/\s+ET\s*AL\.?$/i, ''))
-    if (parties.has(name)) return parties.get(name)
-    const ids = []
-    if (/\b(?:LLC|LTD|INC|CORP|LP|LLP|COMPANY|BANK|ASSOCIATION)\b/i.test(name)) {
-      ids.push(await entity('company', { name, sunbiz_document_number: null }, 'company_' + (parties.size + 1)))
-    } else if (/^[a-z'-]+,? [a-z'-]+(?: [a-z'-]+)?(?: & [a-z'-]+(?: [a-z'-]+)?)?$/i.test(name) && !/\b(TRUST|ESTATE|AND|HEIRS|TRUSTEE)\b/i.test(name)) {
-      const [last, ...other] = name.replace(',', '').split(' ')
-      for (const part of other.join(' ').split(' & ')) {
-        const [first, middle] = part.split(' ')
-        ids.push(await entity('person', {
-          first_name: title(first), last_name: title(last), middle_name: middle ? title(middle) : null,
-          birth_date: null, prefix_name: null, suffix_name: null, veteran_status: null, us_citizenship_status: null,
-        }, 'person_' + (parties.size + 1) + '_' + (ids.length + 1)))
-      }
+    const name = tidy(raw)
+    if (!parties.has(name)) {
+      const ids = []
+      for (const [type, value] of partiesOf(name))
+        ids.push(await entity(type, value, type + '_' + (parties.size + 1) + (type === 'person' || ids.length ? '_' + (ids.length + 1) : '')))
+      parties.set(name, ids)
     }
-    parties.set(name, ids)
-    return ids
+    return parties.get(name)
   }
   const owners = await identify(field('OIOwnerName'))
   const mailing = field('OIMailingAddress')
@@ -256,73 +290,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await entity('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
 
-  // CAD records construction segments. "No Value Opening" represents a
-  // void, not a floor. Never include garage/porch area in the main area.
-  const layouts = []
-  async function layout(type, building, area, year, living, exterior) {
-    const n = layouts.length + 1
-    const data = {
-      ...blanks('space_type space_type_index flooring_material_type size_square_feet has_windows window_design_type window_material_type window_treatment_type is_finished furnished paint_condition flooring_wear clutter_level visible_damage countertop_material cabinet_style fixture_finish_quality design_style natural_light_quality decor_elements pool_type pool_equipment spa_type safety_features view_type lighting_features condition_issues is_exterior pool_condition pool_surface_type pool_water_quality'), space_type: type, space_type_index: String(n), building_number: building,
-      built_year: year, size_square_feet: area, is_exterior: exterior, is_finished: living,
+  // Facts of one house only. The page has fields for the interior finish and the completion, and leaves both empty. So
+  // finished areas are not known, and rooms and floors stay out: the lexicon requires a finish status for them.
+  if (main && codes.length === 1 && ['A1', 'A2'].includes(codes[0])) {
+    const stories = main.info.Class?.match(/\b(\d+(?:\.\d+)?)( 1\/2)? Story/i)
+    const stated = {}
+    if (stories) stated.number_of_stories = Number(stories[1]) + (stories[2] ? 0.5 : 0)
+    if (main.info.Foundation === 'CS (Concrete Slab)') stated.foundation_type = 'Slab on Grade'
+    if (main.info['Ext. Finish'] === 'BV') stated.exterior_wall_material_primary = 'Brick'
+    if (Object.keys(stated).length) {
+      await entity('structure', { ...blanks('architectural_style_type attachment_type exterior_wall_material_primary exterior_wall_material_secondary exterior_wall_condition exterior_wall_insulation_type flooring_material_primary flooring_material_secondary subfloor_material flooring_condition interior_wall_structure_material interior_wall_surface_material_primary interior_wall_surface_material_secondary interior_wall_finish_primary interior_wall_finish_secondary interior_wall_condition roof_covering_material roof_underlayment_type roof_structure_material roof_design_type roof_condition roof_age_years gutters_material gutters_condition roof_material_type foundation_type foundation_material foundation_waterproofing foundation_condition ceiling_structure_material ceiling_surface_material ceiling_insulation_type ceiling_height_average ceiling_condition exterior_door_material interior_door_material window_frame_material window_glazing_type window_operation_type window_screen_material primary_framing_material secondary_framing_material structural_damage_indicators'), ...stated })
+      await link('property_has_structure', 'property', 'structure')
     }
-    layouts.push(await entity('layout', data, 'layout_' + n))
-  }
-  const types = {
-    'Main Area, 1 1/2 Story': 'Living Area', 'Main Area, 2 1/2 Story': 'Living Area',
-    'Main Area': 'First Floor', 'Main Area 2nd Story': 'Second Floor', 'Additional MA': 'Living Area',
-    'Main Area 3rd Story': 'Third Floor', 'Open Porch': 'Open Porch',
-    'Patio concrete slab': 'Patio', 'Carport': 'Carport', 'Attached Carport RMS': 'Attached Carport',
-    'Wood Deck': 'Deck', 'Screen Porch': 'Screened Porch',
-  }
-  const header = cells($('.improvementTable').first().find('tr').last()[0])
-  const total = numeric(header[4]?.split(' ')[0])
-  const mainParts = segments.filter(s => /^(?:Main Area|Additional MA)/.test(s.type))
-  // Rooms and floors are published for one house that adds up to CAD's own total. Otherwise leave them out.
-  const detailed = codes.length === 1 && ['A1', 'A2'].includes(codes[0]) && main?.year && total &&
-    mainParts.every(s => s.area && s.year && types[s.type]) && mainParts.reduce((sum, s) => sum + s.area, 0) === total
-  if (detailed) {
-    await layout('Building', main.building, total, main.year, true, false)
-    for (const s of segments) {
-      const type = types[s.type]
-      if (s.type === 'No Value Opening') continue
-      // Layout requires a boolean finish status. A garage, storage room or
-      // enclosed porch can be finished or unfinished. CAD gives no such flag.
-      if (['Attached Garage', 'Detached Garage', 'Residential Storage', 'Enclosed Porch'].includes(s.type)) continue
-      if (!type || !s.year || !s.area) {
-        // Living area must be complete. Other segments (pools, spas, storage, generators, wells...) are
-        // omitted when CAD doesn't say enough: a spa's "area" is a count, a pool may be indoors, and
-        // some have no year or size. The living area was reconciled with CAD's own total above.
-        continue
-      }
-      const exterior = /Porch|Patio|Carport|Deck/.test(type)
-      await layout(type, s.building, s.area, s.year, !exterior, exterior)
-      const baths = (s.info.Baths || '').split(',').map(x => numeric(x.trim()))
-      const rooms = ['Bedroom', 'Full Bathroom', 'Half Bathroom / Powder Room', 'Three-Quarter Bathroom']
-      for (const [index, count] of [numeric(s.info.Bedrooms), ...baths].entries()) {
-        if (!Number.isInteger(count) || count < 1 || count > 100) continue
-        for (let n = 0; n < count; n++) await layout(rooms[index], s.building, null, null, true, false)
-      }
+    if (main.info['Heat and AC'] === 'CHA') {
+      await entity('utility', {
+        ...blanks('cooling_system_type heating_system_type public_utility_type sewer_type water_source_type plumbing_system_type plumbing_system_type_other_description electrical_panel_capacity electrical_wiring_type hvac_condensing_unit_present electrical_wiring_type_other_description solar_panel_type solar_panel_type_other_description smart_home_features smart_home_features_other_description hvac_unit_condition hvac_unit_issues'), heating_system_type: 'Central', cooling_system_type: 'CentralAir',
+      })
+      await link('property_has_utility', 'property', 'utility')
     }
-    const structure = { ...blanks('architectural_style_type attachment_type exterior_wall_material_primary exterior_wall_material_secondary exterior_wall_condition exterior_wall_insulation_type flooring_material_primary flooring_material_secondary subfloor_material flooring_condition interior_wall_structure_material interior_wall_surface_material_primary interior_wall_surface_material_secondary interior_wall_finish_primary interior_wall_finish_secondary interior_wall_condition roof_covering_material roof_underlayment_type roof_structure_material roof_design_type roof_condition roof_age_years gutters_material gutters_condition roof_material_type foundation_type foundation_material foundation_waterproofing foundation_condition ceiling_structure_material ceiling_surface_material ceiling_insulation_type ceiling_height_average ceiling_condition exterior_door_material interior_door_material window_frame_material window_glazing_type window_operation_type window_screen_material primary_framing_material secondary_framing_material structural_damage_indicators'), finished_base_area: main.area }
-    const stories = main.info.Class?.match(/(\d+(?:\.\d+)?) Story/i)?.[1]
-    if (stories) structure.number_of_stories = Number(stories)
-    if (main.info.Foundation === 'CS (Concrete Slab)') structure.foundation_type = 'Slab on Grade'
-    if (main.info['Ext. Finish'] === 'BV') structure.exterior_wall_material_primary = 'Brick'
-    const upper = segments.filter(s => s.building === main.building && /^Main Area(?: [23]|,)/.test(s.type))
-    if (upper.length && upper.every(s => s.area)) structure.finished_upper_story_area = upper.reduce((n, s) => n + s.area, 0)
-    await entity('structure', structure)
-    const central = main.info['Heat and AC'] === 'CHA'
-    if (central) await entity('utility', {
-      ...blanks('cooling_system_type heating_system_type public_utility_type sewer_type water_source_type plumbing_system_type plumbing_system_type_other_description electrical_panel_capacity electrical_wiring_type hvac_condensing_unit_present electrical_wiring_type_other_description solar_panel_type solar_panel_type_other_description smart_home_features smart_home_features_other_description hvac_unit_condition hvac_unit_issues'), heating_system_type: 'Central', cooling_system_type: 'CentralAir',
-    })
-    await link('property_has_structure', 'property', 'structure')
-    if (central) await link('property_has_utility', 'property', 'utility')
-    for (const name of layouts) {
-      await link('property_has_layout', 'property', name)
-      if (name !== layouts[0]) await link('layout_has_layout', layouts[0], name)
-    }
-    await link('layout_has_structure', layouts[0], 'structure')
-    if (central) await link('layout_has_utility', layouts[0], 'utility')
   }
   const landTotal = rows('tblLandSegmentsData').find(r => r[0] === 'TOTALS')?.[6]
   const size = landTotal?.match(/^([\d,]+) Sq\. ft \/ ([\d.]+) acres$/i)
