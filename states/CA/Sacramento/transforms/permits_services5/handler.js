@@ -9,7 +9,7 @@ const inlineNumber = new RegExp('\\b(?:' + streetTypes + ') \\d')
 // What cannot be read stays null. Only `validate` decides whether the rest is enough.
 function parseAddress(line, city, postal) {
   const town = clean(city)?.toUpperCase()
-  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
+  const zip = /^(?!0{5})(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '').replace(/\s+/g, ' ')
   street = street.replace(/, ?LOT# ?[A-Z0-9-]+$/, '') // The lot of a subdivision is not a unit.
@@ -34,11 +34,12 @@ function parseAddress(line, city, postal) {
     county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
     postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
   }
-  if (!/^[1-9]\d*[A-Z]?(?: 1\/2)? [A-Z0-9][A-Z0-9 '-]*$/.test(street) || invalid.test(street) || /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street))
+  const numberless = !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
+  if (!(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]?(?: 1\/2)? [A-Z0-9][A-Z0-9 '-]*$/).test(street) || invalid.test(street) || /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street))
     return local
   if (/^0+$/.test(identifier) || invalid.test(identifier)) identifier = null
   const tokens = street.split(' ')
-  const number = tokens.splice(0, tokens[1] === '1/2' ? 2 : 1).join(' ')
+  const number = numberless ? null : tokens.splice(0, tokens[1] === '1/2' ? 2 : 1).join(' ')
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const post = tokens.length > 1 && direction.test(tokens.at(-1)) ? tokens.pop() : null
   const expanded = { STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', BOULEVARD: 'Blvd', DRIVE: 'Dr', PLACE: 'Pl',
@@ -50,7 +51,8 @@ function parseAddress(line, city, postal) {
   const name = tokens.join(' ')
   const trailingNumber = !suffix && /(?:^| )\d+(?:-[A-Z0-9]+|[A-Z])?$/.test(name) &&
     !/^(?:(?:US|STATE|CA|CALIFORNIA)\s+)?(?:HWY|HIGHWAY|SR|US|I|INTERSTATE|RTE|ROUTE)\s+\d+[A-Z]?$/.test(name)
-  if (!/[A-Z]/.test(name) || !(suffix && /^[NSEW]$/.test(name)) && tokens.some(s => direction.test(s)) || trailingNumber ||
+  // Without a number only a clear road is a street.
+  if (numberless && (!suffix || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name)) || !/[A-Z]/.test(name) || !(suffix && /^[NSEW]$/.test(name)) && tokens.some(s => direction.test(s)) || trailingNumber ||
       inlineNumber.test(name)) {
     return local
   }

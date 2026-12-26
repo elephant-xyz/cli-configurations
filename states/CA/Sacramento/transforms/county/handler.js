@@ -5,7 +5,7 @@ function clean(value) {
 // What cannot be read stays null. Only `validate` decides whether the rest is enough.
 function address(line, city, postal, unit) {
   const town = clean(city)?.toUpperCase()
-  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
+  const zip = /^(?!0{5})(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '')
   // The unit has its own column, sometimes without a sign: "100 OAK RD     2".
@@ -55,14 +55,15 @@ function situs(parcel, expectedId) {
       parcel.APN !== expectedId || (parcel.APN_DASH &&
       (typeof parcel.APN_DASH !== 'string' || parcel.APN_DASH.replace(/-/g, '') !== parcel.APN)))
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' }
-  const site = address(clean(parcel.SitusAddress1) ? parcel.SitusAddress1 : parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit)
+  const site = address(parcel.SitusAddress1, parcel.City, parcel.SitusZip, parcel.Unit)
   if (clean(parcel.FullAddress)) {
     const full = address(parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit)
-    if (Object.keys(site).some(key => full[key] !== site[key])) return { reason: 'CONFLICTING_SITUS_ADDRESS' }
+    // What one of the two leaves out is no contradiction.
+    if (Object.keys(site).some(key => (site[key] ??= full[key]) !== (full[key] ?? site[key]))) return { reason: 'CONFLICTING_SITUS_ADDRESS' }
   }
   const locality = clean(parcel.SitusAddress2)?.toUpperCase()
-  const cityZip = /^([A-Z '-]+),?\s+CA\s+(\d{5})(?:-?(\d{4}))?$/.exec(locality)
-  if (locality && (!cityZip || site.city_name && cityZip[1].trim() !== site.city_name || site.postal_code && cityZip[2] !== site.postal_code ||
+  const cityZip = /^([A-Z '-]*),?\s*\bCA(?:\s+(\d{5})(?:-?(\d{4}))?)?$/.exec(locality)
+  if (cityZip && (site.city_name && cityZip[1].trim() && cityZip[1].trim() !== site.city_name || site.postal_code && cityZip[2] && cityZip[2] !== site.postal_code ||
       (cityZip[3] && site.plus_four_postal_code && cityZip[3] !== site.plus_four_postal_code)))
     return { reason: 'CONFLICTING_LOCALITY' }
   if (!site.street_name && !site.city_name && !site.postal_code) return { reason: 'NO_LOCAL_ADDRESS' }

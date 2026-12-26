@@ -63,6 +63,12 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     // One empty field does not contradict the others.
     assert.equal((await parcel(transform, null, { FullAddress: '100 SAMPLE OAK WAY' })).files.normalized_address.street_name, 'SAMPLE OAK')
     assert.equal((await parcel(transform, '100 SAMPLE OAK WAY', { City: null })).files.normalized_address.city_name, null)
+    assert.equal((await parcel(transform, 'SAMPLE OAK WAY', { FullAddress: '100 SAMPLE OAK WAY' })).files.normalized_address.street_number, '100')
+    for (const change of [{ SitusZip: null, SitusAddress2: 'SACRAMENTO, CA' }, { City: null, SitusAddress2: ', CA 95814' }])
+      assert.equal((await parcel(transform, '100 SAMPLE OAK WAY', change)).kind, 'completed')
+    assert.equal((await parcel(transform, '100 SAMPLE OAK WAY', { FullAddress: '102 SAMPLE OAK WAY' })).reason, 'CONFLICTING_SITUS_ADDRESS')
+    assert.equal((await parcel(transform, '100 SAMPLE OAK WAY', { SitusAddress2: 'SACRAMENTO, CA 95815' })).reason, 'CONFLICTING_LOCALITY')
+    assert.equal((await parcel(transform, ' ', { City: null, SitusZip: '00000', SitusAddress2: null })).reason, 'NO_LOCAL_ADDRESS')
     assert.equal((await parcel(transform, ' ', { City: null, SitusZip: null, SitusAddress2: null })).reason, 'NO_LOCAL_ADDRESS')
   })
 
@@ -148,9 +154,11 @@ for (const [name, permit] of Object.entries({
     }
     const city_name = name === 'services1' ? 'SACRAMENTO' : null // the other two print no city
     for (const line of [
-      '100 SAMPLE OAK WAY, BLDG#', '100 SAMPLE OAK WAY, BLDG# 14 UNITS', 'SAMPLE OAK WAY', 'UNKNOWN', '100 - 110 SAMPLE MALL, UNIT# 19',
+      '100 SAMPLE OAK WAY, BLDG#', '100 SAMPLE OAK WAY, BLDG# 14 UNITS', 'SAMPLE OAK', 'US HWY', 'UNKNOWN', '100 - 110 SAMPLE MALL, UNIT# 19',
       '100 SAMPLE OAK WAY, APT# 4, 200 OTHER ST', '100 COUNTY RD 19', '100 AVE 26', '100 SAMPLE OAK WAY 95815', '100 SAMPLE OAK WAY 958151234',
     ]) assert.deepEqual((await permit(line)).files?.normalized_address, { ...local, city_name }, line)
+    for (const line of ['E ST', 'SAMPLE OAK WAY']) assert.equal((await permit(line)).files.normalized_address.street_number, null)
+    assert.equal((await permit('E ST')).files.normalized_address.street_name, 'E')
     assert.equal((await permit('100 1/2 SAMPLE OAK WAY')).files.normalized_address.street_number, '100 1/2')
   })
 }
@@ -158,7 +166,7 @@ for (const [name, permit] of Object.entries({
 test('Sacramento permits services1: an address without a city or ZIP', async () => {
   const sample = { ...local, street_number: '100', street_name: 'SAMPLE OAK', street_suffix_type: 'Way' }
   for (const [place, city_name, postal_code] of [
-    ['', null, null], [', CA', null, null], [', SACRAMENTO, CA', 'SACRAMENTO', null], [', CARMICHAEL, CA 95608', 'CARMICHAEL', '95608'],
+    ['', null, null], [', CA', null, null], [', SACRAMENTO, CA', 'SACRAMENTO', null], [', SACRAMENTO, CA 0', 'SACRAMENTO', null], [', SACRAMENTO, CA N/A', 'SACRAMENTO', null], [', CARMICHAEL, CA 95608', 'CARMICHAEL', '95608'],
   ]) assert.deepEqual((await services1('100 Sample Oak WAY', place)).files?.normalized_address, { ...sample, city_name, postal_code }, place)
   for (const unit of ['4,5,6', '19'])
     assert.equal((await services1('100 SAMPLE OAK WAY, APT# ' + unit, ', CA 95814')).files.normalized_address.unit_identifier, unit)
