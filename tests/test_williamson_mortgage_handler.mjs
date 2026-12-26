@@ -140,8 +140,11 @@ test('a trustee, a nominee or an earlier note gives no fact', async () => {
 test('an unreadable stamp or another count on page one is no stamp of this deed', async () => {
   for (const stamp of [STAMP.replace('2026000001', '2026O00002 Correction of Instrument No. 2026000001'), STAMP.replace('2026000001', '2026O00002 Sample Title 2026000001'),
     STAMP.replace('ELECTRONICALLY RECORDED', 'Correction of Instrument No.'), STAMP + ' 2026000099 Page 1 of 20', STAMP.replace('Total Pages: 20', 'Total Pages: 32'),
-    ...['No.:', 'Instrument #', 'Instrument Number:', 'Correction of', 'Originally electronically recorded'].map((ref) => STAMP.replace('ELECTRONICALLY RECORDED', ref)),
-    STAMP.replace('2026000001', '2026 000099 Correction of 2026000001'), [STAMP, STAMP.replace('2026000001', '2026-000099')]]) assert.equal(await run({ stamp }), 'reject RECORDING_STAMP_MISMATCH', stamp)
+    ...['No.:', 'Instrument #', 'Instrument Number:', 'Correction of', 'Originally electronically recorded', 'ORIGINALLY ELECTRONICALLY RECORDED', 'previously Electronically Recorded'].map((ref) => STAMP.replace('ELECTRONICALLY RECORDED', ref)),
+    STAMP.replace('2026000001', '2026 000099 Correction of 2026000001'), [STAMP, STAMP.replace('2026000001', '2026-000099')],
+    [STAMP, 'Electronically Recorded 2026000099 Williamson County, Texas Total Pages: 20'], STAMP + ' Electronically Recorded 2026000099']) assert.equal(await run({ stamp }), 'reject RECORDING_STAMP_MISMATCH', stamp)
+  for (const stamp of [STAMP.replace('ELECTRONICALLY RECORDED', 'Electronically Recorded'), STAMP + ' ORIGINALLY ELECTRONICALLY RECORDED 2025000099']) assert.equal(typeof await run({ stamp }), 'object', stamp)
+  for (const lead of ['Page 1 of 20 ', '10:01:00AM ', '12/22/2026 10:01 AM Page 1 of 20 ']) assert.equal(typeof await run({ stamp: lead + STAMP.replace('ELECTRONICALLY RECORDED ', '') }), 'object', lead)
   for (const other of ['2026O00001', '202600000seS', '2026 000001']) assert.equal(typeof await run({ stamp: [STAMP, STAMP.replace('2026000001', other)] }), 'object', other)
 })
 
@@ -158,6 +161,12 @@ test('a renewed note, a credit line and cents that disagree give no amount', asy
   for (const more of ['This is the maximum amount that may be advanced.', 'under the credit-line', 'This is the MAXIMUM  PRINCIPAL balance'])
     for (const note of [[NOTE, NOTE.replace('plus interest', 'plus interest. ' + more)], [NOTE.replace('plus interest', 'plus interest. ' + more), NOTE]]) assert.equal((await facts(note))[0], null, more)
   assert.equal((await facts([NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')]))[0], null)
+  // A reading speaks against the amount even where it misreads the rest of the sentence.
+  const cents = NOTE.replace('00/100', '25/100').replace('427,500.00', '427,500.25')
+  assert.equal((await facts([cents, cents]))[0], 427500.25)
+  for (const [good, bad] of [[NOTE, NOTE.replace('to pay Lender', 'to pay Lender up to')], [cents, cents.replace('AND 25/100', 'AND00/100')]])
+    for (const misread of [bad.replace('plus interest', 'plusinterest'), bad.replace('to pay Lender', 't0 pay Lendor')])
+      for (const note of [[good, misread], [misread, good]]) assert.equal((await facts(note))[0], null, misread)
   assert.deepEqual(await facts([NOTE, NOTE + ' This Note is given to renew and extend an earlier note.']), [null, null, null])
   assert.equal((await facts(NOTE.replace('427,500.00', '427,500.00'.replace('.00', '.25'))))[0], null)
 })
@@ -171,7 +180,7 @@ test('only the clause of the property and of the Lender itself counts', async ()
   const other = await at('situated in Travis County, Texas, which currently has the address of 9 Sample Road, Leander, TX 78641 ("Property Address")')
   assert.equal(other.street_number, '9')
   assert.ok(!('county_name' in other))
-  for (const land of ['Situated In Travis County', 'SITUATED IN TRAVIS COUNTY', 'in the county of Travis', 'LOT 1, Travis County, Texas'])
+  for (const land of ['Situated In Travis County', 'SITUATED IN TRAVIS COUNTY', 'Situated In Lee County, Texas', 'in the county of Lee', 'in the county of Travis', 'LOT 1, Travis County, Texas'])
     assert.ok(!('county_name' in await at(land + ', which has the address of 9 Sample Road, Leander, TX 78641 ("Property Address")')), land)
   const lender = async (to) => (await run({ note: 'This Security Instrument is given to ' + to })).loan.lender_name
   assert.equal(await lender('Sample Bank, whose address is 1 Main St, Austin, TX 78701 ("Lender"). Borrower owes'), 'Sample Bank')
@@ -223,9 +232,11 @@ test('a limit, an unreadable date and the nominee are left out', async () => {
 test('the title alone gives the purpose', async () => {
   const purpose = async (more) => (await run(more)).loan.loan_purpose_type
   assert.equal(await purpose({ title: '[Space Above This Line For Recording Data]\nPURCHASE MONEY DEED OF TRUST\nSAMPLE' }), 'Purchase')
+  assert.equal(await purpose({ title: 'PURCHASE MONEY\nDEED OF TRUST' }), 'Purchase')
   assert.equal(await purpose({ note: NOTE + ' refinances the indebtedness secured by a prior purchase money deed of trust' }), null)
   assert.equal(await purpose({ title: 'HOMESTEAD LIEN CONTRACT', note: 'refinances a prior purchase money deed of trust' }), null)
-  for (const title of ['HOMESTEAD LIEN CONTRACT refinances the PRIOR PURCHASE MONEY DEED OF TRUST', 'HOMESTEAD LIEN CONTRACT\nsubject to the prior\nPURCHASE MONEY DEED OF TRUST'])
+  for (const title of ['HOMESTEAD LIEN CONTRACT refinances the PRIOR PURCHASE MONEY DEED OF TRUST', 'HOMESTEAD LIEN CONTRACT\nsubject to the prior\nPURCHASE MONEY DEED OF TRUST',
+    'Prior Instrument:\nPURCHASE MONEY DEED OF TRUST', 'PRIOR INSTRUMENT\nPURCHASE MONEY\nDEED OF TRUST'])
     assert.equal(await purpose({ title }), null, title)
 })
 
