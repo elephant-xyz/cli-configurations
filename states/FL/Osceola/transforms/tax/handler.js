@@ -200,8 +200,19 @@ function parseCapture(text) {
   }
 }
 
+// A parcel is gone when the roll answers with the parcel that follows it.
+async function isGone(parcel, { captures }, readCapture) {
+  if (!Array.isArray(parcel?.value) || parcel.value.length || parcel['@odata.nextLink']) return false
+  const filter = name => captures.find(c => c.name === name)?.request?.multiValueQueryString?.$filter?.[0]
+  const [, id] = /^strap eq '(\w{18})'$/.exec(filter('parcel')) ?? []
+  if (!id || filter('next-parcel') !== "strap ge '" + id + "'") return false
+  const next = parseCapture(await readCapture('next-parcel'))?.value?.[0]?.strap
+  return typeof next === 'string' && next.trim() > id
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
   const parcel = parseCapture(await readCapture('parcel'))
+  if (await isGone(parcel, input.captures, readCapture)) return skip('PARCEL_NOT_FOUND')
   if (!parcel || parcel['@odata.nextLink'] || !Array.isArray(parcel.value) || parcel.value.length !== 1) {
     return reject('INVALID_PARCEL_CAPTURE')
   }
