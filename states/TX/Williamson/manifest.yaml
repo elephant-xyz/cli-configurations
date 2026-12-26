@@ -3,6 +3,9 @@ sources:
   wcad:
     mode: bulk
     host: data.wcad.org
+  wcad_repeated:
+    mode: bulk
+    host: data.wcad.org
   permits:
     mode: list
     host: data.wcad.org
@@ -14,6 +17,13 @@ datasets:
     sources:
     - wcad
     assemble: by_account
+  # One time, for a node that joined wcad before #865. It joins nothing unless the node's settings have
+  # assembly.wcad_repeated.params.only_missing_from_first_join: true. To be removed, with its source and transform,
+  # when Atlas shows the records.
+  wcad_repeated:
+    sources:
+    - wcad_repeated
+    assemble: repeated_accounts
   permits:
     sources:
     - permits
@@ -25,6 +35,8 @@ transforms:
     dataset: wcad
   tax_wcad:
     dataset: wcad
+  tax_wcad_repeated:
+    dataset: wcad_repeated
   sales_history_wcad:
     dataset: wcad
   property_improvement_permits:
@@ -36,6 +48,7 @@ publications:
   - county_wcad
   Tax:
   - tax_wcad
+  - tax_wcad_repeated
   Sales History:
   - sales_history_wcad
   Property Improvement:
