@@ -19,10 +19,19 @@ function street(s) {
     .replace(/\./g, '')
     .replace(/\b[A-Z]+$/, (w) => words[w] || w)
 }
+// The name of a lot or a block. A part of one ("LOT PT 5") or several ("LOT 6 & 7", "LOT 6 7") give none.
+function onlyOne(legal, word) {
+  const [, name, rest] = legal?.match(new RegExp(word + '\\s+([\\w-]+)(.*)', 'i')) ?? []
+  const range = /^([1-9]\d*)-(\d+)$/.exec(name)
+  return name && /^(?!(?:PT|NO|OF|TO)$)(?:[A-Z]{1,2}|[A-Z]-[A-Z]|(?=.*\d)[\w-]+)$/i.test(name) && !(range && +range[1] < +range[2]) &&
+    !/^\s*(?:[&,]|(?:AND|PT|PART|THRU|TO)\b|(?:\d{1,3}[A-Z]?|[A-Z])(?=\s|$)(?!\s*X))/i.test(rest) ? name : null
+}
 // The number is null for land that has only a street. Returns null for an unclear address.
 function address(number, line, city, state, zip) {
   // A unit has a digit or is one or two letters. Other text stays in the name, which is then refused.
-  const [, base, unit] = clean(line).match(
+  // "KEY RD LOT 32" is lot 32 on KEY RD.
+  const [, whole, lot] = /^(?!PO BOX)(.+?)(?: (LOT [A-Z]?\d\S*))?$/.exec(clean(line)) ?? [null, clean(line)]
+  const [, base, unit = lot] = whole.match(
     /^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)(?![A-Z])| ?#)(?: ?(\d[A-Z0-9-]*|[A-Z]{1,2}(?:-?\d[A-Z0-9-]*)?))?)?$/,
   )
   const parts = street(base).split(' ')
@@ -83,9 +92,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const $ = load(page, { xmlMode: true })
   if ($('Parcel').length !== 1 || !/<\/Parcel>\s*$/.test(page)) throw invalidSourceRecord;
   const field = (k) => {
-    const el = $('Parcel > ' + k)
-    if (el.length > 1) throw Error('Ambiguous GIS field ' + k)
-    return el.text().trim()
+    // Different values leave the field unknown.
+    const values = new Set($('Parcel > ' + k).toArray().map((el) => $(el).text().trim()))
+    return values.size === 1 ? [...values][0] : ''
   }
   const id = field('TMS'),
     site = street(field('Address'))
@@ -158,8 +167,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const zoning = [field('Zoning_Pri'), field('Zoning_Sec')].filter(Boolean).join(', ')
   if (zoning) property.zoning = zoning
   const location = {
-    lot: legal?.match(/^LOT\s+([\w-]+)/i)?.[1] ?? null,
-    block: legal?.match(/\bBLOCK\s+([\w-]+)/i)?.[1] ?? null,
+    lot: onlyOne(legal, '^LOT'),
+    block: onlyOne(legal, '\\bBLOCK'),
     township: null,
     section: null,
     range: null,

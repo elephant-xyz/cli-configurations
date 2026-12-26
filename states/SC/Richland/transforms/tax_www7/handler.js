@@ -18,11 +18,20 @@ function street(s) {
     .replace(/\./g, '')
     .replace(/\b[A-Z]+$/, (w) => words[w] || w)
 }
+// The name of a lot or a block. A part of one ("LOT PT 5") or several ("LOT 6 & 7", "LOT 6 7") give none.
+function onlyOne(legal, word) {
+  const [, name, rest] = legal?.match(new RegExp(word + '\\s+([\\w-]+)(.*)', 'i')) ?? []
+  const range = /^([1-9]\d*)-(\d+)$/.exec(name)
+  return name && /^(?!(?:PT|NO|OF|TO)$)(?:[A-Z]{1,2}|[A-Z]-[A-Z]|(?=.*\d)[\w-]+)$/i.test(name) && !(range && +range[1] < +range[2]) &&
+    !/^\s*(?:[&,]|(?:AND|PT|PART|THRU|TO)\b|(?:\d{1,3}[A-Z]?|[A-Z])(?=\s|$)(?!\s*X))/i.test(rest) ? name : null
+}
 // The number is null for land that has only a street, such as "E/S KINGVILLE RD"
 // (east side). Returns null when the line has no clear street.
 function address(line) {
   // A unit has a digit or is one or two letters. Other text stays in the name, which is then refused.
-  const [, base, unit] = clean(line).match(
+  // "KEY RD LOT 32" is lot 32 on KEY RD.
+  const [, whole, lot] = /^(?!PO BOX)(.+?)(?: (LOT [A-Z]?\d\S*))?$/.exec(clean(line)) ?? [null, clean(line)]
+  const [, base, unit = lot] = whole.match(
     /^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)(?![A-Z])| ?#)(?: ?(\d[A-Z0-9-]*|[A-Z]{1,2}(?:-?\d[A-Z0-9-]*)?))?)?$/,
   )
   const parts = street(base).split(' ')
@@ -178,8 +187,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         'location',
         'location',
         {
-          lot: legal.match(/^LOT\s+([\w-]+)/i)?.[1] ?? null,
-          block: legal.match(/\b(?:BLOCK|BLK)\s+([\w-]+)/i)?.[1] ?? null,
+          lot: onlyOne(legal, '^LOT'),
+          block: onlyOne(legal, '\\b(?:BLOCK|BLK)'),
           township: null,
           section: null,
           range: null,

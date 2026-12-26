@@ -40,8 +40,8 @@ function address(row) {
       unit ||= id
     }
   }
-  // "Plowden (Bldg 31)" has the building in the street. Another note in parentheses is no part of it.
-  const [, street, word, id] = name.match(/^(.+?) *\((BLDG|BUILDING|UNIT)(?: (\w+))?\)$/) ?? []
+  // "Plowden (Bldg 31)" and "Plowden- Building 1" have the building in the street. Another note in parentheses is no part of it.
+  const [, street, word, id] = name.match(/^(.+?)(?: *\(|- *)(BLDG|BUILDING|UNIT)(?: (\w+))?\)?$/) ?? []
   if (street) {
     name = street
     if (id && word === 'UNIT') unit ||= id

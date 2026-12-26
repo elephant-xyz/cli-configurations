@@ -7,15 +7,15 @@ import { runHandler } from './run_handler.mjs'
 const line = a => [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier,
   a.city_name, a.postal_code].map(v => v ?? '-').join('|')
 const escape = s => s.replace(/&/g, '&amp;').replace(/'/g, '&#039;')
-function parcel(group, { number = '100', name = 'MAPLE ST', place = 'columbia-sc-29201', series = '', last = ['', ''], layer = {}, owner = '', tms = 'R00001-01-01' } = {}) {
+function parcel(group, { number = '100', name = 'MAPLE ST', place = 'columbia-sc-29201', series = '', last = ['', ''], layer = {}, owner = '', legal = '', again = '', tms = 'R00001-01-01' } = {}) {
   const site = [number, name].filter(Boolean).join(' ')
   const slug = [number, name, place].filter((v, i) => v || (i === 2 && (number || name))).join('-').toLowerCase()
   const fields = { GID: '1', TMS: tms, Address_Nu: number, Address_Di: '', Address_Na: name, Zillow_Addr: slug, Address: site, Zoning_Pri: 'R1', Zoning_Sec: '',
-    Taxable_Va: '10', Market_Val: '10', Building_V: '0', Land_Value: '10', Acreage: '1.000', Owner_Name: owner, Bldg1_Beds: '0', Bldg1_Bath: '0', Bldg1_YrBu: '',
+    Taxable_Va: '10', Market_Val: '10', Building_V: '0', Land_Value: '10', Acreage: '1.000', Owner_Name: owner, Legal_Desc: legal, Bldg1_Beds: '0', Bldg1_Bath: '0', Bldg1_YrBu: '',
     Heated_SQF: '0 ft', Last_Sale_: last[0], Last_Sale1: last[1], MarkSeries: series, OptedOut: '0' }
   const get = (url, query) => ({ method: 'GET', url: 'https://richlandmaps.com/apps/api/' + url, multiValueQueryString: query })
   return runCli('SC/Richland/transforms/' + group + '_richlandmaps', { county: 'County', sales_history: 'Sales History' }[group], {
-    parcel: { request: get('GetParcelData.php', { taxId: ['R00001-01-01'] }), body: '<Parcel>' + Object.entries(fields).map(([k, v]) => `<${k}>${escape(v)}</${k}>`).join('') + '</Parcel>' },
+    parcel: { request: get('GetParcelData.php', { taxId: ['R00001-01-01'] }), body: '<Parcel>' + Object.entries(fields).map(([k, v]) => `<${k}>${escape(v)}</${k}>`).join('') + again + '</Parcel>' },
     layer: { request: get('layers/GetParcels.php', { where: ['tms=R00001-01-01'] }), body: { data: [{ TMS: 'R00001-01-01', Situs: escape(site).toLowerCase(), optedout: 'false', gid: '1',
       Acreage: '1', Primary_Zoning: 'R1', Secondary_Zoning: '', Year_Built: '', Heated_SqFt: '0', Total_SqFt: '0', Num_Beds: '0', Num_Baths: '0', ...layer }] } },
   })
@@ -47,6 +47,24 @@ test('a parcel without its own house number keeps the street, never the number o
     ['', '', '-|-|-|-|-|-|COLUMBIA|29201'],
   ].entries()) written(() => parcel(i % 2 ? 'county' : 'sales_history', { number, name, ...sale }), expected)
   written(() => parcel('county', { name: 'MAPLE RD APT B1', place: '' }), '100|-|MAPLE|Rd|-|B1|-|-')
+})
+
+test('a lot in the street line is no part of the street', () => {
+  for (const group of ['county', 'sales_history']) {
+    const sale = { series: '5/1/2020†100†Q' }
+    written(() => parcel(group, { ...sale, name: 'MAPLE RD LOT 32' }), '100|-|MAPLE|Rd|-|LOT 32|COLUMBIA|29201')
+    written(() => parcel(group, { ...sale, number: '', name: 'MAPLE RD LOT 32' }), '-|-|MAPLE|Rd|-|LOT 32|COLUMBIA|29201')
+    // The page repeats a field.
+    written(() => parcel(group, { ...sale, again: '<Address_Na>MAPLE ST</Address_Na>' }), '100|-|MAPLE|St|-|-|COLUMBIA|29201')
+    assert.equal(parcel(group, { ...sale, again: '<TMS>R00001-01-02</TMS>' }).kind, 'reject')
+    for (const [legal, lot, block] of [
+      ['LOT 9 BLOCK A  10X20', '9', 'A'], ['LOT 9 10X20', '9', null], ['LOT 7-A', '7-A', null], ['LOT 9 BLOCK 0-1', '9', '0-1'], ['LOT 9 BLOCK M-M 6X11', '9', 'M-M'], ['LOT 9 F/K/A PT LOT 9', '9', null], ['LOT D 10 X 20', 'D', null],
+      ['LOT PT 9 FKA LOT 9', null, null], ['LOT 9 & 10 BLOCK 2 & 3', null, null], ['LOT 6 7 & 8', null, null], ['LOT B C', null, null], ['LOT 3-5', null, null], ['LOT PARCEL B', null, null],
+    ]) {
+      const { location } = parcel(group, { ...sale, legal }).files
+      assert.deepEqual([location.lot, location.block], [lot, block], legal)
+    }
+  }
 })
 
 test('the latest sale can stand outside the history', () => {
@@ -94,6 +112,7 @@ test('a tax receipt without a house number keeps its street', () => {
     ['S/W MAPLE DR', '-|-|MAPLE|Dr|-|-|-|-'],
     ['S/W OF MAPLE RD', '-|-|-|-|-|-|-|-'],
     ['', '-|-|-|-|-|-|-|-'],
+    ['100 MAPLE RD LOT 32', '100|-|MAPLE|Rd|-|LOT 32|-|-'],
   ]) written(() => receipts(bill('2025', location)), expected)
   // The newest bill cuts the street off.
   written(() => receipts(bill('2025', 'S/E MAPLE HOUSE R'), bill('2024', 'S/E MAPLE HOUSE RD')), '-|-|MAPLE HOUSE|Rd|-|-|-|-')
@@ -118,6 +137,7 @@ test('an unusual permit address keeps the permit', async () => {
   for (const [address, expected] of [
     [street, '100|-|MAPLE|Rd|-|-|COLUMBIA|29205'],
     [{ ...street, AddressLine2: 'Maple (Bldg 31)' }, '100|-|MAPLE|Rd|-|BLDG 31|COLUMBIA|29205'],
+    [{ ...street, AddressLine2: 'Maple- Building 1', UnitOrSuite: 'Unit A & B' }, '100|-|MAPLE|Rd|-|BUILDING 1 UNIT A & B|COLUMBIA|29205'],
     [{ ...street, AddressLine2: 'Maple (Unit 29)' }, '100|-|MAPLE|Rd|-|29|COLUMBIA|29205'],
     [{ ...street, AddressLine2: 'Maple (Cath Lab)' }, '100|-|MAPLE|Rd|-|-|COLUMBIA|29205'],
     [{ ...street, StreetTypeName: 'Rd.', UnitOrSuite: 'Ste. 200' }, '100|-|MAPLE|Rd|-|STE 200|COLUMBIA|29205'],
