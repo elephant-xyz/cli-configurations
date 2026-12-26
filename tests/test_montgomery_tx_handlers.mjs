@@ -13,6 +13,10 @@ const row = {
 }
 const deed = (deedID, day, more) => ({ deedID, pid: 7, deedDt: day + ' 00:00:00', deedType: 'WD', deedDescription: 'Warnty Deed', ...more })
 const dead = { deedType: 'DELETED', deedDescription: 'Deleted Transfer' }
+const printed = (x) => {
+  const line = [x.streetNum, x.streetPrefix, x.streetName, x.streetSuffix].filter(Boolean).join(' ')
+  return { ...x, streetPrimary: line, fullSitus: [line, x.city, x.state, x.zip].filter(Boolean).join(', ') }
+}
 const portal = (group, deeds, more, rows = [{ ...row, ...more }]) => runHandler('TX/Montgomery/transforms/' + group + '_prod_container', {
   roll: { request: { method: 'POST', url: site + 'search', json: { pid: { operator: '=', value: '7' } } },
     body: { results: rows, totalProperty: { propertyCount: rows.length } } },
@@ -158,11 +162,11 @@ test('the portal: an unusual part of an address costs only that part', async () 
     [{ streetName: 'UNKNOWN', streetSuffix: null, city: 'UNKNOWN' }, ['100', null, null, null, null, null, null, '77301']],
   ]
   for (const group of ['county', 'sales_history', 'tax'])
-    for (const [more, expected] of cases) assert.deepEqual(shown(await portal(group, [deed(1, '2020-05-01')], more)), expected)
+    for (const [more, expected] of cases) assert.deepEqual(shown(await portal(group, [deed(1, '2020-05-01')], printed({ ...row, ...more }))), expected)
 })
 
 test('the portal: owners whose rows disagree cost only that value', async () => {
-  const roll = [row, { ...row, zip: '77302', legalDescription: 'EXAMPLE OAKS', landValue: 11 }]
+  const roll = [row, printed({ ...row, zip: '77302', legalDescription: 'EXAMPLE OAKS', landValue: 11 })]
   for (const group of ['county', 'sales_history', 'tax']) {
     const { files } = await portal(group, [deed(1, '2020-05-01')], {}, roll)
     assert.equal(files.normalized_address.street_name, 'MAPLE')
@@ -211,4 +215,67 @@ test('the certified roll: an unusual part of an address costs only that part', a
 
 test('the certified roll still refuses another parcel', async () => {
   for (const group of ['county', 'tax']) assert.equal((await certified(group, { prop_id: '000000000008' })).kind, 'reject')
+})
+
+test('the portal: a direction in one unit field and a unit in the other', async () => {
+  for (const group of ['county', 'sales_history', 'tax']) {
+    const parts = async (more) => {
+      const { files: { normalized_address: a } } = await portal(group, [deed(1, '2020-05-01')], more)
+      return [a.street_name, a.street_post_directional_text, a.unit_identifier]
+    }
+    assert.deepEqual(await parts({ condoUnit: 'E' }), ['MAPLE', null, 'E'])
+    assert.deepEqual(await parts({ streetSecondary: 'N', condoUnit: '12' }), ['MAPLE', 'N', '12'])
+    assert.deepEqual(await parts({ streetSecondary: 'N', mhSpaceNum: '4' }), ['MAPLE', 'N', '4'])
+    assert.deepEqual(await parts({ streetSecondary: 'UNIT 3' }), ['MAPLE', null, 'UNIT 3'])
+  }
+})
+
+test('the portal: the order of the deed list does not matter', async () => {
+  const cases = [
+    // One ID, a valid and a deleted row, or two dates: nobody knows which one holds.
+    [[deed(1, '2020-05-01'), deed(1, '2020-05-01', dead)], []],
+    [[deed(1, '2020-05-01'), deed(1, '2019-05-01')], []],
+    [[deed(1, '2020-05-01'), { ...deed(1, ''), deedDt: null }], []],
+    // The same row twice is one deed.
+    [[deed(1, '2020-05-01'), deed(1, '2020-05-01')], ['2020-05-01']],
+    // Without an ID each row is a deed.
+    [[deed(null, '2020-05-01', { instrumentNum: '5' }), deed(undefined, '2019-05-01', { instrumentNum: '6' })], ['2020-05-01', '2019-05-01']],
+  ]
+  const instruments = ({ files }) => Object.values(files).map((x) => x.instrument_number).filter(Boolean).sort()
+  for (const [deeds, expected] of cases)
+    for (const list of [deeds, [...deeds].reverse()]) {
+      const county = await portal('county', list)
+      assert.deepEqual(days(county), expected)
+      const sales = await portal('sales_history', list)
+      if (expected.length) assert.deepEqual(days(sales), expected)
+      else assert.deepEqual(sales, { kind: 'skip', reason: 'NO_QUALIFYING_SALE' })
+      if (expected.length === 2) assert.deepEqual(instruments(county), ['5', '6'])
+    }
+})
+
+test('the portal: a street or place that the printed lines dispute stays unknown', async () => {
+  const cases = [
+    [{ streetName: 'OAK' }, [null, null, null, null, null, null, 'CONROE', '77301']],
+    [{ fullSitus: '100 OAK LN, CONROE, TX, 77301' }, [null, null, null, null, null, null, 'CONROE', '77301']],
+    [{ fullSitus: '100 MAPLE LN, WILLIS, TX, 77378' }, ['100', null, 'MAPLE', 'Ln', null, null, null, null]],
+    [{ streetSecondary: 'UNIT 3', fullSitus: '100 MAPLE LN UNIT 3, CONROE, TX, 77301' }, ['100', null, 'MAPLE', 'Ln', null, 'UNIT 3', 'CONROE', '77301']],
+  ]
+  for (const group of ['county', 'sales_history', 'tax'])
+    for (const [more, expected] of cases)
+      assert.deepEqual(shown(await portal(group, [deed(1, '2020-05-01')], more)), expected, JSON.stringify(more))
+})
+
+test('the certified roll: a blank amount costs only that value', async () => {
+  for (const group of ['county', 'tax']) {
+    const values = async (more) => {
+      const { files: { tax_2026: t } } = await certified(group, more)
+      return [t.property_assessed_value_amount, t.property_market_value_amount, t.property_land_amount, t.property_building_amount]
+    }
+    // The lexicon has no null for an unknown assessed or market value. It is left out.
+    assert.deepEqual(await values({ appraised_val: '' }), [undefined, 30, 10, 20])
+    assert.deepEqual(await values({ market_value: '' }), [30, undefined, null, 20])
+    assert.deepEqual(await values({ imprv_hstd_val: '' }), [30, 30, null, null])
+    assert.deepEqual(await values({ land_hstd_val: '' }), [30, 30, 10, 20])
+    assert.equal((await certified(group, { legal_acreage: '' })).kind, 'completed')
+  }
 })

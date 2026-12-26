@@ -99,13 +99,18 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
   // Use only MCAD's property address, from its component fields. A part that is missing or unclear stays null.
   function situsOf(x) {
-    let [number, prefix, name, suffix, unit, city, zip] = [
-      x.streetNum, x.streetPrefix, x.streetName, x.streetSuffix, x.streetSecondary || x.condoUnit || x.mhSpaceNum, x.city, x.zip,
+    let [number, prefix, name, suffix, secondary, city, zip, primary, full] = [
+      x.streetNum, x.streetPrefix, x.streetName, x.streetSuffix, x.streetSecondary, x.city, x.zip, x.streetPrimary, x.fullSitus,
     ].map((v) => clean(x.primarySitus === 1 ? v : null))
     const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
-    // The unit field can hold the direction after the street ("LOOP 336" "E").
-    const post = direction.test(unit) ? unit : null
-    if (post) unit = ''
+    // The county also prints the street and the whole address. A part that they dispute is unknown.
+    const line = [number, prefix, name, suffix].filter(Boolean).join(' ')
+    const [printed, ...place] = full.split(/ ?, ?/)
+    const street = (!primary || primary === line) && (!full || [line, clean(line + ' ' + secondary)].includes(printed))
+    const placed = !full || place.join() === [city, clean(x.state), zip].filter(Boolean).join()
+    // The first unit field can hold the direction after the street ("LOOP 336" "E").
+    const post = direction.test(secondary) ? secondary : null
+    const unit = (!post && secondary) || clean(x.primarySitus === 1 ? x.condoUnit || x.mhSpaceNum : null)
     if (/^0*$/.test(number)) {
       // Nothing says that a name alone is a street. It can hold the house number ("29135 FM 2978") or the subdivision.
       const [, first, rest] = /^(\d{3,}) ((?!(?:FM|HIGHWAY|HWY|LOOP)$)[A-Z].+)$/.exec(name) ?? []
@@ -114,21 +119,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         ((!city && !zip) || clean(x.legalDescription).includes(name))) name = ''
     }
     const type = suffixes.find((s) => s.toUpperCase() === suffix)
-    const known = /[A-Z]/.test(name) && !placeholder.test(name)
+    const known = street && /[A-Z]/.test(name) && !placeholder.test(name)
     city = city.replace(' & ', ' AND ')
-    const postal = /^(?!00000|99999)(\d{5})(?:-(\d{4}))?$/.exec(zip)
+    const postal = placed ? /^(?!00000|99999)(\d{5})(?:-(\d{4}))?$/.exec(zip) : null
     return {
       country_code: 'US',
       county_name: 'Montgomery',
       state_code: 'TX',
       // The lexicon accepts a LandParcel without a number. The roll prints 0 for none.
-      street_number: /^(?!0+[A-Z]?$)\d[\dA-Z &/-]*$/.test(number) ? number : null,
+      street_number: street && /^(?!0+[A-Z]?$)\d[\dA-Z &/-]*$/.test(number) ? number : null,
       street_pre_directional_text: known && direction.test(prefix) ? prefix : null,
       street_name: known ? (type || !suffix ? name : name + ' ' + suffix) : null,
       street_suffix_type: (known && type) || null,
       street_post_directional_text: known ? post : null,
       unit_identifier: /^(?:(?:APT|UNIT|STE|#) ?)?[A-Z0-9-]+$/.test(unit) && !placeholder.test(unit) ? unit : null,
-      city_name: /^[A-Z '-]+$/.test(city) && !placeholder.test(city) ? city : null,
+      city_name: placed && /^[A-Z '-]+$/.test(city) && !placeholder.test(city) ? city : null,
       postal_code: postal?.[1] ?? null,
       plus_four_postal_code: postal?.[2] ?? null,
       route_number: null,
@@ -169,14 +174,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   for (const pYear of new Set(roll.map((x) => x.pYear))) {
     const rows = roll.filter((x) => x.pYear === pYear)
     if (!rows.every((x) => x.valueReady === 1)) continue
+    // The lexicon has no null for an unknown assessed or market value. It is left out.
     const value = (k) => (Number.isFinite(rows[0][k]) && rows.every((x) => x[k] === rows[0][k]) ? rows[0][k] : null)
     const key = 'tax_' + pYear
     await emit('tax', key, {
       tax_year: Number(pYear),
       property_land_amount: value('landValue'),
       property_building_amount: value('improvementValue'),
-      property_assessed_value_amount: value('appraisedValue'),
-      property_market_value_amount: value('marketValue'),
+      property_assessed_value_amount: value('appraisedValue') ?? undefined,
+      property_market_value_amount: value('marketValue') ?? undefined,
       monthly_tax_amount: null,
       period_start_date: null,
       period_end_date: null,

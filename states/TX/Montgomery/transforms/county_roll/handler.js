@@ -152,7 +152,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (!row || Object.keys(row).length !== fields.length ||
       fields.some(k => typeof row[k] !== 'string' || /[\x00-\x1f]/.test(row[k])) ||
       !/^\d{12}$/.test(row.prop_id) || row.prop_type_cd !== 'R' || row.prop_val_yr !== '02026' ||
-      !/^0{11}[0-5]$/.test(row.sup_num) || !/^\d{16}$/.test(row.legal_acreage))
+      !/^0{11}[0-5]$/.test(row.sup_num))
     throw invalidSourceRecord
   const id = row.prop_id.replace(/^0+/, '')
   const provenance = captures[0].provenance
@@ -164,13 +164,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       provenance.lines[0] < 1 || provenance.lines[0] > 406133)
     throw invalidSourceRecord
   const place = situs(row)
-  function amount(value) {
-    if (!/^\d{15}$/.test(value)) throw invalidSourceRecord
-    return Number(value)
-  }
+  // A blank amount is unknown, and so is a sum or a difference with it.
+  const amount = (value) => (/^\d{14,16}$/.test(value) ? Number(value) : NaN)
+  const known = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null)
   const building = amount(row.imprv_hstd_val) + amount(row.imprv_non_hstd_val)
-  if (!/^\d{14}$/.test(row.market_value)) throw invalidSourceRecord
-  const market = Number(row.market_value)
+  const market = amount(row.market_value)
   // Land under a farm or timber valuation is in the market value only, not in the two land columns.
   const land = market - building
   const landRows = amount(row.land_hstd_val) + amount(row.land_non_hstd_val)
@@ -199,8 +197,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   // The layout specifies four implied decimals.
-  const acres = Number(row.legal_acreage) / 10000
-  if (acres > 0 && Number.isSafeInteger(Number(row.legal_acreage))) {
+  const acres = amount(row.legal_acreage) / 10000
+  if (acres > 0) {
     await emit('lot', {
       lot_size_acre: acres,
       lot_area_sqft: Math.round(acres * 43560),
@@ -221,10 +219,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // Map appraised value to the same field as the direct MCAD transform.
   await emit('tax', {
     tax_year: 2026,
-    property_land_amount: land < landRows ? null : land,
-    property_building_amount: building,
-    property_market_value_amount: market,
-    property_assessed_value_amount: amount(row.appraised_val),
+    property_land_amount: land < landRows ? null : known(land),
+    property_building_amount: known(building),
+    // The lexicon has no null for these two. Unknown, they are left out.
+    property_market_value_amount: known(market) ?? undefined,
+    property_assessed_value_amount: known(amount(row.appraised_val)) ?? undefined,
     monthly_tax_amount: null,
     period_start_date: null,
     period_end_date: null,
