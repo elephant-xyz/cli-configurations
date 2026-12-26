@@ -70,8 +70,6 @@ function site(printed, zip, plus) {
     !/^(?=.*[A-Z]{2})[A-Z0-9][A-Z0-9 '-]*$/.test(name) ||
     // "5975 A PARKWAY NORTH BLVD": the letter may belong to the number.
     /^[A-D] [A-Z]{2}/.test(name) ||
-    // "100 SAMPLE DRIVE AND 102 SAMPLE DRIVE" are two houses.
-    /(?:^| )AND \d/.test(name) ||
     // "FLAT5HOALS" is a misread word, "10TH" is not.
     parts.some((w) => /\d/.test(w) && /[A-Z]/.test(w) && !/^\d+(?:ST|ND|RD|TH|[NSEW])$/.test(w)) ||
     // Another address, or a line of the page printed across the clause.
@@ -99,12 +97,15 @@ function site(printed, zip, plus) {
     },
   }
 }
+// "100 and 102 Sample Drive", "100 Sample Drive & 102 Sample Drive".
+const TWO_HOUSES = /(?:\bAND|&)\s?\d/i
 function situs(readings) {
-  const found = [], unread = [], loose = []
+  const found = [], unread = [], loose = [], several = []
   for (const reading of readings) {
     const t = text(reading.replace(CAPTIONS, ' '))
     for (const m of [...t.matchAll(NAMED), ...t.matchAll(FIXED)]) {
-      const s = site(...m.slice(1, 4))
+      if (TWO_HOUSES.test(m[1])) several.push(m)
+      const s = TWO_HOUSES.test(m[1]) ? null : site(...m.slice(1, 4))
       const trusted = m.length < 5 || m[4]
       if (s) (trusted ? found : loose).push(s)
       else if (trusted) unread.push(m)
@@ -117,6 +118,7 @@ function situs(readings) {
   const own = found[0].site
   if (loose.some(({ site: s }) => (s.postal_code === own.postal_code || s.street_number === own.street_number) &&
     ['street_number', 'street_name', 'street_suffix_type', 'unit_identifier', 'city_name', 'postal_code'].some((k) => s[k] !== own[k]))) return null
+  if (several.some((m) => m[2] === own.postal_code)) return null
   // A clause that cannot be read in full must still name the same house and ZIP code.
   if (!unread.every((m) => upper(m[1]).split(/[ ,]/)[0] === own.street_number && m[2] === own.postal_code)) return null
   // The Clerk also records deeds of land that lies elsewhere. Any other county named by either reading speaks against ours.
@@ -289,14 +291,14 @@ function minNumber(readings) {
 // OCR reads LLC as LIC. "Inc. dba ..." may be missing at one place.
 function lender(readings) {
   const names = matches(readings, /\bLender\w?\W{1,4}is ((?!an? )[^"]{2,110}?[.,•* ]*)(?:Lender ?is ?an?|organized and existing)/gi).map((v) => upper(v).replace(/[ ,•*]+$/, '').replace(/\.(\.*)$/, (_, more) => more && '.').replace(/\bLIC\b/, 'LLC').replace(/\. COM\b/, '.COM')
-    .replace(/,? AN? (?:[A-Z]+ ){1,3}(?:CORPORATION|COMPANY|ASSOCIATION|PARTNERSHIP|BANK|UNION)$/, ''))
+    .replace(/,? AN? (?:[A-Z]+ ){1,5}(?:CORPORATION|COMPANY|ASSOCIATION|PARTNERSHIP|BANK|UNION)$/, ''))
   const key = (v) => v.replace(/\W/g, '')
   const longest = names.reduce((a, b) => (key(b).length > key(a).length ? b : a), '')
   return names.length > 1 && names.every((v) => key(longest).startsWith(key(v))) ? longest : null
 }
 // The number directly after its own label, unless a second one follows. "177-000-407" is the County's "177   407".
 // Few parcels end in a letter, "194   032A". A letter that stands apart leaves the number unclear.
-const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBER| NO| INFORMATION(?: \(IF APPLICABLE\))?)?(?:\(S\))?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN|\btax identification number is)[\s.:#_]*([A-Z]\d\d|\d{3})[ -]*(?:000[ -]*)?(\d{3}[A-Z]?)(?![\w-]|\s[A-Z]\b|\s?(?:[;,&/]|and)\s?[A-Z]?\d{2,3}[ -]*\d{3}[A-Z]?\b|\s[A-Z]?\d{2,3}[ -]+(?:000[ -]+)?\d{3}[A-Z]?\b|\s(?:[A-Z]\d\d|\d{3})\d{3}[A-Z]?\b)/gi
+const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBER| NO| INFORMATION(?: \(IF APPLICABLE\))?)?(?:\(S\))?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN|\btax identification number is)[\s.:#_]*([A-Z]\d\d|\d{3})[ -]*(?:000[ -]*)?(\d{3}[A-Z]?)(?![\w-]|\s[A-Z]\b|\s?(?:[;,&/]|and)\s?[A-Z]?\d{2,3}[ -]*(?:000[ -]*)?\d{3}[A-Z]?\b|\s[A-Z]?\d{2,3}[ -]+(?:000[ -]+)?\d{3}[A-Z]?\b|\s(?:[A-Z]\d\d|\d{3})(?:000)?\d{3}[A-Z]?\b)/gi
 const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)].map((m) => upper(m[1] + '   ').padEnd(6) + upper(m[2]))))
 
 // A title is a line, or two, of its own, in any case, or what the deed calls itself: "This Modification of Security Deed".
@@ -306,16 +308,18 @@ const CHANGE = '(?:RENEWAL|EXTENSION|MODIFICATION)(?:(?:,? (?:AND|&)|,) (?:RENEW
 const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION|SUPPLEMENT)'
 const LINK = '(?:to|of|a|an|the|by|in|is|on|any|such|or|and|pursuant|for|from|this|that|with|under)'
 const CHANGED = '(?:(?!' + LINK + '\\b)[A-Z][\\w&\'’-]* ){0,3}?(?:' + EARLIER + " (?:(?:OF|TO) (?:(?!RENTS|LEASES|RIGHTS|THIS)[A-Z&'’]+ ){0,6}?" + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" +
-  DEED + ' (?:MODIFICATION|AMENDMENT|ASSIGNMENT)(?: AGREEMENT)?|(?:' + CHANGE + '|SUBORDINATION|AMENDMENT) ?AGREEMENT(?: (?:OF|TO) (?:[A-Z]+ ){0,3}?' + DEED + ')?|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)'
-const CHANGE_LINE = new RegExp('^\\W*' + CHANGED + '(?:\\W*$| ?(?:[(,#–-]|AND\\b|NO\\b).{0,60}$)', 'i')
-const CHANGE_SELF = new RegExp('\\bTHIS ' + CHANGED + '\\b', 'i')
+  DEED + ' (?:MODIFICATION|AMENDMENT)(?: AGREEMENT)?|(?:' + CHANGE + '|SUBORDINATION|AMENDMENT) ?AGREEMENT(?: (?:OF|TO) (?:[A-Z]+ ){0,3}?' + DEED + ')?|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)'
+const CHANGE_LINE = new RegExp('^\\W*(?:' + CHANGED + '|' + DEED + ' ASSIGNMENT(?: AGREEMENT)?)(?:\\W*$| ?(?:[(,#–-]|AND\\b|NO\\b).{0,60}$)', 'i')
+const CHANGE_SELF = new RegExp('\\bTHIS ' + CHANGED + '\\b(?!(?: AGREEMENT)? RIDER)', 'i')
 const OTHER_LINE = /^\W*(?:[A-Z]+ ){0,2}?(?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED\W*$/i
 const LOAN_LINE = new RegExp('^\\W*(?:[A-Z]+ ){0,4}?' + DEED + '\\b', 'i')
+// Riders and the assignment of rents belong to a new loan.
+const NO_TITLE = /^\W*ASSIGNMENT OF (?:THE |ALL )?(?:RENTS|LEASES)\b|\bRIDERS?\W*$/i
 // The line before must not lead into it, "pursuant to a", and the next one must not go on, "ASSIGNMENT / OF RENTS".
 const titled = (page, re) => {
   const lines = plain(page).split('\n').map(text).filter(Boolean)
   const leads = new RegExp('(?:,|\\b' + LINK + ')$', 'i')
-  return lines.some((_, i) => !leads.test(lines[i - 1] ?? '') && [1, 2].some((n) => re.test(lines.slice(i, i + n).join(' ')) && !/^OF\b/i.test(lines[i + n] ?? '')))
+  return lines.some((_, i) => !leads.test(lines[i - 1] ?? '') && [1, 2].some((n) => re.test(lines.slice(i, i + n).join(' ')) && !lines.slice(i, i + n).some((line) => NO_TITLE.test(line)) && !/^OF\b/i.test(lines[i + n] ?? '')))
 }
 
 const RENEWS = /\b(?:in (?:\w+ )?|(?:is|are|being|given|made) (?:\w+ ){0,4}?)(?:renewal|extension|modification|consolidation)s?\b(?! of credit)|\b(?:renews|extends|modifies|amends|rearranges|consolidates|to (?:renew|rearrange|consolidate)|(?:given|made|executed) to (?:\w+ ){0,3}?(?:extend|modify|amend))\b/i
@@ -326,10 +330,10 @@ const EARLIER_DEBT = /\b(?:prior|previous|earlier|existing|refinanc\w*)\b(?! (?:
 // "Recorded 10/22/2021 BK 10444 PG 394-406" is a reference to another deed, and so is a book after words that lead to one.
 const RECORDED = /\bRecorded\W{0,3}:(?=.{0,40}?\b(\d\d?\/\d\d?\/\d{4})\b)(?=.{0,60}?\d\d?:\d\d)/gi
 const BOOK = /\b(?:BK\s*)?(\d{5})\s*P[GA]\s*(\d+)\s*-\s*(\d+)/gi
-const LEADS_TO = /^(?:refi\w*|refer\w*|cross|see|re|book|deed|debt|instrument|modif\w*|amend\w*|assign\w*|correct\w*|releas\w*|cancel\w*|recorded|re-?record\w*)$/i
+const LEADS_TO = /^(?:refi\w*|refer\w*|cross|see|re|book|deed|debt|instrument|modif\w*|amend\w*|assign\w*|correct\w*|releas\w*|cancel\w*|recorded|rerecord\w*)$/i
 function isReference(before) {
-  const words = before.split(/[^\w/-]+/).filter((w) => /\w/.test(w))
-  while (words.length && /^(?:of|in|at|to|by|the|from|on|as|and|bk|p[ga]|[\d/-]+)$/i.test(words.at(-1))) words.pop()
+  const words = before.replace(/\bre-(?=record)/gi, 're').split(/[^\w/]+/).filter(Boolean)
+  while (words.length && /^(?:of|in|at|to|by|the|from|on|as|[\d/]+)$/i.test(words.at(-1))) words.pop()
   return LEADS_TO.test(words.at(-1) ?? '')
 }
 function recordings(page) {

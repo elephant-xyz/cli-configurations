@@ -99,6 +99,11 @@ test('an unclear address is left out and the rest is published', async () => {
     assert.equal(f.loan.property_address_as_written, null)
     assert.equal(f.loan.loan_amount, 374155)
   }
+  // Two houses in either reading speak against the address, also where that reading loses the caption.
+  for (const two of ['100 and 102 Sample Oak Drive', '100 Sample Oak Drive & 102 Sample Oak Drive']) for (const end of ['("Property Address")', 'x']) {
+    const other = PLACE.replace('100 Sample Oak Drive', two).replace(/\("Prop.*/, end)
+    for (const place of [[PLACE, other], [other, PLACE]]) assert.equal((await deed({ place })).normalized_address, undefined, String(place))
+  }
   // One engine loses the caption behind the clause.
   assert.ok((await deed({ place: [PLACE, PLACE.replace('("Property Address"); [Zip Code] TO', 'IạProperty T0')] })).normalized_address)
 })
@@ -207,7 +212,8 @@ test('lender, dates and parcel need two readings that agree', async () => {
   const lender = async (...names) => (await deed({ note: names.map((n) => NOTE.replace('"Lender" is Sample Lending, LLC', n)) })).loan.lender_name
   assert.equal(await lender('"Lendert is Sample Lending, LIC', '"Lender\' is Sample Lending, LLC'), 'SAMPLE LENDING, LLC')
   assert.equal(await lender('"Lender" is Sample Lending, Inc.'), 'SAMPLE LENDING, INC.')
-  assert.equal(await lender('"Lender" is Sample Bank, a Georgia corporation'), 'SAMPLE BANK')
+  for (const form of ['a Georgia corporation', 'a North Carolina limited liability company', 'a District of Columbia limited liability company', 'a national banking association'])
+    assert.equal(await lender('"Lender" is Sample Bank, ' + form + ' organized and existing under the laws of its state'), 'SAMPLE BANK', form)
   assert.equal(await lender('"Lender" is Sample Lending LLC, a California Limited Liability Company'), 'SAMPLE LENDING LLC')
   assert.equal(await lender('"Lender" is Sample Lending, LLC', '"Lender" is Other Lending, LLC'), null)
   assert.equal((await deed({ note: NOTE.replace('December 14, 2026', 'December 142026') })).loan.note_date, null)
@@ -243,7 +249,7 @@ test('writes a parcel number as the County group does', async () => {
     ['Map and Parcel Identification Information (if applicable): 251 137 Original', '251   137'], ['Parcel ID Number(s): 107 164 which', '107   164'], ['Map and Parcel ID No(s).: 063 271 5. Original', '063   271'],
     ['Real Property tax identification number is 106 759. ', '106   759'],
     ['Parcel ID: 194 032A Loan', '194   032A'], ['PIN: 194-000-032a Loan', '194   032A'], ['PIN: 105 638\nORIGINAL', '105   638'],
-    ['Parcel ID: 194 032 A Loan', undefined], ['Parcel ID: 194 032AB', undefined], ['Parcel ID: 243 170\n205 115', undefined], ['Parcel ID: 243 170\n205-000-115', undefined], ['PIN: 243170\n205115', undefined], ['PIN: 243170\nORIGINAL', '243   170'], ['Parcel ID: 194 032A, 194 033', undefined],
+    ['Parcel ID: 194 032 A Loan', undefined], ['Parcel ID: 194 032AB', undefined], ['Parcel ID: 243 170\n205 115', undefined], ['Parcel ID: 243 170\n205-000-115', undefined], ['PIN: 243170\n205115', undefined], ['PIN: 243000170 205000115', undefined], ['PIN: 243000170, 205000115', undefined], ['PIN: 243000170 ORIGINAL', '243   170'], ['PIN: 243170\nORIGINAL', '243   170'], ['Parcel ID: 194 032A, 194 033', undefined],
     ['APN #: 25-431 ORIGINAL', undefined], ['Parcel ID: 243 170, 205 115', undefined], ['Parcel ID Number(s): 190 022 & 190 021', undefined], ['Parcel Identification: C18-026 & 173-011', undefined], ['Parcel ID: 105 1090', undefined], ['PIN: 105 638 APN: 105 639', undefined]])
     assert.equal(await parcel(label), expected, label)
 })
@@ -260,9 +266,10 @@ test('refuses a scan of another recording', async () => {
     STAMP + STAMP.replace('12/23/2026', '12/24/2026').replace('BK 12015', 'BK 12016'),
     // The date and the book must belong together.
     CLERK + 'BK 11942 PG 207 - 226 ' + CLERK.replace('12/23/2026', '8/24/2026') + 'BK 12015 PG 101 - 120 ',
-    CLERK + 'Correction of deed BK 12015 PG 101 - 120 ', CLERK + 'Cross Reference: BK 12015 PG 101 - 120 ', [STAMP, STAMP.replace('12015', '11942')]])
+    CLERK + 'Correction of deed BK 12015 PG 101 - 120 ', CLERK + 'Cross Reference: BK 12015 PG 101 - 120 ', CLERK + 'Cross-Reference: BK 12015 PG 101 - 120 BK 12999 PG 200 - 219 ', [STAMP, STAMP.replace('12015', '11942')]])
     assert.equal(await deed({ stamp }), other, String(stamp))
   assert.equal(await run([STAMP + COVER, NOTE], { count: 21 }), other)
+  assert.equal((await run([CLERK + 'Cross-Reference: BK 12015 PG 101 - 120 BK 12999 PG 200 - 219 ' + COVER, NOTE], { name: 'sd-12999-200-20-20261223' })).loan.loan_identifier, '13117:12999/200')
 })
 
 test('a long list of references does not stop the script', async () => {
@@ -301,7 +308,8 @@ test('the title decides what the document is', async () => {
   const kind = async (...pages) => { const r = await run([[].concat(pages[0]).map((t) => STAMP + t), ...pages.slice(1)]); return typeof r === 'string' ? r : 'loan' }
   for (const title of ['SECURITY DEED AND ASSIGNMENT OF RENTS', 'Corrective Deed to Secure Debt', 'GEORGIA DEED OF TRUST', 'SECURITY DEED\nThe amount includes any additional advance pursuant to a loan modification',
     'SECURITY DEED\nINTANGIBLE TAX PAID PURSUANT TO A SECURITY DEED MODIFICATION AGREEMENT', 'SECURITY DEED\nINTANGIBLE TAX PAID PURSUANT TO A\nSECURITY DEED MODIFICATION AGREEMENT',
-    'SECURITY DEED\nTRANSFER OF RIGHTS IN THE PROPERTY\nThis Security Instrument secures', 'SECURITY DEED\nWARRANTY DEED', 'SECURITY DEED\nASSIGNMENT\nOF RENTS', 'SECURITY DEED\nBorrower agrees as follows.\nAssignment.'])
+    'SECURITY DEED\nTRANSFER OF RIGHTS IN THE PROPERTY\nThis Security Instrument secures', 'SECURITY DEED\nWARRANTY DEED', 'SECURITY DEED\nThe following riders are attached to this Security Instrument\nAssignment of Rents Rider', 'SECURITY DEED\nThis Security Instrument\nAssignment of Leases and Rents', 'SECURITY DEED\nLoan Modification Agreement Rider', 'SECURITY DEED\nattached to this Security Instrument\nModification Agreement Rider',
+    'SECURITY DEED\nASSIGNMENT\nOF RENTS', 'SECURITY DEED\nBorrower agrees as follows.\nAssignment.'])
     assert.equal(await kind(title, NOTE), 'loan', title)
   for (const title of ['LOAN MODIFICATION AGREEMENT', 'ASSIGNMENT OF SECURITY DEED', 'Modification of Security Deed', 'Loan Modification Agreement', 'SECURITY DEED COVER PAGE\nmodification of security deed', 'SECURITY DEED COVER PAGE\nTRANSFER OF SECURITY DEED', 'MODIFICATION OF\nSECURITY DEED', 'This Modification of Security Deed is made', ['LOAN MODIFICATION AGREEMENT', 'L0AN M0DIFICATION AGREEMENT']]) assert.equal(await kind(title, NOTE), 'skip NOT_A_NEW_LOAN', String(title))
   assert.equal(await kind("SECURITY DEED COVER PAGE pursuant to O.C.G.A. 44-14-63", 'x', 'Loan Modification Agreement'), 'skip NOT_A_NEW_LOAN')
