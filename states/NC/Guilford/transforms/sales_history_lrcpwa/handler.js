@@ -56,8 +56,6 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
       detail.multiValueQueryString?.ParcelId?.[0] !== p.id ||
       rows.length !== 1 ||
       p.formattedPin !== rows[0].formattedPin ||
-      rows[0].isPending ||
-      rows[0].hasNonMappedParcels ||
       p.reid !== rows[0].reid ||
       rows[0].id !== p.id ||
       search.totalCount !== search.results.length ||
@@ -78,69 +76,47 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     !/^\d{10}-\d{3}$/.test(id) || !matchesPin(p.formattedPin, id) ||
     typeof p.id !== 'string' || !/^\d+$/.test(p.id) ||
     typeof p.reid !== 'string' || !/^\d+$/.test(p.reid) ||
-    p.parcelId !== p.reid ||
-    p.physicalAddressState !== 'NC' ||
-    !/^[1-9]\d*[A-Z]?$/.test(p.physicalAddressStreetNumber) ||
-    !/[A-Z]/.test(clean(p.physicalAddressStreetName)) ||
-    [p.physicalAddressStreetName, p.physicalAddressCity].some(
-      (v) =>
-        /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/.test(
-          clean(v),
-        ),
-    ) ||
-    // The county has no city or ZIP yet for some new streets.
-    (p.physicalAddressCity && !/[A-Z]/.test(clean(p.physicalAddressCity))) ||
-    p.physicalAddressZip === '00000' ||
-    (p.physicalAddressPlus && !/^\d{4}$/.test(p.physicalAddressPlus)) ||
-    (p.physicalAddressZip && !/^\d{5}$/.test(p.physicalAddressZip)) ||
-    p.isPending ||
-    p.nonMappedParcels?.length
-  )
-    throw invalidSourceRecord;
+    p.parcelId !== p.reid
+  ) throw invalidSourceRecord
+  // A part of the address that is missing, unclear or contradicted by the printed line stays null. `validate` decides.
   const locality =
     [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].filter(Boolean).join(' ') +
     (p.physicalAddressPlus ? '-' + p.physicalAddressPlus : '')
-  if (clean(p.propertyAddress2) !== clean(locality)) throw invalidSourceRecord
+  const placed = clean(p.propertyAddress2) === clean(locality)
   const number = p.physicalAddressStreetNumber
-  const road = [
+  const name = clean(p.physicalAddressStreetName)
+  // A unit, or a code such as ZZ or R1 that tells a lot without a house number
+  // of its own from the parcel next to it. Keep either as printed. A word such
+  // as OPEN (space) or NEAR is neither.
+  const misc = p.physicalAddressStreetMisc
+  const baseStreet = clean([
+    number,
     p.physicalAddressDirectionPrefix,
-    p.physicalAddressStreetName,
+    name,
     p.physicalAddressStreetType,
     p.physicalAddressDirectionSuffix,
-  ].filter(Boolean).join(' ')
-  const misc = p.physicalAddressStreetMisc
-  // NCPTS prints a bare designator last on the property line but immediately
-  // after the house number on both location lines. Require all three to agree.
-  // It is a unit, or a code such as ZZ or R1 that tells a lot without a house
-  // number of its own from the parcel next to it. Keep either as printed. A word
-  // such as OPEN (space) or NEAR is neither.
-  const bare = /^[A-Z0-9-]+$/.test(misc || '')
-  const baseStreet = clean(number + ' ' + road)
+  ].filter(Boolean).join(' '))
   const street = clean([baseStreet, misc].filter(Boolean).join(' '))
-  const location = bare ? clean(number + ' ' + misc + ' ' + road) : street
-  if (
-    street !== clean(p.propertyAddress1) ||
-    location !== clean(p.locationAddress) ||
-    location !== clean(p.formattedPhysicalAddress) ||
-    // A parcel can hold several buildings with addresses of their own.
-    (p.buildings.some(b => b.address) &&
-      !p.buildings.some(b => [street, baseStreet].includes(clean(b.address)))) ||
-    (misc && !bare && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(misc))
-  )
-    throw invalidSourceRecord
+  const unknown =
+    /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/
+  const printed = street === clean(p.propertyAddress1)
+  // GUILFORD alone is the county, GUILFORD AVE is a street.
+  const known = printed && /[A-Z]/.test(name) && !unknown.test(clean([name, p.physicalAddressStreetType].filter(Boolean).join(' ')))
+  const city = clean(p.physicalAddressCity)
   const address = {
-    street_number: String(p.physicalAddressStreetNumber),
-    ...streetParts(p.physicalAddressStreetName, p.physicalAddressDirectionPrefix),
-    street_post_directional_text: p.physicalAddressDirectionSuffix || null,
-    street_suffix_type: title(p.physicalAddressStreetType),
+    street_number: printed && /^[1-9]/.test(number) ? String(number) : null,
+    ...(known ? streetParts(name, p.physicalAddressDirectionPrefix) : { street_name: null, street_pre_directional_text: null }),
+    street_post_directional_text: (known && p.physicalAddressDirectionSuffix) || null,
+    street_suffix_type: known ? title(p.physicalAddressStreetType) : null,
     route_number: null,
-    unit_identifier: (!/^[A-Z]{4,}$/.test(misc || '') && misc?.replace(/^(UNIT |APT |#)/, '')) || null,
-    city_name: clean(p.physicalAddressCity) || null,
+    unit_identifier: (printed && !/^[A-Z]{4,}$/.test(misc || '') && misc?.replace(/^(UNIT |APT |#)/, '')) || null,
+    // The county has no city or ZIP yet for some new streets.
+    city_name: placed && /[A-Z]/.test(city) && !unknown.test(city) ? city : null,
     county_name: 'Guilford',
     state_code: 'NC',
     country_code: 'US',
-    postal_code: p.physicalAddressZip || null,
-    plus_four_postal_code: p.physicalAddressPlus || null,
+    postal_code: placed && /^(?!00000)\d{5}$/.test(p.physicalAddressZip) ? p.physicalAddressZip : null,
+    plus_four_postal_code: placed && /^\d{4}$/.test(p.physicalAddressPlus) ? p.physicalAddressPlus : null,
   }
   await entity('normalized_address', address)
   if (legacy) await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
@@ -233,7 +209,7 @@ async function mapPreparedRecord(helpers) {
   await property(ctx)
   const { p, entity, link } = ctx
   const rows = transfers(p)
-  if (!rows.length) throw invalidSourceRecord;
+  if (!rows.length) throw noPublishedTransfer
   for (const [i, t] of rows.entries()) {
     const name = await entity(
       'sales_history',
@@ -250,6 +226,7 @@ async function mapPreparedRecord(helpers) {
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
+const noPublishedTransfer = Symbol("noPublishedTransfer")
 
 
 export async function handler(context) {
@@ -272,6 +249,7 @@ export async function handler(context) {
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
+    if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')
     throw error
   }
   for (const [method, args] of pending) await context[method](...args)
