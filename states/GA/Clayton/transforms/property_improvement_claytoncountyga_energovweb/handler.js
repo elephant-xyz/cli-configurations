@@ -28,8 +28,53 @@ const longForms = {
   STREET: 'St', ROAD: 'Rd', PLACE: 'Pl', DRIVE: 'Dr', TRACE: 'Trce', CIRCLE: 'Cir', AVENUE: 'Ave', COURT: 'Ct',
   LANE: 'Ln', BOULEVARD: 'Blvd', TRAIL: 'Trl', PARKWAY: 'Pkwy', HIGHWAY: 'Hwy', TERRACE: 'Ter',
 }
+const streetTypeOf = (word) => longForms[word] ?? (suffixes.has(title(word)) ? title(word) : null)
+const directions = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', 'NORTH EAST': 'NE', 'NORTH WEST': 'NW', 'SOUTH EAST': 'SE', 'SOUTH WEST': 'SW' }
+// A unit at the end of a street line. SHELTER RD is a street: a street type is no unit.
+function unitOf(street) {
+  const unit = / (?:(APT|STE|SUITE|UNIT|BLDG|BUILDING|LOT|SHELTER|UTIL)\.? (?:# ?)?|# ?)([^ #]+)$/.exec(street)
+  return unit && !(unit[1] && streetTypeOf(unit[2])) ? unit : null
+}
+// Permits from before 2021 have the whole street line in the first field.
+// Their other fields are empty or repeat a part of that line.
+function separate(a) {
+  const line = upper(a.AddressLine1)
+  const parts = /^(0|[1-9]\d*[A-Z]?) (.+)$/.exec(line)
+  if (!parts || !['', line].includes(upper(a.AddressLine2))) return a
+  let street = parts[2].replace(/\b([A-Z]+) OR \1S\b/, '$1')
+  let unit = upper(a.UnitOrSuite)
+  const named = unitOf(street)
+  if (named) {
+    if (unit && unit.replace(/^# ?/, '') !== named[2]) throw invalidSourceRecord
+    street = street.slice(0, named.index)
+    unit = [named[1], named[2]].filter(Boolean).join(' ')
+  }
+  const building = /^BLDG \S+$/.exec(upper(a.AddressLine3))?.[0]
+  // Two units or buildings in one address, or a unit that already has a label: do not guess.
+  if (street.includes('#') || unitOf(street) || (building && (named || /[ #]/.test(unit))))
+    throw invalidSourceRecord
+  if (clean(a.StreetType) && upper(a.StreetType) !== named?.[1]) throw invalidSourceRecord
+  const pre = upper(a.PreDirection)
+  let post = upper(a.PostDirection)
+  if ((pre && !street.startsWith(pre + ' ')) || (post && !street.endsWith(' ' + post))) throw invalidSourceRecord
+  const words = street.slice(pre && pre.length + 1, post ? -post.length - 1 : undefined).split(' ')
+  if (words.length === 1 && /^[NS]?[EW]?$/.test(words[0])) throw invalidSourceRecord
+  if (!post && words.length > 2 && /^[NS]?[EW]$|^[NS]$/.test(words.at(-1)) && (streetTypeOf(words.at(-2)) || /^\d+$/.test(words.at(-2))))
+    post = words.pop()
+  return {
+    ...a,
+    AddressLine1: parts[1],
+    PreDirection: directions[pre] ?? pre,
+    StreetType: words.length > 1 && streetTypeOf(words.at(-1)) ? words.pop() : '',
+    AddressLine2: words.join(' '),
+    PostDirection: directions[post] ?? post,
+    UnitOrSuite: building ? building + (unit && ' UNIT ' + unit) : unit,
+    AddressLine3: building ? '' : a.AddressLine3,
+  }
+}
 function address(r) {
-  const a = r.MainAddressInfo
+  const printed = r.MainAddressInfo
+  const a = printed && separate(printed)
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
   if (
     !a ||
@@ -53,15 +98,16 @@ function address(r) {
   )
     throw invalidSourceRecord;
   const line = [
-    a.AddressLine1,
-    a.PreDirection,
-    a.AddressLine2,
-    a.StreetType,
-    a.PostDirection,
-    a.UnitOrSuite,
-    a.City,
-    a.State,
-    a.PostalCode,
+    printed.AddressLine1,
+    printed.PreDirection,
+    printed.AddressLine2,
+    printed.StreetType,
+    printed.PostDirection,
+    printed.UnitOrSuite,
+    printed.AddressLine3,
+    printed.City,
+    printed.State,
+    printed.PostalCode,
   ].join(' ')
   // The printed address labels the unit. The address fields do not.
   if (norm(upper(r.MainAddress).replace(/ UNIT\/SUITE: /, ' ')) !== norm(line)) throw invalidSourceRecord
