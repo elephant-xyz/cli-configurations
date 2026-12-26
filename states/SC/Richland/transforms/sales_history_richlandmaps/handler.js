@@ -18,9 +18,10 @@ function street(s) {
     .replace(/\./g, '')
     .replace(/\b[A-Z]+$/, (w) => words[w] || w)
 }
-function address(line, city, state, zip) {
-  const parts = street(line).split(' ')
-  const number = parts.shift()
+// The number is null for land that has only a street. Returns null for an unclear address.
+function address(number, line, city, state, zip) {
+  const [, base, unit] = clean(line).match(/^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)| ?#)(?: ?([A-Z0-9-]+))?)?$/)
+  const parts = street(base).split(' ')
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 2 && direction.test(parts[0]) ? parts.shift() : null
   const post = parts.length > 1 && direction.test(parts.at(-1)) ? parts.pop() : null
@@ -29,27 +30,28 @@ function address(line, city, state, zip) {
       .split(' ')
       .find((v) => v.toUpperCase() === parts.at(-1))
   if (suffix) parts.pop()
+  const name = parts.join(' ')
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
-    !parts.length ||
-    !/[A-Z]/.test(parts.join(' ')) ||
-    !/^[A-Z0-9 '\-]+$/.test(parts.join(' ')) ||
-    /\b(?:APT|STE|UNIT|SUITE)\b|#/.test(line) ||
-    !/^[A-Z '\-]+$/.test(city) ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9 '\-]+$/.test(name) ||
+    /\b(?:APT|STE|UNIT|SUITE)\b/.test(name) ||
+    /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
+    (number === null && /^(?:OFF|REAR|NEAR|END|CORNER|COR)\b/.test(name)) ||
+    !/^[A-Z][A-Z '\-]*$/.test(city) ||
     !/^\d{5}(-\d{4})?$/.test(zip)
   )
-    throw invalidSourceRecord;
+    return null
   return {
     country_code: 'US',
     state_code: state,
     city_name: city,
     street_number: number,
-    street_name: parts.join(' '),
+    street_name: name,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     street_suffix_type: suffix ?? null,
     route_number: null,
-    unit_identifier: null,
+    unit_identifier: unit ?? null,
     postal_code: zip.slice(0, 5),
     plus_four_postal_code: zip.slice(6) || null,
   }
@@ -87,25 +89,29 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // GIS supplies the city/ZIP in its situs slug. Never borrow mailing locality.
-  const slug = clean(field('Zillow_Addr')).match(/^(\d+[A-Z]?)-(.+?)-([A-Z '\-]+)-SC-(\d{5})$/)
+  // Land without a house number has no number, 0 or a side of the street ("E/S").
+  const number = clean(field('Address_Nu'))
+  const line = [field('Address_Di'), field('Address_Na')].filter(Boolean).join(' ')
+  const prefix = clean([number, field('Address_Di'), field('Address_Na')].filter(Boolean).join('-')) + '-'
+  const slug = clean(field('Zillow_Addr'))
+  const place = slug.startsWith(prefix) && slug.slice(prefix.length).match(/^([A-Z '\-]+)-SC-(\d{5})$/)
   if (
-    !slug ||
-    slug[1] !== field('Address_Nu') ||
-    !Number.parseInt(slug[1], 10) ||
+    !place ||
+    !/^(?:0*|(?:N|S|E|W|NE|NW|SE|SW)\/S|0*[1-9]\d*[A-Z]?)$/.test(number) ||
     !field('Address_Na') ||
     /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(
-      site + ' ' + slug[3],
+      site + ' ' + place[1],
     ) ||
-    !/^[A-Z][A-Z '\-]*$/.test(slug[3]) ||
     /\b(?:NA|UNNAMED|NOT ASSIGNED|NO NAME|NO SITUS|REDACTED|WITHHELD|ADDRESS UNKNOWN)\b/.test(
-      site + ' ' + slug[3],
+      site + ' ' + place[1],
     ) ||
-    /^(00000|99999)$/.test(slug[4]) ||
-    street(slug[1] + ' ' + slug[2]) !== site ||
-    street([field('Address_Nu'), field('Address_Di'), field('Address_Na')].join(' ')) !== site
+    /^(00000|99999)$/.test(place[2]) ||
+    street(number + ' ' + line) !== site
   )
     throw invalidSourceRecord;
-  const situs = { ...address(site, slug[3], 'SC', slug[4]), county_name: 'Richland' }
+  const parsed = address(/[1-9]/.test(number) ? number : null, line, place[1], 'SC', place[2])
+  if (!parsed) throw invalidSourceRecord;
+  const situs = { ...parsed, county_name: 'Richland' }
   const parcelSource = await source('parcel')
   await emit('normalized_address', 'normalized_address', situs, parcelSource)
   const legal =

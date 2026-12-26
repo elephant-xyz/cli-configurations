@@ -136,7 +136,7 @@ export async function fetch({ input, params, tools }) {
   )
     throw Error('Missing or conflicting listed permit')
   // Preserve the public tenant routing headers alongside the unmodified response.
-  await tools.capture.save('permit-' + row.CaseId, {
+  await tools.capture.save('permit-' + row.CaseId.toLowerCase(), {
     ...response,
     request: { ...response.request, headers: { ...response.request.headers, ...headers } },
   })

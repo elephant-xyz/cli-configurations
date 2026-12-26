@@ -4,52 +4,60 @@ function address(row) {
   if (
     a?.AddressTypeName !== 'Site Address' ||
     a.IsMain !== true ||
-    a.StateName !== 'SC' ||
+    !/^(?:SC)?$/.test(clean(a.StateName)) ||
     a.CountryTypeName !== 'US' ||
     a.POBox ||
     a.RuralRoute
   )
     throw invalidSourceRecord;
-  const number = clean(a.AddressLine1),
+  let number = clean(a.AddressLine1),
     name = clean(a.AddressLine2),
-    city = clean(a.City)
-  const zip = clean(a.PostalCode),
-    unit = clean(a.UnitOrSuite),
-    qualifier = clean(a.AddressLine3)
-  const dir = /^(N|S|E|W|NE|NW|SE|SW)?$/
+    suffix = clean(a.StreetTypeName),
+    qualifier = clean(a.AddressLine3),
+    unit = clean(a.UnitOrSuite)
   const pre = clean(a.PreDirection),
-    post = clean(a.PostDirection)
-  const suffix = clean(a.StreetTypeName)
+    post = clean(a.PostDirection),
+    city = clean(a.City),
+    zip = clean(a.PostalCode)
+  const line = [number, pre, name, suffix, post, qualifier]
+  const render = (u) => [...line, u, city, clean(a.StateName), zip].filter(Boolean).join(' ')
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    clean(a.FullAddress) !== render(unit) ||
+    clean(row.AddressDisplay) !== render(unit ? 'UNIT: ' + unit : '')
+  )
+    throw invalidSourceRecord;
+  // Some permits have the whole street in the first line: "2474 Millwood Avenue Unit A".
+  const whole = !name && number.match(/^(\d+[A-Z]?) (.+) (STREET|ST|AVENUE|AVE|ROAD|RD|DRIVE|DR|LANE|LN)(?: (UNIT|APT|STE) (\S+))?$/)
+  if (whole) [, number, name, suffix, qualifier = '', unit = ''] = whole
+  number = number.replace(/^(\d+)\.5$/, '$1 1/2')
+  const dir = /^(N|S|E|W|NE|NW|SE|SW)?$/
+  if (
+    !/^[1-9]\d*(?:[A-Z]| 1\/2)?$/.test(number) ||
     !/^[A-Z0-9 '\-]+$/.test(name) ||
     !/[A-Z]/.test(name) ||
-    !/^[A-Z][A-Z '\-]*$/.test(city) ||
-    !/^29\d{3}(-\d{4})?$/.test(zip) ||
+    !/^(?:[A-Z][A-Z '\-]*)?$/.test(city) ||
+    !/^(?:29\d{3}(-\d{4})?)?$/.test(zip) ||
     !dir.test(pre) ||
     !dir.test(post) ||
     !/^[A-Z]*$/.test(suffix) ||
-    (qualifier && (!unit || !/^(APT|UNIT|STE|SUITE|#)$/.test(qualifier))) ||
-    (unit && !/^[A-Z0-9][A-Z0-9-]*$/.test(unit)) ||
+    (qualifier && (!unit || !/^(?:[A-Z]+|#)$/.test(qualifier))) ||
+    (unit && !/^[A-Z0-9](?:[A-Z0-9 &\/-]*[A-Z0-9])?$/.test(unit)) ||
     /\b(UNKNOWN|TBD|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|NO ADDRESS|NOT AVAILABLE)\b/.test(
       [name, city, unit].join(' '),
     ) ||
     /\b(APT|UNIT|STE|SUITE)\b/.test(name)
   )
     throw invalidSourceRecord;
-  const line = [number, pre, name, suffix, post, qualifier]
-  const render = (u) => [...line, u, city, 'SC', zip].filter(Boolean).join(' ')
-  if (
-    clean(a.FullAddress) !== render(unit) ||
-    clean(row.AddressDisplay) !== render(unit ? 'UNIT: ' + unit : '')
-  )
-    throw invalidSourceRecord;
+  // A building, garage or floor is not an apartment: keep the word ("BLDG 20").
+  if (qualifier && !/^(?:APT|UNIT|STE|SUITES?|#)$/.test(qualifier)) unit = qualifier + ' ' + unit
+  suffix =
+    { STREET: 'ST', AVENUE: 'AVE', ROAD: 'RD', DRIVE: 'DR', LANE: 'LN', TRAIL: 'TRL', TRC: 'TRCE' }[suffix] ?? suffix
   return {
     country_code: 'US',
     state_code: 'SC',
     county_name: 'Richland',
-    city_name: city,
-    postal_code: zip.slice(0, 5),
+    city_name: city || null,
+    postal_code: zip.slice(0, 5) || null,
     plus_four_postal_code: zip.slice(6) || null,
     street_number: number,
     street_name: name,
@@ -116,19 +124,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     row.CaseNumber !== query.Keyword ||
     !/^[A-Z0-9]+(?:-[A-Z0-9]+)+$/.test(row.CaseNumber) ||
     row.CaseId !== input.captures.request_identifier ||
-    capture.name !== 'permit-' + row.CaseId ||
+    capture.name !== 'permit-' + row.CaseId.toLowerCase() ||
     !/^R?\d{5}-\d{2}-\d{2}[A-Z]?$/.test(row.MainParcel) ||
     /^R?00000-00-00$/.test(row.MainParcel)
   )
     throw invalidSourceRecord;
   const site = address(row)
-  const issued = date(row.IssueDate),
-    applied = date(row.ApplyDate)
-  const completed = date(row.CompleteDate),
-    final = date(row.FinalDate),
-    closed = date(row.ClosedDate)
-  if (!issued || (applied && applied > issued) || [completed, final, closed].some((d) => d && d < issued))
-    throw Error('Missing or conflicting permit dates')
+  const issued = date(row.IssueDate)
+  if (!issued) throw invalidSourceRecord;
+  // Leave out a date that contradicts the issue date.
+  const applied = [date(row.ApplyDate)].find((d) => d && d <= issued) ?? null
+  const [completed, closed] = [row.CompleteDate, row.ClosedDate].map((d) => (date(d) >= issued ? date(d) : null))
   const work = clean(row.CaseWorkclass)
   const improvement = {
     permit_number: row.CaseNumber,

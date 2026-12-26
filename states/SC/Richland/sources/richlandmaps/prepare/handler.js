@@ -6,24 +6,6 @@ function parcelId(value) {
   return 'R' + m.slice(1).join('-')
 }
 
-const clean = (s) => s.trim().toUpperCase().replace(/\s+/g, ' ')
-function street(s) {
-  const words = {
-    STREET: 'ST',
-    ROAD: 'RD',
-    AVENUE: 'AVE',
-    DRIVE: 'DR',
-    LANE: 'LN',
-    COURT: 'CT',
-    BOULEVARD: 'BLVD',
-    CIRCLE: 'CIR',
-    TRAIL: 'TRL',
-    PLACE: 'PL',
-  }
-  return clean(s)
-    .replace(/\./g, '')
-    .replace(/\b[A-Z]+$/, (w) => words[w] || w)
-}
 async function acquireParcel({ input, tools }) {
   if (!input || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'parcel_id'))
     throw Error('Expected only parcel_id')
@@ -37,24 +19,9 @@ async function acquireParcel({ input, tools }) {
     if (el.length > 1) throw Error('Ambiguous GIS field ' + k)
     return el.text().trim()
   }
-  const site = street(field('Address'))
-  if (field('TMS') !== id || field('OptedOut') !== '0' || !site || !field('Address_Nu'))
-    throw Error('Missing, restricted or mismatched parcel')
-  const slug = clean(field('Zillow_Addr')).match(/^(\d+[A-Z]?)-(.+?)-([A-Z '\-]+)-SC-(\d{5})$/)
-  if (
-    !slug ||
-    slug[1] !== field('Address_Nu') ||
-    !Number.parseInt(slug[1], 10) ||
-    !field('Address_Na') ||
-    street(slug[1] + ' ' + slug[2]) !== site ||
-    street([field('Address_Nu'), field('Address_Di'), field('Address_Na')].join(' ')) !== site ||
-    /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(
-      site + ' ' + slug[3],
-    ) ||
-    !/[A-Z]/.test(slug[3]) ||
-    /^(00000|99999)$/.test(slug[4])
-  )
-    throw Error('Missing or inconsistent GIS situs')
+  if (field('TMS') !== id || !field('GID')) throw Error('Missing or mismatched parcel')
+  // The owner opted out of publication. The page then hides the owner and the values.
+  if (field('OptedOut') !== '0') throw Error('Restricted parcel')
   await tools.capture.save('parcel', gis)
   const layer = await tools.http.get(
     'https://richlandmaps.com/apps/api/layers/GetParcels.php?geomtype=none&addwkt=1&addcentroid=1&where=tms%3D' +
@@ -65,9 +32,7 @@ async function acquireParcel({ input, tools }) {
   if (
     rows?.length !== 1 ||
     rows[0].TMS !== id ||
-    !field('GID') ||
     rows[0].gid !== field('GID') ||
-    street(rows[0].Situs) !== site ||
     rows[0].optedout !== 'false'
   )
     throw Error('Ambiguous or conflicting GIS layer')

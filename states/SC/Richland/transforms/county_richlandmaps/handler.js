@@ -1,5 +1,6 @@
 import { load } from 'cheerio'
 
+const amount = (s) => Number(String(s ?? '').replace(/,/g, ''))
 const clean = (s) => s.trim().toUpperCase().replace(/\s+/g, ' ')
 function street(s) {
   const words = {
@@ -18,9 +19,10 @@ function street(s) {
     .replace(/\./g, '')
     .replace(/\b[A-Z]+$/, (w) => words[w] || w)
 }
-function address(line, city, state, zip) {
-  const parts = street(line).split(' ')
-  const number = parts.shift()
+// The number is null for land that has only a street. Returns null for an unclear address.
+function address(number, line, city, state, zip) {
+  const [, base, unit] = clean(line).match(/^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)| ?#)(?: ?([A-Z0-9-]+))?)?$/)
+  const parts = street(base).split(' ')
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 2 && direction.test(parts[0]) ? parts.shift() : null
   const post = parts.length > 1 && direction.test(parts.at(-1)) ? parts.pop() : null
@@ -29,27 +31,28 @@ function address(line, city, state, zip) {
       .split(' ')
       .find((v) => v.toUpperCase() === parts.at(-1))
   if (suffix) parts.pop()
+  const name = parts.join(' ')
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
-    !parts.length ||
-    !/[A-Z]/.test(parts.join(' ')) ||
-    !/^[A-Z0-9 '\-]+$/.test(parts.join(' ')) ||
-    /\b(?:APT|STE|UNIT|SUITE)\b|#/.test(line) ||
-    !/^[A-Z '\-]+$/.test(city) ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9 '\-]+$/.test(name) ||
+    /\b(?:APT|STE|UNIT|SUITE)\b/.test(name) ||
+    /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
+    (number === null && /^(?:OFF|REAR|NEAR|END|CORNER|COR)\b/.test(name)) ||
+    !/^[A-Z][A-Z '\-]*$/.test(city) ||
     !/^\d{5}(-\d{4})?$/.test(zip)
   )
-    throw invalidSourceRecord;
+    return null
   return {
     country_code: 'US',
     state_code: state,
     city_name: city,
     street_number: number,
-    street_name: parts.join(' '),
+    street_name: name,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     street_suffix_type: suffix ?? null,
     route_number: null,
-    unit_identifier: null,
+    unit_identifier: unit ?? null,
     postal_code: zip.slice(0, 5),
     plus_four_postal_code: zip.slice(6) || null,
   }
@@ -87,25 +90,29 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // GIS supplies the city/ZIP in its situs slug. Never borrow mailing locality.
-  const slug = clean(field('Zillow_Addr')).match(/^(\d+[A-Z]?)-(.+?)-([A-Z '\-]+)-SC-(\d{5})$/)
+  // Land without a house number has no number, 0 or a side of the street ("E/S").
+  const number = clean(field('Address_Nu'))
+  const line = [field('Address_Di'), field('Address_Na')].filter(Boolean).join(' ')
+  const prefix = clean([number, field('Address_Di'), field('Address_Na')].filter(Boolean).join('-')) + '-'
+  const slug = clean(field('Zillow_Addr'))
+  const place = slug.startsWith(prefix) && slug.slice(prefix.length).match(/^([A-Z '\-]+)-SC-(\d{5})$/)
   if (
-    !slug ||
-    slug[1] !== field('Address_Nu') ||
-    !Number.parseInt(slug[1], 10) ||
+    !place ||
+    !/^(?:0*|(?:N|S|E|W|NE|NW|SE|SW)\/S|0*[1-9]\d*[A-Z]?)$/.test(number) ||
     !field('Address_Na') ||
     /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(
-      site + ' ' + slug[3],
+      site + ' ' + place[1],
     ) ||
-    !/^[A-Z][A-Z '\-]*$/.test(slug[3]) ||
     /\b(?:NA|UNNAMED|NOT ASSIGNED|NO NAME|NO SITUS|REDACTED|WITHHELD|ADDRESS UNKNOWN)\b/.test(
-      site + ' ' + slug[3],
+      site + ' ' + place[1],
     ) ||
-    /^(00000|99999)$/.test(slug[4]) ||
-    street(slug[1] + ' ' + slug[2]) !== site ||
-    street([field('Address_Nu'), field('Address_Di'), field('Address_Na')].join(' ')) !== site
+    /^(00000|99999)$/.test(place[2]) ||
+    street(number + ' ' + line) !== site
   )
     throw invalidSourceRecord;
-  const situs = { ...address(site, slug[3], 'SC', slug[4]), county_name: 'Richland' }
+  const parsed = address(/[1-9]/.test(number) ? number : null, line, place[1], 'SC', place[2])
+  if (!parsed) throw invalidSourceRecord;
+  const situs = { ...parsed, county_name: 'Richland' }
   const parcelSource = await source('parcel')
   await emit('normalized_address', 'normalized_address', situs, parcelSource)
   const legal =
@@ -147,7 +154,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     row.optedout !== 'false' ||
     !field('GID') ||
     row.gid !== field('GID') ||
-    Number(row.Acreage) !== Number(field('Acreage')) ||
+    !(Math.abs(amount(row.Acreage) - amount(field('Acreage'))) < 0.001) ||
     row.Primary_Zoning !== field('Zoning_Pri') ||
     row.Secondary_Zoning !== field('Zoning_Sec')
   )
@@ -167,9 +174,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw Error('Building conflict')
   // Layout requires a definite finish status for every space. The GIS only
   // reports aggregate rooms and areas, so retain the areas on the property.
-  if (!Number.isFinite(total) || total < heated || heated < 0) throw Error('Invalid building areas')
-  if (total > 0) property.total_area = String(total)
-  if (heated > 0) property.area_under_air = String(heated)
+  // A unit repeats the areas of its whole complex. When the total is below the
+  // heated area, keep the heated area only if the total is zero (not recorded).
+  if (!Number.isFinite(total) || !(heated >= 0)) throw Error('Invalid building areas')
+  if (!situs.unit_identifier && !/ UNIT$/.test(site)) {
+    if (total > 0 && total >= heated) property.total_area = String(total)
+    if (heated > 0 && (total === 0 || total >= heated)) property.area_under_air = String(heated)
+  }
   await emit('property', 'property', property, parcelSource)
   await link('property_has_source_http_request', 'property', layerSource)
   await link('property_has_address', 'property', 'normalized_address')
@@ -185,9 +196,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('location', 'location', location, parcelSource)
   await link('property_has_location', 'property', 'location')
   if (center) await link('location_has_source_http_request', 'location', layerSource)
-  const ring = row.wkt_geom?.match(/^POLYGON\s*\(\(([^()]+)\)\)$/)
-  if (row.wkt_geom && !ring) throw invalidSourceRecord;
-  if (ring) {
+  const wkt = row.wkt_geom ?? ''
+  if (wkt && !/^(?:MULTI)?POLYGON\s*\(/.test(wkt)) throw invalidSourceRecord;
+  // One geometry for each part. The lexicon has no holes, so leave out such a shape.
+  const rings = /\)\s*,\s*\((?!\()/.test(wkt) ? [] : [...wkt.matchAll(/\(([^()]+)\)/g)]
+  for (const [i, ring] of rings.entries()) {
     const polygon = ring[1].split(',').map((pair) => {
       const [longitude, latitude] = pair.trim().split(/\s+/).map(Number)
       return { longitude, latitude }
@@ -199,10 +212,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       polygon[0].longitude !== polygon.at(-1).longitude
     )
       throw invalidSourceRecord;
-    await emit('geometry', 'geometry', { polygon }, layerSource)
-    await link('parcel_has_geometry', 'parcel', 'geometry')
+    const key = i ? 'geometry_' + (i + 1) : 'geometry'
+    await emit('geometry', key, { polygon }, layerSource)
+    await link('parcel_has_geometry', 'parcel', key)
   }
-  const acres = Number(field('Acreage'))
+  const acres = amount(field('Acreage'))
   if (acres > 0) {
     // Legal descriptions give edge lengths without identifying frontage.
     const lot = {
@@ -247,7 +261,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     )
     await link(type + '_has_property', type, 'property')
     const mail = clean([field('Owner_Addr'), field('Owner_Ad_1')].filter(Boolean).join(' '))
-    const base = mail.match(/^(\d+[A-Z]? .+?)(?: (?:STE |UNIT |APT |#\s*)([\w-]+))?$/)
+    const base = mail.match(/^(\d+[A-Z]?) (.+)$/)
     const zip = field('Owner_Zip'),
       state = field('Owner_Stat'),
       city = clean(field('Owner_City'))
@@ -259,20 +273,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       /^[A-Z '\-]+$/.test(city) &&
       /^\d{5}(-\d{4})?$/.test(zip)
     ) {
-      let key = 'normalized_address'
-      if (
-        street(base[1]) !== site ||
-        city !== situs.city_name ||
-        state !== 'SC' ||
-        zip !== situs.postal_code ||
-        base[2]
-      ) {
-        const data = address(base[1], city, state, zip)
-        data.unit_identifier = base[2] ?? null
-        key = 'normalized_address_mailing'
-        await emit('normalized_address', key, data, parcelSource)
-      }
-      await link(type + '_has_mailing_address', type, key)
+      const data = address(base[1], base[2], city, state, zip)
+      const same = JSON.stringify(data) === JSON.stringify(parsed)
+      const key = same ? 'normalized_address' : 'normalized_address_mailing'
+      if (data && !same) await emit('normalized_address', key, data, parcelSource)
+      if (data) await link(type + '_has_mailing_address', type, key)
     }
   }
 
@@ -323,7 +328,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date))
   const lastDate = field('Last_Sale_')
   const lastPrice = field('Last_Sale1').replace(/[$,]/g, '')
-  if (lastDate && lastDate !== 'NA') {
+  // The epoch date without any transfer means that no sale is on record.
+  if (lastDate && lastDate !== 'NA' && (sales.length || lastDate !== 'January 1, 1970')) {
     if (!sales.length) throw invalidSourceRecord;
     const date = new Date(lastDate + ' UTC').toISOString().slice(0, 10)
     if (

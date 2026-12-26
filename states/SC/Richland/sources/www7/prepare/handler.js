@@ -6,35 +6,17 @@ function parcelId(value) {
   return 'R' + m.slice(1).join('-')
 }
 
-const clean = (s) => s.trim().toUpperCase().replace(/\s+/g, ' ')
-function street(s) {
-  const words = {
-    STREET: 'ST',
-    ROAD: 'RD',
-    AVENUE: 'AVE',
-    DRIVE: 'DR',
-    LANE: 'LN',
-    COURT: 'CT',
-    BOULEVARD: 'BLVD',
-    CIRCLE: 'CIR',
-    TRAIL: 'TRL',
-    PLACE: 'PL',
-  }
-  return clean(s)
-    .replace(/\./g, '')
-    .replace(/\b[A-Z]+$/, (w) => words[w] || w)
-}
 async function acquireParcel({ input, params = {}, tools }) {
   if (!input || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'parcel_id'))
     throw Error('Expected only parcel_id')
   const id = parcelId(input.parcel_id)
-  // Only an explicit incremental run may skip older years. Gaps in recorded
-  // bills don't establish that there are no earlier receipts.
+  // Each year costs one request. The site seems to hold no older bills: in 572
+  // parcels searched back to 1900 the oldest was from 1993. A run can set another year.
   const end = new Date().getUTCFullYear()
   if (!params || typeof params !== 'object' || Array.isArray(params) ||
       Object.keys(params).some((key) => key !== 'start_year'))
     throw Error('Only start_year is supported for tax searches')
-  const start = Object.hasOwn(params, 'start_year') ? params.start_year : 1900
+  const start = Object.hasOwn(params, 'start_year') ? params.start_year : 1990
   if (!Number.isInteger(start) || start < 1900 || start > end)
     throw Error('Expected integer start_year from 1900 through ' + end)
   // The public search requires one tax year. Retain only the printable view,
@@ -57,7 +39,6 @@ async function acquireParcel({ input, params = {}, tools }) {
     if (r.status !== 200) throw Error('Treasurer ' + handler + ' HTTP ' + r.status)
     return r
   }
-  let site
   let saved = 0
   for (let year = end; year >= start; year--) {
     const result = (
@@ -100,17 +81,12 @@ async function acquireParcel({ input, params = {}, tools }) {
         if (field.length !== 1) throw Error('Missing or ambiguous receipt field ' + label)
         return field.parent().next().text().trim()
       }
-      const location = street(value('Location'))
       if (
         value('Tax Map #') !== id.slice(1) ||
         value('Tax Year') !== String(year) ||
-        value('Notice #') !== n ||
-        !/^0*[1-9]\d*[A-Z]? [A-Z0-9]/.test(location) ||
-        /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(location) ||
-        (site && site !== location)
+        value('Notice #') !== n
       )
-        throw Error('Missing or conflicting receipt identity or situs')
-      site = location
+        throw Error('Missing or conflicting receipt identity')
       await tools.capture.save('bill-' + n.toLowerCase(), receipt)
       saved++
     }

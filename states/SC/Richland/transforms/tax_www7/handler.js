@@ -18,9 +18,13 @@ function street(s) {
     .replace(/\./g, '')
     .replace(/\b[A-Z]+$/, (w) => words[w] || w)
 }
+// The number is null for land that has only a street, such as "E/S KINGVILLE RD"
+// (east side). Returns null when the line has no clear street.
 function address(line) {
-  const parts = street(line).split(' ')
-  const number = parts.shift()
+  const [, base, unit] = clean(line).match(/^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)| ?#)(?: ?([A-Z0-9-]+))?)?$/)
+  const parts = street(base).split(' ')
+  const number = /^0*[1-9]\d*[A-Z]?$/.test(parts[0]) ? parts.shift() : null
+  if (/^(?:0+|(?:N|S|E|W|NE|NW|SE|SW)\/S)$/.test(parts[0])) parts.shift()
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 2 && direction.test(parts[0]) ? parts.shift() : null
   const post = parts.length > 1 && direction.test(parts.at(-1)) ? parts.pop() : null
@@ -29,29 +33,29 @@ function address(line) {
       .split(' ')
       .find((v) => v.toUpperCase() === parts.at(-1))
   if (suffix) parts.pop()
+  const name = parts.join(' ')
   if (
-    !/^0*[1-9]\d*[A-Z]?$/.test(number) ||
-    !parts.length ||
-    /\b(?:UNNAMED|NA|NO SITUS|NO NAME|REDACTED|WITHHELD|NOT ASSIGNED)\b/.test(line) ||
-    /\b(?:APT|STE|UNIT|SUITE|UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b|#/.test(
-      line,
-    ) ||
-    !/^[A-Z0-9 '\-]+$/.test(parts.join(' ')) ||
-    !/[A-Z]/.test(parts.join(' '))
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9 '\-]+$/.test(name) ||
+    /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(name) ||
+    (number === null && /^(?:\d+(?!\d*(?:ST|ND|RD|TH)\b)|(?:OFF|REAR|NEAR|END|CORNER|COR)\b)/.test(name)) ||
+    /\b(?:APT|STE|UNIT|SUITE|UNNAMED|NA|NO SITUS|NO NAME|REDACTED|WITHHELD|NOT ASSIGNED|UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|NOT AVAILABLE)\b/.test(
+      name,
+    )
   )
-    throw invalidSourceRecord;
+    return null
   return {
     country_code: 'US',
     state_code: 'SC',
     county_name: 'Richland',
     city_name: null,
     street_number: number,
-    street_name: parts.join(' '),
+    street_name: name,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     street_suffix_type: suffix ?? null,
     route_number: null,
-    unit_identifier: null,
+    unit_identifier: unit ?? null,
     postal_code: null,
     plus_four_postal_code: null,
   }
@@ -71,7 +75,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await link(type + '_has_source_http_request', key, src)
   }
   // Location is the property street. The receipt's city and ZIP belong to the owner.
-  let id, site, lot, block
+  // The newest bill with a clear street gives the address. Older bills can spell it differently.
+  let id, situs
   const bills = input.captures.captures.filter((c) => c.name.startsWith('bill-'))
   if (!bills.length || bills.length !== input.captures.captures.length)
     throw invalidSourceRecord;
@@ -99,7 +104,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const notice = label('Notice #'),
       year = label('Tax Year')
     const tms = label('Tax Map #')
-    const line = street(label('Location'))
     const legal = doc('strong')
       .filter((_, e) => doc(e).text().trim() === 'Location')
       .parent()
@@ -119,11 +123,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       !/^\d{5}-\d{2}-\d{2}[A-Z]?$/.test(tms) ||
       !doc.text().includes('Real Estate Property Tax Receipt') ||
       !doc.text().includes('Richland County') ||
-      !line ||
       tms === '00000-00-00' ||
-      (id && (tms !== id.slice(1) || line !== site)) ||
-      (lot && lotNo && lot !== lotNo) ||
-      (block && blockNo && block !== blockNo) ||
+      (id && tms !== id.slice(1)) ||
       r.url !== 'https://www7.richlandcountysc.gov/TreasurerTaxInfoPayment/Main' ||
       r.multiValueQueryString.handler.join() !== 'GetRealEstate' ||
       r.method !== 'POST' ||
@@ -131,9 +132,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     )
       throw invalidSourceRecord;
     id = 'R' + tms
-    site = line
-    lot ??= lotNo
-    block ??= blockNo
     seen.add(notice)
     const table = doc('table').filter((_, e) => doc(e).text().includes('Total Assessment'))
     const cells = table.find('tbody td')
@@ -162,7 +160,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (billed >= 0 && Math.abs(net - billed) <= 2) tax.yearly_tax_amount = billed / 100
     const src = await source(capture.name)
     if (i === 0) {
-      await emit('normalized_address', 'normalized_address', address(site), src)
       await emit(
         'property',
         'property',
@@ -174,7 +171,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         src,
       )
       await link('property_has_tax_authority', 'property', authority)
-      await link('property_has_address', 'property', 'normalized_address')
       await emit(
         'location',
         'location',
@@ -188,6 +184,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         src,
       )
       await link('property_has_location', 'property', 'location')
+    }
+    if (!situs) {
+      situs = address(label('Location'))
+      if (situs) {
+        await emit('normalized_address', 'normalized_address', situs, src)
+        await link('property_has_address', 'property', 'normalized_address')
+      }
     }
     const key = 'tax_' + (i + 1),
       file = 'file_' + (i + 1)
@@ -219,6 +222,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       firstExemption = false
     }
   }
+  if (!situs) throw invalidSourceRecord;
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
