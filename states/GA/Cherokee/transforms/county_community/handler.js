@@ -6,10 +6,11 @@ function situs(street, city = null, zip = null) {
     )
   )
     throw invalidSourceRecord;
-  const m = /^([1-9]\d*[A-Z]?) ([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+))?$/.exec(
+  // Land without a building can have no street number, or the number 0.
+  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG [A-Z0-9-]+))?$/.exec(
     street.toUpperCase().trim().replace(/\s+/g, ' '),
   );
-  if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b| \d+$/.test(m[2]))
+  if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2]))
     throw invalidSourceRecord;
   const parts = m[2].replace(/\./g, '').split(' ');
   const dir = /^(N|S|E|W|NE|SE|NW|SW)$/;
@@ -37,15 +38,26 @@ function situs(street, city = null, zip = null) {
     ' ',
   ))
     suffixes[x.toUpperCase()] = x;
+  // A number after the street type is a unit without its label. After HWY it is the highway.
+  const highway = /\b(?:HWY|HIGHWAY) \d+$/.test(parts.join(' '));
+  const bare =
+    !highway && !m[3] && !m[4] && parts.length > 2 && /^\d+$/.test(parts.at(-1)) && suffixes[parts.at(-2)]
+      ? parts.pop()
+      : null;
+  if (!highway && /^\d+$/.test(parts.at(-1))) throw invalidSourceRecord;
   const suffix = parts.length > 1 ? suffixes[parts.at(-1)] || null : null;
   if (suffix) parts.pop();
-  if (!/[A-Z]/.test(parts.join(' '))) throw Error('Missing street name');
+  const number = m[1] === '0' ? null : (m[1] ?? null);
+  // The schema reads the S of REBEL'S as a direction.
+  const name = parts.join(' ').replace(/'S$/, 'S');
+  // Without a number only a street type or a highway number shows that this is a street.
+  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !highway)))) throw invalidSourceRecord;
   if (
     city !== null &&
     (!/^[A-Z][A-Z '-]+$/i.test(city) || /^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city))
   )
-    throw Error('Invalid situs city');
-  if (zip !== null && !/^3\d{4}(-\d{4})?$/.test(zip)) throw Error('Invalid situs ZIP');
+    throw invalidSourceRecord;
+  if (zip !== null && !/^3\d{4}(-\d{4})?$/.test(zip)) throw invalidSourceRecord;
   return {
     country_code: 'US',
     county_name: 'Cherokee',
@@ -53,12 +65,12 @@ function situs(street, city = null, zip = null) {
     city_name: city?.toUpperCase() ?? null,
     postal_code: zip?.slice(0, 5) ?? null,
     plus_four_postal_code: zip?.slice(6) || null,
-    street_number: m[1],
-    street_name: parts.join(' '),
+    street_number: number,
+    street_name: name,
     street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    unit_identifier: m[3] || null,
+    unit_identifier: m[3] ?? m[4] ?? bare,
     route_number: null,
   };
 }
@@ -73,7 +85,7 @@ function record(rows, id) {
     d.REALKEY !== id ||
     d.property_i !== id ||
     typeof d.PARCEL_NO !== 'string' ||
-    !/^\d{2}[A-Z]\d{2}[A-Z]?\d{3}[A-Z]?$/.test(d.PARCEL_NO)
+    !/^\d{2}[A-Z]\d{2}[A-Z]?\d{3}(?:\d{2,3})?[A-Z]?$/.test(d.PARCEL_NO)
   )
     throw invalidSourceRecord;
   if (
@@ -164,9 +176,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
 
   await link('property_has_parcel', 'property', await entity('parcel', { parcel_identifier }));
   // Retain a complete single exterior ring. The geometry schema has no holes or nested polygons.
-  if (d.shape) {
-    const wkt = /^MULTIPOLYGON\(\(\(([^()]+)\)\)\)$/.exec(d.shape);
-    if (!wkt) throw Error('Unsupported parcel geometry');
+  const wkt = /^MULTIPOLYGON\(\(\(([^()]+)\)\)\)$/.exec(d.shape);
+  if (wkt) {
     const polygon = wkt[1].split(',').map((t) => {
       const [longitude, latitude, ...rest] = t.trim().split(/\s+/).map(Number);
       if (rest.length || !(latitude > 33 && latitude < 35 && longitude > -86 && longitude < -83))
@@ -258,10 +269,10 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       if (story) attributes.number_of_stories = Number(story[1]);
       if (wall) attributes.exterior_wall_material_primary = wall;
       if (d.imprv.length === 1) Object.assign(structure, attributes);
-      // Only the reported residential living area and its habitable rooms are represented.
+      // Only a reported living area and its habitable rooms are represented. DIGCLASS is the
+      // tax class of the parcel: a farm or an exempt parcel can have a house with bedrooms.
       const area = Number(b.living_area?.replaceAll(',', ''));
-      if (b.DIGCLASS !== 'R' || !Number.isSafeInteger(area) || area <= 0)
-        throw invalidSourceRecord;
+      if (!(b.DIGCLASS === 'R' || Number(b.bedrooms) > 0) || !Number.isSafeInteger(area) || area <= 0) continue;
       function space(space_type, n) {
         return {
           flooring_material_type: null,

@@ -6,10 +6,11 @@ function situs(street, city = null, zip = null) {
     )
   )
     throw invalidSourceRecord;
-  const m = /^([1-9]\d*[A-Z]?) ([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+))?$/.exec(
+  // Land without a building can have no street number, or the number 0.
+  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG [A-Z0-9-]+))?$/.exec(
     street.toUpperCase().trim().replace(/\s+/g, ' '),
   );
-  if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b| \d+$/.test(m[2]))
+  if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2]))
     throw invalidSourceRecord;
   const parts = m[2].replace(/\./g, '').split(' ');
   const dir = /^(N|S|E|W|NE|SE|NW|SW)$/;
@@ -37,15 +38,26 @@ function situs(street, city = null, zip = null) {
     ' ',
   ))
     suffixes[x.toUpperCase()] = x;
+  // A number after the street type is a unit without its label. After HWY it is the highway.
+  const highway = /\b(?:HWY|HIGHWAY) \d+$/.test(parts.join(' '));
+  const bare =
+    !highway && !m[3] && !m[4] && parts.length > 2 && /^\d+$/.test(parts.at(-1)) && suffixes[parts.at(-2)]
+      ? parts.pop()
+      : null;
+  if (!highway && /^\d+$/.test(parts.at(-1))) throw invalidSourceRecord;
   const suffix = parts.length > 1 ? suffixes[parts.at(-1)] || null : null;
   if (suffix) parts.pop();
-  if (!/[A-Z]/.test(parts.join(' '))) throw Error('Missing street name');
+  const number = m[1] === '0' ? null : (m[1] ?? null);
+  // The schema reads the S of REBEL'S as a direction.
+  const name = parts.join(' ').replace(/'S$/, 'S');
+  // Without a number only a street type or a highway number shows that this is a street.
+  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !highway)))) throw invalidSourceRecord;
   if (
     city !== null &&
     (!/^[A-Z][A-Z '-]+$/i.test(city) || /^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city))
   )
-    throw Error('Invalid situs city');
-  if (zip !== null && !/^3\d{4}(-\d{4})?$/.test(zip)) throw Error('Invalid situs ZIP');
+    throw invalidSourceRecord;
+  if (zip !== null && !/^3\d{4}(-\d{4})?$/.test(zip)) throw invalidSourceRecord;
   return {
     country_code: 'US',
     county_name: 'Cherokee',
@@ -53,12 +65,12 @@ function situs(street, city = null, zip = null) {
     city_name: city?.toUpperCase() ?? null,
     postal_code: zip?.slice(0, 5) ?? null,
     plus_four_postal_code: zip?.slice(6) || null,
-    street_number: m[1],
-    street_name: parts.join(' '),
+    street_number: number,
+    street_name: name,
     street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    unit_identifier: m[3] || null,
+    unit_identifier: m[3] ?? m[4] ?? bare,
     route_number: null,
   };
 }
@@ -73,7 +85,7 @@ function record(rows, id) {
     d.REALKEY !== id ||
     d.property_i !== id ||
     typeof d.PARCEL_NO !== 'string' ||
-    !/^\d{2}[A-Z]\d{2}[A-Z]?\d{3}[A-Z]?$/.test(d.PARCEL_NO)
+    !/^\d{2}[A-Z]\d{2}[A-Z]?\d{3}(?:\d{2,3})?[A-Z]?$/.test(d.PARCEL_NO)
   )
     throw invalidSourceRecord;
   if (
@@ -162,7 +174,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     })
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date));
 
-  if (!history.length) throw Error('No sales history');
+  if (!history.length) throw noSales;
   const file = await entity('file', {
     name: 'Cherokee Community sales history ' + id,
     original_url: endpoint,
@@ -179,6 +191,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
+const noSales = Symbol('noSales')
 
 
 export async function handler(context) {
@@ -201,6 +214,7 @@ export async function handler(context) {
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
+    if (error === noSales) return context.skip('NO_SALES_HISTORY')
     throw error
   }
   for (const [method, args] of pending) await context[method](...args)

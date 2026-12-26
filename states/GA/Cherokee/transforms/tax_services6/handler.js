@@ -6,10 +6,11 @@ function situs(street, city = null, zip = null) {
     )
   )
     throw invalidSourceRecord;
-  const m = /^([1-9]\d*[A-Z]?) ([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+))?$/.exec(
+  // Land without a building can have no street number, or the number 0.
+  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG [A-Z0-9-]+))?$/.exec(
     street.toUpperCase().trim().replace(/\s+/g, ' '),
   );
-  if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b| \d+$/.test(m[2]))
+  if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2]))
     throw invalidSourceRecord;
   const parts = m[2].replace(/\./g, '').split(' ');
   const dir = /^(N|S|E|W|NE|SE|NW|SW)$/;
@@ -37,15 +38,26 @@ function situs(street, city = null, zip = null) {
     ' ',
   ))
     suffixes[x.toUpperCase()] = x;
+  // A number after the street type is a unit without its label. After HWY it is the highway.
+  const highway = /\b(?:HWY|HIGHWAY) \d+$/.test(parts.join(' '));
+  const bare =
+    !highway && !m[3] && !m[4] && parts.length > 2 && /^\d+$/.test(parts.at(-1)) && suffixes[parts.at(-2)]
+      ? parts.pop()
+      : null;
+  if (!highway && /^\d+$/.test(parts.at(-1))) throw invalidSourceRecord;
   const suffix = parts.length > 1 ? suffixes[parts.at(-1)] || null : null;
   if (suffix) parts.pop();
-  if (!/[A-Z]/.test(parts.join(' '))) throw Error('Missing street name');
+  const number = m[1] === '0' ? null : (m[1] ?? null);
+  // The schema reads the S of REBEL'S as a direction.
+  const name = parts.join(' ').replace(/'S$/, 'S');
+  // Without a number only a street type or a highway number shows that this is a street.
+  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !highway)))) throw invalidSourceRecord;
   if (
     city !== null &&
     (!/^[A-Z][A-Z '-]+$/i.test(city) || /^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city))
   )
-    throw Error('Invalid situs city');
-  if (zip !== null && !/^3\d{4}(-\d{4})?$/.test(zip)) throw Error('Invalid situs ZIP');
+    throw invalidSourceRecord;
+  if (zip !== null && !/^3\d{4}(-\d{4})?$/.test(zip)) throw invalidSourceRecord;
   return {
     country_code: 'US',
     county_name: 'Cherokee',
@@ -53,12 +65,12 @@ function situs(street, city = null, zip = null) {
     city_name: city?.toUpperCase() ?? null,
     postal_code: zip?.slice(0, 5) ?? null,
     plus_four_postal_code: zip?.slice(6) || null,
-    street_number: m[1],
-    street_name: parts.join(' '),
+    street_number: number,
+    street_name: name,
     street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    unit_identifier: m[3] || null,
+    unit_identifier: m[3] ?? m[4] ?? bare,
     route_number: null,
   };
 }
@@ -76,7 +88,7 @@ function record(j, id) {
     String(t.PropertyReal_ID) !== id ||
     t.Real_ID_Link?.split('/').at(-1) !== id ||
     typeof parcel_identifier !== 'string' ||
-    !/^\d{2}[A-Z]\d{2}[A-Z]?\d{3}[A-Z]?$/.test(parcel_identifier) ||
+    !/^\d{2}[A-Z]\d{2}[A-Z]?\d{3}(?:\d{2,3})?[A-Z]?$/.test(parcel_identifier) ||
     t.Tax_Link?.split('map_code=').at(-1)?.replaceAll(' ', '') !== parcel_identifier ||
     [t.TIN, t.parcel_no].some((n) => n?.replaceAll(' ', '') !== parcel_identifier) ||
     !/^\d\d-\d{4}-\d{4}$/.test(t.PIN) ||
@@ -84,9 +96,7 @@ function record(j, id) {
     t.PIN !== [t.LandDistrict, t.LandLot, t.UniqueID].join('-')
   )
     throw invalidSourceRecord;
-  if (typeof t.Property_City !== 'string' || !t.Property_Zip)
-    throw Error('Missing property city or ZIP');
-  const address = situs(t.Property_Address, t.Property_City.trim(), String(t.Property_Zip));
+  const address = situs(t.Property_Address, t.Property_City?.trim() || null, t.Property_Zip ? String(t.Property_Zip) : null);
   return { t, parcel_identifier, address };
 }
 
@@ -156,20 +166,20 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       com = v('COM_VAL'),
       other = v('OBXF_VAL');
     if ([total, land, res, com, other].every((n) => n === null || n === 'NIL')) continue;
-    if (
-      ![total, land, res, com, other].every((n) => Number.isFinite(n) && n >= 0) ||
-      total !== land + res + com + other ||
-      (tax_year === 2024 && t.CURR_VAL != null && t.CURR_VAL !== total)
-    )
-      throw Error('Unreconciled annual values');
+    // A later value contradicts the 2024 one. The other year is still good.
+    if (!(Number.isFinite(total) && total >= 0) || (tax_year === 2024 && t.CURR_VAL != null && t.CURR_VAL !== total))
+      continue;
+    // The parts of some farm and commercial parcels do not add up. Only the total is certain there.
+    const split =
+      [land, res, com, other].every((n) => Number.isFinite(n) && n >= 0) && total === land + res + com + other;
     // OBXF combines other buildings with extra features, only reflected in the total.
     const key = await entity(
       'tax',
       {
         tax_year,
         property_market_value_amount: total,
-        property_land_amount: land,
-        property_building_amount: res + com,
+        property_land_amount: split ? land : null,
+        property_building_amount: split ? res + com : null,
         monthly_tax_amount: null,
         period_start_date: null,
         period_end_date: null,
@@ -180,7 +190,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     await link('tax_has_file', key, file);
     count++;
   }
-  if (!count) throw Error('Missing annual assessments');
+  if (!count) throw invalidSourceRecord;
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
