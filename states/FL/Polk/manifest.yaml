@@ -1,7 +1,10 @@
 version: 1
 sources:
   gis_pages: {mode: bulk, host: map.polkflpa.gov}
-  clerk: {mode: list, host: apps.polkcountyclerk.net}
+  clerk:
+    mode: list
+    host: apps.polkcountyclerk.net
+    browser: {required: true, engine: camoucat}
   permits: {mode: list, host: services1.arcgis.com}
   permit_file: {mode: bulk, host: www.polkflpa.gov}
 datasets:
