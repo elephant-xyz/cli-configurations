@@ -58,7 +58,7 @@ test('reads the principal as the forms print it', async () => {
   // Misread words are no evidence. The two figures still agree.
   assert.equal(await amount('LOAN AMOUNT: $294,566.00', 'to pay Lender TWO HUNDRED NINETY FOUR THOUSAND FIVE HUNDRED SIXTI XAND***** Dollars (U.S. $294,566.00 )'), 294566)
   assert.equal(await amount('LOAN AMOUNT: 68,172.00', 'to pay Lender SIXTY EIGHT THOUSAND ONE HUNDRED SEVENTY TWO AND NO/100 Dollars (U.S. $68,172.00 )'), 68172)
-  assert.equal(await amount('Original Loan Amount: ONE MILLION THREE HUNDRED FORTY-SEVEN THOUSAND FIVE HUNDRED & 00/100 DOLLARS ($1,347,500.00)', 'having the ORIGINAL PRINCIPAL AMOUNT OF ONE MILLION THREE HUNDRED FORTY-SEVEN THOUSAND FIVE HUNDRED & 00/100 DOLLARS ($1,347,500.00)'), 1347500)
+  assert.equal(await amount('Original Loan Amount: ONE MILLION THREE HUNDRED FORTY-SEVEN THOUSAND FIVE HUNDRED & 00/100 DOLLARS ($1,347,500.00)', 'FOR THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF ONE MILLION THREE HUNDRED FORTY-SEVEN THOUSAND FIVE HUNDRED & 00/100 DOLLARS ($1,347,500.00)'), 1347500)
   assert.equal(await amount('LOAN AMOUNT: $200,000.00', 'justly indebted to grantee in the sum of sum of TWO HUNDRED THOUSAND AND 0/100 Dollars ($200,000.00)'), 200000)
   assert.equal(await amount('', 'Borrower is indebted to Lender in the principal sum of THREE HUNDRED SIXTY THOUSAND AND NO/100 DOLLARS ($360,000.00), as evidenced'), 360000)
   // The loan that this one replaces.
@@ -72,6 +72,9 @@ test('a principal that is contradictory, stated once or only a limit is left out
     deed({ cover: 'SECURITY DEED', note: 'secured by a loan amount: $5,000.00' }),
     deed({ cover: 'HOME EQUITY LINE OF CREDIT SECURITY DEED Loan Amount: $80,000.00', note: 'principal sum outstanding at any time of EIGHTY THOUSAND AND NO/100 Dollars (U.S. $80,000.00)' }),
     deed({ cover: 'DEED TO SECURE DEBT Original loan amount: $221,650.00', note: 'made a loan to Grantor in the maximum principal amount of TWO HUNDRED TWENTY-ONE THOUSAND SIX HUNDRED FIFTY and 00/100 Dollars' }),
+    deed({ cover: 'SECURITY DEED', note: 'subject to a prior loan in the principal amount of EIGHTY THOUSAND Dollars ($80,000.00)' }),
+    deed({ cover: 'SECURITY DEED', note: 'Another company holds a mortgage in the principal amount of EIGHTY THOUSAND Dollars ($80,000.00)' }),
+    deed({ cover: 'SECURITY DEED', note: 'Borrower owes Lender the principal sum of EIGHTY THOUSAND Dollars ($80,000.00), which is the maximum amount that may be drawn' }),
     deed({ cover: 'DEED TO SECURE DEBT Credit Agreement in the maximum aggregate amount of Forty Million Dollars ($40,000,000.00)', note: '' }),
   ]) {
     const f = await run(pages)
@@ -82,7 +85,7 @@ test('a principal that is contradictory, stated once or only a limit is left out
 })
 
 test('reads the address as OCR and forms print it', async () => {
-  for (const [place, expected] of [
+  for (let [place, expected] of [
     ['which has the address of 677 N Sample Rd, Stone Mountain, [Street] [City] Georgia 30083 (herein "Property Address")', '677 N SAMPLE Rd STONE MOUNTAIN 30083'],
     ['which currently has the address of 3418 Sample PI, Decatur [Street] [City] Georgia 30034', '3418 SAMPLE Pl DECATUR 30034'],
     ['which currently has the address of 1671 NORTHLAKE SAMPLE CT [Street] • DECATUR , Georgia 30033', '1671 NORTHLAKE SAMPLE Ct DECATUR 30033'],
@@ -100,13 +103,28 @@ test('reads the address as OCR and forms print it', async () => {
     // Typewriter letters.
     ['which has the address of 3706 Sampmi11 Rd, Ellenwood, GA 30294-2111', '3706 SAMPMILL Rd ELLENWOOD 30294 2111'],
     ['having a street address of 2202 Sample Commons, Decatur, Georgia 30033 (the "Unit")', '2202 SAMPLE Cmns DECATUR 30033'],
-  ]) assert.equal(street((await run(deed({ place }))).normalized_address), expected, place)
+    // As the records published before this change.
+    ['which has the address of 100 SAMPLE PLZ, Decatur, Georgia 30030', '100 SAMPLE Plz DECATUR 30030'],
+    ['which has the address of 100 SAMPLE FWY, Decatur, Georgia 30030', '100 SAMPLE Fwy DECATUR 30030'],
+    ['which has the address of 100 NORTH SAMPLE RD, Decatur, Georgia 30030', '100 NORTH SAMPLE Rd DECATUR 30030'],
+  ]) {
+    if (place.startsWith('which') && !place.endsWith(')')) place += ' ("Property Address")'
+    assert.equal(street((await run(deed({ place }))).normalized_address), expected, place)
+  }
+})
+
+test('the address as written keeps the state and the ZIP+4 of the deed', async () => {
+  const f = await run(deed({ place: 'which has the address of 100 SAMPLE ST, DECATUR, GA 30030-1234 ("Property Address")' }))
+  assert.equal(f.loan.property_address_as_written, '100 SAMPLE ST, DECATUR, GA 30030-1234')
 })
 
 test('an unclear address is left out and the rest is published', async () => {
   for (const place of ['Borrower is a person currently residing at 9 Other Street, Decatur, GA 30030.',
     '"Lender" is Sample Bank, located at 9 Other Street, Decatur, GA 30030.',
     'solely as nominee, which has the address of P.O. Box 2026, Flint, MI 48501-2026',
+    'solely as nominee for Lender, which has the address of 9 Other Street, Decatur, GA 30030.',
+    'Borrower is a corporation having a street address of 9 Other Street, Decatur, GA 30030.',
+    'Sample Holdings, a corporation. Street Address: 9 Other Street, Decatur, GA 30030.',
     PLACE + ' The property is located in DeKalb County at 200 Other Road, Decatur, Georgia 30032']) {
     const f = await run(deed({ place }))
     assert.equal(f.normalized_address, undefined, place)
@@ -145,9 +163,25 @@ test('dates and parcels that contradict each other are left out', async () => {
   assert.equal(f.loan.loan_amount, 374155)
 })
 
+test('only a number that the deed calls a parcel number is a parcel', async () => {
+  const parcel = async (cover) => (await run(deed({ cover: 'SECURITY DEED ' + cover }))).parcel?.parcel_identifier
+  assert.equal(await parcel('LOAN NUMBER 12-345-67-890'), undefined)
+  assert.equal(await parcel('PARCEL: see below LOAN NUMBER: 12-345-67-890'), undefined)
+  for (const label of ['APN #: 16-229-01-217', 'Map and Parcel Identification Information (if applicable): 16 229 01 217', 'Tax/Parcel #: 16 229 01 217', 'TAX ID#: 1622901217', 'PIN: 16 229 01 217'])
+    assert.equal(await parcel(label), '16 229 01 217', label)
+  assert.equal(await parcel('Tax Parcel ID Nos: 16 229 01 217; 16 229 01 218'), undefined)
+})
+
 test('refuses a scan of another recording', async () => {
-  for (const options of [{ filed: '12/22/2026' }, { stamp: () => '2026000002 DEED BOOK 32937 PG 317' }, { stamp: (n) => `2026000001 DEED BOOK 32937 PG ${n ? 400 : 317}` }, { stamp: () => 'no stamp' }])
+  for (const options of [{ filed: '12/22/2026' }, { stamp: () => '2026000002 DEED BOOK 32937 PG 317' }, { stamp: (n) => `2026000001 DEED BOOK 32937 PG ${n ? 400 : 317}` }, { stamp: () => 'no stamp' },
+    { stamp: (n) => (n ? 'Page 2 2026000099 DEED BOOK 34000 PG 15' : '2026000001 DEED BOOK 32937 PG 317') },
+    { stamp: (n) => (n ? '2026000001 DEED BOOK 32937 PG 318 2026000099 DEED BOOK 34000 PG 15' : '2026000001 DEED BOOK 32937 PG 317') },
+    { stamp: (n) => [`2026000001 DEED BOOK 32937 PG ${317 + n}`, n ? '2026000099 DEED BOOK 34000 PG 15' : ''] }])
     assert.equal(await run(deed(), options), 'reject RECORDING_STAMP_MISMATCH')
+  // Nothing ties a page without a stamp to the deed. It gives no facts.
+  const bare = await run(deed(), { stamp: (n) => (n ? 'no stamp' : '2026000001 DEED BOOK 32937 PG 317') })
+  assert.equal(bare.normalized_address, undefined)
+  assert.equal(bare.loan.lender_name, null)
   // One engine misreads one figure of the stamp. The other reads the listed number.
   assert.ok((await run(deed(), { stamp: (n) => [`2026000001 DEED BOOK 32937 PG ${317 + n}`, `2026000001 DEED BOOK 32987 PG ${317 + n}`] })).loan)
 })
