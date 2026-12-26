@@ -112,11 +112,16 @@ function isNewestBill(html, bill, years) {
   )
 }
 
-// What a tax bill says about itself: its labelled number and the ids in the link to its payment history.
-const billIdentity = (html) =>
-  [/Bill No:\s*([^<]*?)\s*</g, /TaxHistory\?([^'"\s]*)/g]
-    .map((field) => [...new Set([...html.matchAll(field)].map((m) => decodeURIComponent(m[1].replaceAll('&amp;', '&'))))].join())
-    .join(' ')
+// What a tax bill says about itself: the whole field with its number, and the parameters of the link to its
+// payment history, sorted and as printed.
+function billIdentity(html, $) {
+  const fields = $('*').toArray().filter((el) => el.children.some((n) => n.type === 'text' && n.data.includes('Bill No:')))
+  const links = [...html.replaceAll('&amp;', '&').matchAll(/TaxHistory\?([^'"]*)/g)]
+  return [...new Set([
+    ...fields.map((el) => $(el).text().trim().replace(/\s+/g, ' ')),
+    ...links.map((m) => m[1].split('&').sort().join('&')),
+  ])].join(' ')
+}
 
 // The annual bills of a parcel whose newest bill is paid. The history adds late charges to the
 // tax of older years, so their tax amount stays empty.
@@ -202,8 +207,8 @@ async function assessment(ctx, c) {
       ) ||
       (searched
         ? !body.includes(current.tyYEAR + '-' + current.BillNum)
-        : billIdentity(page) !==
-          current.tyYEAR + '-' + current.BillNum + ' pcliID=' + current.ParcelInfoID + '&pan=' + current.Account) ||
+        : billIdentity(page, tax) !==
+          'Bill No: ' + current.tyYEAR + '-' + current.BillNum + ' pan=' + current.Account + '&pcliID=' + current.ParcelInfoID) ||
       !rows.some((r) => r.length === 1 && r[0] === legal)
     )
       throw invalidSourceRecord;

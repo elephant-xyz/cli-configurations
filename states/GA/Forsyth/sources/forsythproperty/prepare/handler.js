@@ -14,7 +14,7 @@ async function searchParcels(tools, year, criteria) {
       encodeURIComponent(criteria),
   })
   if (search.status !== 200) throw Error('HTTP ' + search.status)
-  const raw = /"data":\{"Data":(\[.*?\]),"Total":(\d+)\}/.exec(search.body.toString())
+  const raw = /"data":\{"Data":(\[.*?\]),"Total":(\d+)\s*[,}]/.exec(search.body.toString())
   if (!raw) throw Error('Missing public tax history')
   let rows
   try {
@@ -81,11 +81,16 @@ function isNewestBill(html, bill, years) {
   )
 }
 
-// What a tax bill says about itself: its labelled number and the ids in the link to its payment history.
-const billIdentity = (html) =>
-  [/Bill No:\s*([^<]*?)\s*</g, /TaxHistory\?([^'"\s]*)/g]
-    .map((field) => [...new Set([...html.matchAll(field)].map((m) => decodeURIComponent(m[1].replaceAll('&amp;', '&'))))].join())
-    .join(' ')
+// What a tax bill says about itself: the whole field with its number, and the parameters of the link to its
+// payment history, sorted and as printed.
+function billIdentity(html, $) {
+  const fields = $('*').toArray().filter((el) => el.children.some((n) => n.type === 'text' && n.data.includes('Bill No:')))
+  const links = [...html.replaceAll('&amp;', '&').matchAll(/TaxHistory\?([^'"]*)/g)]
+  return [...new Set([
+    ...fields.map((el) => $(el).text().trim().replace(/\s+/g, ' ')),
+    ...links.map((m) => m[1].split('&').sort().join('&')),
+  ])].join(' ')
+}
 
 // The bill was found by a wide search. No search page is stored with it, so the pages themselves
 // must show that they are exactly the listed bill and the newest one of this parcel.
@@ -108,14 +113,16 @@ async function acquireListed({ input, params = {}, tools }) {
     fact('BILL NUMBER') !== input.bill_number ||
     years[0] !== input.tax_year ||
     !isNewestBill(summary.text(), bill, years) ||
-    years[0] !== $('#collapseTaxInfo tbody td:nth-child(2)').first().text().trim()
+    // Exactly one tax row: bill number, year.
+    $('#collapseTaxInfo tbody tr').toArray().map((tr) => $(tr).children().toArray().slice(0, 2).map((td) => $(td).text().trim()).join()).join(' ') !==
+      input.bill_number + ',' + input.tax_year
   )
     throw Error('Not the listed newest bill of this parcel')
   const taxbill = params.skip_tax_bill ? null : await page(tools, 'TaxBill', input)
   if (
     taxbill &&
-    billIdentity(taxbill.text()) !==
-      input.tax_year + '-' + input.bill_number + ' pcliID=' + input.parcel_info_id + '&pan=' + input.account
+    billIdentity(taxbill.text(), tools.cheerio.load(taxbill.text())) !==
+      'Bill No: ' + input.tax_year + '-' + input.bill_number + ' pan=' + input.account + '&pcliID=' + input.parcel_info_id
   )
     throw Error('Not the tax bill of this parcel')
   await tools.capture.save('summary', summary)
