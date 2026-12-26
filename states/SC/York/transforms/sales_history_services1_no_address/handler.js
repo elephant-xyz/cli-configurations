@@ -1,0 +1,383 @@
+const norm = (s) =>
+  String(s ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\./g, '')
+    .replace(/\s+/g, ' ')
+const suffix = {
+  AV: 'Ave',
+  AVE: 'Ave',
+  AVENUE: 'Ave',
+  DR: 'Dr',
+  DRIVE: 'Dr',
+  RD: 'Rd',
+  ROAD: 'Rd',
+  PKWY: 'Pkwy',
+  PARKWAY: 'Pkwy',
+  CIR: 'Cir',
+  CIRCLE: 'Cir',
+  CT: 'Ct',
+  COURT: 'Ct',
+  LN: 'Ln',
+  LANE: 'Ln',
+  HWY: 'Hwy',
+  HIGHWAY: 'Hwy',
+  ST: 'St',
+  STREET: 'St',
+  TRL: 'Trl',
+  TRAIL: 'Trl',
+  PL: 'Pl',
+  PLACE: 'Pl',
+  BLVD: 'Blvd',
+  BOULEVARD: 'Blvd',
+  WAY: 'Way',
+  TER: 'Ter',
+  RUN: 'Run',
+  LOOP: 'Loop',
+  XING: 'Xing',
+  CROSSING: 'Xing',
+  TR: 'Trl',
+  TRC: 'Trce',
+  TRCE: 'Trce',
+  RDG: 'Rdg',
+  PT: 'Pt',
+  WALK: 'Walk',
+  GLN: 'Gln',
+  HTS: 'Hts',
+  ROW: 'Row',
+  HL: 'Hl',
+  PASS: 'Pass',
+  PATH: 'Path',
+  CV: 'Cv',
+  LNDG: 'Lndg',
+  BND: 'Bnd',
+  BYP: 'Byp',
+  BLF: 'Blf',
+  HOLW: 'Holw',
+  PLZ: 'Plz',
+  KNL: 'Knl',
+  SQ: 'Sq',
+  CRST: 'Crst',
+  HVN: 'Hvn',
+  ALY: 'Aly',
+  ALLEY: 'Aly',
+  FRD: 'Frd',
+  FRST: 'Frst',
+  CRK: 'Crk',
+  MDW: 'Mdw',
+  EXT: 'Ext',
+  COVE: 'Cv',
+  POINT: 'Pt',
+  TRACE: 'Trce',
+  TERRACE: 'Ter',
+  RIDGE: 'Rdg',
+  LANDING: 'Lndg',
+  EXTENSION: 'Ext',
+}
+// Vacant land often has a street but no house number, and some streets have no
+// suffix ("3 INTREPID", "2404 HIGHWAY 160 W"). Absent and unreadable parts stay null.
+function siteAddress(raw) {
+  const line = norm(raw).replace(/`/g, '').replace(/ ,/g, ',').replace(/,$/, '')
+  const unit = line.match(
+    /(?:,? (?:APT|UNIT|STE|SUITE)(?![A-Z])|,? ?#) *([A-Z0-9/-]+(?: [A-Z0-9-]+)?)$/,
+  )
+  const parts = (unit ? line.slice(0, unit.index) : line)
+    .replace(/^(\d+) ?1\/2 /, '$1½ ')
+    .split(' ')
+  const street_number = /^[1-9]\d{0,6}[A-Z½]?$/.test(parts[0])
+    ? parts.shift().replace('½', ' 1/2')
+    : null
+  const dir = (s) =>
+    ({ NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' })[s] ||
+    (/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s) ? s : null)
+  let street_post_directional_text = parts.length > 1 ? dir(parts.at(-1)) : null
+  // "VILLAGE WEST" is a name: a spelled direction needs a suffix or a route before it.
+  if (
+    parts.at(-1)?.length > 2 &&
+    !suffix[parts.at(-2)] &&
+    !/^\d+$/.test(parts.at(-2))
+  )
+    street_post_directional_text = null
+  if (street_post_directional_text) parts.pop()
+  const street_suffix_type =
+    (parts.length > 1 && suffix[parts.at(-1)]) || null
+  if (street_suffix_type) parts.pop()
+  const street_pre_directional_text = parts.length > 1 ? dir(parts[0]) : null
+  // "131 E E MAIN ST" repeats the direction.
+  if (street_pre_directional_text)
+    while (parts.length > 1 && dir(parts[0]) === street_pre_directional_text) parts.shift()
+  const street_name = parts.join(' ')
+  const readable = !(
+    // Several numbered streets.
+    parts
+      .slice(0, -1)
+      .some(
+        (word, i) =>
+          suffix[word] && !/^H(?:IGH)?WA?Y$/.test(word) && /^\d/.test(parts[i + 1]),
+      ) ||
+    !/^[A-Z0-9'-]+(?: [A-Z0-9'-]+)*$/.test(street_name) ||
+    !/[A-Z]/.test(street_name) ||
+    /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(street_name) ||
+    // Without a house number a leading digit must be a numbered street.
+    (!street_number && /^\d+(?!\d*(?:ST|ND|RD|TH)\b)/.test(street_name)) ||
+    /\b(?:UNKNOWN|UNK|NONE|NULL|VACANT|NOT AVAILABLE|UNDETERMINED|TBA|UNASSIGNED|UNNAMED|TBD|UNAVAILABLE|NOT ASSIGNED|NO ADDRESS|LOT|TRACT|BOX \d+|UNIT|APT|MULTIPLE)\b/.test(
+      street_name,
+    ) ||
+    /^(?:UNKNOWN|NONE|NULL|TBD)$/.test(unit?.[1])
+  )
+  return {
+    country_code: 'US',
+    state_code: 'SC',
+    county_name: 'York',
+    city_name: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+    street_number,
+    street_name: readable ? street_name : null,
+    street_pre_directional_text: readable ? street_pre_directional_text : null,
+    street_post_directional_text: readable ? street_post_directional_text : null,
+    street_suffix_type: readable ? street_suffix_type : null,
+    unit_identifier: (readable && unit?.[1]) || null,
+    route_number: null,
+  }
+}
+function one(list, label) {
+  if (list.length !== 1) throw Error('Expected one ' + label)
+  return list[0]
+}
+async function mapPreparedRecord({
+  input,
+  readCapture,
+  writeJson,
+  writeRelationship,
+}) {
+  const captures = input.captures.captures
+  const requests = {}
+  const link = (type, from, to) =>
+    writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
+  for (const { name, request } of captures) {
+    requests[name] = request
+    const key = 'source_http_request_' + name
+    await writeJson(key, request)
+    await link(
+      'source_http_request_has_source_document',
+      key,
+      input.capture_documents[name],
+    )
+  }
+  async function emit(type, key, value, source) {
+    await writeJson(key, value)
+    await link(
+      type + '_has_source_http_request',
+      key,
+      'source_http_request_' + source,
+    )
+  }
+  async function features(name) {
+    const data = JSON.parse(await readCapture(name))
+    if (data.error || data.exceededTransferLimit || !data.features)
+      throw invalidSourceRecord;
+    return data.features
+  }
+  const where = requests.parcels.multiValueQueryString.where[0]
+  const direct = /^TAXMAPID='(\d{10})'$/.exec(where)
+  const id = direct ? direct[1] : input.parcel?.parcel_identifier
+  function verifyPage(table, field, account) {
+    const request = requests[table.toLowerCase()]
+    const q = request.multiValueQueryString
+    const layer = table === 'Parcels' ? table : 'Patriot_YCGIS_' + table
+    if (request.method !== 'GET' || request.url !==
+        'https://services1.arcgis.com/2AGLxyiJoNiVHKwq/arcgis/rest/services/' + layer + '/FeatureServer/0/query' ||
+        q.orderByFields?.[0] !== field + ' ASC,OBJECTID ASC' ||
+        q.where?.length !== 1 || q.outFields?.[0] !== '*')
+      throw invalidSourceRecord
+    const [filter, lower, ...extra] = q.where[0].split(' AND ')
+    if (extra.length || (lower !== undefined && (!lower.startsWith(field + ' >= ') ||
+        !/^[1-9]\d*$/.test(lower.slice(field.length + 4)) || Number(lower.slice(field.length + 4)) > account)))
+      throw invalidSourceRecord
+    if (!where.startsWith('TAXMAPID IN (')) {
+      if (filter !== field + ' > 0') throw invalidSourceRecord
+    } else if (table === 'Parcels') {
+      if (!/^TAXMAPID IN \('\d{10}'(?:,'\d{10}'){0,49}\)$/.test(filter) || !filter.includes("'" + id + "'"))
+        throw invalidSourceRecord
+    } else if (!filter.startsWith(field + ' IN (') ||
+        !/^\d+(?:,\d+){0,49}\)$/.test(filter.slice(field.length + 5)) ||
+        !filter.slice(field.length + 5, -1).split(',').includes(String(account)))
+      throw invalidSourceRecord
+  }
+  if (!direct && (typeof id !== 'string' || !/^(?!0+$)\d{10}$/.test(id))) throw invalidSourceRecord
+  if (
+    !id ||
+    [input.captures.request_identifier, input.parcel?.parcel_identifier].some(
+      (v) => v != null && v !== id,
+    )
+  )
+    throw invalidSourceRecord;
+
+  const parcel = one(await features('parcels'), 'parcel')
+  const p = parcel.attributes
+  if (
+    p.ParcelID !== id ||
+    p.TAXMAPID !== id ||
+    !Number.isSafeInteger(p.AprAccNum) ||
+    p.AprAccNum <= 0
+  )
+    throw invalidSourceRecord;
+  if (!direct) verifyPage('Parcels', 'AprAccNum', p.AprAccNum)
+  const a = siteAddress(p.PropertyAddress)
+  const legalUnit = norm(p.LegalDescription).match(
+    /^UNIT #?([A-Z0-9-]+)\b/,
+  )?.[1]
+  // The plan often counts the units in another way than the doors: "Unit 102" is UNIT 1 BLDG G.
+  if (legalUnit) a.unit_identifier ??= legalUnit
+  if (
+    /^RESIDENTIAL/.test(p.LandUseDesc) &&
+    /^(?:MULTIPLE|VARIOUS)\b/.test(norm(p.LegalDescription))
+  )
+    throw Error('Multiple sites')
+  await emit('normalized_address', 'normalized_address', a, 'parcels')
+  const rows = {}
+  for (const table of ['DeedHistory']) {
+    const key = table.toLowerCase()
+    if (direct) {
+      if (requests[key].multiValueQueryString.where[0] !== 'PropertyID=' + p.AprAccNum)
+        throw invalidSourceRecord
+    } else {
+      const field = table === 'DeedHistory' ? 'propertyid' :
+        table === 'BuildingSketchArea' ? 'Propertyid' : 'PropertyID'
+      verifyPage(table, field, p.AprAccNum)
+    }
+    rows[table] = (await features(key)).map((f) => f.attributes)
+    if (
+      rows[table].some(
+        (r) => (r.PropertyID ?? r.propertyid ?? r.Propertyid) !== p.AprAccNum,
+      )
+    )
+      throw invalidSourceRecord;
+  }
+  const apartments = /APARTMENT/i.test(p.BldgTypeDesc)
+  const nursing = /CONVALESCENT/i.test(p.BldgTypeDesc)
+  const property = {
+    parcel_identifier: id,
+    property_legal_description_text: p.LegalDescription?.trim() || null,
+    property_type: 'LandParcel',
+  }
+  if (p.BldgTypeDesc === 'Residential')
+    property.property_usage_type = 'Residential'
+  if (nursing) property.property_usage_type = 'SanitariumConvalescentHome'
+  else if (apartments || /^RESIDENTIAL/.test(p.LandUseDesc))
+    property.property_usage_type = 'Residential'
+  else if (/^COMMERCIAL/.test(p.LandUseDesc))
+    property.property_usage_type = 'Commercial'
+  if (p.ImprovedStatus === 'Improved') property.build_status = 'Improved'
+  if (p.YearBuilt > 1000) property.property_structure_built_year = p.YearBuilt
+  if (p.subdivision?.trim()) property.subdivision = p.subdivision.trim()
+  const units = Number(p.Complex?.match(/\b(\d+)\s+(?:TOTAL\s+)?UNITS\b/i)?.[1])
+  if (apartments && units && !/\bWITH\b/i.test(p.Complex)) {
+    property.number_of_units = units
+    if (units > 10) property.structure_form = 'MultiFamilyMoreThan10'
+  }
+  await emit('property', 'property', property, 'parcels')
+  await link('property_has_address', 'property', 'normalized_address')
+
+  await emit(
+    'location',
+    'location',
+    {
+      lot:
+        p.LotNumber?.trim() ||
+        p.LegalDescription?.match(/^LOT +(\d+)\b/i)?.[1] ||
+        null,
+      block: null,
+      township: null,
+      range: null,
+      section: null,
+      latitude: null,
+      longitude: null,
+    },
+    'parcels',
+  )
+  await link('property_has_location', 'property', 'location')
+  const history = rows.DeedHistory.sort(
+    (a, b) => b.SaleDate - a.SaleDate || b.OBJECTID - a.OBJECTID,
+  )
+  if (
+    p.TransferBook &&
+    p.TransferPage &&
+    !history.some(
+      (r) =>
+        r.Book === p.TransferBook &&
+        r.Page === p.TransferPage &&
+        (!p.DateSold || r.SaleDate === p.DateSold) &&
+        (p.SalePrice == null || p.SalePrice === r.SalePrice),
+    )
+  )
+    throw Error('Conflicting parcel transfer')
+  if (new Set(history.map((r) => r.OBJECTID)).size !== history.length)
+    throw Error('Repeated York deed row')
+  // Without any transfer the parcel must name none either.
+  if (!history.length && (p.TransferBook || p.TransferPage || p.DateSold || p.SalePrice))
+    throw Error('Conflicting parcel transfer')
+  if (!history.length) throw noTransfer
+  const primary =
+    history.find(
+      (r) => r.Book === p.TransferBook && r.Page === p.TransferPage,
+    ) || history[0]
+  for (const [i, r] of history.entries()) {
+    if (!Number.isFinite(r.SaleDate)) throw Error('Undated transfer')
+    const key = r === primary ? 'sales_history' : 'sales_history_' + (i + 1)
+    const sale = {
+      ownership_transfer_date: new Date(r.SaleDate).toISOString().slice(0, 10),
+    }
+    if (Number.isFinite(r.SalePrice) && r.SalePrice >= 0)
+      sale.purchase_price_amount = r.SalePrice
+    await emit('sales_history', key, sale, 'deedhistory')
+    if (r === primary) await link('property_has_sales_history', 'property', key)
+  }
+  // The standalone Sales History schema has one direct sale link and no deed or party links.
+  await emit(
+    'file',
+    'file',
+    {
+      name: 'York County Patriot deed history',
+      original_url: requests.deedhistory.url,
+    },
+    'deedhistory',
+  )
+  await link('property_has_file', 'property', 'file')
+  await link('sales_history_has_file', 'sales_history', 'file')
+}
+
+const invalidSourceRecord = Symbol("invalidSourceRecord")
+const noTransfer = Symbol("noTransfer")
+
+
+export async function handler(context) {
+  const archive = context.input?.captures
+  if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT')
+  if (!archive.captures.length) return context.reject('MISSING_CAPTURE')
+  if (archive.captures.some(c => !c?.name || !c.request) ||
+      new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
+    return context.reject('INVALID_CAPTURE_METADATA')
+  }
+  // Other consumers use these captures from the same unchanged source archive.
+  const other = new Set(["buildings","buildingsketcharea","land","ownership","propmain","sfyi"])
+  const captures = archive.captures.filter(capture => !other.has(capture.name.replace(/\d+/g, '#')))
+  if (!captures.length) return context.reject('MISSING_REQUIRED_CAPTURE')
+  const input = { ...context.input, captures: { ...archive, captures } }
+
+  // Validate the complete record before any host writes. Host failures propagate.
+  const pending = []
+  try {
+    await mapPreparedRecord({
+      ...context, input,
+      writeJson: (...args) => { pending.push(['writeJson', args]) },
+      writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+    })
+  } catch (error) {
+    if (error === noTransfer) return context.skip('NO_QUALIFYING_SALE')
+    if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
+    throw error
+  }
+  for (const [method, args] of pending) await context[method](...args)
+}
