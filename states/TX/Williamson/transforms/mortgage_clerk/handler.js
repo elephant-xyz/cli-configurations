@@ -68,12 +68,12 @@ const CITIES = ['ROUND ROCK', 'GEORGETOWN', 'LEANDER', 'CEDAR PARK', 'HUTTO', 'T
   'THORNDALE', 'HOLLAND', 'SALADO', 'LAGO VISTA']
 const CITY_END = new RegExp('^(.*?)[\\s,.*-]+(' + CITIES.join('|').replace(/ /g, '\\s*').replace(/[IL]/g, '[IL1|]') + ')$', 'i')
 const fold = (v) => upper(v).replace(/ /g, '').replace(/[I1|]/g, 'L')
-// The clauses that state the property's own address. "Has the address of" may follow a party as well, so
-// the deed must then call it the Property, or go on with what belongs to it ("together with all the improvements").
+// The clauses that state the property's own address. "Has the address of" may follow a party as well, so the
+// deed must then call it the "Property Address", or go on with "together with all the improvements".
 const ADDRESS = '[\\s:;,.]*(\\d[^:;$]{5,150}?)\\b(Texas|TX|IX)\\b[\\s,./]*(7\\d{4})(?:(?:\\s?-\\s?)(\\d{4}))?(?!\\d)'
 const NAMED = new RegExp(
   '\\b(?:(?:which )?(?:currently )?has (?:the|an) address\\s?of|(?:premises|Property) located at)' + ADDRESS +
-    '(?=([^\\w.;]{0,4}\\(\\W{0,2}(?:herein |the )?\\W{0,2}Property\\b|[^.]{0,45}?\\bTOGETHER W)?)',
+    '(?=([^\\w.;]{0,4}\\w{0,3}[^\\w.;]{0,4}(?:herein |the )?\\W{0,2}(?:Property\\W{0,2}Addres(?!\\w*\\W{0,4}\\d)|(?<=(?:premises|Property) located at.{0,250})Property\\b)|[^.]{0,45}?\\bTOGETHER W[^.]{0,12}\\bimpro)?)',
   'gi',
 )
 const FIXED = new RegExp('\\b(?:Property Address\\s?:|Real Property or its address.{0,8}commonly known as|County, Texas[;.,]* (?:and )?(?:more )?commonly known as|(?:property is|Homestead) located in Williamson County at)' + ADDRESS, 'gi')
@@ -167,10 +167,11 @@ function situs(readings) {
   // The Clerk also records deeds of land that lies elsewhere.
   const counties = [
     /\b(?:property located in (?:the )?|in (?:the )?County (?:\[[^\]]*\] )?)of ([A-Z]{4,})/gi,
+    /\b(?:in|IN) (?!SAID|THIS|SUCH|EACH|THAT|WHICH)([A-Z][a-z]{3,}|[A-Z]{4,}) (?:County|COUNTY)\b/g,
     /\b([A-Z]+) County,? (?:State of )?Texas["”') (*]{1,6}(?:the )?["“'(]{0,2}Property/gi,
     /\b([A-Z]+) County, Texas[;.,]* (?:The Real Property or its address.{0,8}|(?:and )?(?:more )?)commonly known as/gi,
   ].flatMap((re) => matches(readings, re))
-  if (counties.some((c) => upper(c) !== 'WILLIAMSON')) delete found[0].site.county_name
+  if (counties.some((c) => !oneOff(upper(c), 'WILLIAMSON'))) delete found[0].site.county_name
   return { ...found[0], written: found[0].written + (plus.size === 1 ? '-' + [...plus][0] : '') }
 }
 
@@ -191,11 +192,11 @@ const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(
 // The sentence that states what this deed's own note owes, in the two forms that the deeds use.
 const OWED = new RegExp(
   '(?:\\bN[oa]te\\W{0,2}to[ -]pay Lender|\\bThe Note \\w{5,6} that Borrower owes Lender|\\bBorrower owes Lender ?the principal sum of)' +
-    '((?:(?!\\b(?:up to|not to exceed|not exceeding|not in excess of|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?L?S[.:]?|\\()[\\s$*_]*' + DIGITS + '[^\\w;]{0,5}(?:I )?(?:plus interest|This debt is |Lender is the Beneficiary)',
+    '((?:(?!\\b(?:up to|not to exceed|not exceeding|not in excess of|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?L?S[.:]?|\\()[\\s$*_]*' + DIGITS + '[^\\w;]{0,5}(?:I )?(?:plus interest|This debt is |Lender is the Beneficiary)(?!.{0,160}?\\b(?:maximum|advanced?|drawn?)\\b)',
   'gi',
 )
 // A limit is not an amount lent.
-const CREDIT_LINE = /\b(?:lines? of credit|credit agreement|open.end|revolving)\b/i
+const CREDIT_LINE = /\b(?:lines? of credit|credit (?:line|limit|agreement)|maximum principal|open.end|revolving)\b/i
 // The second lien form states it once, in figures. Two engines must read it alike.
 const LIEN = new RegExp('\\band renewals thereof\\W{1,4}(?:herein |the )?\\W{0,3}Note\\W{1,4}in the principal sum of U\\.?S\\.?[\\s$]*' + DIGITS + ',? with interest thereon,? providing for', 'gi')
 const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
@@ -232,10 +233,12 @@ function principal(readings) {
   const lien = readings.flatMap((t) => [...t.matchAll(LIEN)])
   const figure = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'))
   const amount = same([...owed.map((m) => figure(m, 2)), ...lien.map((m) => figure(m, 1))])
-  // The written words must confirm the figure. Cents are too small a print to refuse the words for them.
+  // The written words must confirm the figure, and so must the cents where they can be read.
   const whole = Math.floor(amount)
   const words = owed.map((m) => m[1].replace(/\W*DOLLARS\W*$/i, '').replace(/\W*(?:AND|&)?\W*(?:NO|[\dO]\d?) ?\/ ?[\dOQ]+(?:THS)?\W*$/i, ''))
     .map((raw) => (near(raw, whole) ? whole : spelled(raw))).filter(Boolean)
+  const cents = owed.map((m) => /\b(NO|\d\d) ?\/ ?100(?:THS?)?\W*(?:DOLLARS)?\W*$/i.exec(m[1])?.[1]).filter(Boolean)
+  if (cents.length && !cents.some((c) => (Number(c) || 0) === Math.round((amount - whole) * 100))) return null
   return amount && words.every((w) => w === whole) && (words.length || lien.length > 1) ? amount : null
 }
 
@@ -259,48 +262,51 @@ function named(readings, re) {
   const longest = names.reduce((a, b) => (key(b).length > key(a).length ? b : a), '')
   return names.length > 1 && names.every((v) => key(longest).startsWith(key(v))) ? longest : null
 }
-// MERS is a nominee, never the lender. The deed may also be given to the trustee or another nominee.
-const LENDER = /\bLender\W{1,4}is ((?!an? |MERS\b|Mortgage Electronic )[^"]{2,110}?)(?: ?\. (?:[A-Z]\.){2,4}|\.* [A-Z]{1,3}(?= Initials))?[.,; ]* (?:Initials\W* )?(?:Lender is an?\b|TEXAS ?-)|\bSecurity Instrument is given to (?:the )?((?!MERS\b|Mortgage Electronic )(?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is(?![^"]{0,150}?\b(?:trustee|nominee|beneficiary)\b)/gi
+// MERS is a nominee, never the lender. The deed may also be given to the trustee, so it must say ("Lender").
+const LENDER = /\bLender\W{1,4}is ((?!an? |M\.? ?E\.? ?R\.? ?S\b|Mortgage Electronic )[^"]{2,110}?)(?: ?\. (?:[A-Z]\.){2,4}|\.* [A-Z]{1,3}(?= Initials))?[.,; ]* (?:Initials\W* )?(?:Lender is an?\b|TEXAS ?-)|\bSecurity Instrument is given to (?:the )?((?!M\.? ?E\.? ?R\.? ?S\b|Mortgage Electronic )(?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is (?:(?!\b(?:trustee|nominee|beneficiary)\b)[^(]){5,150}\(\W{0,2}Lender\b/gi
 const TRUSTEE = /\bTrustee\W{1,4}is ((?!an? )[^"\d]{2,110}?)[.,; ]* (?:\W{0,3}\S{4,10} address is|The )/gi
 
 // The earliest title phrase decides, on page one or else, after a cover sheet, on page two. Without any it is
 // a loan, as the Clerk listed it. "Deed of Trust Recording/Recorded" labels a line or a cover sheet.
-const DEED = '(?:DEED\\W?OF ?TRUST|SECURITY INSTRUMENT)'
+const DEED = '(?:DEED\\W?[O0]F ?TRUST|SECURITY INSTRUMENT)'
 const CHANGE = '(?:RENEWAL|EXTENSION|MODIFICATION)(?:(?:,? (?:AND|&)|,) (?:RENEWAL|EXTENSION|MODIFICATION))*'
-const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION)'
+const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION|SUPPLEMENT)'
 const TITLE = new RegExp(
-  '\\b(?:(' + EARLIER + ' (?:(?:OF|TO) (?:THE )?(?:NOTE (?:AND|&) (?:THE )?)?' + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
-    '|SUBORDINATION) AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)' +
-    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
+  '\\b(?:((?<!\\bFOR )' + EARLIER + " (?:(?:OF|TO) (?:(?!RENTS|LEASES)[A-Z&'’]+ ){0,6}?" + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
+    '|SUBORDINATION) AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE|MASTER DEED)' +
+    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|(?:PURCHASE MONEY )?' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
   'i',
 )
 const ENGINES = ['vision', 'livetext', 'tesseract']
-function title(pages) {
-  const kinds = ENGINES.map((engine) => {
-    const [found, change, other] = pages.slice(0, 2).map((p, i) => (!i || heads(p, i).length) && TITLE.exec(text(p[engine]))).find(Boolean) ?? []
-    return found && (change ? 'change' : other ? 'other' : 'loan')
-  })
-  return ['change', 'other'].find((kind) => kinds.includes(kind))
+function titles(pages) {
+  const found = ENGINES.map((engine) => pages.slice(0, 2).map((p, i) => {
+    const m = (!i || heads(p, HEAD).length) && TITLE.exec(text(p[engine]))
+    return m && { at: i * 1e6 + m.index, kind: m[1] ? 'change' : m[2] ? 'other' : 'loan', text: m[0] }
+  }).find(Boolean)).filter(Boolean)
+  // One engine may miss the title and find a later phrase. What stands first in the other one decides.
+  const loans = found.filter((t) => t.kind === 'loan')
+  const kinds = found.filter((t) => t.kind !== 'loan' && !loans.some((l) => l.at + 60 < t.at)).map((t) => t.kind)
+  return { kind: ['change', 'other'].find((kind) => kinds.includes(kind)), purchase: loans.some((t) => t.text.startsWith('PURCHASE')) }
 }
 // The Clerk prints number, page and page count on every page, and the number in the first page's stamp.
 const HEAD = /\b(\d{10}) Page (\d+) of (\d+)\b/gi
-const FIRST = /\b(?:(?<=ELECTRONICALLY RECORDED\W{0,3})|(?=\d{10}\b.{0,70}?\bTotal Pages: ?\d))(\d{10})\b/gi
-const heads = (page, i) => Object.values(page).map((t) => new Set([...text(t).matchAll(i ? HEAD : FIRST)].map((m) => m.slice(1).join('/')))).filter((s) => s.size)
+// It stands right after "Electronically recorded", or else right before the page count.
+const FIRST = /\b(?:(?<=ELECTRONICALLY RECORDED\W{0,3})|(?<!\bRECORDED\b.{0,90}|\b(?:of|No\.?|Number|Instrument|Document) )(?=\d{10}(?: Williamson County, Texas)? Total Pages: ?\d))(\d{10})\b/gi
+const heads = (page, re) => Object.values(page).map((t) => new Set([...text(t).matchAll(re)].map((m) => m.slice(1).join('/')))).filter((s) => s.size)
 const oneDigitOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length < 2
 // One engine may misread a digit of it, the other may not.
-const foreign = (pages, number, count) => pages.some((p, i) => {
-  const listed = i ? [number, i + 1, count].join('/') : number
-  const read = heads(p, i)
-  // Page one needs its stamp. A number in the text is only a reference to another deed.
-  return (!i && !read.length) || read.some((s) => s.size > 1) || (read.length && !(read.some((s) => s.has(listed)) && read.every((s) => oneDigitOff([...s][0], listed))))
-})
+const differs = (read, listed) => read.some((s) => s.size > 1) || (read.length && !(read.some((s) => s.has(listed)) && read.every((s) => oneDigitOff([...s][0], listed))))
+// Page one needs its stamp. A number in the text is only a reference to another deed.
+const foreign = (pages, number, count) => !heads(pages[0], FIRST).length || differs(heads(pages[0], FIRST), number) ||
+  pages.some((p, i) => differs(heads(p, HEAD), [number, i + 1, count].join('/')))
 // One text per engine, without the page headers. A page without a header may belong to another deed.
 const read = (pages) => ENGINES
   .filter((engine) => pages.some((p) => text(p[engine])))
-  .map((engine) => text(pages.map((p, i) => (i && !heads(p, i).length ? '' : text(p[engine]).replace(HEAD, ''))).join(' ')).replace(/[“”]/g, '"').replace(/[*+•＊:_\s]{4,}/g, ' ').replace(/[_\s]+/g, ' '))
-function terms(all, recorded) {
-  // "This Note is given in renewal and extension of Borrower's note dated ..." goes on with the earlier note.
-  const readings = all.map((t) => t.replace(/\bin (?:\w+ )?(?:renewal|extension)\b.{0,600}/gi, ' '))
+  .map((engine) => text(pages.map((p, i) => (i && !heads(p, HEAD).length ? '' : text(p[engine]).replace(HEAD, ''))).join(' ')).replace(/[“”]/g, '"').replace(/[*+•＊:_\s]{4,}/g, ' ').replace(/[_\s]+/g, ' '))
+// "This Note is given in renewal and extension of Borrower's note dated ..." states the earlier note's terms.
+const RENEWS = /\b(?:in|is|are|being|given|made) (?:\w+ ){0,4}?(?:renewal|extension|modification|consolidation)s?\b(?! of credit)|\b(?:renews|extends|modifies|amends|rearranges|consolidates)\b/i
+function terms(readings, recorded) {
+  if (readings.some((t) => RENEWS.test(t))) return { loan_amount: null, note_amount: null, note_date: null, end_date: null }
   const amount = principal(readings)
   // The same date must stand once more: read by the other engine, or at another place of the deed.
   const twice = (value) => (value && dates(readings, '').filter((d) => d === value).length > 1 ? value : null)
@@ -373,10 +379,11 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   const pages = ocr(readCaptureBytes('document'), { engines: true, pages: 4 })
   if (!pages.length || pages.length !== Math.min(4, index.count)) return reject('INCOMPLETE_SCAN')
   // The Clerk's stamp ties the scan to the listed deed.
-  if (foreign(pages, index.number, index.count)) return reject('RECORDING_STAMP_MISMATCH')
+  const totals = Object.values(pages[0]).flatMap((t) => [...text(t).matchAll(/\bTotal Pages: ?(\d+)\b/gi)].map((m) => +m[1]))
+  if (foreign(pages, index.number, index.count) || (totals.length && !totals.includes(index.count))) return reject('RECORDING_STAMP_MISMATCH')
   const readings = read(pages)
   // The Clerk files changes of earlier deeds under the same kind.
-  const kind = title(pages)
+  const { kind, purchase } = titles(pages)
   if (kind) return kind === 'change' ? skip('NOT_A_NEW_LOAN') : reject('NOT_A_MORTGAGE')
 
   const property = situs(readings)
@@ -399,7 +406,7 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
     property_address_as_written: property?.written ?? null,
     mers_mortgage_identification_number: minNumber(readings),
     mortgage_type: readings.some((t) => /\bFHA Case No/i.test(t)) ? 'Fha' : null,
-    loan_purpose_type: readings.some((t) => /PURCHASE MONEY DEED OF TRUST/i.test(t)) ? 'Purchase' : null,
+    loan_purpose_type: purchase ? 'Purchase' : null,
     planned_unit_development_rider_indicator: rider('Planned Unit Development'),
     condominium_rider_indicator: rider('Condominium'),
     interest_rate_type: rider('Adjustable Rate') ? 'Adjustable' : null,
