@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { handler } from '../states/GA/DeKalb/transforms/mortgage_landmark/handler.js'
 
 const PNG = Buffer.from('89504e470d0a1a0a00000000000000000000000000000000', 'hex')
-const COVER = 'SECURITY DEED DATE OF DOCUMENT: December 14, 2026 APN #: 16-229-01-217 ORIGINAL LOAN AMOUNT: $374,155.00 ' +
+const COVER = 'SECURITY DEED\nDATE OF DOCUMENT: December 14, 2026 APN #: 16-229-01-217 ORIGINAL LOAN AMOUNT: $374,155.00 ' +
   'MATURITY DATE FOR SUCH DEBT: January 1, 2057'
 const NOTE = '(B) "Lender" is Sample Lending, LLC. Lender is a Limited Liability Company. "Note" means the promissory note dated December 14, 2026. ' +
-  'The Note states that Borrower owes Lender THREE HUNDRED SEVENTY FOUR THOUSAND ONE HUNDRED FIFTY FIVE AND NO/100***** Dollars (U.S. $374,155.00 ) ' +
-  'and to pay the debt in full not later than January 1, 2057.'
+  'The Note states that Borrower owes Lender THREE HUNDRED SEVENTY FOUR THOUSAND ONE HUNDRED FIFTY FIVE AND NO/100***** Dollars (U.S. $374,155.00 ) plus interest. ' +
+  'Borrower has promised to pay this debt in regular monthly payments and to pay the debt in full not later than January 1, 2057.'
 const PLACE = 'which currently has the address of 100 Sample Oak Drive, Lithonia [Street] [City] Georgia 30058 ("Property Address");'
 const deed = ({ cover = COVER, note = NOTE, place = PLACE } = {}) => [cover, note + ' ' + place]
 
@@ -48,40 +48,42 @@ test('an ordinary deed gives every fact', async () => {
   assert.equal(f.parcel.parcel_identifier, '16 229 01 217')
 })
 
-test('reads the principal as the forms print it', async () => {
-  const amount = async (cover, note = '') => (await run(deed({ cover: 'SECURITY DEED ' + cover, note }))).loan.loan_amount
-  assert.equal(await amount('Loan Amount: $56,500.00', 'indebted to Lender in the principal sum of U.S. $56, 500. 00, which indebtedness'), 56500)
-  assert.equal(await amount('ORIGINAL MORTGAGE AMOUNT: $7,730.33', 'owes Lender the principal sum of SEVEN THOUSAND SEVEN HUNDRED THIRTY AND 33/100THS Dollars (U.S. $7,730.33)'), 7730.33)
-  assert.equal(await amount('Loan/Consideration Amount: $19,667.76', 'owes Lender the principal sum of NINETEEN THOUSAND SIX HUNDRED SIXTY-SEVEN DOLLARS AND 76 CENTS Dollars (U.S. $19,667.76)'), 19667.76)
+test('reads the principal from the clause of this note', async () => {
+  const amount = async (cover, note = '') => (await run(deed({ cover: 'SECURITY DEED\n' + cover, note }))).loan.loan_amount
+  assert.equal(await amount('Loan Amount: $56,500.00', "WHEREAS, Borrower is indebted to Lender in the principal sum of U.S. $56, 500. 00, which indebtedness is evidenced by Borrower's note dated"), 56500)
+  assert.equal(await amount('', "Borrower owes Lender the principal sum of NINETEEN THOUSAND SIX HUNDRED SIXTY-SEVEN DOLLARS AND 76 CENTS Dollars (U.S. $19,667.76). This debt is evidenced by Borrower's note"), 19667.76)
+  assert.equal(await amount('', 'Borrower is indebted to Lender in the principal sum of THREE HUNDRED SIXTY THOUSAND AND NO/100 DOLLARS ($360,000.00), as evidenced by a Promissory Note'), 360000)
   assert.equal(await amount('loan amount (or amount of any outstanding principal and additional advance pursuant to a loan modification): $ 70,000.00',
-    'owes Lender SEVENTY THOUSAND AND 00/100 Dollars (U.S. $ 70,000.00)'), 70000)
-  // Misread words are no evidence. The two figures still agree.
-  assert.equal(await amount('LOAN AMOUNT: $294,566.00', 'to pay Lender TWO HUNDRED NINETY FOUR THOUSAND FIVE HUNDRED SIXTI XAND***** Dollars (U.S. $294,566.00 )'), 294566)
-  assert.equal(await amount('LOAN AMOUNT: 68,172.00', 'to pay Lender SIXTY EIGHT THOUSAND ONE HUNDRED SEVENTY TWO AND NO/100 Dollars (U.S. $68,172.00 )'), 68172)
-  assert.equal(await amount('Original Loan Amount: ONE MILLION THREE HUNDRED FORTY-SEVEN THOUSAND FIVE HUNDRED & 00/100 DOLLARS ($1,347,500.00)', 'FOR THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF ONE MILLION THREE HUNDRED FORTY-SEVEN THOUSAND FIVE HUNDRED & 00/100 DOLLARS ($1,347,500.00)'), 1347500)
-  assert.equal(await amount('LOAN AMOUNT: $200,000.00', 'justly indebted to grantee in the sum of sum of TWO HUNDRED THOUSAND AND 0/100 Dollars ($200,000.00)'), 200000)
-  assert.equal(await amount('', 'Borrower is indebted to Lender in the principal sum of THREE HUNDRED SIXTY THOUSAND AND NO/100 DOLLARS ($360,000.00), as evidenced'), 360000)
+    'The Note states that Borrower owes Lender 70,000.00 Dollars (U.S. $ 70,000.00) plus interest'), 70000)
+  // Misread words are no evidence. The cover and the clause still agree.
+  assert.equal(await amount('LOAN AMOUNT: $294,566.00', 'who signed the Note to pay Lender TWO HUNDRED NINETY FOUR THOUSAND FIVE HUNDRED SIXTI XAND***** Dollars (U.S. $294,566.00 ) plus interest'), 294566)
   // The loan that this one replaces.
   assert.equal(await amount('A REFINANCE OF A LONG TERM NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF $990,000.00, SECURED BY A DEED Loan Amount: $960,000.00',
-    'to pay Lender NINE HUNDRED SIXTY THOUSAND AND NO/100 Dollars (U.S. $960,000.00)'), 960000)
+    'who signed the Note to pay Lender NINE HUNDRED SIXTY THOUSAND AND NO/100 Dollars (U.S. $960,000.00) plus interest'), 960000)
 })
 
-test('a principal that is contradictory, stated once or only a limit is left out, not the deed', async () => {
+test('an amount that is contradictory, stated once or not of this note is left out, not the deed', async () => {
+  const eighty = 'EIGHTY THOUSAND Dollars ($80,000.00)'
   for (const pages of [
     deed({ cover: COVER.replace('$374,155.00', '$374,165.00') }),
-    deed({ cover: 'SECURITY DEED', note: 'secured by a loan amount: $5,000.00' }),
-    deed({ cover: 'HOME EQUITY LINE OF CREDIT SECURITY DEED Loan Amount: $80,000.00', note: 'principal sum outstanding at any time of EIGHTY THOUSAND AND NO/100 Dollars (U.S. $80,000.00)' }),
-    deed({ cover: 'DEED TO SECURE DEBT Original loan amount: $221,650.00', note: 'made a loan to Grantor in the maximum principal amount of TWO HUNDRED TWENTY-ONE THOUSAND SIX HUNDRED FIFTY and 00/100 Dollars' }),
-    deed({ cover: 'SECURITY DEED', note: 'subject to a prior loan in the principal amount of EIGHTY THOUSAND Dollars ($80,000.00)' }),
-    deed({ cover: 'SECURITY DEED', note: 'Another company holds a mortgage in the principal amount of EIGHTY THOUSAND Dollars ($80,000.00)' }),
-    deed({ cover: 'SECURITY DEED', note: 'Borrower owes Lender the principal sum of EIGHTY THOUSAND Dollars ($80,000.00), which is the maximum amount that may be drawn' }),
-    deed({ cover: 'DEED TO SECURE DEBT Credit Agreement in the maximum aggregate amount of Forty Million Dollars ($40,000,000.00)', note: '' }),
+    deed({ cover: 'SECURITY DEED\nLoan Amount: $5,000.00', note: '' }),
+    deed({ note: NOTE.replace('THREE HUNDRED SEVENTY', 'THREE HUNDRED SIXTY') }),
+    ...[
+      `subject to a prior loan in the principal amount of ${eighty}`,
+      `Another company holds a mortgage in the principal amount of ${eighty}`,
+      `Borrower owes Lender the principal sum of ${eighty}; this is the maximum amount that may be drawn.`,
+      `Borrower owes Lender the principal sum of ${eighty}, which is the maximum amount that may be drawn.`,
+      `made a loan to Grantor in the maximum principal amount of ${eighty}`,
+      'Borrower promises to pay Lender FIVE THOUSAND Dollars ($5,000.00) as a prepayment penalty.',
+    ].map((note) => deed({ cover: 'SECURITY DEED', note })),
   ]) {
     const f = await run(pages)
-    assert.equal(f.loan.loan_amount, null)
+    assert.equal(f.loan.loan_amount, null, pages[1])
     assert.equal(f.loan.note_amount, null)
     assert.equal(street(f.normalized_address), '100 SAMPLE OAK Dr LITHONIA 30058')
   }
+  const { loan } = await run(deed({ cover: 'SECURITY DEED', note: `This loan refinances a prior promissory note dated June 1, 2020 in the principal amount of ${eighty}, with a maturity date of June 1, 2050. June 1, 2020 June 1, 2050` }))
+  assert.deepEqual([loan.loan_amount, loan.note_date, loan.end_date], [null, null, null])
 })
 
 test('reads the address as OCR and forms print it', async () => {
@@ -98,12 +100,13 @@ test('reads the address as OCR and forms print it', async () => {
     ['The property is located in Dekalb County at 1851 SAMPLE DR, Decatur. Georgia 30032-4911', '1851 SAMPLE Dr DECATUR 30032 4911'],
     ['parcel(s) of improved land located at 3418 Sample PI, Decatur GA, 30034, Dekalb County', '3418 SAMPLE Pl DECATUR 30034'],
     ['Note Amount: $223,200.00 Property Address: 3130 Sample Road, Decatur, Georgia 30032', '3130 SAMPLE Rd DECATUR 30032'],
-    ['APN: 15-196-01-092 Street Address: 3975 SAMPLE PLACE DECATUR, GEORGIA 30035 TO HAVE AND TO HOLD', '3975 SAMPLE Pl DECATUR 30035'],
     ['The Real Property or its address is commonly known as 433 SAMPLE TER NE, ATLANTA, GA 30307.', '433 SAMPLE Ter NE ATLANTA 30307'],
     // Typewriter letters.
     ['which has the address of 3706 Sampmi11 Rd, Ellenwood, GA 30294-2111', '3706 SAMPMILL Rd ELLENWOOD 30294 2111'],
-    ['having a street address of 2202 Sample Commons, Decatur, Georgia 30033 (the "Unit")', '2202 SAMPLE Cmns DECATUR 30033'],
     // As the records published before this change.
+    ['which has the address of 100 Sample Rd, NE, Decatur, Georgia 30030', '100 SAMPLE Rd NE DECATUR 30030'],
+    ['which has the address of 100 Sample Rd, North Decatur, Georgia 30033', '100 SAMPLE Rd NORTH DECATUR 30033'],
+    ['which has the address of 100 B St, Decatur, Georgia 30030', '100 B St DECATUR 30030'],
     ['which has the address of 100 SAMPLE PLZ, Decatur, Georgia 30030', '100 SAMPLE Plz DECATUR 30030'],
     ['which has the address of 100 SAMPLE FWY, Decatur, Georgia 30030', '100 SAMPLE Fwy DECATUR 30030'],
     ['which has the address of 100 NORTH SAMPLE RD, Decatur, Georgia 30030', '100 NORTH SAMPLE Rd DECATUR 30030'],
@@ -124,6 +127,9 @@ test('an unclear address is left out and the rest is published', async () => {
     'solely as nominee, which has the address of P.O. Box 2026, Flint, MI 48501-2026',
     'solely as nominee for Lender, which has the address of 9 Other Street, Decatur, GA 30030.',
     'Borrower is a corporation having a street address of 9 Other Street, Decatur, GA 30030.',
+    'Borrower is a corporation having a street address of 9 Other Street, Decatur, GA 30030. PROPERTY DESCRIPTION: See Exhibit A.',
+    'solely as nominee for Lender, which has the address of 9 Other Street, Decatur, GA 30030. Property Address: See below',
+    'which has the address of 100 NOT ASSIGNED, Decatur, GA 30030 ("Property Address")',
     'Sample Holdings, a corporation. Street Address: 9 Other Street, Decatur, GA 30030.',
     PLACE + ' The property is located in DeKalb County at 200 Other Road, Decatur, Georgia 30032']) {
     const f = await run(deed({ place }))
@@ -164,9 +170,11 @@ test('dates and parcels that contradict each other are left out', async () => {
 })
 
 test('only a number that the deed calls a parcel number is a parcel', async () => {
-  const parcel = async (cover) => (await run(deed({ cover: 'SECURITY DEED ' + cover }))).parcel?.parcel_identifier
+  const parcel = async (cover) => (await run(deed({ cover: 'SECURITY DEED\n' + cover }))).parcel?.parcel_identifier
   assert.equal(await parcel('LOAN NUMBER 12-345-67-890'), undefined)
   assert.equal(await parcel('PARCEL: see below LOAN NUMBER: 12-345-67-890'), undefined)
+  assert.equal(await parcel('PARCEL ID: N/A MORTGAGE NUMBER 12-345-67-890'), undefined)
+  assert.equal(await parcel('Parcel ID: see Exhibit A Phone: 4045550123'), undefined)
   for (const label of ['APN #: 16-229-01-217', 'Map and Parcel Identification Information (if applicable): 16 229 01 217', 'Tax/Parcel #: 16 229 01 217', 'TAX ID#: 1622901217', 'PIN: 16 229 01 217'])
     assert.equal(await parcel(label), '16 229 01 217', label)
   assert.equal(await parcel('Tax Parcel ID Nos: 16 229 01 217; 16 229 01 218'), undefined)
@@ -176,6 +184,7 @@ test('refuses a scan of another recording', async () => {
   for (const options of [{ filed: '12/22/2026' }, { stamp: () => '2026000002 DEED BOOK 32937 PG 317' }, { stamp: (n) => `2026000001 DEED BOOK 32937 PG ${n ? 400 : 317}` }, { stamp: () => 'no stamp' },
     { stamp: (n) => (n ? 'Page 2 2026000099 DEED BOOK 34000 PG 15' : '2026000001 DEED BOOK 32937 PG 317') },
     { stamp: (n) => (n ? '2026000001 DEED BOOK 32937 PG 318 2026000099 DEED BOOK 34000 PG 15' : '2026000001 DEED BOOK 32937 PG 317') },
+    { stamp: (n) => `2026000001 DEED BOOK 32937 PG ${317 + n}` + (n ? ' 2026000002 DEED BOOK 32937 PG 318' : '') },
     { stamp: (n) => [`2026000001 DEED BOOK 32937 PG ${317 + n}`, n ? '2026000099 DEED BOOK 34000 PG 15' : ''] }])
     assert.equal(await run(deed(), options), 'reject RECORDING_STAMP_MISMATCH')
   // Nothing ties a page without a stamp to the deed. It gives no facts.
@@ -186,11 +195,15 @@ test('refuses a scan of another recording', async () => {
   assert.ok((await run(deed(), { stamp: (n) => [`2026000001 DEED BOOK 32937 PG ${317 + n}`, `2026000001 DEED BOOK 32987 PG ${317 + n}`] })).loan)
 })
 
-test('a change of an earlier deed is not a new loan, and another document is no mortgage', async () => {
-  for (const cover of ['LOAN MODIFICATION AGREEMENT Original Loan Amount: $247,350.00 of the Security Deed', 'SPREADER AND MODIFICATION AGREEMENT REGARDING DEED TO SECURE DEBT',
-    'ASSIGNMENT OF SECURITY DEED'])
+test('the title decides what the document is', async () => {
+  for (const cover of ['LOAN MODIFICATION AGREEMENT\nOriginal Loan Amount: $247,350.00 of the Security Deed', 'SPREADER AND MODIFICATION AGREEMENT REGARDING DEED TO SECURE DEBT',
+    'Original Security Instrument recorded on 11/22/2024\nLOAN MODIFICATION AGREEMENT',
+    'Assignment of Security Deed\nAssignor transfers the Security Deed dated June 1, 2020.'])
     assert.equal(await run(deed({ cover })), 'skip NOT_A_NEW_LOAN')
-  assert.equal(await run(['WARRANTY DEED', 'conveys the land']), 'reject NOT_A_MORTGAGE')
-  for (const cover of ['PARTIAL CLAIM MORTGAGE', 'DEED TO SECURE DEBT, ASSIGNMENT OF RENTS', 'SECURITY DEED Upon satisfaction of the Security Instrument'])
-    assert.equal((await run(deed({ cover: COVER.replace('SECURITY DEED', cover) }))).loan.loan_amount, 374155)
+  assert.equal(await run(['WARRANTY DEED\nsubject to an existing mortgage', 'conveys the land']), 'reject NOT_A_MORTGAGE')
+  // A cover sheet has no title. The next page has it.
+  assert.equal(await run(["CLERK'S COVER SHEET", 'LOAN MODIFICATION AGREEMENT']), 'skip NOT_A_NEW_LOAN')
+  for (const title of ['PARTIAL CLAIM MORTGAGE', 'Deed to Secure Debt, Assignment of Rents', 'MIN: 100032412267628425 SECURITY DEED', 'Title(s) of Document: Security Deed',
+    'SECURITY DEED\nUPON RELEASE OF THE SECURITY DEED, LENDER SHALL RETURN THE NOTE.\nRELEASE OF THE SECURITY DEED'])
+    assert.equal((await run(deed({ cover: COVER.replace('SECURITY DEED', title) }))).loan.loan_amount, 374155, title)
 })
