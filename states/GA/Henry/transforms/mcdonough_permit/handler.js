@@ -121,6 +121,10 @@ function siteAddress(r) {
   )
   if (!part) return null
   const words = part[2].split(' ')
+  // A unit can follow the street type without a label. After HWY it is the highway.
+  const bare = !part[3] && words.length > 2 && /^(?:\d+|[A-Z])$/.test(words.at(-1)) && !Object.hasOwn(dirs, words.at(-1)) &&
+    suffix[words.at(-2)] && words.at(-2) !== 'HWY' ? words.pop() : null
+  const unit = part[3] ?? bare
   const post = words.length > 2 && Object.hasOwn(dirs, words.at(-1)) ? dirs[words.pop()] : null
   const type = suffix[words.at(-1)] ?? null
   if (type) words.pop()
@@ -147,7 +151,7 @@ function siteAddress(r) {
     street_suffix_type: type,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    unit_identifier: part[3] && !/^0+$/.test(part[3]) ? part[3] : null,
+    unit_identifier: unit && !/^0+$/.test(unit) ? unit : null,
     city_name: city === 'MCDONOUGH' ? city : null,
     state_code: 'GA',
     country_code: 'US',

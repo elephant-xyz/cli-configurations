@@ -1,14 +1,22 @@
 const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim()
 const suffixes = 'Aly Anx Arc Ave Bch Bg Bgs Blf Blfs Blvd Bnd Br Brg Brk Brks Btm Byp Byu Cir Cirs Clb Clf Clfs Cmn Cmns Cor Cors Cp Cpe Cres Crk Crse Crst Cswy Ct Ctr Ctrs Cts Curv Cv Cvs Cyn Dl Dm Dr Drs Dv Est Ests Expy Ext Exts Fall Fld Flds Fls Flt Flts Frd Frds Frg Frgs Frk Frks Frst Fry Ft Fwy Gdn Gdns Gln Glns Grn Grns Grv Grvs Gtwy Hbr Hbrs Hl Hls Holw Hts Hvn Hwy Inlt Is Isle Iss Jct Jcts Knl Knls Ky Kys Land Lck Lcks Ldg Lf Lgt Lgts Lk Lks Ln Lndg Loop Mall Mdw Mdws Mews Ml Mls Mnr Mnrs Msn Mt Mtn Mtns Mtwy Nck Opas Orch Oval Park Pass Path Pike Pkwy Pl Pln Plns Plz Pne Pnes Pr Prt Prts Psge Pt Pts Radl Ramp Rd Rdg Rdgs Rds Riv Rnch Row Rpd Rpds Rst Rte Rue Run Shl Shls Shr Shrs Skwy Smt Spg Spgs Spur Sq Sqs St Sta Stra Strm Sts Ter Tpke Trak Trce Trfy Trl Trlr Trwy Tunl Un Uns Upas Via Vis Vl Vlg Vlgs Vly Vlys Vw Vws Walk Wall Way Ways Wl Wls Xing Xrd Xrds'.split(' ')
+// Postal variants. CR stays in the name: it can be a circle or a crescent.
+const variants = { AV: 'AVE', STR: 'ST', WY: 'WAY' }
 
 function addressFor(number, name, type) {
-  const suffix = suffixes.find(x => x.toUpperCase() === type)
-  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+  const suffix = suffixes.find(x => x.toUpperCase() === (variants[type] ?? type)) ?? null
+  if (type && !suffix) name += ' ' + type
+  // The schema reads the S of GINGER'S as a direction.
+  name = name.replace(/, JR\b/, ' JR').replace(/'S$/, 'S')
+  // Land without a number needs a street type or a highway number to be a street.
+  if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !suffix && !/^HIGHWAY \d+(?:\/\d+)?$/.test(name)) ||
+      !/^[A-Z0-9][A-Z0-9 '.\/-]*$/.test(name) ||
       /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
-      !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) || !suffix)
+      !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) ||
+      (!suffix && suffixes.some(x => x.toUpperCase() === name)))
     throw invalidSourceRecord;
   return {
-    street_number: number, street_name: name, street_suffix_type: suffix,
+    street_number: number || null, street_name: name, street_suffix_type: suffix,
     street_pre_directional_text: null, street_post_directional_text: null, unit_identifier: null,
     city_name: null, postal_code: null, plus_four_postal_code: null, route_number: null,
     county_name: 'Henry', state_code: 'GA', country_code: 'US',
@@ -76,9 +84,9 @@ async function mapPreparedRecord(helpers) {
       input.captures.request_identifier !== id || input.parcel?.parcel_identifier !== id)
     throw invalidSourceRecord;
   const number = clean(a.STREET_NUM), name = clean(a.STREET_NAME), type = clean(a.STREET_TYPE)
-  if (clean(a.UNIT) || clean(a.STREET_ADDRESS) !== [number, name, type].join(' '))
+  if (clean(a.UNIT) || clean(a.STREET_ADDRESS) !== [number, name, type].filter(Boolean).join(' '))
     throw invalidSourceRecord;
-  const address = addressFor(number, name, type)
+  const address = addressFor(number.replace(/^0$/, ''), name, type)
   const property = {
     parcel_identifier: id, property_type: 'LandParcel', subdivision: clean(a.SUBDIVISION_NAME) || null,
     property_legal_description_text: [
