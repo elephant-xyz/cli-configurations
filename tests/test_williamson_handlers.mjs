@@ -228,6 +228,7 @@ test('a permit is written with the part of its address that can be read', async 
     '100 1/2 MAPLE DR, TAYLOR, TX  76574': ['100 1/2', 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
     '7TH/8TH ST E, TAYLOR, TX  76574': [null, null, null, null, null, 'TAYLOR', '76574'],
     '458/459 CR COUPLAND, TX 78615': [null, null, null, null, null, 'COUPLAND', '78615'],
+    '332 LP, LIBERTY HILL, TX  78642': [null, 'LP 332', null, null, null, 'LIBERTY HILL', '78642'],
     '243 FM N BURNET, TX 78611': [null, 'FM 243', null, 'N', null, 'BURNET', '78611'],
     'EXAMPLE MALL, TAYLOR, TX  76574': [null, null, null, null, null, 'TAYLOR', '76574'],
     'HIGH MAPLE, TAYLOR, TX  76574': [null, 'HIGH MAPLE', null, null, null, 'TAYLOR', '76574'],

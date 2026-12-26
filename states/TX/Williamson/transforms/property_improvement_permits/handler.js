@@ -32,7 +32,7 @@ function parseStreet(line, city, zip, plus = null) {
   const named = suffix && !(number && tokens.length === 1 && suffix === 'Park')
   if (named) tokens.pop()
   const name = tokens.join(' ')
-  const street = /^(?:(?:US|STATE|COUNTY) )?(?:HWY|HIGHWAY|FM|RM|CR|SH|IH|RR|US|ROAD) \d+[A-Z]?$| (?:BR|VW|TRCE|HOLW|CRK|VIS|GLN|WALK)$|^PR \d+$/.test(name) ||
+  const street = /^(?:(?:US|STATE|COUNTY) )?(?:HWY|HIGHWAY|FM|RM|CR|SH|IH|RR|US|ROAD) \d+[A-Z]?$| (?:BR|VW|TRCE|HOLW|CRK|VIS|GLN|WALK)$|^(?:PR|LP) \d+$/.test(name) ||
     (/^[A-Z]{3,}(?: [A-Z]{3,})*$/.test(name) && !/\b(?:MALL|AIRPORT|CENTER|OF|BETWEEN)\b/.test(name))
   if (
     (number ? !/^[1-9]/.test(number) : !suffix && !street) ||
@@ -62,6 +62,9 @@ function parseStreet(line, city, zip, plus = null) {
 // The towns in the district's address lines. In some lines the town stands behind the street without a comma.
 const TOWN = /,? (AUSTIN|BARTLETT|BERTRAM|BURNET|CEDAR PARK|COUPLAND|ELGIN|FLORENCE|GEORGETOWN|GRANGER|HUTTO|JARRELL|LEANDER|LEXINGTON|LIBERTY HILL|MANOR|PFLUGERVILLE|ROUND ROCK|SCHWERTNER|TAYLOR|THORNDALE|THRALL|WALBURG|WEIR)$/
 
+// "195 HWY", "243 FM N", "286 CR SPUR": only a road, its number first. It is no house number.
+const ROAD_ONLY = /^(\d{1,4}) (HWY|CR|FM|IH|PR|RM|LP|SH|US)(?=,| [NSEW],| SPUR,)/
+
 // Rewrites the district's other ways to print a line into the usual one, without a new fact.
 function usualForm(text) {
   const [, line, zip] = /^(.*?)(?:,? TX(?: .*?)??)?(?: (7\d{4}(?:-?\d{4})?))?$/.exec(text.toUpperCase().replace(/\s+/g, ' ').trim().replace(/,+$/, ''))
@@ -69,8 +72,7 @@ function usualForm(text) {
     .replace(/^0+ /, '')
     // "206A/B MAPLE ST", "901 MAPLE ST A&B": a duplex.
     .replace(/^(\d+) ?[A-D][/&][A-D] /, '$1 ').replace(/ [A-D][/&][A-D](?=,|$)/, '')
-    // "243 FM N": a road without a house number.
-    .replace(/^(\d{1,4}) (HWY|CR|FM|IH|PR)(?=,| [NSEW],)/, '$2 $1')
+    .replace(ROAD_ONLY, '$2 $1')
     // "100 243 FM N", "100 17TH W ST": the parts of the street in another order.
     .replace(/^([\d/]+) (\d{1,4}) (HWY|CR|FM|PR)\b(?! \d)/, '$1 $3 $2')
     .replace(/ (\d+(?:ST|ND|RD|TH)) ([NSEW]) (ST|AVE)(?=,|$)/, ' $1 $3 $2')
@@ -90,7 +92,7 @@ function readSite(text) {
   const line = usualForm(text).replace(/ #((?=[\dA-Z-]*[A-Z])[A-Z0-9]+-[A-Z0-9]+)(?=,)/, ' UNIT $1')
   // "458/459 CR" are roads, not house numbers.
   const roads = /^\d+(?:\/\d+)? (?:CR|FM|RM|HWY|IH|LP|SPUR|PR)\b(?! \d)/.test(line)
-  const site = parse(upper(text)) ?? (roads ? null : parse(line))
+  const site = (ROAD_ONLY.test(text) ? parse(line) : null) ?? parse(upper(text)) ?? (roads ? null : parse(line))
   if (site) return site
   // The unit is unclear or of another kind, the street is not.
   const [, kind, value] = /, (HNGR|SPC) #?([A-Z0-9-]+),/.exec(line) ?? []
