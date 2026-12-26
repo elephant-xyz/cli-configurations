@@ -77,10 +77,10 @@ test('a district that a shared parcel repeats is written once', () => {
 })
 
 test('one impossible transfer date leaves the other transfers', () => {
-  const sales = [['2/30/2020', '', '', '2020000001', '-'], ['?', '', '', '2020000002', '-'], ['5/1/2020', '', '', '2020000003', '-']]
+  const sales = [['2/30/2020', '', '', '2020000001', '-'], ['?', '', '', '2020000002', '-'], ['5/1/2020', '', '', '2020000003', '-'], ['1/1/1970', '', '', '1970000001', '-']]
   for (const group of ['county', 'sales_history']) {
     const { files } = run(group, { sales })
-    assert.deepEqual(Object.values(files).map(f => f.ownership_transfer_date).filter(Boolean), ['2020-05-01'])
+    assert.deepEqual(Object.values(files).map(f => f.ownership_transfer_date).filter(Boolean), ['2020-05-01', '1970-01-01'])
   }
   assert.equal(run('sales_history', { sales: sales.slice(0, 2) }).kind, 'skip')
 })

@@ -183,7 +183,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date)
     const iso = parts && parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0')
     // A transfer without a possible date is left out. The parcel keeps its others.
-    if (!iso || !(Date.parse(iso) && new Date(iso).toISOString().startsWith(iso))) continue
+    if (!iso || Number.isNaN(Date.parse(iso)) || !new Date(iso).toISOString().startsWith(iso)) continue
     // CAD repeats a deed for each further party. "Unknown" and "Death Index" are not deed numbers.
     const number = /\d/.test(instrument) ? instrument : null
     if (number) dates.set(number, (dates.get(number) || new Set()).add(iso))
