@@ -142,6 +142,25 @@ function siteAddress(raw) {
     route_number: null,
   }
 }
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|THE|TRUST|TRUSTEES?|ESTATE|ET ?AL|COUNTY|CITY|TOWN|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|HOMEOWNERS|COMMUNITY|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|LP|LLP|GP|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|TEMPLE|BAPTIST|METHODIST|PRESBYTERIAN|MINISTRIES|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL)\b/i
+
+// The legal description can print the unit of the address in the form of the plan.
+function samePlanUnit({ street_number, unit_identifier }, legal) {
+  const plain = (s) => s.replace(/[ -]/g, '')
+  const site = plain(unit_identifier)
+  const [, unit, letter = ''] = legal.match(/^UNIT #?([A-Z0-9-]+)(?: ([A-Z])\b)?/)
+  const building = legal.match(/\bBLDG ([A-Z0-9]+)\b/)?.[1] ?? ''
+  return (
+    // "30 B" is UNIT 30-B or 30 B, "G 202" is UNIT 202 BLDG G and "C" at 1969 is UNIT 1969C.
+    [plain(unit), plain(unit) + letter, building + plain(unit)].includes(site) ||
+    street_number + site === plain(unit) ||
+    // Door C of a building is its third unit: UNIT H-3, UNIT 3 or 4130-3.
+    (/^[A-Z]$/.test(site) &&
+      Number(unit.match(/^(?:[A-Z]-?)?(\d{1,2})$/)?.[1]) === site.charCodeAt(0) - 64)
+  )
+}
 
 function one(list, label) {
   if (list.length !== 1) throw Error('Expected one ' + label)
@@ -230,7 +249,8 @@ async function mapPreparedRecord({
   const legalUnit = norm(p.LegalDescription).match(
     /^UNIT #?([A-Z0-9-]+)\b/,
   )?.[1]
-  // The legal description names the unit of the plan, such as UNIT 516-B for "Unit 516".
+  if (legalUnit && a.unit_identifier && !samePlanUnit(a, norm(p.LegalDescription)))
+    throw Error('Conflicting parcel unit')
   if (legalUnit) a.unit_identifier ??= legalUnit
   if (
     /^RESIDENTIAL/.test(p.LandUseDesc) &&
@@ -333,6 +353,9 @@ async function mapPreparedRecord({
     )
   )
     throw Error('Conflicting parcel transfer')
+  // Without any transfer the parcel must name none either.
+  if (!history.length && (p.TransferBook || p.TransferPage || p.DateSold || p.SalePrice))
+    throw Error('Conflicting parcel transfer')
   if (new Set(history.map((r) => r.OBJECTID)).size !== history.length)
     throw Error('Repeated York deed row')
   const primary =
@@ -363,7 +386,7 @@ async function mapPreparedRecord({
       // Party links are undirected as to buyer/seller. Do not turn a
       // historical party into a present owner.
       const organization =
-        /\b(?:LLC|INC|CORP|CO|LIMITED|PTNRSHIP|ENTERPRISES|PROPERTIES|CENTER|ESTATE|COMPANY|REALTY|PARTNERSHIP|APARTMENTS|BUILDERS AND DEVELOPERS|BANK|LTD|ASSOCIATES)\b/.test(
+        /\b(?:LLC|INC|CORP|CO|LIMITED|PTNRSHIP|ENTERPRISES|PROPERTIES|CENTER|(?<!LIFE )ESTATE|COMPANY|REALTY|PARTNERSHIP|APARTMENTS|BUILDERS AND DEVELOPERS|BANK|LTD|ASSOCIATES)\b/.test(
           name,
         ) ||
         [p.Owner1, p.Owner2, p.Owner3].some(
@@ -378,7 +401,7 @@ async function mapPreparedRecord({
         (p.Owner1 === name || p.Owner2 === name
           ? name.match(/^([A-Z]+) ([A-Z]+)(?: ([A-Z]+))?$/)
           : null)
-      if (!organization && !person) continue
+      if (!organization && (!person || notPerson.test(name))) continue
       const type = organization ? 'company' : 'person'
       const party = type + '_' + role + '_' + (i + 1)
       const title = (s) => s[0] + s.slice(1).toLowerCase()
@@ -473,7 +496,6 @@ async function mapPreparedRecord({
     return key
   }
   for (const b of buildings) {
-    // A building without a size has no other facts either.
     if (!(b.grossarea > 0)) continue
     const sketch = rows.BuildingSketchArea.filter(
       (s) => s.BuildingID === b.BuildingID,
@@ -728,6 +750,7 @@ async function mapPreparedRecord({
       middle = middle?.trim()
       if (!owner) continue
       const human = !!first
+      if (human && notPerson.test([owner, first, middle].join(' '))) continue
       if (
         !human &&
         !/\b(?:LLC|INC|CORP|BANK|ENTERPRISES|PROPERTIES|COMPANY|LTD)\b/.test(

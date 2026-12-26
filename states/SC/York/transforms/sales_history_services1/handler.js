@@ -142,6 +142,21 @@ function siteAddress(raw) {
     route_number: null,
   }
 }
+// The legal description can print the unit of the address in the form of the plan.
+function samePlanUnit({ street_number, unit_identifier }, legal) {
+  const plain = (s) => s.replace(/[ -]/g, '')
+  const site = plain(unit_identifier)
+  const [, unit, letter = ''] = legal.match(/^UNIT #?([A-Z0-9-]+)(?: ([A-Z])\b)?/)
+  const building = legal.match(/\bBLDG ([A-Z0-9]+)\b/)?.[1] ?? ''
+  return (
+    // "30 B" is UNIT 30-B or 30 B, "G 202" is UNIT 202 BLDG G and "C" at 1969 is UNIT 1969C.
+    [plain(unit), plain(unit) + letter, building + plain(unit)].includes(site) ||
+    street_number + site === plain(unit) ||
+    // Door C of a building is its third unit: UNIT H-3, UNIT 3 or 4130-3.
+    (/^[A-Z]$/.test(site) &&
+      Number(unit.match(/^(?:[A-Z]-?)?(\d{1,2})$/)?.[1]) === site.charCodeAt(0) - 64)
+  )
+}
 
 function one(list, label) {
   if (list.length !== 1) throw Error('Expected one ' + label)
@@ -230,7 +245,8 @@ async function mapPreparedRecord({
   const legalUnit = norm(p.LegalDescription).match(
     /^UNIT #?([A-Z0-9-]+)\b/,
   )?.[1]
-  // The legal description names the unit of the plan, such as UNIT 516-B for "Unit 516".
+  if (legalUnit && a.unit_identifier && !samePlanUnit(a, norm(p.LegalDescription)))
+    throw Error('Conflicting parcel unit')
   if (legalUnit) a.unit_identifier ??= legalUnit
   if (
     /^RESIDENTIAL/.test(p.LandUseDesc) &&
@@ -317,6 +333,9 @@ async function mapPreparedRecord({
     throw Error('Conflicting parcel transfer')
   if (new Set(history.map((r) => r.OBJECTID)).size !== history.length)
     throw Error('Repeated York deed row')
+  // Without any transfer the parcel must name none either.
+  if (!history.length && (p.TransferBook || p.TransferPage || p.DateSold || p.SalePrice))
+    throw Error('Conflicting parcel transfer')
   if (!history.length) throw noTransfer
   const primary =
     history.find(

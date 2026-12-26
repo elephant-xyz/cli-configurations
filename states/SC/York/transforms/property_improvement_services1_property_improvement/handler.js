@@ -152,6 +152,7 @@ function siteAddress(raw) {
 }
 export async function handler({
   reject,
+  skip,
   block,
   input,
   readCapture,
@@ -186,19 +187,21 @@ export async function handler({
     if (!Number.isSafeInteger(ms) || ms <= 0) throw Error('Missing permit date')
     return new Date(ms).toISOString().slice(0, 10)
   }
-  // Some approvals have no number yet: "TBD", "n/a" or "LCP (PLAT ONLY)".
-  const printed = r.PermitNumber ?? ''
-  const numbered = (value) =>
-    /^(?:\d{2,10}(?:-\d+)?|\d{2}-\d{5}(?:A|EXP|EXT|SP\d{2,3}|RO(?:SP\d{3}|EXP| ?\d)?)|YCP \d{2}-\d{2})$/.test(
-      value,
+  const printed = String(r.PermitNumber ?? '').trim()
+  // Some approvals have no number yet. The same row gets one later.
+  if (/^(?:|TBD|N\/A|LCP ?\(PLAT ONLY\))$/i.test(printed))
+    return skip('NO_PERMIT_NUMBER')
+  if (
+    !/^(?:\d{2,10}(?:-\d+)?|\d{2}-\d{5}(?:A|EXP|EXT|SP\d{2,3}|RO(?:SP\d{3}|EXP| ?\d)?)|YCP \d{2}-\d{2})$/.test(
+      printed,
     )
+  )
+    return reject('INVALID_PERMIT_NUMBER')
   const approved = day(r.DateApproved)
   const next = day(Date.parse(approved) + 86400000)
   const where =
     'OBJECTID=' +
     r.OBJECTID +
-    // The list names no number for these, so the query has none either.
-    (numbered(printed) ? " AND PermitNumber='" + printed + "'" : '') +
     " AND DateApproved >= DATE '" +
     approved +
     "' AND DateApproved < DATE '" +
@@ -208,16 +211,22 @@ export async function handler({
     !Number.isSafeInteger(r.OBJECTID) ||
     r.OBJECTID <= 0 ||
     r.STATUS?.trim() !== 'APPROVED' ||
-    request.multiValueQueryString.where.join() !== where
+    // Older downloads also have the number in the query.
+    request.multiValueQueryString.where
+      .join()
+      .replace(" AND PermitNumber='" + printed + "'", '') !== where
   )
     return reject('STORMWATER_APPROVAL_MISMATCH')
   // "OAK RD (394)", "OAK RD 394" and "OAK RD, 394". With several numbers or a
   // block, "OAK RD (394, 398)", only the road is certain.
+  // "HIGHWAY (160)" is a route and has no house number.
+  const house = (all, street, number) =>
+    /^(?:(?:US|SC|STATE|OLD|NEW) )?H(?:IGH)?WA?Y$/.test(street) ? '' : number + ' ' + street
   const road = norm(r.RoadLocation)
     .replace(/\( /g, '(')
     .replace(/^BLOCK OF (.+) \(\d+\)$/, '$1')
-    .replace(/^([A-Z][^(]*?),? ?\((\d+)\)$/, '$2 $1')
-    .replace(/^([A-Z][A-Z ]+), (\d+)$/, '$2 $1')
+    .replace(/^([A-Z][^(]*?),? ?\((\d+)\)$/, house)
+    .replace(/^([A-Z][A-Z ]+), (\d+)$/, house)
     .replace(/^([A-Z][A-Z ]*? [A-Z]+) (\d+)$/, (all, street, number) =>
       /^H(?:IGH)?WA?Y$/.test(street.split(' ').at(-1)) ||
       !suffix[street.split(' ').at(-1)]
@@ -240,7 +249,7 @@ export async function handler({
   let issue = known(r.FinGradPermit)
   if (issue < approved) issue = null
   const item = {
-    permit_number: numbered(printed.trim()) ? printed.trim() : null,
+    permit_number: printed,
     improvement_type: 'SiteDevelopment',
     improvement_status: 'Permitted',
     contractor_type: null,

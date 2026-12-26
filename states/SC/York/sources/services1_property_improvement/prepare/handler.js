@@ -41,15 +41,12 @@ function key(row) {
     row.STATUS?.trim() !== 'APPROVED'
   )
     throw Error('Invalid approved permit')
+  const printed = String(row.PermitNumber ?? '').trim()
   return {
     object_id: String(row.OBJECTID),
-    // Some approvals have no number yet ("TBD"). OBJECTID selects them.
-    // Do not put malformed text in the selector or interpolate it into a query.
-    permit_number:
-      typeof row.PermitNumber === 'string' &&
-      permitNumber.test(row.PermitNumber)
-        ? row.PermitNumber
-        : null,
+    // Some approvals have no number yet ("TBD"). The transform does not publish
+    // them. The row changes when the number arrives, and is then fetched again.
+    permit_number: permitNumber.test(printed) ? printed : null,
     approved: new Date(row.DateApproved).toISOString().slice(0, 10),
   }
 }
@@ -113,9 +110,6 @@ export async function fetch({ input, params, tools }) {
     tools,
     'OBJECTID=' +
       input.object_id +
-      (input.permit_number === null
-        ? ''
-        : " AND PermitNumber='" + input.permit_number + "'") +
       " AND DateApproved >= DATE '" +
       input.approved +
       "' AND DateApproved < DATE '" +
