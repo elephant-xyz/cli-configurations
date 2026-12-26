@@ -3,6 +3,9 @@ sources:
   maps:
     mode: direct
     host: maps.indy.gov
+  aca_prod_days:
+    mode: list
+    host: aca-prod.accela.com
   aca_prod:
     mode: list
     host: aca-prod.accela.com
@@ -16,6 +19,10 @@ datasets:
   maps:
     sources:
     - maps
+  aca_prod_days:
+    sources:
+    - aca_prod_days
+    assemble: aca_prod_days
   aca_prod:
     sources:
     - aca_prod
@@ -34,6 +41,8 @@ transforms:
     dataset: maps
   tax_maps:
     dataset: maps
+  property_improvement_aca_prod_days:
+    dataset: aca_prod_days
   property_improvement_aca_prod:
     dataset: aca_prod
   county_gateway:
@@ -50,6 +59,7 @@ publications:
   - tax_maps
   - tax_gateway
   Property Improvement:
+  - property_improvement_aca_prod_days
   - property_improvement_aca_prod
 publication_identities:
   County: [parcel_identifier]
