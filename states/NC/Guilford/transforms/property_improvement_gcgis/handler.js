@@ -1,6 +1,9 @@
 const endpoint =
   'https://gcgis.guilfordcountync.gov/arcgis/rest/services/Deveolpment_Tracking/Building_Permits/MapServer/0/query'
 
+const placeholder = (v) =>
+  /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|NULL|NONE|TBD|NA|UNASSIGNED|UNAVAILABLE|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD(?: COUNTY)?)$/.test(v) || /\b(?:UNIT|APT|SUITE|STE)\b/.test(v)
+
 function situs(p) {
   const clean = (value) => typeof value === 'string'
     ? value.toUpperCase().trim().replace(/\s+/g, ' ').replace(/ +,/g, ',') : ''
@@ -20,12 +23,7 @@ function situs(p) {
     !street ||
     !locality ||
     (!street[4] && !street[6] && !/^(?!.* (?:DR|RD|AVE|LN|CT|ST|PL|CIR|BLVD|HWY|HIGHWAY|LOT)\b)[A-Z][A-Z' -]+$/.test(name)) ||
-    [name, locality[1]].some(
-      (v) =>
-        /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|NULL|NONE|TBD|NA|UNASSIGNED|UNAVAILABLE|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD(?: COUNTY)?)$/.test(
-          v,
-        ) || /\b(?:UNIT|APT|SUITE|STE)\b/.test(v),
-    )
+    placeholder(name)
   )
     return null
   return {
@@ -36,7 +34,8 @@ function situs(p) {
     street_suffix_type: street[6] ? street[6][0] + street[6].slice(1).toLowerCase() : null,
     unit_identifier: street[2] || street[8] || street[9] || null,
     route_number: null,
-    city_name: locality[1] || null,
+    // "GUILFORD COUNTY, NC 99999" states no city.
+    city_name: locality[1] && !placeholder(locality[1]) ? locality[1] : null,
     county_name: 'Guilford',
     state_code: 'NC',
     country_code: 'US',

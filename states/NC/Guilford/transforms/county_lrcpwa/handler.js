@@ -276,21 +276,39 @@ async function construction({ p, entity, link }, b) {
   for (const type of ['structure', 'utility']) await link('layout_has_' + type, 'layout', type)
 }
 const company = /\b(?:LLC|INC|COMPANY|CORP|TRUST|LTD|BANK)\b/
-// One entry of the register can name several parties. A missing party is better than an invented one.
+const legalForm = '(?:LLC|INC|CORP|CORPORATION|LTD|LLP|LP)'
+// A name that is no complete name of one company. A missing party is better than an invented one.
+const unclear = new RegExp([
+  // Two legal forms, or a bank or trust and somebody else, in one text: two names without a separator.
+  `\\S \\b${legalForm}\\b .+ ${legalForm}\\b`,
+  '\\bLLC (?!SERIES\\b|TRUST\\b|DBA\\b)\\S',
+  '\\bBANK (?!&|AND\\b|NATIONAL\\b).+ TRUST$|\\bBANK\\b.* TR (?!CO\\b)',
+  '\\bTRUST (?:[A-Z]+ )?[A-Z] [A-Z]{3,}(?: JR| SR)?$',
+  // The rest of a longer name: "OF THE ACME TRUST", "TRUSTEE UNDER ...", "THE LIVING TRUST".
+  '^(?:OF|AND|FOR THE|UNDER|DBA|DATED|DTD|WILL OF|ESTATE OF)\\b|&$',
+  '(?<!^)\\bTRUSTEES\\b|\\b(?:TRUSTEE|CUSTODIAN|C?FBO|UNKNOWN|HEIRS|ETAL)\\b|\\bUNDER .*\\b(?:WILL|TRUST)\\b',
+  `^(?:THE )?(?:(?:IR)?REVOCABLE |LIVING |FAMILY )*(?:TRUST|BANK|COMPANY|${legalForm})$`,
+  // Shares, a person's retirement account, and a person with a company: "DOE, JOHN & ACME LLC".
+  `%|\\S IRA\\b(?! ${legalForm})|, .*&`,
+].join('|'))
+
+// "J/T R/S", "L/T", "LT" or "JTRS" after a name tells how the property is held.
+const tenure = /(?<= |^)(?:J\/T|R\/S|L\/[TE]|T\/[CE]|JTRS|JTWROS|LT)(?=[ \/]|$)/g
+
+// One entry of the register can name several parties.
 function partyNames(entry, business) {
-  // "J/T R/S", "L/T" or "JTRS" after a name tells how the property is held.
-  const text = clean(entry).replace(/&AMP;/g, '&').replace(/(?<= )(?:J\/T|R\/S|L\/[TE]|T\/[CE]|JTRS|JTWROS)(?=[ \/]|$)/g, '')
+  const text = clean(entry).replace(/&AMP;/g, '&').replace(tenure, '')
   return text.split(/\/(?= |$)/).map(clean).filter((name) => name && !name.includes('/')).flatMap((name) => {
     if (!business && !company.test(name)) return [name]
-    // "& ACME BANK TRUSTEE": the role is not part of the company's name.
+    // "& ACME BANK TRUSTEE" or "ACME LLC SUITE C": the role and the address are not part of the name.
     const bare = name.replace(/^& */, '')
-      .replace(/(?: ETAL| (?:AS )?(?:(?:CO-?|SUCCESSOR |SUBSTITUTE )?TRUSTEES?|CUSTODIAN(?: FBO)?))$/, '')
-    const joined = bare.split(/(?<=\b(?:LLC|INC|CORP|CORPORATION|LTD|LLP|LP)) *(?:&|\bAND\b) */)
-    if (joined.length > 1)
-      return joined.every((side) => /\b(?:LLC|INC|CORP|CORPORATION|LTD|LLP|LP)$/.test(side)) ? joined : []
-    // "JOHN DOE TRUSTEE" and "WILL OF JOHN DOE" are filed as a business and are none.
-    const unclear = /(?<!^)\b(?:TRUSTEES?|CUSTODIAN|FBO)\b|, .*&|^(?:WILL|ESTATE) OF |\bUNKNOWN\b/
-    return (bare !== name && !company.test(bare)) || unclear.test(bare) ? [] : [bare]
+      .replace(/(?: ETAL| (?:AS )?(?:(?:CO-?|SUCCESSOR |SUBSTITUTE )?(?:TRUSTEES?|TRS?)|CUSTODIAN(?: FBO)?))$/, '')
+    // "JOHN DOE TRUSTEE" is filed as a business and is none.
+    if (bare !== name && !company.test(bare) && !/\bCHURCH\b/.test(bare)) return []
+    const names = bare.replace(/,? (?:SUITE|STE|MAIL CODE|POB|PMB|ISAOA|ATTN)\b.*$/, '')
+      .split(new RegExp(`(?<=\\b${legalForm}) *(?:&|\\bAND\\b) *`))
+    return names.some((n) => unclear.test(n)) ||
+      (names.length > 1 && !names.every((n) => new RegExp(`\\b${legalForm}$`).test(n))) ? [] : names
   })
 }
 // Multiple owner history rows can refer to a single recorded deed.
@@ -337,7 +355,7 @@ function transfers(p) {
 
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
-  /\b(?:AND|OR|AS|OF|FOR|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|HEIRS|LIFE|ETAL|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|EXECUT(?:OR|RIX)|ADMINISTRAT(?:OR|RIX)|GUARDIAN|CUSTODIAN|SURVIVORSHIP|DIOCESE|EMPLOYEES|COUNTY|CITY|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CO|LLP|LP|BANK|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL)\b|, \S.* IRA$/
+  /\b(?:AND|OR|AS|OF|FOR|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|HEIRS|LIFE|ETAL|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|EXECUT(?:OR|RIX)|ADMINISTRAT(?:OR|RIX)|GUARDIAN|CUSTODIAN|SURVIVORSHIP|DIOCESE|EMPLOYEES|COUNTY|CITY|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CO|LLP|LP|BANK|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|REALTORS?|RESTAURANT|DESIGNS|KIDS|UNIT)\b|, (?:WIFE|HUSBAND|JR|SR)\b|, \S.* IRA$/
 
 async function ownership({ p, address, entity, link }) {
   const parties = new Map()
@@ -358,13 +376,17 @@ async function ownership({ p, address, entity, link }) {
       // Many names carry the suffix after the middle name. More than two middle
       // names are a second person.
       const [, middle, suffix = owner?.nameSuffix] =
-        /^(.*?)(?:(?:^| )(JR|SR|II|III|IV))?$/.exec(clean(owner ? owner.middleName : m[3]))
-      if (!first || !last || middle.split(' ').length > 2) return
+        /^(.*?)(?:(?:^| )(JR|SR|II|III|IV))?$/.exec(clean(clean(owner ? owner.middleName : m[3]).replace(tenure, '')))
+      if (!first || !last || / (?:JR|SR)$/i.test(first) || middle.split(' ').length > 2) return
+      // The register has a few names with a stray quote.
+      const [first_name, last_name, middle_name] = [first, last, middle].map((v) => title(clean(v).replace(/['-]+$/, '')))
+      if ([first_name, last_name].some((v) => !/^[A-Z][a-z]*([ \-',.][A-Za-z][a-z]*)*$/.test(v)) ||
+          !/^(?:[A-Z][A-Z '.-]*)?$/i.test(middle)) return
       type = 'person'
       value = {
-        first_name: title(first),
-        last_name: title(last),
-        middle_name: title(middle),
+        first_name,
+        last_name,
+        middle_name,
         suffix_name: { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[suffix] || null,
         birth_date: null,
         prefix_name: null,
@@ -403,7 +425,7 @@ async function ownership({ p, address, entity, link }) {
     street &&
     !p.mailingAddress2 &&
     !p.mailingAddress3 &&
-    p.mailingAddressCity &&
+    /^[A-Z '-]+$/.test(clean(p.mailingAddressCity)) &&
     p.mailingAddressState &&
     /^\d{5}$/.test(p.mailingAddressZip)
   ) {
@@ -421,7 +443,7 @@ async function ownership({ p, address, entity, link }) {
         state_code: p.mailingAddressState,
         country_code: 'US',
         postal_code: p.mailingAddressZip,
-        plus_four_postal_code: p.mailingAddressZipPlus || null,
+        plus_four_postal_code: /^\d{4}$/.test(p.mailingAddressZipPlus) ? p.mailingAddressZipPlus : null,
       },
       'normalized_address_mail',
     )
