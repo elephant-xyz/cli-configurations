@@ -24,7 +24,7 @@ function situs(line, city, zip, plusFour, legal) {
   // A bare unit number may follow the street: "100 OAK DR 102", but not in "OLD US HWY 441".
   const suffixes = 'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Pt Rd Sq St Ter Trl Way Path Run Cv Aly Bnd Xing Lndg Trce Pass Cres Rdg Gln Walk Vw Grv Holw Plz'.split(' ')
   const planned = /\bCONDO(?:MINIUM)?\b/i.test(legal) && /\bUNIT\s+(?:NO\.?\s+|#\s*)?([A-Z0-9-]*\d[A-Z0-9-]*)\b/i.exec(legal)?.[1].toUpperCase()
-  const bare = new RegExp('^(?!(?:[NS]?[EW] |[NS] )?(?:OLD )?(?:(?:STATE|ST|COUNTY|CO|US) )?(?:ROAD|RD|HIGHWAY|HWY) ).+ (?:' + suffixes.join('|') + ')(?: [NS]?[EW]| [NS])? [A-Z]?\\d+[A-Z]?$', 'i')
+  const bare = new RegExp('^(?!(?:[NS]?[EW] |[NS] )?(?:OLD )?(?:(?:STATE|ST|COUNTY|CO|US)\.? )?(?:ROAD|RD|HIGHWAY|HWY) ).+ (?:' + suffixes.join('|') + ')(?: [NS]?[EW]| [NS])? [A-Z]?\\d+[A-Z]?$', 'i')
   if (at < 0 && tokens.length > 1 && (tokens.at(-1) === planned || bare.test(tokens.join(' ')))) unit = tokens.pop()
   const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/
   // E ST and AVENUE E are named by the letter.
@@ -65,7 +65,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcel = blocks.parcel.data.parcel_identifier.replace(/-/g, '')
   if (!/^\d{6}[A-Z0-9]{12}$/.test(parcel)) return reject('INVALID_PARCEL_IDENTIFIER')
   const text = blocks.address.data.unnormalized_address
-  if (!text) return reject('NO_PROPERTY_ADDRESS')
+  if (!text?.trim?.()) return reject('NO_PROPERTY_ADDRESS')
   const [, line, city, zip] = /^(.*?)(?:, ([^,]*), FL(?: (\S+))?)?$/.exec(text.trim().replace(/\s+/g, ' '))
   const address = situs(line, city, zip, null, '')
   if (!address.street_name && !address.city_name && !address.postal_code) return reject('NO_LOCAL_ADDRESS')

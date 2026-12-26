@@ -11,7 +11,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (a.CO_NO !== 45 || a.FILE_T !== 'R' || !Number.isInteger(a.ASMNT_YR) || a.ASMNT_YR < 2026 || typeof a.PHY_ADDR1 !== 'string') return reject('INVALID_LAKE_ROLL_ROW')
   // S_LEGAL is the state's short description. It often ends mid-word.
   const legal = a.S_LEGAL?.trim() || ''
-  const address = situs(a.PHY_ADDR1 + (/^\s*(?:UNIT|APT|SUITE|STE|#)/i.test(a.PHY_ADDR2) ? ' ' + a.PHY_ADDR2 : ''), a.PHY_CITY?.trim().toUpperCase(), String(a.PHY_ZIPCD), null, legal)
+  const address = situs(a.PHY_ADDR1 + (/^\s*(?:(?:UNIT|APT|SUITE|STE)\b|#)/i.test(a.PHY_ADDR2) ? ' ' + a.PHY_ADDR2 : ''), a.PHY_CITY?.trim().toUpperCase(), String(a.PHY_ZIPCD), null, legal)
   if (!address.street_name && !address.city_name && !address.postal_code) return reject('NO_LOCAL_ADDRESS')
   if (![a.JV, a.AV_NSD, a.TV_NSD, a.TV_SD, a.LND_VAL].every(v => Number.isSafeInteger(v) && v >= 0) || a.TV_NSD > a.AV_NSD)
     return reject('INVALID_ASSESSMENT_AMOUNT')
@@ -67,7 +67,7 @@ function situs(line, city, zip, plusFour, legal) {
   // A bare unit number may follow the street: "100 OAK DR 102", but not in "OLD US HWY 441".
   const suffixes = 'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Pt Rd Sq St Ter Trl Way Path Run Cv Aly Bnd Xing Lndg Trce Pass Cres Rdg Gln Walk Vw Grv Holw Plz'.split(' ')
   const planned = /\bCONDO(?:MINIUM)?\b/i.test(legal) && /\bUNIT\s+(?:NO\.?\s+|#\s*)?([A-Z0-9-]*\d[A-Z0-9-]*)\b/i.exec(legal)?.[1].toUpperCase()
-  const bare = new RegExp('^(?!(?:[NS]?[EW] |[NS] )?(?:OLD )?(?:(?:STATE|ST|COUNTY|CO|US) )?(?:ROAD|RD|HIGHWAY|HWY) ).+ (?:' + suffixes.join('|') + ')(?: [NS]?[EW]| [NS])? [A-Z]?\\d+[A-Z]?$', 'i')
+  const bare = new RegExp('^(?!(?:[NS]?[EW] |[NS] )?(?:OLD )?(?:(?:STATE|ST|COUNTY|CO|US)\.? )?(?:ROAD|RD|HIGHWAY|HWY) ).+ (?:' + suffixes.join('|') + ')(?: [NS]?[EW]| [NS])? [A-Z]?\\d+[A-Z]?$', 'i')
   if (at < 0 && tokens.length > 1 && (tokens.at(-1) === planned || bare.test(tokens.join(' ')))) unit = tokens.pop()
   const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/
   // E ST and AVENUE E are named by the letter.
