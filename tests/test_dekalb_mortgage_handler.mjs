@@ -253,7 +253,6 @@ test('the earliest title phrase decides what the document is', async () => {
   for (const [expected, titles] of Object.entries({
     loan: [
       'FOR RELEASE OF LIEN CONTACT: Loan Servicing\nSECURITY DEED',
-      ['SECURITY DEED\nBorrower, Grantee and Lender agree as follows about the Property and the Note, by this', 'DEED\nBorrower, Grantee and Lender agree as follows about the Property and the Note, by this LOAN MODIFICATION AGREEMENT'],
       'SECURITY DEED\nFOR RELEASE OF LIEN CONTACT: Loan Servicing', 'SECURITY DEED AND ASSIGNMENT OF RENTS', 'SECURITY DEED\nASSIGNMENT OF LEASES AND RENTS',
       'SECURITY DEED\nUPON RELEASE OF THE SECURITY DEED, LENDER SHALL RETURN THE NOTE.\nRELEASE OF THE SECURITY DEED',
       'Deed to Secure Debt, Assignment of Rents', 'MIN: 100032412267628425 SECURITY DEED', 'Title(s) of Document: Security Deed',
@@ -270,6 +269,12 @@ test('the earliest title phrase decides what the document is', async () => {
     ],
     'reject NOT_A_MORTGAGE': ['WARRANTY DEED\nsubject to an existing security deed'],
   })) for (const title of titles) assert.equal(await kind(title, NOTE), expected, title)
+  // The two readings of a page are not aligned. A change that one of them finds first is a change, wherever the other finds a loan title.
+  for (const change of ['ASSIGNMENT OF SECURITY DEED', 'Original Security Deed Recorded: 10/14/2022\nLOAN MODIFICATION AGREEMENT']) {
+    const misread = change.replace('ASS', 'A5S').replace('Recorded', 'Rec0rded')
+    for (const pages of [[change, misread], [misread, change], ...(change.startsWith('Orig') ? [misread] : []), ['Return to: Sample Title Company, 1 Sample Pkwy, Suite 100, Decatur, Georgia 30030\n' + change, misread]])
+      assert.equal(await kind(pages, NOTE), 'skip NOT_A_NEW_LOAN', pages[0])
+  }
   // A cover sheet has no title of its own. The next page has it.
   assert.equal(await kind("CLERK'S COVER SHEET\nOriginal Security Deed Recording: 10/14/2022\nState of Georgia - Security Deed Recording Cover Sheet (page 1)", 'LOAN MODIFICATION AGREEMENT\nof the Security Deed'), 'skip NOT_A_NEW_LOAN')
 })

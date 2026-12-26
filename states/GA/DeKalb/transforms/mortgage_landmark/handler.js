@@ -204,19 +204,12 @@ const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELL
 const TITLE = new RegExp(
   '\\b(?:((?<!\\bFOR )' + EARLIER + " (?:(?:OF|TO) (?:(?!RENTS|LEASES)[A-Z&'’]+ ){0,6}?" + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
     '|SUBORDINATION) AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)' +
-    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
+    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! REC[O0]RD(?:ING|ED)\\b))\\b',
   'i',
 )
-const ENGINES = ['vision', 'livetext', 'tesseract']
-function title(pages) {
-  const found = ENGINES.map((engine) => pages.slice(0, 2).map((p, i) => {
-    const m = TITLE.exec(text(p[engine]))
-    return m && { at: i * 1e6 + m.index, kind: m[1] ? 'change' : m[2] ? 'other' : 'loan' }
-  }).find(Boolean)).filter(Boolean)
-  // One engine may miss the title and find a later phrase. What stands first in the other one decides.
-  const loans = found.filter((t) => t.kind === 'loan')
-  const kinds = found.filter((t) => t.kind !== 'loan' && !loans.some((l) => l.at + 60 < t.at)).map((t) => t.kind)
-  return ['change', 'other'].find((kind) => kinds.includes(kind))
+function title(pages, engine) {
+  const [found, change, other] = pages.slice(0, 2).map((p) => TITLE.exec(text(p[engine]))).find(Boolean) ?? []
+  return found && (change ? 'change' : other ? 'other' : 'loan')
 }
 
 const STAMP = /\b(\d{8,}) DEED BOOK (\d+) (?:PG|PAGE) (\d+)\b/gi
@@ -268,14 +261,15 @@ export async function handler(ctx) {
     return reject('RECORDING_STAMP_MISMATCH')
 
   const latin = { А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P', С: 'C', Т: 'T', Х: 'X', У: 'Y' } // Cyrillic lookalikes from LiveText and Vision
-  const readings = ENGINES
+  const readings = ['vision', 'livetext', 'tesseract']
     .filter((engine) => pages.some((p) => text(p[engine])))
     // A page without a stamp may belong to another deed.
     .map((engine) => text(pages.map((p, i) => (stamps[i].length ? text(p[engine]).replace(STAMP, '') : '')).join(' '))
       .replace(/[“”]/g, '"').replace(/[А-Х]/g, (c) => latin[c] ?? c).replace(/[_\s]+/g, ' '))
   // The Clerk files changes of earlier deeds under the same kind.
-  const kind = title(pages.filter((_, i) => stamps[i].length))
-  if (kind) return kind === 'change' ? skip('NOT_A_NEW_LOAN') : reject('NOT_A_MORTGAGE')
+  const kinds = ['vision', 'livetext', 'tesseract'].map((engine) => title(pages.filter((_, i) => stamps[i].length), engine)).filter(Boolean)
+  if (kinds.includes('change')) return skip('NOT_A_NEW_LOAN')
+  if (kinds.includes('other')) return reject('NOT_A_MORTGAGE')
 
   // "This Note is given in renewal and extension of Borrower's note dated ..." states the earlier note's terms.
   const owing = readings.some((t) => RENEWS.test(t)) ? [] : readings
