@@ -169,6 +169,14 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       sections[key] = rows
       if (!prior) tables[key] = rows
     })
+    // The site says when a parcel has no residential card. Only the first card
+    // is captured, so a parcel with more of them is incomplete.
+    if (
+      mode === 'residential' &&
+      ($('a[title="next page"]').length ||
+        (!sections.RESIDENTIAL && !/-- No Data --/.test($('.holder').text())))
+    )
+      throw invalidSourceRecord;
     if (mode === 'dek_profile') {
       const summary = Object.fromEntries(sections.DEK_PROFILE || [])
       const status = sections.DEK_PROF_C1
@@ -241,16 +249,19 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
   return { hasBuilding, rows, fields, year: +year, property, id, site, profiles, emit, link, req, readCapture }
 }
 // The page belongs to this parcel, so its permits do too. The permit's own
-// address is often blank or spelled differently (LANE for LN, a city appended).
+// address is often blank or spelled differently (LANE for LN, a city appended),
+// but another house number contradicts the page.
 // Only the first permit has details. The others state number, date and status.
-async function improvements({ rows, fields, emit }) {
+async function improvements({ rows, fields, site, emit, link }) {
   const permit = fields('PERMITS')
   const permits = rows('PERMITS_SUMMARY')
   if (Boolean(permits.length) !== Boolean(permit['Permit #'])) throw invalidSourceRecord;
-  const names = []
-  for (const [i, [num, , when, status]] of permits.entries()) {
+  if (new Set(permits.map((row) => row[0])).size !== permits.length) throw invalidSourceRecord;
+  const house = (address) => /^\d+/.exec(address)?.[0]
+  for (const [i, [num, address, when, status]] of permits.entries()) {
     if (
       !num ||
+      (house(address) && house(address) !== house(site)) ||
       (i === 0 &&
         (num !== permit['Permit #'] || when !== permit['Permit Date'] || status !== permit.Status))
     )
@@ -282,22 +293,17 @@ async function improvements({ rows, fields, emit }) {
       },
       'permits_summary',
     )
-    names.push(name)
+    await link('property_has_property_improvement', 'property', name)
   }
-  return names
 }
 async function buildings(c) {
   const { id, emit, link, fields, rows } = c
   const home = fields('RESIDENTIAL')
   const land = fields('LAND_MAIN')
   if (number(land.Year) !== c.year || !rows('LAND_SUMMARY').length) throw invalidSourceRecord;
-  const permits = await improvements(c)
   if (!c.hasBuilding) {
-    // No residential card: vacant land or a commercial parcel. State no building facts.
+    // The parcel can be vacant, commercial or public. State no building facts.
     await c.property({ zoning: land.Zoning || null }, 'land')
-    await emit('parcel', 'parcel', { parcel_identifier: id }, 'land')
-    await link('property_has_parcel', 'property', 'parcel')
-    for (const name of permits) await link('property_has_property_improvement', 'property', name)
     return
   }
   const year = number(home['Year Built']),
@@ -332,9 +338,6 @@ async function buildings(c) {
     ...sources,
     'land',
   )
-  for (const name of permits) await link('property_has_property_improvement', 'property', name)
-  await emit('parcel', 'parcel', { parcel_identifier: id }, 'residential')
-  await link('property_has_parcel', 'property', 'parcel')
   // The outbuilding card does not distinguish an attached from a detached garage.
   for (const [i, [, description, , , , , built, , , size]] of rows('OBY').entries()) {
     const name = 'file_oby_' + i
@@ -688,8 +691,8 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
   const day = date(latest['Latest Sale Date'])
   const price = number(latest['Sale Price'])
   const newest = sales[0].day
-  if (day && day !== newest) throw invalidSourceRecord
   const matches = sales.filter((s) => s.day === newest && (price === null || s.price === price))
+  if ((day && day !== newest) || !matches.length) throw invalidSourceRecord
   const summarized = day && matches.length === 1 ? matches[0] : null
   await emit(
     'file',
@@ -708,7 +711,7 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
     'transfers',
   )
   await link('property_has_file', 'property', 'file')
-  for (const [i, s] of sales.entries()) {
+  for (const s of sales) {
     const name = 'sales_history_' + s.key
     const facts = { ownership_transfer_date: s.day }
     if (s.price !== null) facts.purchase_price_amount = s.price
@@ -758,6 +761,9 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
 async function mapPreparedRecord(ctx) {
   const c = await cards(ctx)
   await buildings(c)
+  await c.emit('parcel', 'parcel', { parcel_identifier: c.id }, c.hasBuilding ? 'residential' : 'land')
+  await c.link('property_has_parcel', 'property', 'parcel')
+  await improvements(c)
   await owners(c)
   const appraisal = c.rows('VALUE_HISTORY_MAIN').find((row) => +row[0] === c.year)
   const current = c.fields('RESIDENTIAL_ASMT')
