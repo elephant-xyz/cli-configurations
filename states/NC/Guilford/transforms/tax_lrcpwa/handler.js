@@ -81,22 +81,24 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     p.parcelId !== p.reid ||
     p.physicalAddressState !== 'NC' ||
     !/^[1-9]\d*[A-Z]?$/.test(p.physicalAddressStreetNumber) ||
+    !/[A-Z]/.test(clean(p.physicalAddressStreetName)) ||
     [p.physicalAddressStreetName, p.physicalAddressCity].some(
       (v) =>
-        !/[A-Z]/.test(clean(v)) ||
         /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/.test(
           clean(v),
         ),
     ) ||
+    // The county has no city or ZIP yet for some new streets.
+    (p.physicalAddressCity && !/[A-Z]/.test(clean(p.physicalAddressCity))) ||
     p.physicalAddressZip === '00000' ||
     (p.physicalAddressPlus && !/^\d{4}$/.test(p.physicalAddressPlus)) ||
-    !/^\d{5}$/.test(p.physicalAddressZip) ||
+    (p.physicalAddressZip && !/^\d{5}$/.test(p.physicalAddressZip)) ||
     p.isPending ||
     p.nonMappedParcels?.length
   )
     throw invalidSourceRecord;
   const locality =
-    [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ') +
+    [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].filter(Boolean).join(' ') +
     (p.physicalAddressPlus ? '-' + p.physicalAddressPlus : '')
   if (clean(p.propertyAddress2) !== clean(locality)) throw invalidSourceRecord
   const number = p.physicalAddressStreetNumber
@@ -107,19 +109,23 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     p.physicalAddressDirectionSuffix,
   ].filter(Boolean).join(' ')
   const misc = p.physicalAddressStreetMisc
-  // NCPTS prints a bare condo unit last on the property line but immediately
+  // NCPTS prints a bare designator last on the property line but immediately
   // after the house number on both location lines. Require all three to agree.
-  const condo = p.landClass === 'CONDO' && p.pinExt !== '000' && /^[1-9]\d*$/.test(misc)
+  // It is a unit, or a code such as ZZ or R1 that tells a lot without a house
+  // number of its own from the parcel next to it. Keep either as printed. A word
+  // such as OPEN (space) or NEAR is neither.
+  const bare = /^[A-Z0-9-]+$/.test(misc || '')
   const baseStreet = clean(number + ' ' + road)
   const street = clean([baseStreet, misc].filter(Boolean).join(' '))
-  const location = condo ? clean(number + ' ' + misc + ' ' + road) : street
+  const location = bare ? clean(number + ' ' + misc + ' ' + road) : street
   if (
     street !== clean(p.propertyAddress1) ||
     location !== clean(p.locationAddress) ||
     location !== clean(p.formattedPhysicalAddress) ||
-    p.buildings.some(b => b.address && clean(b.address) !== street &&
-      !(condo && clean(b.address) === baseStreet)) ||
-    (misc && !condo && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(misc))
+    // A parcel can hold several buildings with addresses of their own.
+    (p.buildings.some(b => b.address) &&
+      !p.buildings.some(b => [street, baseStreet].includes(clean(b.address)))) ||
+    (misc && !bare && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(misc))
   )
     throw invalidSourceRecord
   const address = {
@@ -128,17 +134,17 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     street_post_directional_text: p.physicalAddressDirectionSuffix || null,
     street_suffix_type: title(p.physicalAddressStreetType),
     route_number: null,
-    unit_identifier: p.physicalAddressStreetMisc?.replace(/^(UNIT |APT |#)/, '') || null,
-    city_name: clean(p.physicalAddressCity),
+    unit_identifier: (!/^[A-Z]{4,}$/.test(misc || '') && misc?.replace(/^(UNIT |APT |#)/, '')) || null,
+    city_name: clean(p.physicalAddressCity) || null,
     county_name: 'Guilford',
     state_code: 'NC',
     country_code: 'US',
-    postal_code: p.physicalAddressZip,
+    postal_code: p.physicalAddressZip || null,
     plus_four_postal_code: p.physicalAddressPlus || null,
   }
   await entity('normalized_address', address)
   if (legacy) await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
-  return { p, id, address, entity, link, request, captures, json, key }
+  return { p, id, address, baseStreet, entity, link, request, captures, json, key }
 }
 
 async function property({ p, id, entity, link, request }) {
@@ -184,31 +190,47 @@ async function property({ p, id, entity, link, request }) {
 // Its land card reports the building component and miscellaneous value separately.
 function buildingValue(p) {
   const gross = p.totalBuildingValueAssessed
-  const misc = p.totalMiscImprovementValueAssessed
+  const misc = p.totalMiscImprovementValueAssessed ?? (p.miscImprovements.length ? null : 0)
   if (!Number.isSafeInteger(gross) || !Number.isSafeInteger(misc) ||
       misc < 0 || gross < misc) return null
   return gross - misc
+}
+
+// The total value of the card is what is left after the use-value or historic
+// deferral and the exemption. Farm land is assessed at its use value.
+function assessed(p) {
+  const total = p.totalPropertyValue
+  const exempt = p.otherExempt || 0
+  const deferred = p.totalDeferredValue || 0
+  const land = p.totalLandValueAssessed
+  if (
+    ![total, exempt, deferred, land, p.totalBuildingValueAssessed].every(v => Number.isSafeInteger(v) && v >= 0) ||
+    (p.valueApproach === 'VLAPCOST' && land + p.totalBuildingValueAssessed - deferred - exempt !== total)
+  ) throw invalidSourceRecord
+  const values = {
+    property_assessed_value_amount: total + exempt,
+    property_land_amount: land,
+    property_building_amount: buildingValue(p),
+  }
+  if (deferred && land - deferred === p.landUseValue) values.property_land_amount = p.landUseValue
+  else if (deferred) values.property_land_amount = values.property_building_amount = null
+  if (exempt) {
+    values.property_exemption_amount = exempt
+    values.property_taxable_value_amount = total
+  }
+  return values
 }
 
 // The land card supplies a current assessment, not a tax bill or levy.
 async function mapPreparedRecord(helpers) {
   const ctx = await context(helpers)
   const { p, entity, link } = ctx
-  const land = p.totalLandValueAssessed
-  const building = buildingValue(p)
-  const total = p.totalPropertyValue
-  if (
-    typeof p.taxYear !== 'string' || !/^(19|20)\d{2}$/.test(p.taxYear) ||
-    ![land, building, total].every(v => Number.isSafeInteger(v) && v >= 0) ||
-    (p.valueApproach === 'VLAPCOST' && land + p.totalBuildingValueAssessed !== total)
-  ) throw invalidSourceRecord
+  if (typeof p.taxYear !== 'string' || !/^(19|20)\d{2}$/.test(p.taxYear)) throw invalidSourceRecord
   await property(ctx)
   const b = p.buildings.length === 1 ? p.buildings[0] : null
   await entity('tax', {
     tax_year: Number(p.taxYear),
-    property_assessed_value_amount: total,
-    property_land_amount: land,
-    property_building_amount: building,
+    ...assessed(p),
     building_depreciated_value_amount: b?.totalDepreciatedValue ?? undefined,
     building_replacement_cost_amount: b?.totalAdjustedReplacementValue ?? undefined,
     monthly_tax_amount: null,

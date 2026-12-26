@@ -18,7 +18,7 @@ const clean = (s) =>
     .trim()
     .replace(/\s+/g, ' ')
     .toUpperCase()
-const title = (s) => (s ? s.toLowerCase().replace(/(^|[ '-])[a-z]/g, (c) => c.toUpperCase()) : null)
+const title = (s) => (s ? s.replace(/ *- */g, '-').toLowerCase().replace(/(^|[ '-])[a-z]/g, (c) => c.toUpperCase()) : null)
 
 async function context({ input, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
@@ -81,22 +81,24 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     p.parcelId !== p.reid ||
     p.physicalAddressState !== 'NC' ||
     !/^[1-9]\d*[A-Z]?$/.test(p.physicalAddressStreetNumber) ||
+    !/[A-Z]/.test(clean(p.physicalAddressStreetName)) ||
     [p.physicalAddressStreetName, p.physicalAddressCity].some(
       (v) =>
-        !/[A-Z]/.test(clean(v)) ||
         /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/.test(
           clean(v),
         ),
     ) ||
+    // The county has no city or ZIP yet for some new streets.
+    (p.physicalAddressCity && !/[A-Z]/.test(clean(p.physicalAddressCity))) ||
     p.physicalAddressZip === '00000' ||
     (p.physicalAddressPlus && !/^\d{4}$/.test(p.physicalAddressPlus)) ||
-    !/^\d{5}$/.test(p.physicalAddressZip) ||
+    (p.physicalAddressZip && !/^\d{5}$/.test(p.physicalAddressZip)) ||
     p.isPending ||
     p.nonMappedParcels?.length
   )
     throw invalidSourceRecord;
   const locality =
-    [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ') +
+    [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].filter(Boolean).join(' ') +
     (p.physicalAddressPlus ? '-' + p.physicalAddressPlus : '')
   if (clean(p.propertyAddress2) !== clean(locality)) throw invalidSourceRecord
   const number = p.physicalAddressStreetNumber
@@ -107,19 +109,23 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     p.physicalAddressDirectionSuffix,
   ].filter(Boolean).join(' ')
   const misc = p.physicalAddressStreetMisc
-  // NCPTS prints a bare condo unit last on the property line but immediately
+  // NCPTS prints a bare designator last on the property line but immediately
   // after the house number on both location lines. Require all three to agree.
-  const condo = p.landClass === 'CONDO' && p.pinExt !== '000' && /^[1-9]\d*$/.test(misc)
+  // It is a unit, or a code such as ZZ or R1 that tells a lot without a house
+  // number of its own from the parcel next to it. Keep either as printed. A word
+  // such as OPEN (space) or NEAR is neither.
+  const bare = /^[A-Z0-9-]+$/.test(misc || '')
   const baseStreet = clean(number + ' ' + road)
   const street = clean([baseStreet, misc].filter(Boolean).join(' '))
-  const location = condo ? clean(number + ' ' + misc + ' ' + road) : street
+  const location = bare ? clean(number + ' ' + misc + ' ' + road) : street
   if (
     street !== clean(p.propertyAddress1) ||
     location !== clean(p.locationAddress) ||
     location !== clean(p.formattedPhysicalAddress) ||
-    p.buildings.some(b => b.address && clean(b.address) !== street &&
-      !(condo && clean(b.address) === baseStreet)) ||
-    (misc && !condo && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(misc))
+    // A parcel can hold several buildings with addresses of their own.
+    (p.buildings.some(b => b.address) &&
+      !p.buildings.some(b => [street, baseStreet].includes(clean(b.address)))) ||
+    (misc && !bare && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(misc))
   )
     throw invalidSourceRecord
   const address = {
@@ -128,17 +134,17 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     street_post_directional_text: p.physicalAddressDirectionSuffix || null,
     street_suffix_type: title(p.physicalAddressStreetType),
     route_number: null,
-    unit_identifier: p.physicalAddressStreetMisc?.replace(/^(UNIT |APT |#)/, '') || null,
-    city_name: clean(p.physicalAddressCity),
+    unit_identifier: (!/^[A-Z]{4,}$/.test(misc || '') && misc?.replace(/^(UNIT |APT |#)/, '')) || null,
+    city_name: clean(p.physicalAddressCity) || null,
     county_name: 'Guilford',
     state_code: 'NC',
     country_code: 'US',
-    postal_code: p.physicalAddressZip,
+    postal_code: p.physicalAddressZip || null,
     plus_four_postal_code: p.physicalAddressPlus || null,
   }
   await entity('normalized_address', address)
   if (legacy) await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
-  return { p, id, address, entity, link, request, captures, json, key }
+  return { p, id, address, baseStreet, entity, link, request, captures, json, key }
 }
 
 async function property({ p, id, entity, link, request }) {
@@ -184,18 +190,20 @@ function blanks(fields) {
   return Object.fromEntries(fields.split(/\s+/).map((k) => [k, null]))
 }
 
-function building(p) {
-  if (p.buildings.length !== 1 || p.sectionBuildings.length)
-    throw Error('Expected one residential building card')
+// Rooms and materials are known for one finished residential building only.
+// Other parcels keep everything else.
+function building(p, baseStreet) {
   const b = p.buildings[0]
   if (
+    p.buildings.length !== 1 || p.sectionBuildings.length ||
     !/SFR|TOWNHOME|DUPLEX|TRIPLEX/.test(b.description) ||
-    clean(b.address) !== clean(p.propertyAddress1) ||
+    ![clean(p.propertyAddress1), baseStreet].includes(clean(b.address)) ||
     !/^[12]\d{3}$/.test(b.yearBuilt) ||
     !(b.heatedArea > 0) ||
-    b.additionCount !== b.additions.length
+    b.additionCount !== b.additions.length ||
+    Number(b.percentComplete) !== 100
   )
-    throw invalidSourceRecord;
+    return null
   return b
 }
 
@@ -242,10 +250,7 @@ function structure(b) {
   return data
 }
 
-async function construction({ p, entity, link }) {
-  const b = building(p)
-  const done = Number(b.percentComplete) === 100
-  if (!done) throw Error('Expected completed construction')
+async function construction({ p, entity, link }, b) {
   await entity('layout', {
     ...layout(b, 1, 'Building', true, false),
     heated_area_sq_ft: b.heatedArea,
@@ -269,7 +274,49 @@ async function construction({ p, entity, link }) {
   for (const type of ['layout', 'structure', 'utility'])
     await link('property_has_' + type, 'property', type)
   for (const type of ['structure', 'utility']) await link('layout_has_' + type, 'layout', type)
-  return b
+}
+const company = /\b(?:LLC|INC|COMPANY|CORP|TRUST|LTD|BANK)\b/
+const legalForm = '(?:LLC|INC|CORP|CORPORATION|LTD|LLP|LP)'
+// A name that is no complete name of one company. A missing party is better than an invented one.
+const unclear = new RegExp([
+  // Two legal forms, or a bank or trust and somebody else, in one text: two names without a separator.
+  `\\S \\b${legalForm}\\b (?!HOLDINGS LLC$).+ ${legalForm}\\b`,
+  '\\bLLC (?!SERIES\\b|TRUST\\b|DBA\\b)\\S',
+  `\\b${legalForm},? AN? .*LIMITED LIABILITY COMPANY$`,
+  '\\bBANK (?!&|AND\\b|NATIONAL\\b).+ TRUST$|\\bBANK\\b.* TR (?!CO\\b)',
+  // A bank or partnership and something behind its name, or "DOE JANE & DOE FAMILY TRUST".
+  '\\bBANK (?!(?:&|AND|OF|NA|FSB|USA|NATIONAL|NTL|ASSOCIATION|TRUST|TR|MINNESOTA|NORTHWEST)(?: |$)|\\(USA\\)$)',
+  '\\bBANK(?:ING)?\\b.*(?: (?:NA|CO|COMPANY|ASSOCIATION|TR) (?!(?:NA|ND|CO|AMERICAS)$)|\\bINC\\b|\\d{4}-)|\\bLIMITED PARTNERSHIP .*\\bBANK\\b',
+  '^(?!THE )([A-Z]{3,}) [A-Z]+ \\S+ (?:.* )?\\1 .*(?:TRUST|PARTNERSHIP|INC)$',
+  '\\bTRUST (?:[A-Z]+ )?[A-Z] [A-Z]{3,}(?: JR| SR)?$',
+  // The rest of a longer name: "OF THE ACME TRUST", "TRUSTEE UNDER ...", "THE LIVING TRUST".
+  '^(?:OF|AND|FOR THE|UNDER|DBA|DATED|DTD|(?:THE )?(?:WILL|ESTATE) OF)\\b|&$|HOLDERS OF\\b| BLDG$',
+  '(?<!^)\\bTRUSTEES\\b|\\b(?:TRUSTEE|CUSTODIAN|C?FBO|UNKNOWN|HEIRS|ETAL)\\b|\\bUNDER .*\\b(?:WILL|TRUST)\\b',
+  `^(?:THE )?(?:(?:IR)?REVOCABLE |LIVING |FAMILY )*(?:TRUST|BANK|COMPANY|${legalForm})$`,
+  // Shares, a person's retirement account, and a person with a company: "DOE, JOHN & ACME LLC".
+  `%|\\S IRA\\b(?! ${legalForm})|, .*&`,
+].join('|'))
+
+// "J/T R/S", "L/T", "LT" or "JTRS" after a name tells how the property is held.
+const tenure = /(?<= |^)(?:J\/T|R\/S|L\/[TE]|T\/[CE]|JTRS|JTWROS|LT)(?=[ \/]|$)/g
+
+// One entry of the register can name several parties.
+function partyNames(entry, business) {
+  const text = clean(entry).replace(/&AMP;/g, '&').replace(tenure, '')
+  return text.split(/\/(?= |$)/).map(clean).filter((name) => name && !name.includes('/')).flatMap((name) => {
+    if (!business && !company.test(name)) return [name]
+    // "& ACME BANK TRUSTEE" or "ACME LLC SUITE C": the role and the address are not part of the name.
+    const bare = name.replace(/^& */, '')
+      // "ACME INC, A NEVADA CORP", but "ACME INC A NEVADA LLC" contradicts itself.
+      .replace(/(?<=\b(?:INC|CORP|CORPORATION)),? AN? (?:[A-Z]+ ){1,2}(?:INC|CORP|CORPORATION)$|(?<=\bLLC),? AN? (?:[A-Z]+ ){1,2}(?:LLC|LIMITED LIABILITY COMPANY)$/, '')
+      .replace(/(?: ETAL| (?:AS )?(?:(?:CO-?|SUCCESSOR |SUBSTITUTE )?(?:TRUSTEES?|TRS?)|CUSTODIAN(?: FBO)?))$/, '')
+    // "JOHN DOE TRUSTEE" is filed as a business and is none.
+    if (bare !== name && !company.test(bare) && !/\bCHURCH\b/.test(bare)) return []
+    const names = bare.replace(/(?:(?<=\bAUTHORITY) .* BLDG)?,? (?:SUITE|STE|MAIL CODE|POB|PMB|ISAOA|ATTN)\b.*$/, '')
+      .split(new RegExp(`(?<=\\b${legalForm}) *(?:&|\\bAND\\b) *`))
+    return names.some((n) => unclear.test(n)) ||
+      (names.length > 1 && !names.every((n) => new RegExp(`\\b${legalForm}$`).test(n))) ? [] : names
+  })
 }
 // Multiple owner history rows can refer to a single recorded deed.
 function transfers(p) {
@@ -277,17 +324,25 @@ function transfers(p) {
   for (const row of p.deeds) {
     if (/DEATH CERT|ANNEXATION|^ERROR$|DEED OF TRUST|PLAT|CORRECTION|SATISFACTION/.test(row.deedType))
       continue
-    if (!/DEED|CONVEYANCE|TRANSFER/.test(row.deedType)) continue
+    if (!/DEED|QUITCLAIM|CONVEYANCE|TRANSFER/.test(row.deedType)) continue
     const date = row.deedDate?.slice(0, 10)
     if (!date || date <= '1900-01-01') continue
     const key = row.book && row.page ? row.book + '/' + row.page : String(row.deedPk)
     if (!byDeed.has(key)) byDeed.set(key, { date, owners: new Set(), row })
     const t = byDeed.get(key)
-    if (t.date !== date || (t.price && row.salePrice > 0 && t.price !== row.salePrice))
-      throw invalidSourceRecord;
-    if (row.deedType !== t.row.deedType) throw invalidSourceRecord;
-    if (row.salePrice > 0) t.price = row.salePrice
-    for (const name of (row.ownerName || '').split('/')) if (name.trim()) t.owners.add(clean(name))
+    if (t.date !== date) t.redated = true
+    if (row.deedType !== t.row.deedType) t.mixed = true
+    if (row.salePrice > 0) {
+      if (t.price && t.price !== row.salePrice) t.repriced = true
+      t.price = row.salePrice
+    }
+    for (const name of partyNames(row.ownerName)) t.owners.add(name)
+  }
+  // The date of a deed that is listed under two dates is unknown, so is a
+  // price that differs between two rows. The other sales of the parcel stand.
+  for (const [key, t] of byDeed) {
+    if (t.redated) byDeed.delete(key)
+    if (t.repriced) t.price = undefined
   }
   for (const [stamp, price] of [
     [p.packageSaleDate, p.packageSalePrice],
@@ -297,8 +352,7 @@ function transfers(p) {
     if (!date || date <= '1900-01-01' || !(price > 0)) continue
     const same = [...byDeed.values()].filter((t) => t.date === date)
     if (same.some((t) => t.price === price)) continue
-    if (same.length === 1 && same[0].price) throw invalidSourceRecord;
-    if (same.length === 1 && !same[0].price) same[0].price = price
+    if (same.length === 1) same[0].price = same[0].price || same[0].repriced ? undefined : price
     else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set() })
   }
   return Array.from(byDeed.values()).sort((a, b) =>
@@ -306,27 +360,41 @@ function transfers(p) {
   )
 }
 
-async function ownership({ p, entity, link }) {
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|FOR|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|HEIRS|ESTAT|LIFE|LIVING|ETALS?|TRT|DDS|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|EXECUT(?:OR|RIX)|ADMINISTRAT(?:OR|RIX)|GUARDIAN|CUSTODIAN|SURVIVORSHIP|DIOCESE|EMPLOYEES|COUNTY|CITY|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CO|LLP|LP|BANK|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|REALTORS?|RESTAURANT|DESIGNS|KIDS|UNIT)\b|, (?:WIFE|HUSBAND|JR|SR|BROTHERS)\b|, \S.* IRA$/
+
+async function ownership({ p, address, entity, link }) {
   const parties = new Map()
-  async function party(raw, owner) {
-    const key = clean(raw)
+  async function party(key, owner) {
+    // The register puts ENTPAKA or ENTPDBA in the middle of some names and cuts them there.
+    if (/\bENTP(?:AKA|DBA)\b/.test(key)) return
     if (parties.has(key)) return parties.get(key)
     let type, value
-    if (owner?.businessName || /\b(?:LLC|INC|COMPANY|CORP|TRUST|LTD|BANK)\b/.test(key)) {
+    if (owner?.businessName || company.test(key)) {
       type = 'company'
-      value = { name: owner?.businessName || key, sunbiz_document_number: null }
+      value = { name: key, sunbiz_document_number: null }
     } else {
       const m = /^([A-Z '-]+), *([A-Z'-]+)(?: ([A-Z '.-]+))?$/.exec(key)
       if (!owner && !m) return
+      if (notPerson.test(key)) return
       const first = owner ? owner.firstName : m[2]
       const last = owner ? owner.lastName : m[1]
-      if (!first || !last) return
+      // Many names carry the suffix after the middle name. More than two middle
+      // names are a second person.
+      const [, middle, suffix = owner?.nameSuffix] =
+        /^(.*?)(?:(?:^| )(JR|SR|II|III|IV))?$/.exec(clean(clean(owner ? owner.middleName : m[3]).replace(tenure, '')))
+      if (!first || !last || / (?:JR|SR)$/i.test(first) || middle.split(' ').length > 2) return
+      // The register has a few names with a stray quote.
+      const [first_name, last_name, middle_name] = [first, last, middle].map((v) => title(clean(v).replace(/['-]+$/, '')))
+      if ([first_name, last_name].some((v) => !/^[A-Z][a-z]*([ \-',.][A-Za-z][a-z]*)*$/.test(v)) ||
+          !/^(?:[A-Z][A-Z '.-]*)?$/i.test(middle)) return
       type = 'person'
       value = {
-        first_name: title(first),
-        last_name: title(last),
-        middle_name: title(owner ? owner.middleName : m[3]),
-        suffix_name: { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[owner?.nameSuffix] || null,
+        first_name,
+        last_name,
+        middle_name,
+        suffix_name: { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[suffix] || null,
         birth_date: null,
         prefix_name: null,
         us_citizenship_status: null,
@@ -338,17 +406,36 @@ async function ownership({ p, entity, link }) {
     return { type, name }
   }
 
+  const current = []
+  for (const owner of p.owners)
+    for (const name of partyNames(owner.completeName, owner.businessName)) {
+      const who = await party(name, owner)
+      if (who) current.push(who)
+    }
   let mail
-  const m = /^(\d+[A-Z]?) (.+)$/.exec(clean(p.mailingAddress1))
+  const m = /^(\d+[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) (?![A-Z]\b))?(.+?)(?: (AVE|ST|DR|CT|RD|LN|CIR|PL|WAY|BLVD))?(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |UNIT |STE |#)([A-Z0-9-]+))?$/.exec(clean(p.mailingAddress1).replace(/ ([NS]) ([EW]) (?=\S+ \S)/, ' $1$2 '))
+  // The mail of many owners goes to the property. Then the street is known.
+  const { street_number, street_name, street_suffix_type, street_pre_directional_text,
+    street_post_directional_text, unit_identifier } = address
+  const street = clean(p.mailingAddress1) === clean(p.propertyAddress1)
+    ? { street_number, street_name, street_suffix_type, street_pre_directional_text, street_post_directional_text, unit_identifier }
+    : m && !/^[NSEW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[NS][EW]\b|\b[NSEW]$/.test(m[3]) && {
+        street_number: m[1],
+        street_name: m[3],
+        street_suffix_type: title(m[4]),
+        street_pre_directional_text: m[2] || null,
+        street_post_directional_text: m[5] || null,
+        unit_identifier: m[6] || null,
+      }
   if (
-    m &&
+    current.length &&
+    street &&
     !p.mailingAddress2 &&
     !p.mailingAddress3 &&
-    p.mailingAddressCity &&
+    /^[A-Z '-]+$/.test(clean(p.mailingAddressCity)) &&
     p.mailingAddressState &&
     /^\d{5}$/.test(p.mailingAddressZip)
   ) {
-    const suffix = / (AVE|ST|DR|CT|RD|LN|CIR|PL|WAY|BLVD)$/.exec(m[2])
     const same =
       p.mailingAddress1 === p.propertyAddress1 &&
       p.mailingAddressState === 'NC' &&
@@ -356,28 +443,21 @@ async function ownership({ p, entity, link }) {
     mail = await entity(
       'normalized_address',
       {
-        street_number: m[1],
-        street_name: suffix ? m[2].slice(0, suffix.index) : m[2],
-        street_suffix_type: title(suffix?.[1]),
-        street_pre_directional_text: null,
-        street_post_directional_text: null,
-        unit_identifier: null,
+        ...street,
         route_number: null,
         city_name: clean(p.mailingAddressCity),
         ...(same ? { county_name: 'Guilford' } : {}),
         state_code: p.mailingAddressState,
         country_code: 'US',
         postal_code: p.mailingAddressZip,
-        plus_four_postal_code: p.mailingAddressZipPlus || null,
+        plus_four_postal_code: /^\d{4}$/.test(p.mailingAddressZipPlus) ? p.mailingAddressZipPlus : null,
       },
       'normalized_address_mail',
     )
   }
-  for (const owner of p.owners) {
-    const current = await party(owner.completeName, owner)
-    if (!current) throw Error('Unresolved current owner')
-    await link(current.type + '_has_property', current.name, 'property')
-    if (mail) await link(current.type + '_has_mailing_address', current.name, mail)
+  for (const who of current) {
+    await link(who.type + '_has_property', who.name, 'property')
+    if (mail) await link(who.type + '_has_mailing_address', who.name, mail)
   }
 
   for (const [i, t] of transfers(p).entries()) {
@@ -392,6 +472,7 @@ async function ownership({ p, entity, link }) {
       const kinds = {
         'WARRANTY DEED': 'Warranty Deed',
         'TRUSTEE DEED': "Trustee's Deed",
+        QUITCLAIM: 'Quitclaim Deed',
         'QUITCLAIM DEED': 'Quitclaim Deed',
         'SPECIAL WARRANTY DEED': 'Special Warranty Deed',
       }
@@ -400,15 +481,15 @@ async function ownership({ p, entity, link }) {
         {
           book: r.book,
           page: r.page,
-          deed_type: kinds[r.deedType] || 'Miscellaneous',
+          deed_type: (!t.mixed && kinds[r.deedType]) || 'Miscellaneous',
           instrument_number: r.documentNumber || undefined,
         },
         'deed_' + i,
       )
       await link('sales_history_has_deed', sale, deed)
     }
-    for (const raw of t.owners) {
-      const who = await party(raw)
+    for (const name of t.owners) {
+      const who = await party(name)
       if (who) await link('sales_history_has_' + who.type, sale, who.name)
     }
   }
@@ -458,18 +539,41 @@ async function spaces({ p, entity, link }, b) {
 // Its land card reports the building component and miscellaneous value separately.
 function buildingValue(p) {
   const gross = p.totalBuildingValueAssessed
-  const misc = p.totalMiscImprovementValueAssessed
+  const misc = p.totalMiscImprovementValueAssessed ?? (p.miscImprovements.length ? null : 0)
   if (!Number.isSafeInteger(gross) || !Number.isSafeInteger(misc) ||
       misc < 0 || gross < misc) return null
   return gross - misc
 }
 
+// The total value of the card is what is left after the use-value or historic
+// deferral and the exemption. Farm land is assessed at its use value.
+function assessed(p) {
+  const total = p.totalPropertyValue
+  const exempt = p.otherExempt || 0
+  const deferred = p.totalDeferredValue || 0
+  const land = p.totalLandValueAssessed
+  if (
+    ![total, exempt, deferred, land, p.totalBuildingValueAssessed].every(v => Number.isSafeInteger(v) && v >= 0) ||
+    (p.valueApproach === 'VLAPCOST' && land + p.totalBuildingValueAssessed - deferred - exempt !== total)
+  ) throw invalidSourceRecord
+  const values = {
+    property_assessed_value_amount: total + exempt,
+    property_land_amount: land,
+    property_building_amount: buildingValue(p),
+  }
+  if (deferred && land - deferred === p.landUseValue) values.property_land_amount = p.landUseValue
+  else if (deferred) values.property_land_amount = values.property_building_amount = null
+  if (exempt) {
+    values.property_exemption_amount = exempt
+    values.property_taxable_value_amount = total
+  }
+  return values
+}
+
 async function assessment({ p, entity, link }, b) {
   await entity('tax', {
     tax_year: Number(p.taxYear),
-    property_assessed_value_amount: p.totalPropertyValue,
-    property_building_amount: buildingValue(p),
-    property_land_amount: p.totalLandValueAssessed,
+    ...assessed(p),
     building_depreciated_value_amount: b?.totalDepreciatedValue ?? undefined,
     building_replacement_cost_amount: b?.totalAdjustedReplacementValue ?? undefined,
     monthly_tax_amount: null,
@@ -525,8 +629,8 @@ async function mapPreparedRecord(helpers) {
   if (p.landClass === 'CONDO' && p.buildings.length === 1 &&
       !p.sectionBuildings.length && /^\d+-CONDO$/.test(p.buildings[0].description)) {
     b = p.buildings[0]
-  } else if (p.buildings.length || p.sectionBuildings.length) {
-    b = await construction(ctx)
+  } else if ((b = building(p, ctx.baseStreet))) {
+    await construction(ctx, b)
     await spaces(ctx, b)
   }
   await assessment(ctx, b)

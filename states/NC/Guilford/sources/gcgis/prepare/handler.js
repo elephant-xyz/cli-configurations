@@ -31,12 +31,12 @@ async function query(tools, args) {
   return response
 }
 
+const numbered = (value) => typeof value === 'string' && /^[A-Z0-9-]+$/.test(value)
+
 function identity(row) {
   if (
     !Number.isSafeInteger(row.OBJECTID) ||
     row.OBJECTID <= 0 ||
-    typeof row.PERMITNUMBER !== 'string' ||
-    !/^[A-Z0-9-]+$/.test(row.PERMITNUMBER) ||
     !Number.isSafeInteger(row.FINALIZEDATE) ||
     row.FINALIZEDATE <= 0 || row.FINALIZEDATE > 253402300799999
   )
@@ -56,33 +56,40 @@ export async function list({ from, to, params, tools }) {
     jurisdiction + " AND FINALIZEDATE >= DATE '" + from + "' AND FINALIZEDATE < DATE '" + end + "'"
   const total = (await query(tools, { where, returnCountOnly: 'true' })).json().count
   if (!Number.isSafeInteger(total) || total < 0) throw Error('Missing permit count')
-  const rows = []
+  // The register sometimes holds a permit twice for one day. The last row counts.
+  // A permit that was closed again on another day is a record of its own.
+  const latest = new Map()
   const seen = new Set()
-  const numbers = new Set()
-  while (rows.length < total) {
+  while (seen.size < total) {
     const page = (
       await query(tools, {
         where,
         outFields: 'OBJECTID,PERMITNUMBER,FINALIZEDATE',
         orderByFields: 'OBJECTID',
-        resultOffset: rows.length,
+        resultOffset: seen.size,
         resultRecordCount: 500,
       })
     ).json()
     if (!page.features?.length) throw Error('Short permit result')
     for (const feature of page.features) {
       const row = identity(feature.attributes)
-      if (row.finalized < from || row.finalized > to || seen.has(row.object_id) ||
-          numbers.has(row.request_identifier))
+      const key = row.request_identifier + ' ' + row.finalized
+      if (row.finalized < from || row.finalized > to || seen.has(row.object_id))
         throw Error('Inconsistent permit pagination')
       seen.add(row.object_id)
-      numbers.add(row.request_identifier)
-      rows.push(row)
+      // Without a usable number there is no record to publish. The other permits stand.
+      if (!numbered(row.request_identifier)) {
+        tools.logger.info('Skipped OBJECTID ' + row.object_id + ': no usable permit number')
+        continue
+      }
+      const held = latest.get(key)
+      if (!held || Number(held.object_id) < Number(row.object_id)) latest.set(key, row)
     }
-    if (rows.length > total || (page.exceededTransferLimit && rows.length === total))
+    if (seen.size > total || (page.exceededTransferLimit && seen.size === total))
       throw Error('Inconsistent permit count')
   }
-  return { rows, portal_total: total, listed_count: rows.length }
+  const rows = [...latest.values()]
+  return { rows, portal_total: rows.length, listed_count: rows.length }
 }
 
 export async function fetch({ input, tools, params }) {
@@ -93,8 +100,7 @@ export async function fetch({ input, tools, params }) {
       .join() !== 'finalized,object_id,request_identifier' ||
     typeof input.object_id !== 'string' ||
     !/^[1-9]\d*$/.test(input.object_id) ||
-    typeof input.request_identifier !== 'string' ||
-    !/^[A-Z0-9-]+$/.test(input.request_identifier)
+    !numbered(input.request_identifier)
   )
     throw Error('Expected a listed permit')
   day(input.finalized)
