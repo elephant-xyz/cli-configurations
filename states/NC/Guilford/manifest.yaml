@@ -46,4 +46,5 @@ publication_identities:
   Tax: [parcel_identifier]
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
-  Property Improvement: [permit_number]
+  # The register adds a new row when it closes a permit again.
+  Property Improvement: [permit_number, permit_close_date]

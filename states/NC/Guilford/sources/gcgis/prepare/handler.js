@@ -56,33 +56,33 @@ export async function list({ from, to, params, tools }) {
     jurisdiction + " AND FINALIZEDATE >= DATE '" + from + "' AND FINALIZEDATE < DATE '" + end + "'"
   const total = (await query(tools, { where, returnCountOnly: 'true' })).json().count
   if (!Number.isSafeInteger(total) || total < 0) throw Error('Missing permit count')
-  const rows = []
+  // The register sometimes holds a permit twice for one day. The last row counts.
+  const latest = new Map()
   const seen = new Set()
-  const numbers = new Set()
-  while (rows.length < total) {
+  while (seen.size < total) {
     const page = (
       await query(tools, {
         where,
         outFields: 'OBJECTID,PERMITNUMBER,FINALIZEDATE',
         orderByFields: 'OBJECTID',
-        resultOffset: rows.length,
+        resultOffset: seen.size,
         resultRecordCount: 500,
       })
     ).json()
     if (!page.features?.length) throw Error('Short permit result')
     for (const feature of page.features) {
       const row = identity(feature.attributes)
-      if (row.finalized < from || row.finalized > to || seen.has(row.object_id) ||
-          numbers.has(row.request_identifier))
+      if (row.finalized < from || row.finalized > to || seen.has(row.object_id))
         throw Error('Inconsistent permit pagination')
       seen.add(row.object_id)
-      numbers.add(row.request_identifier)
-      rows.push(row)
+      const held = latest.get(row.request_identifier)
+      if (!held || Number(held.object_id) < Number(row.object_id)) latest.set(row.request_identifier, row)
     }
-    if (rows.length > total || (page.exceededTransferLimit && rows.length === total))
+    if (seen.size > total || (page.exceededTransferLimit && seen.size === total))
       throw Error('Inconsistent permit count')
   }
-  return { rows, portal_total: total, listed_count: rows.length }
+  const rows = [...latest.values()]
+  return { rows, portal_total: rows.length, listed_count: rows.length }
 }
 
 export async function fetch({ input, tools, params }) {
