@@ -229,6 +229,8 @@ test('the earliest title phrase decides what the document is', async () => {
     'skip NOT_A_NEW_LOAN': [
       'STATE OF GEORGIA\nDEED TO SECURE DEBT MODIFICATION AGREEMENT', 'THIS LOAN MODIFICATION AGREEMENT amends the Security Deed recorded in Deed Book 1',
       'ASSIGNMENT OF\nSECURITY DEED', 'LOAN MODIFICATION\nAGREEMENT', 'Title(s) of Document: Assignment of Security Deed', 'Modification of Security Deed',
+      'ASSIGNMENT OF NOTE AND SECURITY DEED', 'MODIFICATION AND EXTENSION OF SECURITY DEED', 'LOAN MODIFICATION AND EXTENSION AGREEMENT',
+      'Original Security Deed Recorded: 10/14/2022\nLOAN MODIFICATION AGREEMENT',
       'SPREADER AND MODIFICATION AGREEMENT REGARDING DEED TO SECURE DEBT', 'Original Security Instrument recorded on 11/22/2024\nLOAN MODIFICATION AGREEMENT',
     ],
     'reject NOT_A_MORTGAGE': ['WARRANTY DEED\nsubject to an existing security deed'],

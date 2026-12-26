@@ -193,11 +193,11 @@ const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBERS?(?:\(S\))?| NOS?\
 const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)].map((m) => m.slice(1).join(' '))))
 
 // The earliest title phrase decides, on page one or else, after a cover sheet, on page two. Without any it is
-// a loan, as the Clerk listed it. "Security Deed Recording" labels a line or a cover sheet.
+// a loan, as the Clerk listed it. "Security Deed Recording/Recorded" labels a line or a cover sheet.
 const DEED = '(?:SECURITY DEED|DEED TO SECURE DEBT)'
 const TITLE = new RegExp(
-  '\\b(?:((?:ASSIGNMENT|MODIFICATION|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION) (?:OF|TO) (?:THE )?' + DEED + '|' + DEED +
-    ' (?:MODIFICATION|AMENDMENT)|MODIFICATION AGREEMENT)|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORDING\\b))\\b',
+  '\\b(?:((?:ASSIGNMENT|MODIFICATION(?: AND EXTENSION)?|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION) (?:OF|TO) (?:THE )?(?:NOTE AND (?:THE )?)?' + DEED + '|' + DEED +
+    ' (?:MODIFICATION|AMENDMENT)|MODIFICATION(?: AND EXTENSION)? AGREEMENT)|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
   'i',
 )
 function title(pages, engine) {
