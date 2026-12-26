@@ -54,16 +54,39 @@ function person(first, middle, last, suffix) {
     veteran_status: null,
   }
 }
-function parties(label) {
-  const name = clean(label).replace(/\s+ET AL\.?$/, '')
-  if (!name || /\b(?:UNKNOWN|CONFIDENTIAL|REDACTED|ESTATE OF|TRUSTEE|TRUST)\b/.test(name)) return []
-  if (/\b(LLC|LTD|LP|INC|CORP|BANK|CORPORATION)\.?$/.test(name))
-    return [['company', { name, sunbiz_document_number: null }]]
+// Words that no person's name has here. They are looked for in the whole party, before it is split.
+// A missing owner is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|FOR|AT|BY|THE|TRUST|TRUSTEES?|TURSTEE|TTEE|TR|LIVING|REVOC(?:ABLE)?|FAMILY|ESTATES?|EST|EXEC(?:UTOR|UTRIX)?|ADMIN(?:ISTRATOR)?|HEIRS|WIFE|HUSBAND|SPOUSE|LIFE|LE|ET|ETAL|ETUX|UX|VIR|CUSTODIAN|GUARDIAN|[AFN]\/?KA|DBA|MRS?|COUNTY|CITY|TOWN|VILLAGE|TOWNSHIP|MUNICIPAL|STATES?|TEXAS|USA|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DIV|DISTRICT|DIST|COMMISSION|COMMISSIONERS?|SECRETARY|ADMINISTRATION|BUREAU|AGENCY|OFFICE|VETERANS|AFFAIRS|FEMA|HUD|FDIC|BOARD|SCHOOLS?|ISD|MUD|WCID|LID|HOUSING|URBAN|RURAL|WATER|UTILIT(?:Y|IES)|POWER|ELECTRIC|ENERGY|OIL|GAS|PIPELINE|FEDERAL|FED|NATIONAL|NATL|AMERICA|AMERICAN|INTERNATIONAL|FANNIE|FREDDIE|RCVR|RECVR|RECEIVER|ASSOC|ASSN|ASSOCIAT(?:ION|ES?)|ASSOCIATI|MORTGAGE|MTG|SAVINGS|SVGS|LOANS?|LENDING|CREDIT|FINANC(?:E|IAL)|FUND(?:ING)?|INSURANCE|ASSURANCE|ANNUITY|CORPORATION|CORPORAT|CORP|COMPAN(?:Y|IES)|COMP|CO|INC|INCORPORATED|LLC|LTD|LIMITED?|LLP|LP|PLLC|GP|JV|[A-Z]*BANK|BK|FSB|SSB|NA|REAL|LAND|RANCH|LEAS(?:E|ING)|HOMES?|HOMEBUILDERS|HOMEOWNERS|COMMUNITY|CIVIC|UNION|LOCAL|CAMP|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS?)|HOLDINGS?|ASSETS?|ACQUISITIONS?|CAPITAL|INTERESTS|PARTNERS(?:HIP)?|PARTNERSH|GROUP|VENTURES?|VENT|ENTERPRISES?|DEVELOP(?:MENTS?|ERS?)|BUILD(?:ERS?|INGS?)|CONSTRUCTION|CONTRACT(?:ORS?|ING)|DRILLING|EQUIPMENT|SUPPLY|INDUSTR(?:Y|IES|IAL)|MARINE|MOTORS|SYSTEMS?|TECHNOLOG(?:Y|IES)|MANAGEMENT|MGMT|SERVICES?|SVCS?|SOLUTIONS|RELOCATION|MOBILITY|CHURCH|IGLESIA|TEMPLE|TEMPLO|ASSEMBLY|BAPTIST|METHODIST|LUTHERAN|PRESBYTERIAN|CATHOLIC|DIOCESE|MINISTR(?:Y|IES)|MOSQUE|ISLAMIC|SOCIETY|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|ACADEMY|HOSPITAL|HEALTH|MEDICAL|CLINIC|CENTER|CENTRE|PLAZA|APARTMENTS?|TOWNHOMES|TOWNHOUSES|CONDOMINIUMS?|HOA|POA|RAILROAD|RAILWAY|RR|RESOURCES|TRADING|DESIGNS?|STORES?|GROCERY|OUTLET|FACTORY|PROJECT|MARKET|RESTAURANTS?|FITNESS|COVERS|ONE|TWO|THREE|FOUR|FIVE|SIX|UNKNOWN|CONFIDENTIAL|REDACTED)\b/
+const companyEnd = /\b(?:LLC|LTD|LP|INC|CORP|CORPORATION|BANK)\.?$/
+// Governments, trustees, estates, receivers and savings associations are no ordinary companies.
+const notCompany =
+  /\b(?:(?:CITY|COUNTY|STATE|TOWN|VILLAGE|ESTATE|EST) OF|LIFE ESTATE|UNITED STATES|DEPARTMENT|DEPT|AUTHORITY|SECRETARY|DISTRICT|DIST|ISD|TRUST|TRUSTEES?|TTEE|FDIC|RCVR|RECVR|RECEIVER|SAVINGS|SVGS|S&L|DBA|AS|ET|ETAL|ATTN|UNKNOWN|CONFIDENTIAL|REDACTED)\b|[/(%]|\b(?:LLC|LTD)[A-Z0-9]/
+
+// The companies of a party, or none when it is unclear where one ends. Each side of an "&" needs its own suffix.
+function companies(name) {
+  // "K & K CONSTRUCTION INC" is one name.
+  const parts = /^[A-Z](?: [A-Z])* & [^&]+$/.test(name) ? [name] : name.split(' & ')
+  const clear = !notCompany.test(name) && parts.every((part) => {
+    const [body, ...more] = part.split(/\b(?=(?:LLC|LTD|LP|INC|CORP|CORPORATION)\b)/)
+    return companyEnd.test(part) && more.length < 2 && !/,/.test(body.replace(/, ?$/, ''))
+  })
+  return clear ? parts : []
+}
+
+// `more` is the second name line of the roll. It can say "ESTATE OF". A care-of line or a unit says nothing about the owner.
+function parties(label, more) {
+  const name = clean(label).replace(/,?\s+ET ?AL\.?$/, '').replace(/\s*&$/, '')
+  const second = /^(?:%|C\/O|ATTN|APT|UNIT|STE)/.test(clean(more)) ? '' : clean(more)
+  if (!name || notCompany.test(second)) return []
+  if (/\b(?:LLC|LTD|LP|INC|CORP|CORPORATION|BANK)\b/.test(name))
+    return companies(name).map((company) => ['company', { name: company, sunbiz_document_number: null }])
+  if (notPerson.test(name) || notPerson.test(second)) return []
   const found = []
   // The roll normally uses surname, given names. Do not supply an omitted surname.
   for (const part of name.split(/\s*&\s*|, (?=[A-Z'-]+, )/)) {
     const m = /^([A-Z'-]+), ([A-Z'-]+)(?: ([A-Z '-]+?))?(?: (JR|SR|II|III|IV))?$/.exec(part)
-    if (!m) continue
+    if (!m || /-$|\b(?:JR|SR|II|III|IV)\b/.test([m[1], m[2], m[3]].join(' '))) continue
     found.push(['person', person(m[2], m[3], m[1], m[4])])
   }
   return found
@@ -143,7 +166,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       (prefix && !direction.test(prefix)) ||
       !/^[A-Z0-9 .'-]*[A-Z][A-Z0-9 .'-]*$/.test(name) ||
       [name, city].some((v) => placeholder.test(v)) ||
-      /\b(?:APT|UNIT|STE|PMB|[NS][EW]?|[EW])\b/.test(name) ||
+      // The lexicon accepts an initial ("ROBERT E LEE"), but no direction at either end.
+      /\b(?:APT|UNIT|STE|PMB|NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$/.test(name) ||
       // Some streets have no suffix ("301 SHERMAN"). A suffix word left inside the name stays ambiguous.
       (suffix ? !type : suffixes.some((s) => name.split(' ').pop() === s.toUpperCase())) ||
       // Without a number, a name alone can be the subdivision.
@@ -254,7 +278,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         /* Leave ambiguous mailing lines unmapped. */
       }
     }
-    const people = parties(x.name)
+    const people = parties(x.name, x.nameSecondary)
     // Only the current roll carries a present ownership relationship.
     if (mailing && people.length)
       await emit('normalized_address', 'normalized_address_mail_' + i, mailing, 'roll')

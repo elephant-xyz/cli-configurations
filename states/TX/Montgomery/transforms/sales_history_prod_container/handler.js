@@ -85,7 +85,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       (prefix && !direction.test(prefix)) ||
       !/^[A-Z0-9 .'-]*[A-Z][A-Z0-9 .'-]*$/.test(name) ||
       [name, city].some((v) => placeholder.test(v)) ||
-      /\b(?:APT|UNIT|STE|PMB|[NS][EW]?|[EW])\b/.test(name) ||
+      // The lexicon accepts an initial ("ROBERT E LEE"), but no direction at either end.
+      /\b(?:APT|UNIT|STE|PMB|NE|NW|SE|SW)\b|^[NSEW]\b|\b[NSEW]$/.test(name) ||
       // Some streets have no suffix ("301 SHERMAN"). A suffix word left inside the name stays ambiguous.
       (suffix ? !type : suffixes.some((s) => name.split(' ').pop() === s.toUpperCase())) ||
       // Without a number, a name alone can be the subdivision.
