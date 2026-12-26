@@ -121,9 +121,10 @@ function siteAddress(r) {
   )
   if (!part) return null
   const words = part[2].split(' ')
-  // A unit can follow the street type without a label. After HWY it is the highway.
-  const bare = !part[3] && words.length > 2 && /^(?:\d+|[A-Z])$/.test(words.at(-1)) && !Object.hasOwn(dirs, words.at(-1)) &&
-    suffix[words.at(-2)] && words.at(-2) !== 'HWY' ? words.pop() : null
+  // A unit can follow the street type without a label. After HWY or COUNTY ROAD it is the road's number.
+  const bare = words.length > 2 && /^(?:\d+|[A-Z])$/.test(words.at(-1)) && !Object.hasOwn(dirs, words.at(-1)) &&
+    suffix[words.at(-2)] && !/\b(?:HWY|(?:COUNTY|STATE|FARM|FOREST|US|GA) \S+)$/.test(words.slice(0, -1).join(' ')) ? words.pop() : null
+  if (part[3] && bare) return null
   const unit = part[3] ?? bare
   const post = words.length > 2 && Object.hasOwn(dirs, words.at(-1)) ? dirs[words.pop()] : null
   const type = suffix[words.at(-1)] ?? null

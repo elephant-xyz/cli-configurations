@@ -3,6 +3,9 @@ const suffixes = 'Aly Anx Arc Ave Bch Bg Bgs Blf Blfs Blvd Bnd Br Brg Brk Brks B
 // Postal variants. CR stays in the name: it can be a circle or a crescent.
 const variants = { AV: 'AVE', STR: 'ST', WY: 'WAY' }
 
+// The words before a number that is the road's own, not a unit: HIGHWAY 81, STATE RTE 20, COUNTY ROAD 5.
+const numberedRoad = /\b(?:HIGHWAY|HWY|ROUTE|RTE|RT|SR|CR|US|I|(?:COUNTY|STATE|FARM|FOREST|US|GA)(?: \S+)?)$/
+
 function addressFor(number, name, type, unit = null, pre = null, post = null) {
   const suffix = suffixes.find(x => x.toUpperCase() === (variants[type] ?? type)) ?? null
   if (type && !suffix) name += ' ' + type
@@ -11,9 +14,10 @@ function addressFor(number, name, type, unit = null, pre = null, post = null) {
   // Land without a number needs a street type or a highway number to be a street.
   if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !/^[A-Z]/.test(name) || (!suffix && !/^HIGHWAY \d+(?:\/\d+)?$/.test(name))) ||
       !/^[A-Z0-9][A-Z0-9 '.\/-]*$/.test(name) ||
-      /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
+      /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|P\.?O\.? BOX|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
       !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) ||
-      (!suffix && suffixes.some(x => x.toUpperCase() === name)))
+      (!suffix && (suffixes.some(x => x.toUpperCase() === name) ||
+        (/ \S*\d\S*$/.test(name) && !numberedRoad.test(name.replace(/ \S+$/, ''))))))
     throw invalidSourceRecord;
   return {
     street_number: number || null, street_name: name, street_suffix_type: suffix,
@@ -61,7 +65,7 @@ function transfers(entries, id) {
 
 function parseSitus(situs) {
   const words = situs.toUpperCase().split(' ')
-  const number = /^\d+[A-Z]?$/.test(words[0]) ? words.shift() : null
+  const number = /^\d+[A-Z]?$/.test(words[0]) ? words.shift().replace(/^0$/, '') : null
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   let unit = null
   if (/^(?:UNIT|APT|STE|SUITE|#)$/.test(words.at(-2))) {
@@ -70,9 +74,12 @@ function parseSitus(situs) {
     if (!/^(?=.*\d)[A-Z0-9-]+$/.test(unit) || /^0+$/.test(unit)) throw invalidSourceRecord;
   }
   const isType = word => suffixes.some(x => x.toUpperCase() === (variants[word] ?? word))
-  // A condominium unit follows the street type without a label. After HWY it is the highway.
-  if (words.length > 2 && /^(?:\d+[A-Z]?|[A-Z][/&][A-Z])$/.test(words.at(-1)) && isType(words.at(-2)) && words.at(-2) !== 'HWY')
+  // A condominium unit follows the street type without a label.
+  if (words.length > 2 && /^(?:\d+[A-Z]?|[A-Z][/&][A-Z]|[A-DF-MO-RT-VX-Z])$/.test(words.at(-1)) && isType(words.at(-2)) &&
+      !numberedRoad.test(words.slice(0, -1).join(' '))) {
+    if (unit) throw invalidSourceRecord
     unit = words.pop()
+  }
   const post = words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null
   const type = words.length > 1 && isType(words.at(-1)) ? words.pop() : ''
   const pre = words.length > 1 && direction.test(words[0]) ? words.shift() : null
