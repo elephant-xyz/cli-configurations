@@ -38,7 +38,7 @@ test('Lake roll_property: the address forms of the roll', async () => {
     ['SAMPLE OAK RD LOT 5', null, null, 'SAMPLE OAK', 'Rd', '5'], ['SAMPLE OAK', null, null, 'SAMPLE OAK', null],
     // The number of a road is not a unit.
     ['100 W OLD US HWY 441', '100', 'W', 'OLD US HWY 441', null], ['100 US HIGHWAY 27/441', '100', null, 'US HIGHWAY 27/441', null],
-    ['E ST', null, null, 'E', 'St'], ['100 E ST', '100', null, 'E', 'St'], ['100 AVENUE E', '100', null, 'AVENUE E', null], ['100 E MAIN', '100', 'E', 'MAIN', null], ['100 CO RD 44', '100', null, 'CO RD 44', null], ['100 CO. RD 44', '100', null, 'CO. RD 44', null], ['VACANT', null, null, null, null], ['NOT ASSIGNED', null, null, null, null],
+    ['E ST', null, null, 'E', 'St'], ['100 E ST', '100', null, 'E', 'St'], ['100 AVENUE E', '100', null, 'AVENUE E', null], ['100 E MAIN', '100', 'E', 'MAIN', null], ['100 CO RD 44', '100', null, 'CO RD 44', null], ['100 CO. RD 44', '100', null, 'CO. RD 44', null], ['100 COX RD 102', '100', null, 'COX', 'Rd', '102'], ['VACANT', null, null, null, null], ['NOT ASSIGNED', null, null, null, null],
     ['100 SAMPLE NO 3 RD', '100', null, 'SAMPLE NO 3', 'Rd'], ["100 SAM'S RD", '100', null, "SAM'S", 'Rd'],
   ]) for (const NO_BULDNG of [0, 1, null]) {
     const { files } = await roll({ PHY_ADDR1: line, NO_BULDNG })
