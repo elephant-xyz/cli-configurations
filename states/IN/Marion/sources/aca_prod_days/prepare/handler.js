@@ -35,12 +35,12 @@ function submit(tools, page, event, values = {}) {
       .join('&'),
   })
 }
-// A quoted field can have line breaks.
-function countRows(text) {
-  const lines = text.replace(/"(?:[^"]|"")*"/g, 'x').split('\n').filter((line) => line.trim())
-  if (text.split('\n')[0].replaceAll('"', '').trim() !== header || lines.some((line) => line.includes('"')))
+// The dates of the exported cases. Each line has six fields, a comma after each, and an end: a cut one fails.
+function readDates(text) {
+  const lines = text.match(/(?:(?:"[^"]*(?:""[^"]*)*"|[^",\r\n]*),){6}\r?\n/g) || []
+  if (lines.join('') !== text || lines[0]?.replaceAll('"', '').trim() !== header)
     throw Error('Unexpected or truncated Indy CSV')
-  return lines.length - 1
+  return lines.slice(1).map((line) => line.split(',')[0].replaceAll('"', ''))
 }
 
 // Needs no request: every day is one record.
@@ -56,12 +56,12 @@ export async function fetch({ input, params, tools }) {
   const date = input?.request_identifier
   if (!validDate(date) || Object.keys(input).length !== 1 || Object.keys(params || {}).length)
     throw Error('Expected the unchanged row of a day')
-  // The site opens the page of a single result instead of a list. Then the days before are searched too.
-  for (const before of [0, 1, 3, 7]) {
+  // The site opens the page of a single result instead of a list. Then the days around it are searched too.
+  for (const more of [0, 1, 3, 7, 31]) {
     const home = await send(tools, { url })
     if (home.status !== 200) throw Error('Indy HTTP ' + home.status)
-    const [start, end] = [Date.parse(date) - before * 86400000, date].map((day) =>
-      plain(day).replace(/(....)-(..)-(..)/, '$2/$3/$1'))
+    const [start, target, end] = [-more, 0, more].map((days) =>
+      plain(Date.parse(date) + days * 86400000).replace(/(....)-(..)-(..)/, '$2/$3/$1'))
     const found = await submit(tools, home, 'btnNewSearch', {
       [field + 'StartDate']: start,
       [field + 'EndDate']: end,
@@ -71,10 +71,11 @@ export async function fetch({ input, params, tools }) {
     if (found.status !== 200) throw Error('Indy form HTTP ' + found.status)
     const $ = tools.cheerio.load(found.text())
     const table = $('body').text().replace(/\s+/g, ' ')
-    if (!before && table.includes('Your search returned no results. Please modify your search criteria'))
-      return tools.capture.save('none', found)
     const count = table.match(/Showing 1-\d+ of (\d+)(\+?)/i)
-    if (!count || !$('[id$="top4btnExport"]').length) throw Error('No confirmed permit results')
+    const button = $('[id$="top4btnExport"]').length
+    if (!more && !count && !button && table.includes('Your search returned no results. Please modify your search criteria'))
+      return tools.capture.save('none', found)
+    if (!count || !button || table.includes('Your search returned no results')) throw Error('No confirmed permit results')
     const ready = await submit(tools, found, 'dgvPermitList$gdvPermitList$gdvPermitListtop4btnExport')
     if (ready.status !== 200) throw Error('Indy form HTTP ' + ready.status)
     const now = new Date()
@@ -83,11 +84,15 @@ export async function fetch({ input, params, tools }) {
       headers: { Referer: url },
     })
     if (res.status !== 200 || res.type !== 'text/csv') throw Error('Indy export unavailable: HTTP ' + res.status)
-    // The grid stops at "150+" on busy days. The export has all of them.
-    const rows = countRows(res.text())
-    if (count[2] ? rows <= Number(count[1]) : rows !== Number(count[1]))
+    const dates = readDates(res.text())
+    const [from, to] = [start, end].map(Date.parse)
+    const own = dates.filter((day) => day === target).length
+    if (more ? own !== 1 || !dates.every((day) => Date.parse(day) >= from && Date.parse(day) <= to) : own !== dates.length)
+      throw Error('Export of other days')
+    // The grid stops at "150+" on busy days. The export has all of them, unless it stops at a limit of its own.
+    if (count[2] ? dates.length <= Number(count[1]) || dates.length % 500 === 0 : dates.length !== Number(count[1]))
       throw Error('Truncated or conflicting permit export')
     return tools.capture.save('permits', res)
   }
-  throw Error('A single case in eight days')
+  throw Error('A single case in two months')
 }

@@ -1,32 +1,14 @@
 // Splits the export of a day into its issued permits. Each keeps the header and its own line, as exported.
-const header = 'Date|Case Number|Case Type|Status|Address|Short Notes|'
+const header = 'Date|Case Number|Case Type|Status|Address|Short Notes'
 
+// Each line has six fields, a comma after each, and an end. A quoted field can have line breaks.
 function parse(text) {
-  const rows = []
-  let quoted = false, row = [], field = '', start = 0
-  const end = (at) => {
-    row.push(field.trim())
-    rows.push({ fields: row, text: text.slice(start, at) })
-    row = []
-    field = ''
-    start = at + 1
-  }
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]
-    if (c === '"') {
-      if (quoted && text[i + 1] === '"') {
-        field += '"'
-        i++
-      } else quoted = !quoted
-    } else if (!quoted && c === ',') {
-      row.push(field.trim())
-      field = ''
-    } else if (!quoted && c === '\n') end(i)
-    else field += c
-  }
-  if (quoted) throw Error('Truncated permit export')
-  if (field.trim() || row.length) end(text.length)
-  if (rows[0]?.fields.join('|') !== header) throw Error('Unexpected Indy CSV header')
+  const lines = text.match(/(?:(?:"[^"]*(?:""[^"]*)*"|[^",\r\n]*),){6}\r?\n/g) || []
+  const rows = lines.map((line) => ({
+    line,
+    fields: Array.from(line.matchAll(/(?:"([^"]*(?:""[^"]*)*)"|([^",\r\n]*)),/g), (m) => (m[1] ?? m[2]).replaceAll('""', '"').trim()),
+  }))
+  if (lines.join('') !== text || rows[0]?.fields.join('|') !== header) throw Error('Unexpected or truncated Indy CSV')
   return rows
 }
 
@@ -42,27 +24,24 @@ const issued = ([, number, type, status]) =>
 
 export async function assemble({ sources, params, tools, emit }) {
   if (!sources.aca_prod_days?.length || Object.keys(params ?? {}).length) throw Error('Expected the days of Indianapolis permits')
-  const known = new Set()
+  const cases = new Map() // a number that has two different rows has none
   for (const { request_identifier: day, captures } of sources.aca_prod_days) {
     const from = captures.find((capture) => capture.name === 'permits')
     if (!from) continue // a day without a case
     const [head, ...rows] = parse(tools.readText(from))
     const date = day.replace(/(....)-(..)-(..)/, '$2/$3/$1')
-    const times = {}
-    for (const { fields } of rows) times[fields[1]] = (times[fields[1]] ?? 0) + 1
-    for (const [index, { fields, text }] of rows.entries()) {
-      const number = fields[1]
-      // The export of a day with a single case has the days before too.
-      if (fields[0] !== date || !issued(fields)) continue
-      if (fields.length !== 7 || times[number] > 1 || known.has(number)) {
-        console.warn('Unclear permit left out: ' + number + ' on ' + day)
-        continue
-      }
-      known.add(number)
-      await emit({
-        record_key: number,
-        captures: [{ name: 'permit', type: 'csv', text: head.text + '\n' + text + '\n', provenance: { from, row: index + 1 } }],
-      })
+    // The export of a day with a single case has the days around it too.
+    if (!rows.some(({ fields }) => fields[0] === date)) throw Error('Export of another day: ' + day)
+    for (const [index, { fields, line }] of rows.entries()) {
+      if (fields[0] !== date) continue
+      const number = fields[1], text = head.line + line
+      const same = !cases.has(number) || cases.get(number)?.text === text
+      cases.set(number, same ? { text, issued: issued(fields), provenance: { from, row: index + 1 } } : null)
     }
+  }
+  for (const [number, found] of cases) {
+    if (!found) console.warn('Unclear permit left out: ' + number)
+    else if (found.issued)
+      await emit({ record_key: number, captures: [{ name: 'permit', type: 'csv', text: found.text, provenance: found.provenance }] })
   }
 }
