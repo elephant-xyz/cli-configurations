@@ -112,20 +112,18 @@ const dirs = {
 }
 const placeholder =
   /\b(?:UNKNOWN|UNK|UNASSIGNED|UNDETERMINED|UNINCORPORATED|NOT AVAILABLE|PENDING|UNNAMED|TBD|TBA|NO ADDRESS|NONE|NULL|INVALID|VACANT|TEST|N\/A|MULTIPLE|VARIOUS)\b/
-// Returns the permit's own site address, or null when it cannot be read without guessing.
+// Returns the permit's own site address. What cannot be read without guessing is null.
 function siteAddress(r) {
   const line = upper(r.FULL_ADDRESS).replace(/\./g, '')
-  if (!line || placeholder.test(line) || upper(r.State) !== 'GA') return null
-  const part = line.match(
-    /^([1-9]\d{0,6}[A-Z]?) (.+?)(?:,? (?:#|UNIT |APT |SUITE |STE |BLDG )([A-Z0-9-]+))?$/,
+  const part = placeholder.test(line) ? null : line.match(
+    /^(\d{1,7}[A-Z]?|[1-9]\d*-[1-9]\d*) (.+?)(?:,? (?:#|UNIT |APT |SUITE |STE |BLDG )([A-Z0-9-]+))?$/,
   )
-  if (!part) return null
-  const words = part[2].split(' ')
+  const words = part?.[2].split(' ') ?? []
   // A unit can follow the street type without a label. After HWY or COUNTY ROAD it is the road's number.
   const bare = words.length > 2 && /^(?:\d+|[A-Z])$/.test(words.at(-1)) && !Object.hasOwn(dirs, words.at(-1)) &&
     suffix[words.at(-2)] && !/\b(?:HWY|(?:COUNTY|STATE|FARM|FOREST|US|GA) \S+)$/.test(words.slice(0, -1).join(' ')) ? words.pop() : null
-  if (part[3] && bare) return null
-  const unit = part[3] ?? bare
+  // Two units: neither is certain.
+  const unit = part?.[3] && bare ? null : part?.[3] ?? bare
   const post = words.length > 2 && Object.hasOwn(dirs, words.at(-1)) ? dirs[words.pop()] : null
   const type = suffix[words.at(-1)] ?? null
   if (type) words.pop()
@@ -133,28 +131,25 @@ function siteAddress(r) {
   const name = words.join(' ')
   // Numbered highways have no suffix: HIGHWAY 20 is street_name HIGHWAY 20, route 20.
   const highway = /^(?:(?:US|GA|STATE) )?(?:HIGHWAY|HWY|ROUTE) (\d+[A-Z]?)$/.exec(name)
-  if (
-    (!type && !highway) ||
+  const unclear = !/^(?:HIGHWAY|HWY) \d+\/\d+$/.test(name) && (
     (type && /\b(?:HIGHWAY|HWY|ROUTE)\b/.test(name)) ||
     !/^[A-Z0-9][A-Z0-9 '-]*$/.test(name) ||
     !/[A-Z]/.test(name) ||
     (!highway && /\d/.test(name.replace(/\b\d+(?:ST|ND|RD|TH)\b/g, ''))) ||
     /\b(?:APT|LOT|UNIT|STE|SUITE|BLDG|AND|OR|BOX)\b/.test(name) ||
-    words.some((s, i) => i > 0 && i < words.length - 1 && suffix[s])
-  )
-    return null
+    words.some((s, i) => i > 0 && i < words.length - 1 && suffix[s]))
   const zip = r.Zip == null ? '' : String(r.Zip)
   const postal = /^(?!00000|99999)\d{5}$/.test(zip) ? zip : null
   const city = upper(r.PostalCity)
   return {
-    street_number: part[1],
-    street_name: name,
-    street_suffix_type: type,
-    street_pre_directional_text: pre,
-    street_post_directional_text: post,
-    unit_identifier: unit && !/^0+$/.test(unit) ? unit : null,
+    street_number: /^[1-9]/.test(part?.[1]) ? part[1] : null,
+    street_name: unclear ? null : name,
+    street_suffix_type: unclear ? null : type,
+    street_pre_directional_text: unclear ? null : pre,
+    street_post_directional_text: unclear ? null : post,
+    unit_identifier: unit && !unclear && !/^0+$/.test(unit) ? unit : null,
     city_name: city === 'MCDONOUGH' ? city : null,
-    state_code: 'GA',
+    state_code: upper(r.State) === 'GA' ? 'GA' : null,
     country_code: 'US',
     postal_code: postal,
     plus_four_postal_code: null,
@@ -188,8 +183,6 @@ export async function handler({ input, readCapture, reject, writeJson, writeRela
   const k = kind(r)
   if (!k) return reject('UNSUPPORTED_IMPROVEMENT_TYPE')
   const site = siteAddress(r)
-  // The Property Improvement group requires the permit's own site address.
-  if (!site) return reject('INVALID_SITUS_ADDRESS')
   await writeJson('source_http_request_permit', request)
   const doc = input.capture_documents?.permit
   if (!doc) throw Error('Missing embedded document')

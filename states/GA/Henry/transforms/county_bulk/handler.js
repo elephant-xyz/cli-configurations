@@ -6,22 +6,22 @@ const variants = { AV: 'AVE', STR: 'ST', WY: 'WAY' }
 // The words before a number that is the road's own, not a unit: HIGHWAY 81, STATE RTE 20, COUNTY ROAD 5.
 const numberedRoad = /\b(?:HIGHWAY|HWY|ROUTE|RTE|RT|SR|CR|US|I|(?:COUNTY|STATE|FARM|FOREST|US|GA)(?: \S+)?)$/
 
-function addressFor(number, name, type) {
+function addressFor(number, name, type, unit) {
   const suffix = suffixes.find(x => x.toUpperCase() === (variants[type] ?? type)) ?? null
   if (type && !suffix) name += ' ' + type
+  if (!/^[1-9]\d*[A-Z]?$/.test(number)) number = null
   // The schema reads the S of GINGER'S as a direction.
   name = name.replace(/, JR\b/, ' JR').replace(/'S$/, 'S')
-  // Land without a number needs a street type or a highway number to be a street: CONYERS RD HWY 20.
-  if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !/^[A-Z]/.test(name) || (!suffix && !/^(?:(?!.*\b(?:OFF|NEAR|OF|AT|ON|CORNER)\b)[A-Z .]+ )?(?:HIGHWAY|HWY) \d+(?:\/\d+)?$/.test(name))) ||
-      !/^[A-Z0-9][A-Z0-9 '.\/-]*$/.test(name) ||
-      /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|P\.?O\.? BOX|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
-      !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) ||
-      (!suffix && (suffixes.some(x => x.toUpperCase() === name) ||
-        (/ \S*\d\S*$/.test(name) && !numberedRoad.test(name.replace(/ \S+$/, ''))))))
-    throw invalidSourceRecord;
+  // A text that names no street, or can hold a unit or a second place, leaves the street unknown.
+  const known = (number || (/^[A-Z]/.test(name) && (suffix || !/\b(?:OFF|NEAR|OF|AT|ON|CORNER)\b/.test(name)))) &&
+      /^[A-Z0-9][A-Z0-9 '.\/-]*$/.test(name) &&
+      !/\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|P\.?O\.? BOX|LOT|UNIT|APT|SUITE|STE)\b/.test(name) &&
+      /[A-Z]/.test(name) && !/^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) &&
+      (suffix || (!suffixes.some(x => x.toUpperCase() === name) &&
+        (!/ \S*\d\S*$/.test(name) || numberedRoad.test(name.replace(/ \S+$/, '')))))
   return {
-    street_number: number || null, street_name: name, street_suffix_type: suffix,
-    street_pre_directional_text: null, street_post_directional_text: null, unit_identifier: null,
+    street_number: number || null, street_name: known ? name : null, street_suffix_type: suffix,
+    street_pre_directional_text: null, street_post_directional_text: null, unit_identifier: unit,
     city_name: null, postal_code: null, plus_four_postal_code: null, route_number: null,
     county_name: 'Henry', state_code: 'GA', country_code: 'US',
   }
@@ -104,9 +104,11 @@ async function mapPreparedRecord(helpers) {
       input.captures.request_identifier !== id || input.parcel?.parcel_identifier !== id)
     throw invalidSourceRecord;
   const number = clean(a.STREET_NUM), name = clean(a.STREET_NAME), type = clean(a.STREET_TYPE)
-  if (clean(a.UNIT) || clean(a.STREET_ADDRESS) !== [number, name, type].filter(Boolean).join(' '))
-    throw invalidSourceRecord;
-  const address = addressFor(number.replace(/^0$/, ''), name, type.toUpperCase())
+  const unit = clean(a.UNIT) || null
+  const street = [number, name, type].filter(Boolean).join(' ')
+  // A printed line that says something else leaves the street unknown.
+  const address = [street, street + ' ' + unit].includes(clean(a.STREET_ADDRESS))
+    ? addressFor(number, name, type.toUpperCase(), unit) : addressFor(null, '', '', null)
   const property = {
     parcel_identifier: id, property_type: 'LandParcel', subdivision: clean(a.SUBDIVISION_NAME) || null,
     property_legal_description_text: [
