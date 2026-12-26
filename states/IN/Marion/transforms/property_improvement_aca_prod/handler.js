@@ -65,17 +65,45 @@ function category(row) {
   const rule = categories[match[1]]
   if (rule && rule[0].test(row.type)) return rule[1]
 }
-function site(value) {
-  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|W|E|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AVE|AV|WAY|WA|CROSSING|XING|BLVD|TER|TRL|CIR|RD|DR|CT|LN|PL|PKWY|PIKE|HWY)(?: (N|S|W|E|NE|NW|SE|SW))?(?: (?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+))?, ([A-Z .'-]+) IN (4[67]\d{3})(?:-(\d{4}))?(?: UNITED STATES)?$/.exec(value.trim().toUpperCase().replace(/\s+/g,' '))
-  if (!m || [m[3],m[6],m[7]].some(v=>v && /\b(?:TBD|NONE|NA|NULL|UNKNOWN|UNASSIGNED|EXEMPT|NO ADDRESS|VACANT|REDACTED|APT|STE|SUITE|UNIT)\b|^0+$/.test(v)))
-    throw invalidSourceRecord;
-  const suffix=({AV:'AVE', WA:'WAY', CROSSING:'XING'})[m[4]] || m[4]
+const clean = s => String(s ?? '').trim().replace(/\s+/g,' ')
+const suffixes = {ST:'St',AV:'Ave',AVE:'Ave',RD:'Rd',PL:'Pl',DR:'Dr',BL:'Blvd',BLVD:'Blvd',LN:'Ln',CT:'Ct',WA:'Way',WAY:'Way',
+  CX:'Xing',XING:'Xing',CROSSING:'Xing',CI:'Cir',CIR:'Cir',PW:'Pkwy',PKWY:'Pkwy',TE:'Ter',TER:'Ter',TERRACE:'Ter',TR:'Trl',TRL:'Trl',TRAIL:'Trl',
+  HWY:'Hwy',PI:'Pike',PIKE:'Pike',RU:'Run',RN:'Run',RUN:'Run',PA:'Pass',PASS:'Pass',TC:'Trce',TRACE:'Trce',PH:'Path',PATH:'Path',PT:'Pt',POINT:'Pt',PZ:'Plz',PLAZA:'Plz',
+  SQ:'Sq',RO:'Row',ROW:'Row',CV:'Cv',COVE:'Cv',BN:'Bnd',BEND:'Bnd',OL:'Oval',OVAL:'Oval',AL:'Aly',ALLEY:'Aly',ISLE:'Isle'};
+const streetPattern = new RegExp("^(?:([1-9]\\d*[A-Z]?(?: 1/2)?) )?(?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\\-]+?)(?: ("+Object.keys(suffixes).join('|')+
+  "))?(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$");
+
+// City and ZIP may be blank. A street without a known suffix
+// keeps its printed name, but then it needs a house number and a real word.
+function address(street,city,state,zip) {
+  // The county marks some streets with a bare *, ?, +, ~ or #, and writes
+  // "North Dr" as ND or NDR and "East Ln" as ELN.
+  const line = clean(clean(street).toUpperCase().replace(/[*?+~]|#(?= [A-Z]{2,}$)/g,' ')).replace(/\bU S (?=\d|H)/,'US ')
+    .replace(/(?<=[A-Z]{2} |\d ?(?:ST|ND|RD|TH) )([NSEW])(?:DR?|(LN))$/,(_,turn,lane)=>turn+' '+(lane||'DR'));
+  const m = streetPattern.exec(line);
+  const z = /^(?!00000)(\d{5})(?:-(?!0000)(\d{4}))?/.exec(zip);
+  const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|COMMON (?:AREA|PROPERTY)|UNIT|APT|STE(?! MARIE)|SUITE)\b|^OF\b|^0+$/i;
+  if (!m || !/^[A-Z]{2}$/.test(state) || (!m[4] && (!m[1] || !/[A-Z]{2}/.test(m[3]))) ||
+      [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
+  // "FALL CREEK PKWY N DR": the direction belongs after the name.
+  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m[3]) || [,m[3]];
+  if (turn && m[5]) throw Error('Missing or ambiguous address');
+  const town = clean(city).toUpperCase();
   return {
-    street_number:m[1],street_pre_directional_text:m[2]||null,street_name:m[3],
-    street_suffix_type:suffix[0]+suffix.slice(1).toLowerCase(),street_post_directional_text:m[5]||null,
-    unit_identifier:m[6]||null,route_number:null,city_name:m[7],state_code:'IN',
-    postal_code:m[8],plus_four_postal_code:m[9]||null,country_code:'US'
-  }
+    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
+    street_number:m[1]||null,street_pre_directional_text:m[2]||null,street_name:name,
+    street_suffix_type:suffixes[m[4]]||null,street_post_directional_text:m[5]||turn||null,
+    unit_identifier:m[6]||null,route_number:null
+  };
+}
+// "STREET[, SUITE 200], CITY IN 46201[ UNITED STATES]". The unit may lack its number.
+function site(value) {
+  const m = /^(.+?)(?:, (?:UNIT|APT|STE|SUITE|#) ?([A-Z0-9-]+)?)?, ([A-Z .'-]+) IN(?: (4[67]\d{3}(?:-\d{4})?))?(?: UNITED STATES)?$/.exec(clean(value).toUpperCase())
+  if (!m) throw invalidSourceRecord
+  let data
+  try { data = address(m[1],m[3],'IN',m[4]) } catch { throw invalidSourceRecord }
+  if (m[2]) data.unit_identifier = m[2]
+  return data
 }
 function verified(text) {
   const rows=parse(text)

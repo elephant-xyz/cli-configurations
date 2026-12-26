@@ -103,8 +103,8 @@ function pages(bytes) {
   const streams = /<<\s*\/Length\s+(\d+)\s*\/Filter\s*\/FlateDecode\s*>>\s*stream\r?\n/g;
   for (const m of pdf.matchAll(streams)) {
     const start = m.index + m[0].length;
-    if (+m[1] < 130) continue; // header/footer wrappers
     const text = inflate(bytes.slice(start, start + Number(m[1])));
+    if (+m[1] < 130 && /^\s*(?:q\s*$|Q)/.test(text)) continue; // header/footer wrappers
     const cells = [];
     for (const t of text.matchAll(/(?:([\d.]+) ([\d.]+) Td )?\(((?:\\.|[^\\()])*)\)\s*Tj/g)) {
       const value = t[3].replace(/\\([()\\])/g, '$1').trim();
@@ -124,17 +124,33 @@ const clean = s => String(s ?? '').trim().replace(/\s+/g,' ');
 const canon = s => clean(s).toUpperCase().replace(/\bAV\.?$/,'AVE').replace(/[.,\s]/g,'');
 const numeric = s => Number(String(s).replace(/[$,]/g,''));
 
+const suffixes = {ST:'St',AV:'Ave',AVE:'Ave',RD:'Rd',PL:'Pl',DR:'Dr',BL:'Blvd',BLVD:'Blvd',LN:'Ln',CT:'Ct',WA:'Way',WAY:'Way',
+  CX:'Xing',XING:'Xing',CROSSING:'Xing',CI:'Cir',CIR:'Cir',PW:'Pkwy',PKWY:'Pkwy',TE:'Ter',TER:'Ter',TERRACE:'Ter',TR:'Trl',TRL:'Trl',TRAIL:'Trl',
+  HWY:'Hwy',PI:'Pike',PIKE:'Pike',RU:'Run',RN:'Run',RUN:'Run',PA:'Pass',PASS:'Pass',TC:'Trce',TRACE:'Trce',PH:'Path',PATH:'Path',PT:'Pt',POINT:'Pt',PZ:'Plz',PLAZA:'Plz',
+  SQ:'Sq',RO:'Row',ROW:'Row',CV:'Cv',COVE:'Cv',BN:'Bnd',BEND:'Bnd',OL:'Oval',OVAL:'Oval',AL:'Aly',ALLEY:'Aly',ISLE:'Isle'};
+const streetPattern = new RegExp("^(?:([1-9]\\d*[A-Z]?(?: 1/2)?) )?(?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\\-]+?)(?: ("+Object.keys(suffixes).join('|')+
+  "))?(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$");
+
+// City and ZIP may be blank on the reports. A street without a known suffix
+// keeps its printed name, but then it needs a house number and a real word.
 function address(street,city,state,zip) {
-  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AV|AVE|RD|PL|DR|BLVD|LN|CT|WAY|WA|CROSSING|XING|CIR|PKWY|TER|TRL|HWY|PIKE)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$/.exec(clean(street).toUpperCase());
-  const z = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(zip);
-  const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|UNIT|APT|STE|SUITE)\b|^0+$/i;
-  if (!m || !z || !/^[A-Z .'-]+$/.test(city) || !/^[A-Z]{2}$/.test(state) ||
+  // The county marks some streets with a bare *, ?, +, ~ or #, and writes
+  // "North Dr" as ND or NDR and "East Ln" as ELN.
+  const line = clean(clean(street).toUpperCase().replace(/[*?+~]|#(?= [A-Z]{2,}$)/g,' ')).replace(/\bU S (?=\d|H)/,'US ')
+    .replace(/(?<=[A-Z]{2} |\d ?(?:ST|ND|RD|TH) )([NSEW])(?:DR?|(LN))$/,(_,turn,lane)=>turn+' '+(lane||'DR'));
+  const m = streetPattern.exec(line);
+  const z = /^(?!00000)(\d{5})(?:-(?!0000)(\d{4}))?/.exec(zip);
+  const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|COMMON (?:AREA|PROPERTY)|UNIT|APT|STE(?! MARIE)|SUITE)\b|^OF\b|^0+$/i;
+  if (!m || !/^[A-Z]{2}$/.test(state) || (!m[4] && (!m[1] || !/[A-Z]{2}/.test(m[3]))) ||
       [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
-  const suffix=({AV:'AVE', WA:'WAY', CROSSING:'XING'})[m[4]] || m[4];
+  // "FALL CREEK PKWY N DR": the direction belongs after the name.
+  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m[3]) || [,m[3]];
+  if (turn && m[5]) throw Error('Missing or ambiguous address');
+  const town = clean(city).toUpperCase();
   return {
-    country_code:'US',state_code:state,city_name:city,postal_code:z[1],plus_four_postal_code:z[2]||null,
-    street_number:m[1],street_pre_directional_text:m[2]||null,street_name:m[3],
-    street_suffix_type:suffix[0]+suffix.slice(1).toLowerCase(),street_post_directional_text:m[5]||null,
+    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
+    street_number:m[1]||null,street_pre_directional_text:m[2]||null,street_name:name,
+    street_suffix_type:suffixes[m[4]]||null,street_post_directional_text:m[5]||turn||null,
     unit_identifier:m[6]||null,route_number:null
   };
 }
@@ -179,26 +195,31 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     }
   }
   function field(key) {
-    const values=history.flat().filter(s=>s.startsWith(key+': '));
+    const cells=history.flat(), filled=cells.filter(s=>s.startsWith(key+': '));
+    const values=filled.length ? filled : cells.filter(s=>s===key+':');
     if (values.length!==1) throw Error('Missing or conflicting '+key);
     return clean(values[0].slice(key.length+2));
   }
   const id=field('State Parcel #'), street=field('Property Address'), city=field('City'), zip=field('Zip');
   if (!/^49-\d{2}-\d{2}-\d{3}-\d{3}\.\d{3}-\d{3}$/.test(id) || field('Parcel #')!==local ||
-      field('State')!=='IN' || !/^4[67]\d{3}(?:-\d{4})?$/.test(zip) || !city ||
+      field('State')!=='IN' || !/^(?:(?:4[67]\d{3}|00000)?(?:-\d{4})?)$/.test(zip) ||
       canon(field('Location'))!==canon(street) || field('Tax District')!==id.slice(-3)) throw invalidSourceRecord;
   const site = address(street,city,'IN',zip);
   await add('normalized_address',{...site,county_name:'Marion'});
   const info=history.flat();
   const start=info.findIndex(s=>s.startsWith('Legal Description: '));
-  const end=info.findIndex(s=>s.startsWith('Section: '));
+  // A long list of charges can stand between the legal description and the section.
+  const end=info.findIndex((s,i)=>i>start && (s==='Type' || /^Section:/.test(s)));
   if (start<0 || end<=start || end-start>12) throw Error('Unrecognized legal description');
   const legal=clean(info.slice(start,end).join(' ').slice('Legal Description: '.length));
-  const built=Number(field('Year Built'));
-  if (!Number.isInteger(built) || built < 1700 || built > Number(field('Year'))) throw invalidSourceRecord;
-  const property={parcel_identifier:id,property_type:'Building',property_legal_description_text:legal||null,
-    property_structure_built_year:built,build_status:'Improved'};
-  if (['510','511'].includes(field('Use Code'))) {
+  // Vacant land has no year built, or keeps the year of a building that is gone.
+  const use=field('Use Code'), year=Number(field('Year Built')), improved=numeric(field('Improvements'))>0;
+  const vacant=!improved && /^(?:100|300|400|50\d)$/.test(use);
+  const land=vacant || (!improved && !year);
+  const built=!land && year>=1700 && year<=Number(field('Year')) ? year : null;
+  const property={parcel_identifier:id,property_type:land?'LandParcel':'Building',property_legal_description_text:legal||null,
+    property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land?{}:{build_status:'Improved'})};
+  if (!land && ['510','511'].includes(use)) {
     property.number_of_units=1;
     property.property_usage_type='Residential';
   }
@@ -218,10 +239,22 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
 
   const blank = keys => Object.fromEntries(keys.split(' ').map(k=>[k,null]));
   const residential = card.filter(p=>p.some(c=>['Residential','Agriculture'].includes(c.value)) && p.some(c=>c.value==='Dwelling'));
-  const commercial = /^4\d{2}$/.test(field('Use Code')) && card.some(p=>p.some(c=>c.value==='Commercial' && c.x>350 && c.y>570));
-  if (residential.length!==(commercial ? 0 : 1)) throw invalidSourceRecord;
-  if (commercial) property.property_usage_type='Commercial';
-  const b = residential[0];
+  property.property_usage_type ??= {1:'Agricultural',3:'Industrial',4:'Commercial'}[use[0]] ?? null;
+  // Read actual construction year (not effective age), area and completion.
+  // The summary includes unfinished basements, so use Fin.Liv.Area for living space.
+  const improvements = b => b.filter(c=>c.x>=360 && c.x<380 && c.y<=251 && /^\d{4}$/.test(c.value)).map(c=>{
+    const col = (lo,hi) => at(b,c.y,lo,hi,0.2);
+    const size = col(500,540), dims = /^(\d+)x(\d+)$/i.exec(size);
+    return {use:col(249,300),year:+c.value,effective:+col(381,405),units:+col(560,576),size:dims ? +dims[1]*+dims[2] : numeric(size),
+      material:col(313,343),complete:col(660,686)==='100'};
+  });
+  // Describe one dwelling: the one the parcel's year belongs to. Commercial
+  // cards have a different layout and keep the parcel, tax and transfer facts.
+  const homes = residential.map(page=>({page,houses:improvements(page).filter(r=>r.use==='Dwelling')}))
+    .filter(h=>h.houses.length===1 && h.houses[0].year && h.houses[0].size);
+  const b = land ? undefined : homes.find(h=>!built || h.houses[0].year===built)?.page;
+  if (homes.length && !b) property.property_structure_built_year=null;
+  if (residential.length>1) delete property.number_of_units;
   const features = [];
   const groups = {};
   function space(space_type,size_square_feet=null,extra={}) {
@@ -236,17 +269,9 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   // tax and transfer facts without treating office space as a dwelling.
   let structure = {}, utility = {}, dwelling;
   if (b) {
-    // Read actual construction year (not effective age), area and completion.
-    // The summary includes unfinished basements, so use Fin.Liv.Area for living space.
-    const rows = b.filter(c=>c.x>=360 && c.x<380 && c.y<=251 && /^\d{4}$/.test(c.value)).map(c=>{
-      const col = (lo,hi) => at(b,c.y,lo,hi,0.2);
-      const size = col(500,540), dims = /^(\d+)x(\d+)$/i.exec(size);
-      return {use:col(249,300),year:+c.value,effective:+col(381,405),units:+col(560,576),size:dims ? +dims[1]*+dims[2] : numeric(size),
-        material:col(313,343),complete:col(660,686)==='100'};
-    });
+    const rows = improvements(b);
     const house = rows.find(r=>r.use==='Dwelling');
-    if (!house?.year || !house.size || rows.filter(r=>r.use==='Dwelling').length!==1) throw invalidSourceRecord;
-    if (property.property_structure_built_year && house.year!==property.property_structure_built_year) throw invalidSourceRecord;
+    property.property_structure_built_year = house.year;
     if (house.effective>=house.year && house.effective<=+field('Year')) property.property_effective_built_year=house.effective;
     if (house.complete) property.build_status = 'Improved';
     structure = blank('architectural_style_type attachment_type exterior_wall_material_primary exterior_wall_material_secondary exterior_wall_condition exterior_wall_insulation_type flooring_material_primary flooring_material_secondary subfloor_material flooring_condition interior_wall_structure_material interior_wall_surface_material_primary interior_wall_surface_material_secondary interior_wall_finish_primary interior_wall_finish_secondary interior_wall_condition roof_covering_material roof_underlayment_type roof_structure_material roof_design_type roof_condition roof_age_years gutters_material gutters_condition roof_material_type foundation_type foundation_material foundation_waterproofing foundation_condition ceiling_structure_material ceiling_surface_material ceiling_insulation_type ceiling_height_average ceiling_condition exterior_door_material interior_door_material window_frame_material window_glazing_type window_operation_type window_screen_material primary_framing_material secondary_framing_material structural_damage_indicators');
@@ -328,7 +353,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   await link('property_has_source_http_request','property','source_http_request_report');
   await link('property_has_address','property','normalized_address');
   const lotNumber = /\bL(?:OT)?\s*(\d+[A-Z]?)$/i.exec(legal) || /\bLOTS\s+([0-9 ,&]+)$/i.exec(legal);
-  await add('location',{township:field('Township'),range:field('Range'),section:field('Section'),
+  await add('location',{township:field('Township')||null,range:field('Range')||null,section:field('Section')||null,
     block:null,lot:lotNumber?.[1]||null});
   await link('property_has_location','property','location');
 
@@ -358,22 +383,26 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const prices = transferCells(677,740);
   // Some older sales have a blank Date column. Use only an explicit date
   // printed on that same transfer, never the date from an adjacent row.
-  if (types.length!==prices.length || dates.some(d=>!types.some(c=>Math.abs(c.y-d.y)<1.3))) throw invalidSourceRecord;
+  if ([...dates,...prices].some(d=>!types.some(c=>Math.abs(c.y-d.y)<1.3))) throw invalidSourceRecord;
+  // A long grantor pushes the printed year to the next line. A day in 1900
+  // is a placeholder. A row without a date or with an unreadable price is left out.
   for (const c of types) {
     const price = at(front,c.y,677,740);
-    const recorded = at(front,c.y,396,451);
-    const stamp = / - ([A-Z][a-z]{2} \d{2}, \d{4})$/.exec(at(front,c.y,451,650,1.5));
-    const execution = stamp && stamp[1]!=='Jan 01, 1900' ? date(stamp[1]) : null;
-    if (!/^\d[\d,]*\.\d{2}$/.test(price) || (recorded && (!/^[A-Z][a-z]{2} \d{2}, \d{4}$/.test(recorded) || recorded==='Jan 01, 1900'))) throw invalidSourceRecord;
-    if (!recorded && (c.value!=='Sale' || !execution)) throw invalidSourceRecord;
-    const data = {ownership_transfer_date:recorded ? date(recorded) : execution};
+    const real = s => /^[A-Z][a-z]{2} \d{2}, \d{4}$/.test(s) && !s.endsWith(' 1900') ? date(s) : null;
+    const recorded = real(at(front,c.y,396,451));
+    const grantor = at(front,c.y,451,650,1.5);
+    const next = types.filter(t=>t.y<c.y).reduce((y,t)=>Math.max(y,t.y),0);
+    const wrapped = front.find(t=>t.x>=451 && t.x<650 && t.y<c.y-1.5 && t.y>Math.max(next+1.5,c.y-15) && /^\d{4}$/.test(t.value));
+    const execution = real((/ - ([A-Z][a-z]{2} \d{2},(?: \d{4})?)$/.exec(grantor)||[])[1]+(/,$/.test(grantor) && wrapped ? ' '+wrapped.value : ''));
+    if (!/^(?:\d[\d,]*\.\d{2})?$/.test(price) || !(recorded || (c.value==='Sale' && execution))) continue;
+    const data = {ownership_transfer_date:recorded || execution};
     // A zero for an administrative transfer does not document a purchase.
     if (numeric(price)>0) data.purchase_price_amount = numeric(price);
     transfers.push({data,execution,source:'report'});
   }
   const deed = field('Deed Type');
   const filed = field('File Date'), executed = field('Deed Date');
-  if (deed && executed && !/^(?:1\/1\/1900|0\/)/.test(executed)) {
+  if (deed && executed && !/^0\/|\/1900\b/.test(executed)) {
     const dt = date(executed);
     const candidates = transfers.filter(t=>t.data.ownership_transfer_date===dt || (filed && t.data.ownership_transfer_date===date(filed)));
     if (!candidates.length) transfers.push({source:'history',data:{ownership_transfer_date:dt},deed});
@@ -386,10 +415,11 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   }
   transfers.sort((u,v)=>v.data.ownership_transfer_date.localeCompare(u.data.ownership_transfer_date)
     || (v.data.purchase_price_amount||0)-(u.data.purchase_price_amount||0));
-  if (!transfers.length) throw invalidSourceRecord;
-  const deed_type = {'WARRANTY DEED':'Warranty Deed','QUIT CLAIM':'Quitclaim Deed',
-    'SPECIAL WARRANTY DEED':'Special Warranty Deed',"GUARDIAN'S DEED":"Guardian's Deed",
-    "SHERIFF'S DEED":"Sheriff's Deed","TRUSTEE'S DEED":"Trustee's Deed"}[deed];
+  const deed_type = {'WARRANTY DEED':'Warranty Deed','WARRANTY':'Warranty Deed',
+    'QUIT CLAIM':'Quitclaim Deed','QUIT CLAIM DEED':'Quitclaim Deed','QUITCLAIM DEED':'Quitclaim Deed',
+    'SPECIAL WARRANTY DEED':'Special Warranty Deed','SPECIAL WARRANTY':'Special Warranty Deed','LIMITED WARRANTY DEED':'Special Warranty Deed',
+    'TAX SALE DEED':'Tax Deed','PERSONAL REPRESENTATIVE DEED':'Personal Representative Deed',"ADMINISTRATOR'S DEED":"Administrator's Deed",
+    "GUARDIAN'S DEED":"Guardian's Deed","SHERIFF'S DEED":"Sheriff's Deed","TRUSTEE'S DEED":"Trustee's Deed"}[deed.replace(/^CORPORATE /,'')];
   if (deed_type) {
     await add('deed',{deed_type},'history');
     await link('deed_has_file','deed','file_history');
@@ -402,13 +432,11 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
 
   const years = [];
   function tax(year,row) {
-    const value = label => {
-      if (!/^-?\$?[\d,]+(?:\.\d{2})?$/.test(row[label])) throw invalidSourceRecord;
-      const v = numeric(row[label]);
-      if (!Number.isFinite(v)) throw Error('Invalid '+label+' for '+year);
-      return v;
-    };
+    const value = label => numeric(row[label]);
     if (!/^\d{4}$/.test(year)) throw invalidSourceRecord;
+    // One incomplete year does not make the other years wrong.
+    if (['Land Assessment','Improvements','Gross Assessment','Deductions/Exemptions','Net Assessment','Net Annual Tax']
+      .some(label=>!/^-?\$?[\d,]+(?:\.\d{2})?$/.test(row[label]))) return;
     const data = {
       tax_year:+year,property_land_amount:value('Land Assessment'),property_building_amount:value('Improvements'),
       property_assessed_value_amount:value('Gross Assessment'),property_exemption_amount:value('Deductions/Exemptions'),
@@ -418,6 +446,11 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     // Only the current assessment labels the rate as a percentage. Prior
     // columns show dollar-formatted rates and identical "Gross Tax" cells.
     if (/^[\d.]+%$/.test(row['Tax Rate'])) data.millage_rate = Number(row['Tax Rate'].slice(0,-1))*10;
+    // Next year's bill is not made yet: the report prints a 1% rate and $0.00.
+    if (row['Tax Rate']==='1.000000%' && row['Gross Tax']==='$0.00' && !data.yearly_tax_amount) {
+      data.yearly_tax_amount=null;
+      delete data.millage_rate;
+    }
     years.push(data);
   }
   const now = Object.fromEntries(details.map(s=>s.split(': ')));
@@ -441,7 +474,6 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       });
     }
   }
-  if (years.length<2) throw invalidSourceRecord;
   for (const [i,data] of years.entries()) {
     // Only the dwelling row, before neighborhood and trending factors.
     // Other buildings have their own separate costs on the same card.
@@ -456,9 +488,11 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     // alongside a nonzero annual tax can be a separate billing period.
     if (i<3 && +at(front,460,605+i*66,668+i*66)===data.tax_year) {
       for (const [y,key] of [[416,'property_land_amount'],[379,'property_building_amount'],[362,'property_assessed_value_amount']]) {
-        if (numeric(at(front,y,605+i*66,668+i*66))!==data[key]) throw Error('Inconsistent assessment for '+data.tax_year);
+        if (numeric(at(front,y,605+i*66,668+i*66))!==data[key]) data.conflict=true;
       }
     }
+    // The two reports disagree about this year.
+    if (data.conflict) continue;
     const key = await add('tax',data,'history','tax_'+(i+1));
     await link('property_has_tax','property',key);
     if (data.building_replacement_cost_amount || (i<3 && +at(front,460,605+i*66,668+i*66)===data.tax_year)) await link('tax_has_source_http_request',key,'source_http_request_report');
@@ -469,17 +503,17 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   await link('property_has_parcel','property','parcel');
   const lot = blank('lot_type lot_length_feet lot_width_feet lot_area_sqft landscaping_features view fencing_type fence_height fence_length driveway_material driveway_condition lot_condition_issues');
   const acreageCell=front.find(c=>c.value==='Total Acreage' || c.value==='Parcel Acreage');
-  if (!acreageCell) throw Error('No acreage label');
-  const acreage=numeric(acreageCell.value==='Total Acreage' ? at(front,acreageCell.y,390,455) : at(front,acreageCell.y,670,710));
-  if (!(acreage>0)) throw Error('No positive acreage');
+  const acreage=acreageCell && numeric(acreageCell.value==='Total Acreage' ? at(front,acreageCell.y,390,455) : at(front,acreageCell.y,670,710));
   // Only actual street frontage is measured. Effective depth is a valuation input.
   const fronts=front.filter(c=>c.x>270 && c.x<310 && /^F-/.test(c.value));
   if (fronts.length===1) {
     const feet=numeric(at(front,fronts[0].y,310,350,2));
     if (Number.isInteger(feet) && feet>0) lot.lot_length_feet=feet;
   }
-  lot.lot_size_acre=acreage;
-  lot.lot_type=acreage>0.25?'GreaterThanOneQuarterAcre':'LessThanOrEqualToOneQuarterAcre';
+  if (acreage>0) {
+    lot.lot_size_acre=acreage;
+    lot.lot_type=acreage>0.25?'GreaterThanOneQuarterAcre':'LessThanOrEqualToOneQuarterAcre';
+  }
   await add('lot',lot,'report');
   await link('property_has_lot','property','lot');
   for (const [index,data] of features.entries()) {
@@ -508,16 +542,22 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       let data;
       try { data=address(line,region[1],region[2],region[3]+(region[4]?'-'+region[4]:'')); }
       catch { return; } // A non-street mailing address cannot be normalized.
+      if (!data.street_number || !data.street_suffix_type || !data.city_name) return;
       mailing=await add('normalized_address',data,'report','normalized_address_mailing');
     }
     await link(type+'_has_mailing_address',key,mailing);
   }
   const cardOwner=front.filter(c=>c.x>=190 && c.x<396 && c.y>538 && c.y<585)
     .sort((a,b)=>b.y-a.y || a.x-b.x).map(c=>c.value).join(' ');
-  if (canon(cardOwner)!==canon(field('Owner Name'))) throw Error('Conflicting ownership records');
-  const owner=field('Owner Name').replace(/[, ]+$/,'');
+  // Long owner names continue in the next cells of the tax history.
+  const ownerAt=info.findIndex(s=>/^Owner Name:/.test(s));
+  const ownerName=clean(info.slice(ownerAt,info.findIndex((s,i)=>i>ownerAt && /^Property Address:/.test(s))).join(' ').slice('Owner Name:'.length));
+  // The card has room for five lines of names.
+  if (!canon(cardOwner)!==!canon(ownerName) || !canon(ownerName).startsWith(canon(cardOwner))) throw Error('Conflicting ownership records');
+  const owner=ownerName.replace(/\s*(?:%|\bATTN\b).*$/,'').replace(/[, ]+$/,'');
   const title = s => s.toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase());
-  if (/\b(LLC|INC|CORPORATION|LTD|DEPARTMENT)\b|^SECRETARY OF /i.test(owner)) {
+  if (/\b(LLC|INC|CORPORATION|LTD|DEPARTMENT)\b|^SECRETARY OF /i.test(owner) &&
+      !/\b(?:LLC|INC|CORPORATION|LTD|INT)\b.*&|^[A-Z'-]+, [A-Z'-]+(?: [A-Z]+)? &/i.test(owner)) { // one company only
     await add('company',{name:owner,sunbiz_document_number:null});
     await ownerLink('company','company');
   } else {
@@ -528,9 +568,11 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
         (index && /^([A-Z'-]+), ([A-Z'-]+)(?: ([A-Z]))?$/.exec(last+', '+s));
       const separate = index && /^([A-Z'-]+) ([A-Z]+) ([A-Z'-]+)$/.exec(s);
       if (!name && !separate) continue;
-      const [,surname,first,middle] = name || ['',separate[3],separate[1],separate[2]];
+      const [,surname,first,last2] = name || ['',separate[3],separate[1],separate[2]];
+      if (/^(?:TRUST|TRUSTEES?|TRS?|ESTATE|CLUB|CHURCH|FBO|LIFE)$/.test(last2)) continue;
+      const suffix = {JR:'Jr.',SR:'Sr.',II:'II',III:'III',IV:'IV'}[last2] || null, middle = suffix ? null : last2;
       const person = await add('person',{...blank('birth_date first_name last_name middle_name prefix_name suffix_name us_citizenship_status veteran_status'),first_name:title(first),last_name:title(surname),
-        middle_name:middle?title(middle):null},'history','person_'+(index+1));
+        middle_name:middle?title(middle):null,suffix_name:suffix},'history','person_'+(index+1));
       await ownerLink('person',person);
     }
   }

@@ -103,8 +103,8 @@ function pages(bytes) {
   const streams = /<<\s*\/Length\s+(\d+)\s*\/Filter\s*\/FlateDecode\s*>>\s*stream\r?\n/g;
   for (const m of pdf.matchAll(streams)) {
     const start = m.index + m[0].length;
-    if (+m[1] < 130) continue; // header/footer wrappers
     const text = inflate(bytes.slice(start, start + Number(m[1])));
+    if (+m[1] < 130 && /^\s*(?:q\s*$|Q)/.test(text)) continue; // header/footer wrappers
     const cells = [];
     for (const t of text.matchAll(/(?:([\d.]+) ([\d.]+) Td )?\(((?:\\.|[^\\()])*)\)\s*Tj/g)) {
       const value = t[3].replace(/\\([()\\])/g, '$1').trim();
@@ -124,17 +124,33 @@ const clean = s => String(s ?? '').trim().replace(/\s+/g,' ');
 const canon = s => clean(s).toUpperCase().replace(/\bAV\.?$/,'AVE').replace(/[.,\s]/g,'');
 const numeric = s => Number(String(s).replace(/[$,]/g,''));
 
+const suffixes = {ST:'St',AV:'Ave',AVE:'Ave',RD:'Rd',PL:'Pl',DR:'Dr',BL:'Blvd',BLVD:'Blvd',LN:'Ln',CT:'Ct',WA:'Way',WAY:'Way',
+  CX:'Xing',XING:'Xing',CROSSING:'Xing',CI:'Cir',CIR:'Cir',PW:'Pkwy',PKWY:'Pkwy',TE:'Ter',TER:'Ter',TERRACE:'Ter',TR:'Trl',TRL:'Trl',TRAIL:'Trl',
+  HWY:'Hwy',PI:'Pike',PIKE:'Pike',RU:'Run',RN:'Run',RUN:'Run',PA:'Pass',PASS:'Pass',TC:'Trce',TRACE:'Trce',PH:'Path',PATH:'Path',PT:'Pt',POINT:'Pt',PZ:'Plz',PLAZA:'Plz',
+  SQ:'Sq',RO:'Row',ROW:'Row',CV:'Cv',COVE:'Cv',BN:'Bnd',BEND:'Bnd',OL:'Oval',OVAL:'Oval',AL:'Aly',ALLEY:'Aly',ISLE:'Isle'};
+const streetPattern = new RegExp("^(?:([1-9]\\d*[A-Z]?(?: 1/2)?) )?(?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\\-]+?)(?: ("+Object.keys(suffixes).join('|')+
+  "))?(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$");
+
+// City and ZIP may be blank on the reports. A street without a known suffix
+// keeps its printed name, but then it needs a house number and a real word.
 function address(street,city,state,zip) {
-  const m = /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9 .'\-]+?) (ST|AV|AVE|RD|PL|DR|BLVD|LN|CT|WAY|WA|CROSSING|XING|CIR|PKWY|TER|TRL|HWY|PIKE)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |SUITE |STE |UNIT |# ?)([A-Z0-9-]+))?$/.exec(clean(street).toUpperCase());
-  const z = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(zip);
-  const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|UNIT|APT|STE|SUITE)\b|^0+$/i;
-  if (!m || !z || !/^[A-Z .'-]+$/.test(city) || !/^[A-Z]{2}$/.test(state) ||
+  // The county marks some streets with a bare *, ?, +, ~ or #, and writes
+  // "North Dr" as ND or NDR and "East Ln" as ELN.
+  const line = clean(clean(street).toUpperCase().replace(/[*?+~]|#(?= [A-Z]{2,}$)/g,' ')).replace(/\bU S (?=\d|H)/,'US ')
+    .replace(/(?<=[A-Z]{2} |\d ?(?:ST|ND|RD|TH) )([NSEW])(?:DR?|(LN))$/,(_,turn,lane)=>turn+' '+(lane||'DR'));
+  const m = streetPattern.exec(line);
+  const z = /^(?!00000)(\d{5})(?:-(?!0000)(\d{4}))?/.exec(zip);
+  const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|COMMON (?:AREA|PROPERTY)|UNIT|APT|STE(?! MARIE)|SUITE)\b|^OF\b|^0+$/i;
+  if (!m || !/^[A-Z]{2}$/.test(state) || (!m[4] && (!m[1] || !/[A-Z]{2}/.test(m[3]))) ||
       [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
-  const suffix=({AV:'AVE', WA:'WAY', CROSSING:'XING'})[m[4]] || m[4];
+  // "FALL CREEK PKWY N DR": the direction belongs after the name.
+  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m[3]) || [,m[3]];
+  if (turn && m[5]) throw Error('Missing or ambiguous address');
+  const town = clean(city).toUpperCase();
   return {
-    country_code:'US',state_code:state,city_name:city,postal_code:z[1],plus_four_postal_code:z[2]||null,
-    street_number:m[1],street_pre_directional_text:m[2]||null,street_name:m[3],
-    street_suffix_type:suffix[0]+suffix.slice(1).toLowerCase(),street_post_directional_text:m[5]||null,
+    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
+    street_number:m[1]||null,street_pre_directional_text:m[2]||null,street_name:name,
+    street_suffix_type:suffixes[m[4]]||null,street_post_directional_text:m[5]||turn||null,
     unit_identifier:m[6]||null,route_number:null
   };
 }
@@ -178,26 +194,31 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     }
   }
   function field(key) {
-    const values=history.flat().filter(s=>s.startsWith(key+': '));
+    const cells=history.flat(), filled=cells.filter(s=>s.startsWith(key+': '));
+    const values=filled.length ? filled : cells.filter(s=>s===key+':');
     if (values.length!==1) throw Error('Missing or conflicting '+key);
     return clean(values[0].slice(key.length+2));
   }
   const id=field('State Parcel #'), street=field('Property Address'), city=field('City'), zip=field('Zip');
   if (!/^49-\d{2}-\d{2}-\d{3}-\d{3}\.\d{3}-\d{3}$/.test(id) || field('Parcel #')!==local ||
-      field('State')!=='IN' || !/^4[67]\d{3}(?:-\d{4})?$/.test(zip) || !city ||
+      field('State')!=='IN' || !/^(?:(?:4[67]\d{3}|00000)?(?:-\d{4})?)$/.test(zip) ||
       canon(field('Location'))!==canon(street) || field('Tax District')!==id.slice(-3)) throw invalidSourceRecord;
   const site = address(street,city,'IN',zip);
   await add('normalized_address',{...site,county_name:'Marion'});
   const info=history.flat();
   const start=info.findIndex(s=>s.startsWith('Legal Description: '));
-  const end=info.findIndex(s=>s.startsWith('Section: '));
+  // A long list of charges can stand between the legal description and the section.
+  const end=info.findIndex((s,i)=>i>start && (s==='Type' || /^Section:/.test(s)));
   if (start<0 || end<=start || end-start>12) throw Error('Unrecognized legal description');
   const legal=clean(info.slice(start,end).join(' ').slice('Legal Description: '.length));
-  const built=Number(field('Year Built'));
-  if (!Number.isInteger(built) || built < 1700 || built > Number(field('Year'))) throw invalidSourceRecord;
-  const property={parcel_identifier:id,property_type:'Building',property_legal_description_text:legal||null,
-    property_structure_built_year:built,build_status:'Improved'};
-  if (['510','511'].includes(field('Use Code'))) {
+  // Vacant land has no year built, or keeps the year of a building that is gone.
+  const use=field('Use Code'), year=Number(field('Year Built')), improved=numeric(field('Improvements'))>0;
+  const vacant=!improved && /^(?:100|300|400|50\d)$/.test(use);
+  const land=vacant || (!improved && !year);
+  const built=!land && year>=1700 && year<=Number(field('Year')) ? year : null;
+  const property={parcel_identifier:id,property_type:land?'LandParcel':'Building',property_legal_description_text:legal||null,
+    property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land?{}:{build_status:'Improved'})};
+  if (!land && ['510','511'].includes(use)) {
     property.number_of_units=1;
     property.property_usage_type='Residential';
   }
@@ -218,7 +239,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   await add('property',property);
   await link('property_has_address','property','normalized_address');
   const lotNumber = /\bL(?:OT)?\s*(\d+[A-Z]?)$/i.exec(legal) || /\bLOTS\s+([0-9 ,&]+)$/i.exec(legal);
-  await add('location',{township:field('Township'),range:field('Range'),section:field('Section'),
+  await add('location',{township:field('Township')||null,range:field('Range')||null,section:field('Section')||null,
     block:null,lot:lotNumber?.[1]||null});
   await link('property_has_location','property','location');
 
@@ -248,22 +269,26 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const prices = transferCells(677,740);
   // Some older sales have a blank Date column. Use only an explicit date
   // printed on that same transfer, never the date from an adjacent row.
-  if (types.length!==prices.length || dates.some(d=>!types.some(c=>Math.abs(c.y-d.y)<1.3))) throw invalidSourceRecord;
+  if ([...dates,...prices].some(d=>!types.some(c=>Math.abs(c.y-d.y)<1.3))) throw invalidSourceRecord;
+  // A long grantor pushes the printed year to the next line. A day in 1900
+  // is a placeholder. A row without a date or with an unreadable price is left out.
   for (const c of types) {
     const price = at(front,c.y,677,740);
-    const recorded = at(front,c.y,396,451);
-    const stamp = / - ([A-Z][a-z]{2} \d{2}, \d{4})$/.exec(at(front,c.y,451,650,1.5));
-    const execution = stamp && stamp[1]!=='Jan 01, 1900' ? date(stamp[1]) : null;
-    if (!/^\d[\d,]*\.\d{2}$/.test(price) || (recorded && (!/^[A-Z][a-z]{2} \d{2}, \d{4}$/.test(recorded) || recorded==='Jan 01, 1900'))) throw invalidSourceRecord;
-    if (!recorded && (c.value!=='Sale' || !execution)) throw invalidSourceRecord;
-    const data = {ownership_transfer_date:recorded ? date(recorded) : execution};
+    const real = s => /^[A-Z][a-z]{2} \d{2}, \d{4}$/.test(s) && !s.endsWith(' 1900') ? date(s) : null;
+    const recorded = real(at(front,c.y,396,451));
+    const grantor = at(front,c.y,451,650,1.5);
+    const next = types.filter(t=>t.y<c.y).reduce((y,t)=>Math.max(y,t.y),0);
+    const wrapped = front.find(t=>t.x>=451 && t.x<650 && t.y<c.y-1.5 && t.y>Math.max(next+1.5,c.y-15) && /^\d{4}$/.test(t.value));
+    const execution = real((/ - ([A-Z][a-z]{2} \d{2},(?: \d{4})?)$/.exec(grantor)||[])[1]+(/,$/.test(grantor) && wrapped ? ' '+wrapped.value : ''));
+    if (!/^(?:\d[\d,]*\.\d{2})?$/.test(price) || !(recorded || (c.value==='Sale' && execution))) continue;
+    const data = {ownership_transfer_date:recorded || execution};
     // A zero for an administrative transfer does not document a purchase.
     if (numeric(price)>0) data.purchase_price_amount = numeric(price);
     transfers.push({data,execution,source:'report'});
   }
   const deed = field('Deed Type');
   const filed = field('File Date'), executed = field('Deed Date');
-  if (deed && executed && !/^(?:1\/1\/1900|0\/)/.test(executed)) {
+  if (deed && executed && !/^0\/|\/1900\b/.test(executed)) {
     const dt = date(executed);
     const candidates = transfers.filter(t=>t.data.ownership_transfer_date===dt || (filed && t.data.ownership_transfer_date===date(filed)));
     if (!candidates.length) transfers.push({source:'history',data:{ownership_transfer_date:dt}});
