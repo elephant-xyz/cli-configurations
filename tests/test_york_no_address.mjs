@@ -1,5 +1,6 @@
 // All names, addresses and numbers here are made up.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { assemble } from '../states/SC/York/assemblers/no_address/handler.js'
@@ -31,10 +32,10 @@ function download(tables) {
     ]
   })
 }
-async function join(tables) {
-  const records = []
+// The numbers of a supervised run are not compared with the pinned list.
+async function join(tables, params = { verification_ids: ['9990000001'] }, records = []) {
   await assemble({
-    sources: { patriot_no_address: [{ captures: download(tables) }] }, params: {},
+    sources: { patriot_no_address: [{ captures: download(tables) }] }, params,
     tools: { readText: (capture) => JSON.stringify(capture.json) }, emit: async (record) => { records.push(record) },
   })
   return records
@@ -59,6 +60,13 @@ test('a repeated parcel is joined once, from its one row with a value', async ()
   assert.deepEqual(accounts(await twice(parcel(1, '9990000001', { AprTotVal: null }), parcel(2, '9990000001'))), [2, 9])
   assert.deepEqual(accounts(await twice(parcel(1, '9990000001'), parcel(2, '9990000001'))), [9])
   assert.deepEqual(accounts(await twice(parcel(1, '9990000001', { AprTotVal: null }), parcel(2, '9990000001', { PropertyAddress: '12 MAPLE DR' }))), [9])
+})
+
+test('other parcels than the verified ones stop the join before its first record', async () => {
+  const digest = createHash('sha256').update('9990000001\n9990000002').digest('hex')
+  const records = []
+  await assert.rejects(join({ Parcels: [[parcel(1, '9990000002'), parcel(2, '9990000001')]] }, {}, records), new RegExp('2 parcels.*' + digest))
+  assert.deepEqual(records, [])
 })
 
 test('a record has all rows of its account, also those from the next page', async () => {

@@ -18,6 +18,8 @@ datasets:
   parcel_accounts:
     sources: [patriot_pages]
     assemble: by_account
+  # One time, for the 7,829 parcels that the first join left out. The assembler stops at any other list. To be removed,
+  # with its source and transforms, when Atlas shows the records.
   parcels_no_address:
     sources: [patriot_no_address]
     assemble: no_address

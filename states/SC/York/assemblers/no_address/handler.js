@@ -1,13 +1,21 @@
 // The parcels that assemblers/by_account leaves out only because the county has no address for them.
 // All its other rules hold here too: a parcel number of ten digits that all tables agree on, and an account of its
 // own. Manufactured homes, hangars and other accounts without such a number stay out.
+//
+// A parcel that lost its address since the first join looks the same, and would replace its published record with less.
+// So the parcels are pinned: none of these had a record on 26 December 2026. Any other list stops the join before its
+// first record.
+import { createHash } from 'node:crypto'
+
+// Their number, and the SHA-256 of their sorted numbers, one a line.
+const EXPECTED = { count: 7829, sha256: '4695e44e1dcd1887fc53a8cdf06afdb89751ae10cc25f04c4694379d2e9e941c' }
 const SOURCE = 'patriot_no_address'
 const TABLES = {
   parcels: 'AprAccNum', propmain: 'PropertyID', ownership: 'PropertyID', land: 'PropertyID', buildings: 'PropertyID',
   buildingsketcharea: 'Propertyid', sfyi: 'PropertyID', deedhistory: 'propertyid',
 }
 
-export async function assemble({ sources, tools, emit }) {
+export async function assemble({ sources, params, tools, emit }) {
   const inputs = sources[SOURCE]
   if (inputs?.length !== 1 || !inputs[0].captures?.length) throw Error('Expected one York download')
   // The accounts of each page, with their rows. A page can end inside an account; the next one then starts with that
@@ -42,6 +50,11 @@ export async function assemble({ sources, tools, emit }) {
     const found = rows.length > 1 ? rows.filter((each) => each.valued) : rows
     if (found.length === 1) chosen.set(found[0].account, id)
   }
+
+  const sha256 = createHash('sha256').update([...chosen.values()].sort().join('\n')).digest('hex')
+  // Optional: params.verification_ids limits a supervised run to a few parcels.
+  if (!params?.verification_ids && (chosen.size !== EXPECTED.count || sha256 !== EXPECTED.sha256))
+    throw Error(`The county now has ${chosen.size} parcels without an address (${sha256}), not the ${EXPECTED.count} without a record`)
 
   const captures = new Map([...chosen.keys()].map((account) => [account, {}]))
   for (const table of Object.keys(TABLES)) {
