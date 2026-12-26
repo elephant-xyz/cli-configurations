@@ -132,14 +132,61 @@ test('a street in another field, or without a number, is still a street', async 
     [{ AddressLine1: '0' }, null, null, 'MAPLE', 'Dr', null, null],
     [{ AddressLine1: '12, 14' }, null, null, 'MAPLE', 'Dr', null, null],
     [{ AddressLine1: '12/14', UnitOrSuite: 'BLDG A&B' }, null, null, 'MAPLE', 'Dr', null, null],
+    [{ AddressLine1: '12 & 14' }, null, null, 'MAPLE', 'Dr', null, null],
+    [{ AddressLine1: '12 & 14', StreetType: '' }, null, null, 'MAPLE', null, null, null],
+    [all('12 and 14 Maple Dr'), null, null, 'MAPLE', 'Dr', null, null],
+    [all('12 thru 18 Maple Dr'), null, null, 'MAPLE', 'Dr', null, null],
     [{ AddressLine1: 'E911: 371' }, null, null, 'MAPLE', 'Dr', null, null],
     [{ PostalCode: '300400', UnitOrSuite: '224-226A' }, '12', null, 'MAPLE', 'Dr', null, null],
     // No street, or two.
     [all('12'), '12', null, null, null, null, null],
     [{ AddressLine1: 'Oak Hwy', StreetType: 'Hwy' }, ...NOTHING],
     [{ ...all(''), AddressLine2: 'Maple Ct Roundabout' }, ...NOTHING],
+    [{ AddressLine1: '', AddressLine2: 'Maple Pkwy & Stoney Oak', StreetType: 'Rd' }, ...NOTHING],
+    [{ AddressLine2: 'Maple Pkwy & Stoney Oak', StreetType: 'Rd' }, ...NOTHING],
+    [all('Maple St / Oak Rd'), ...NOTHING],
+    [all('Maple St @ Oak Rd'), ...NOTHING],
+    [all('Maple St and Oak Rd'), ...NOTHING],
+    // One street with such a name.
+    [{ AddressLine2: 'C & C Farm' }, '12', null, 'C & C FARM', 'Dr', null, null],
+    [{ AddressLine2: 'Rose and Crown' }, '12', null, 'ROSE AND CROWN', 'Dr', null, null],
   ])
     assert.deepEqual(await parts(site(address)), expected, JSON.stringify(address))
+})
+
+test('several units are not one unit', async () => {
+  // The first form has every part in its own field, the second has the street in the first one.
+  for (const address of [{}, { AddressLine1: '12 Maple Dr', AddressLine2: '', StreetType: '' }])
+    for (const [UnitOrSuite, unit] of [
+      ['600/700', null], ['600 / 700', null], ['A&B', null], ['A, B', null], ['600 and 700', null], ['600-700', null], ['224-226A', null],
+      ['A-C', null], ['600 thru 700', null], ['600 700', null],
+      ['600', '600'], ['C-12', 'C-12'], ['A 106', 'A 106'], ['BLDG A', 'BLDG A'], ['Suite L', 'L'], ['', null],
+    ])
+      assert.equal((await parts(site({ ...address, UnitOrSuite }))).at(-1), unit, JSON.stringify([address, UnitOrSuite]))
+})
+
+test('what a permit says it does not do is not its work', async () => {
+  const work = async (more) => {
+    const { improvement_type, improvement_action } = (await transform(site({}, more))).files.property_improvement
+    return [improvement_type, improvement_action]
+  }
+  const commercial = { PermitType: 'Building (Commercial) - Other' }
+  assert.deepEqual(await work({
+    PermitType: 'Building (Commercial) - Change of Use / No Alteration', WorkClassName: 'Change of Use / No Alteration',
+    Description: 'Change of use to storage. There will be no alteration.',
+  }), ['CommercialConstruction', null])
+  for (const [Description, action] of [
+    ['New sign, no replacement of the pole', null], ['Paint without additional rooms', null], ['Wiring - not an upgrade', null],
+    ['Replace deck, no stairs', 'Replacement'], ['No stairs. Replace deck', 'Replacement'], ['Service upgrade', 'Alteration'],
+  ])
+    assert.deepEqual(await work({ ...commercial, Description }), ['CommercialConstruction', action], Description)
+  assert.deepEqual(await work({ ...commercial, Description: 'New roof, no solar panels' }), ['CommercialConstruction', null])
+  assert.deepEqual(await work({ ...commercial, WorkClassName: 'Remodel/Renovation' }), ['CommercialConstruction', 'Alteration'])
+})
+
+test('no kind of film permit is an improvement', async () => {
+  for (const PermitType of ['Film Permit', 'Film Permit - Student', 'FILM PERMIT-Commercial'])
+    assert.deepEqual(await transform(site({}, { PermitType })), { kind: 'skip', reason: 'NOT_AN_IMPROVEMENT' })
 })
 
 test('the town of a typed address is no part of its street', async () => {

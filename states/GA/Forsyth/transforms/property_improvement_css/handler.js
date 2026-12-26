@@ -48,6 +48,14 @@ const FULL = {
 const NAMES = { OVLK: 'OVERLOOK', CHSE: 'CHASE', PND: 'POND', CONN: 'CONNECTOR', CLOS: 'CLOSE' }
 const suffixOf = (word) => FULL[word] ?? SUFFIXES.find((v) => v.toUpperCase() === word) ?? null
 const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+// "PTREE PKWY & STONEY POINT", "MAPLE ST AND OAK RD". "C & C FARM" and "ROSE AND CROWN" are one street.
+const isCrossing = (street) => {
+  const words = street.split(' ')
+  return /[A-Z]{2} ?[&@/]/.test(street) || words.some((word, i) => word === 'AND' && i > 1 && suffixOf(words[i - 1]))
+}
+// A list or a range, such as "600/700", "A & B" or "224-226A", is not one unit. "C-12" is.
+const oneUnit = (unit) =>
+  /[&/,]| (?:AND|TO|THRU) |\d[A-Z]? ?- ?[A-Z]?\d|\d[A-Z]? [A-Z]?\d|^[A-Z] ?- ?[A-Z]$/.test(unit) ? null : unit || null
 
 // An address with every part in its own field, or null.
 function regularAddress(r) {
@@ -98,7 +106,7 @@ function regularAddress(r) {
     )
   )
     suffix = title(words.pop())
-  if (/\b(?:APT|STE|SUITE|UNIT)\b|#/.test(words.join(' '))) return null
+  if (/\b(?:APT|STE|SUITE|UNIT)\b|#/.test(words.join(' ')) || isCrossing(upper(a.AddressLine2))) return null
   if ((suffix && !SUFFIXES.includes(suffix)) || /^[NSEW]\./.test(words[0])) return null
   const [postal_code, plus] = clean(a.PostalCode).split('-')
   const unit = upper(a.UnitOrSuite)
@@ -113,7 +121,7 @@ function regularAddress(r) {
     postal_code: postal_code || null,
     plus_four_postal_code: plus || null,
     // Without the label the unit keeps the form these records always had.
-    unit_identifier: (labelled ? unit.replace(/^(?:SUITE|STE|UNIT|APT)\b[ .:#-]*(?=\S)/, '') : unit) || null,
+    unit_identifier: oneUnit(labelled ? unit.replace(/^(?:SUITE|STE|UNIT|APT)\b[ .:#-]*(?=\S)/, '') : unit),
     route_number: null,
     county_name: 'Forsyth',
     country_code: 'US',
@@ -144,11 +152,11 @@ function address(r) {
     return parts
 
   // "4110, 4120 ESSEX POND": the numbers, then the street.
-  const split = (s) => /^((?:\d+(?:[A-Z]| [A-Z]$)?(?:[,/ -]+|$))*)(.*)$/.exec(s).slice(1)
+  const split = (s) => /^((?:\d+(?:[A-Z]| [A-Z]$)?(?: (?:AND|TO|THRU) (?=\d)|[,/& -]+|$))*)(.*)$/.exec(s).slice(1)
   const first = split(field('AddressLine1')), second = split(field('AddressLine2'))
   const number = (first[0] || second[0]).trim().replace(/^(\d+) ([A-Z])$/, '$1$2')
   // The first line can repeat the second. Without any number it is another street.
-  const crossing = /^\D+$/.test(first[1]) && !first[0] && second[1]
+  const crossing = (/^\D+$/.test(first[1]) && !first[0] && second[1]) || isCrossing(second[1] || first[1])
   const typed = /^(.*?),? (CUMMING|ALPHARETTA|SUWANEE|GAINESVILLE|BALL GROUND|DAWSONVILLE|DULUTH),? GA (\d{5})$/.exec(second[1] || first[1])
   const street = (typed?.[1] ?? (second[1] || first[1])).replace(/,.*| (?:STE|SUITE|UNIT|APT)\b.*/, '')
   let words = [...street.split(' '), ...field('StreetType').split(' ')].filter(Boolean)
@@ -163,7 +171,7 @@ function address(r) {
     Object.assign(parts, {
       street_name: words.join(' '), street_suffix_type: suffix, street_pre_directional_text: pre, street_post_directional_text: post,
     })
-  if (/^[1-9]\d*[A-Z]?$/.test(number)) parts.street_number = number
+  if (/^[1-9]\d*[A-Z]?$/.test(number) && !crossing) parts.street_number = number
   // Not a list or a range.
   const unit = field('UnitOrSuite').replace(/^(?:SUITE|STE|UNIT|APT)\b[ :#-]*(?=\S)/, '')
   if (/^(?:BLDG )?(?:[A-Z]?[ -]?\d+[A-Z]?|[A-Z])$/.test(unit)) parts.unit_identifier = unit
@@ -173,10 +181,12 @@ function address(r) {
   return { ...parts, postal_code, plus_four_postal_code: plus }
 }
 
+// "Change of Use / No Alteration" is no alteration: a negation counts up to the next punctuation mark.
+const affirmed = (s) => upper(s).replace(/\b(?:NO|NOT|WITHOUT)\b[^.,;:*()]*/g, '')
 function classification(r) {
   const type = upper(r.PermitType),
-    desc = upper(r.Description),
-    work = upper(r.WorkClassName)
+    desc = affirmed(r.Description),
+    work = affirmed(r.WorkClassName)
   const improvement_type = /\b(PV PANELS|SOLAR PANELS|PHOTOVOLTAIC)\b/.test(desc)
     ? 'Solar'
     : work === 'ADDITION'
@@ -269,7 +279,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
   if (input.captures.captures.length !== 2) throw invalidSourceRecord;
   if (r.MainAddressInfo?.AddressProtected) throw invalidSourceRecord;
-  if (upper(r.PermitType) === 'FILM PERMIT') throw notAnImprovement
+  if (/^FILM PERMIT\b/.test(upper(r.PermitType))) throw notAnImprovement
   const site = address(r)
   // Another text, or two different numbers, names no parcel.
   const other = clean(r.MainAddressInfo?.ParcelNumber)
