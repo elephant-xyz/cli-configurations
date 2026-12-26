@@ -11,7 +11,7 @@ const suffixes = 'DR BLVD LN ST RD CT WAY CIR TRL PKWY PL AVE TER PASS LOOP PARK
   'ALY BRK CRES CRST CTR ESTS EXPY FLD FWY GDNS GRN GRV HL HLS HOLW HTS KNL LNDG MDW MDWS MNR OVAL PLZ RDG ROW SPG SPGS SPUR VIS VLG VLY'
 
 function addressOf(raw) {
-  // In "710 A S 11th ST" the A belongs to the number.
+  // In "100 A S 9th ST" the A belongs to the number.
   const line = tidy(raw).toUpperCase().replace(/^(\d+) ([A-Z]) (?=[NSEW] \d)/, '$1$2 ')
   const match = new RegExp("^(?:(\\d+[A-Z]?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
     "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX(?: (\\d{5})(?:-(\\d{4}))?)?$").exec(line)
@@ -60,7 +60,7 @@ function companies(name) {
 const title = word => word.toLowerCase().replace(/(^|[ '-])[a-z]/g, s => s.toUpperCase())
 // The people and companies of a party, as [type, value]. CAD writes one person as "SURNAME, GIVEN MIDDLE" and a couple as
 // "SURNAME GIVEN M & GIVEN M". A single name without a comma is mostly an organisation, and in "SURNAME GIVEN & GIVEN
-// SURNAME" the order of the names is not certain. A page can also glue a second name on: "EVERHOME2 MORTGAGE".
+// SURNAME" the order of the names is not certain. A page can also glue a second name on: "SAMPLE2 MORTGAGE".
 function partiesOf(raw) {
   const printed = tidy(raw)
   const text = printed.toUpperCase()
@@ -79,6 +79,19 @@ function partiesOf(raw) {
     suffix_name: suffix ? ({ JR: 'Jr.', SR: 'Sr.' })[suffix] || suffix : null, veteran_status: null, us_citizenship_status: null,
   }]
   return first2 ? [person(first, middle, suffix), person(first2, middle2)] : [person(first, middle, suffix)]
+}
+
+// The one lot or block that a legal description names. "LOT 1,2,3", "LOT 13-15" and "LOT 5 (S 22') & LOT 6" name several:
+// the field stays empty, and the legal description keeps them.
+function onlyOne(legal, word) {
+  const named = [...legal.matchAll(new RegExp('\\b' + word + '(S?)\\b\\s*([\\w-]*)(.*)', 'gi'))]
+  if (!named.length) return null
+  const [[, plural, name, rest]] = named
+  const range = /^(\d+)-(\d+)$/.exec(name)
+  if (plural || new RegExp('\\b' + word + 'S?\\b', 'i').test(rest) || (range && Number(range[1]) < Number(range[2])) ||
+      !/^(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/i.test(name) || /^PT$/i.test(name) ||
+      /^\s*(?:\([^)]*\)\s*)?(?:,|&|-|\b(?:AND|THRU|TO)\b)\s*(?:\([^)]*\)\s*)?\d{1,3}[A-Z]?(?![\w.'-]| X\b)/i.test(rest)) return null
+  return name
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -122,8 +135,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await entity('normalized_address', situs)
   const legal = field('GILegalDescription')
   if (!legal) throw Error('Missing CAD legal description')
-  const lot = legal.match(/\bLOT\s+([\w-]+)/i)?.[1] || null
-  const block = legal.match(/\bBLOCK\s+([\w-]+)/i)?.[1] || null
+  const lot = onlyOne(legal, 'LOT')
+  const block = onlyOne(legal, 'BLOCK')
   const segments = []
   $('[id^=tblSegments] td.segmentTableColumn1').each((_, td) => {
     const row = $(td).parent()
@@ -230,7 +243,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'VITotalAppraisedValue', 'VIHomesteadCapLoss', 'VITotalAssessedValueRP'].every(key => field(key) === 'N/A')
   const values = [
     ...unpublished ? [] : [[String(year), field('VITotalImprovementMV'), field('VITotalLandMV'), field('VITotalMV'),
-      '', field('VIAgUse'), '', '', field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')]],
+      field('VILandAgMV'), field('VIAgUse'), field('VILandTimMV'), field('VITimUse'), field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')]],
     ...rows('tblValueHistoryDataRP'),
   ]
   const districts = rows('divEntitiesAndExemptionsData').map(([label, code, exemption, taxable]) => {
@@ -252,6 +265,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (!/^\d{4}$/.test(row[0]) || row.length !== 12 || [1, 2, 3, 11].some(i => numeric(row[i]) == null || numeric(row[i]) < 0)) throw invalidSourceRecord;
     if (numeric(row[1]) + numeric(row[2]) !== numeric(row[3]))
       throw invalidSourceRecord;
+    // CAD keeps the market value of farm and timber land out of the land and market columns, which then read $0 or $10.
+    // The appraised value proves it: it is the market column plus the values in use.
+    const special = numeric(row[4]) + numeric(row[6])
+    if (special && numeric(row[3]) + numeric(row[5]) + numeric(row[7]) !== numeric(row[8])) throw invalidSourceRecord;
     const item = { tax_year: Number(row[0]), property_building_amount: numeric(row[1]),
       monthly_tax_amount: null, period_start_date: null, period_end_date: null }
     for (const [k, index] of Object.entries({
@@ -259,7 +276,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       homestead_cap_loss_amount: 9, property_assessed_value_amount: 11,
     })) {
       const n = numeric(row[index])
-      if (n != null) item[k] = Math.abs(n)
+      if (n != null) item[k] = Math.abs(n) + ([2, 3].includes(index) ? special : 0)
     }
     if (item.tax_year === year) {
       for (const [name, category] of Object.entries({

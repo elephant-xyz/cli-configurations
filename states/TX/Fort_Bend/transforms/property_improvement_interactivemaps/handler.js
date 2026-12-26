@@ -6,6 +6,18 @@ function date(ms) {
   return new Date(ms).toISOString().slice(0, 10)
 }
 
+// A unit goes with its building, or neither is published: unit numbers repeat across buildings. The description can name
+// the building, or another unit. Then it is not clear which one the permit is for.
+function unitOf(building, unit, description) {
+  if (!unit) return building ? 'BLDG ' + building : ''
+  const units = new Set([...description.matchAll(/\b(?:UNIT|SUITE|STE|APT)\s*#?\s*((?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*)\b/g)].map(m => m[1]))
+  const buildings = new Set([...description.matchAll(/\b(?:BLDG|BUILDING)\b[., ]*#? ?0*([1-9]\d?)\b(?!,?\d| ?(?:SQ|SF|STORY|STORIES|UNITS|X)\b)/g)].map(m => m[1]))
+  if (building) buildings.add(building)
+  if (buildings.size === 1 && buildings.has(unit) && !units.size) return 'BLDG ' + unit
+  if (buildings.size > 1 || buildings.has(unit) || units.size > 1 || (units.size && !units.has(unit))) return ''
+  return [...[...buildings].map(b => 'BLDG ' + b), unit].join(' UNIT ')
+}
+
 function address(row) {
   // Some rows have the number and the street in one field.
   const lines = text(row.ADDRESSLINE1 + ' ' + (row.ADDRESSLINE2 ?? '')).split(' ')
@@ -17,7 +29,8 @@ function address(row) {
   const city = text(row.CITY)
   const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(text(row.POSTALCODE))
   // "Level 2" and "GEN" (a generator) name no unit.
-  const unit = /^(?:(?:BLDG \w+ )?(?:STE|SUITE|UNIT|APT) |# ?)?([A-Z0-9][A-Z0-9-]*|BLDG \w+)$/.exec(text(row.UNITORSUITE))?.[1].replace(/^GEN$/, '') || ''
+  const field = /^(?:BLDG (\w+)|(?:(?:BLDG (\w+) )?(?:STE|SUITE|UNIT|APT) |# ?)?([A-Z0-9][A-Z0-9-]*))$/.exec(text(row.UNITORSUITE)) ?? []
+  const unit = unitOf(field[1] ?? field[2], field[3] === 'GEN' ? '' : field[3], text(row.DESCRIPTION))
   const pre = text(row.PREDIRECTION) || lead
   // A few rows have the street suffix in the direction field.
   const last = text(row.POSTDIRECTION)

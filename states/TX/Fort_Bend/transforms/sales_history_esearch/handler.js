@@ -10,7 +10,7 @@ const suffixes = 'DR BLVD LN ST RD CT WAY CIR TRL PKWY PL AVE TER PASS LOOP PARK
   'ALY BRK CRES CRST CTR ESTS EXPY FLD FWY GDNS GRN GRV HL HLS HOLW HTS KNL LNDG MDW MDWS MNR OVAL PLZ RDG ROW SPG SPGS SPUR VIS VLG VLY'
 
 function addressOf(raw) {
-  // In "710 A S 11th ST" the A belongs to the number.
+  // In "100 A S 9th ST" the A belongs to the number.
   const line = tidy(raw).toUpperCase().replace(/^(\d+) ([A-Z]) (?=[NSEW] \d)/, '$1$2 ')
   const match = new RegExp("^(?:(\\d+[A-Z]?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
     "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX(?: (\\d{5})(?:-(\\d{4}))?)?$").exec(line)
@@ -34,6 +34,19 @@ function addressOf(raw) {
     street_post_directional_text: post || null, street_suffix_type: abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null,
     postal_code: zip || null, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
   }
+}
+
+// The one lot or block that a legal description names. "LOT 1,2,3", "LOT 13-15" and "LOT 5 (S 22') & LOT 6" name several:
+// the field stays empty, and the legal description keeps them.
+function onlyOne(legal, word) {
+  const named = [...legal.matchAll(new RegExp('\\b' + word + '(S?)\\b\\s*([\\w-]*)(.*)', 'gi'))]
+  if (!named.length) return null
+  const [[, plural, name, rest]] = named
+  const range = /^(\d+)-(\d+)$/.exec(name)
+  if (plural || new RegExp('\\b' + word + 'S?\\b', 'i').test(rest) || (range && Number(range[1]) < Number(range[2])) ||
+      !/^(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/i.test(name) || /^PT$/i.test(name) ||
+      /^\s*(?:\([^)]*\)\s*)?(?:,|&|-|\b(?:AND|THRU|TO)\b)\s*(?:\([^)]*\)\s*)?\d{1,3}[A-Z]?(?![\w.'-]| X\b)/i.test(rest)) return null
+  return name
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -77,8 +90,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await entity('normalized_address', situs)
   const legal = field('GILegalDescription')
   if (!legal) throw Error('Missing CAD legal description')
-  const lot = legal.match(/\bLOT\s+([\w-]+)/i)?.[1] || null
-  const block = legal.match(/\bBLOCK\s+([\w-]+)/i)?.[1] || null
+  const lot = onlyOne(legal, 'LOT')
+  const block = onlyOne(legal, 'BLOCK')
   const segments = []
   $('[id^=tblSegments] td.segmentTableColumn1').each((_, td) => {
     const row = $(td).parent()
