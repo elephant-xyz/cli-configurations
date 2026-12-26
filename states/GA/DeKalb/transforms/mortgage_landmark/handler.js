@@ -100,6 +100,9 @@ function situs(readings) {
   const plus = new Set(found.map((f) => f.site.plus_four_postal_code).filter(Boolean))
   for (const f of found) f.site.plus_four_postal_code = plus.size === 1 ? [...plus][0] : null
   if (!same(found.map((f) => JSON.stringify(f.site)))) return null
+  // The Clerk also records deeds of land that lies elsewhere. OCR also reads "DERALB".
+  const counties = matches(readings, /\b(?:in (?:the )?County of |(?:located|situated) in (?=[A-Z]{4,} County\b))([A-Z]{4,})/gi)
+  if (counties.some((c) => !oneDigitOff(upper(c), 'DEKALB'))) delete found[0].site.county_name
   // A clause that cannot be read in full must still name the same house and ZIP code.
   const { street_number, postal_code } = found[0].site
   if (!unread.every((m) => upper(m[0]).split(/[ ,]/)[0] === street_number && m[2] === postal_code)) return null
@@ -119,7 +122,7 @@ function date(raw) {
 const dates = (readings, lead) => matches(readings, new RegExp(lead + DATE, 'gi')).map(date)
 
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
-const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3})+|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
+const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
 const money = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'))
 // The sentence that states what this deed's own note owes, in the three forms that the deeds use.
 const OWED = new RegExp(
@@ -174,7 +177,7 @@ function minNumber(readings) {
 const LENDER = [
   /\bLender\W{1,3}is ([^"]{2,110}?)[.,]? Lender is an? /gi,
   /(?:MERS|\d{4})\.? ([^."]{2,80}?),? \(\W?Lender\W{0,2}\) is organized/gi,
-  /\bSecurity Instrument is given to (?:the )?([^"]{2,110}?),?(?: and)? whose address is/gi,
+  /\bSecurity Instrument is given to (?:the )?((?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is(?![^"]{0,150}?\b(?:trustee|nominee|beneficiary)\b)/gi,
   /\bnominee for ((?!Lender\b)[^"]{2,80}?),? (?:hereinafter|\(?herein) called Grantee/gi,
   /\bGRANTEE\/LENDER(?: NAME AND)? MAILING ADDRESS: (?:MORTGAGE ELECTRONIC [^:"]{0,80}? nominee for )?([A-Z][^:"]{2,80}?(?:LLC|INC|N\.A|BANK|UNION|CORPORATION|COMPANY|LTD)\b(?:, (?:N\.A|LLC|INC|LTD)\b)?\.?)(?=,| \d)/gi,
 ]
@@ -195,9 +198,12 @@ const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)
 // The earliest title phrase decides, on page one or else, after a cover sheet, on page two. Without any it is
 // a loan, as the Clerk listed it. "Security Deed Recording/Recorded" labels a line or a cover sheet.
 const DEED = '(?:SECURITY DEED|DEED TO SECURE DEBT)'
+const CHANGE = '(?:RENEWAL|EXTENSION|MODIFICATION)(?:(?:,? (?:AND|&)|,) (?:RENEWAL|EXTENSION|MODIFICATION))*'
+const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION)'
 const TITLE = new RegExp(
-  '\\b(?:((?:ASSIGNMENT|MODIFICATION(?: AND EXTENSION)?|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION) (?:OF|TO) (?:THE )?(?:NOTE AND (?:THE )?)?' + DEED + '|' + DEED +
-    ' (?:MODIFICATION|AMENDMENT)|MODIFICATION(?: AND EXTENSION)? AGREEMENT)|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
+  '\\b(?:(' + EARLIER + ' (?:(?:OF|TO) (?:THE )?(?:NOTE (?:AND|&) (?:THE )?)?' + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
+    '|SUBORDINATION) AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)' +
+    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
   'i',
 )
 function title(pages, engine) {
@@ -206,6 +212,11 @@ function title(pages, engine) {
 }
 
 const STAMP = /\b(\d{8,}) DEED BOOK (\d+) (?:PG|PAGE) (\d+)\b/gi
+// It opens the page. The same words further down only refer to another deed, unless the page has a stamp of its own.
+const stamped = (t) => {
+  const found = [...t.matchAll(STAMP)]
+  return found[0]?.index < 40 ? found.map((m) => [m[1], +m[2], +m[3]].join('/')) : []
+}
 const oneDigitOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length < 2
 
 export async function handler(ctx) {
@@ -231,7 +242,7 @@ export async function handler(ctx) {
   if (pages.length !== caps.length) return reject('PAGE_COUNT_MISMATCH')
 
   // The Clerk's stamp ties every page to the listed deed. One engine may misread a digit of it, the other may not.
-  const stamps = pages.map((p) => Object.values(p).map((t) => new Set([...text(t).matchAll(STAMP)].map((m) => [m[1], +m[2], +m[3]].join('/')))).filter((s) => s.size))
+  const stamps = pages.map((p) => Object.values(p).map((t) => new Set(stamped(text(t)))).filter((s) => s.size))
   const front = Object.values(pages[0]).map(text)
   const recorded = dates(front, 'Filed and Recorded:\\s*')
   const recording_date = day.replace(/(....)(..)(..)/, '$1-$2-$3')
@@ -255,15 +266,17 @@ export async function handler(ctx) {
   if (kinds.includes('change')) return skip('NOT_A_NEW_LOAN')
   if (kinds.includes('other')) return reject('NOT_A_MORTGAGE')
 
-  const amount = principal(readings)
+  // "This Note is given in renewal and extension of Borrower's note dated ..." goes on with the earlier note.
+  const owing = readings.map((t) => t.replace(/\bin (?:\w+ )?(?:renewal|extension)\b.{0,600}/gi, ' '))
+  const amount = principal(owing)
   // The same date must stand once more: read by the other engine, or on the cover or the deed itself.
-  const twice = (value) => (value && dates(readings, '').filter((d) => d === value).length > 1 ? value : null)
+  const twice = (value) => (value && dates(owing, '').filter((d) => d === value).length > 1 ? value : null)
   const noted = twice(same([
-    ...dates(readings, '(?<![a-z] )\\bNote\\S{0,2} means the (?:promissory )?note (?:signed by Borrower and )?dated\\.? '),
-    ...dates(readings, OWED.source + ' dated '),
+    ...dates(owing, '(?<![a-z] )\\bNote\\S{0,2} means the (?:promissory )?note (?:signed by Borrower and )?dated\\.? '),
+    ...dates(owing, OWED.source + ' dated '),
   ]))
-  const due = twice(same(dates(readings, '\\b(?:pay the debt in full not later than|if not (?:sooner paid|paid earlier), due and payable on) ')))
-  const matures = dates(readings, '\\bmaturity date(?: for such debt| of loan)?\\s?: ?').every((d) => d === due) ? due : null
+  const due = twice(same(dates(owing, '\\b(?:pay the debt in full not later than|if not (?:sooner paid|paid earlier), due and payable on) ')))
+  const matures = dates(owing, '\\bmaturity date(?: for such debt| of loan)?\\s?: ?').every((d) => d === due) ? due : null
   const property = situs(readings)
   const parcel_identifier = parcel(readings)
 
