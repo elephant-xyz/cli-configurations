@@ -36,9 +36,9 @@ function address(street, city, zip) {
 // Without a building the lexicon needs the street, but no house number.
 function landAddress(parcel) {
   const base = address('', parcel.SitusCity, parcel.SitusZipCode);
-  if (positiveInteger(parcel.SqftMain) || !base?.city_name || !parcel.SitusStreet) return null;
+  if (positiveInteger(parcel.SqftMain) || !base?.city_name || typeof parcel.SitusStreet !== 'string') return null;
   const street = /^(?:VAC\/)?([^/]+)\/ ?VIC\b/.exec(parcel.SitusStreet.trim().toUpperCase())?.[1]
-    .replace(/\([A-Z]*\)/g, '').trim();
+    .replace(/\((?:DRT|PAV|PVD|NOG|TR)\)/g, '').trim(); // notes on the road surface
   const lettered = /^AVE(?:NUE)? ((?![NSEW]$)[A-Z]\d*)$/.exec(street);
   if (lettered) return { ...base, street_name: 'AVENUE ' + lettered[1] };
   const numbered = /^(\d+)(?:ST|ND|RD|TH)? ST ?([EW])$/.exec(street);
@@ -48,8 +48,9 @@ function landAddress(parcel) {
     return { ...base, street_name: n + ending, street_suffix_type: 'St', street_post_directional_text: side };
   }
   const named = address(street, parcel.SitusCity, parcel.SitusZipCode);
-  return named?.street_suffix_type && /^[A-Z][A-Z ']{2,}$/.test(named.street_name) &&
-    !/\b(?:VIC|VCI|COR|NEAR|OFF?|MILES?|MI|AND|AT|TO|UNKNOWN|PRIVATE|UNNAMED)\b/.test(street) ? named : null;
+  return named?.street_suffix_type && !named.street_number &&
+    /^(?:[A-Z][A-Z ']{2,}|\d*(?:1ST|2ND|3RD|\dTH))$/.test(named.street_name) &&
+    !/\b(?:VIC|VCI|COR|NEAR|OFF?|MILES?|MI|AND|AT|TO|NONE|VACANT|UNKNOWN|UNASSIGNED|PRIVATE|UNNAMED)\b/.test(street) ? named : null;
 }
 
 function assessor(input, parcel) {
@@ -76,7 +77,9 @@ function assessor(input, parcel) {
   const situs = address(street, parcel.SitusCity, parcel.SitusZipCode);
   if (!situs?.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
       !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
-      !situs.city_name || (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
+      !situs.city_name || /\s(?!CA$)[A-Z]{2}$/i.test(parcel.SitusCity.trim()) ||
+      (/,/.test(street) && !/\sCA$/i.test(parcel.SitusCity.trim())) ||
+      (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
     return landAddress(parcel) || { reason: 'INVALID_SITUS_ADDRESS' };
   return situs;
 }

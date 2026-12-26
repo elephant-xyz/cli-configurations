@@ -38,6 +38,7 @@ for (const transform of ['county', 'tax', 'sales_history']) {
       ['VAC/182 STE(NOG)/VIC AVE P8', '182ND', 'St', 'E'],
       ['VAC/111 STE/VIC AVE O', '111TH', 'St', 'E'],
       ['VAC/SAMPLE FARGO AVE/VIC 164TH ST', 'SAMPLE FARGO', 'Ave', null],
+      ['VAC/25TH PL EAST/VIC AVE R8', '25TH', 'Pl', 'E'],
       ['SAMPLE DR/VIC SPANISH DAGGER', 'SAMPLE', 'Dr', null],
     ])
       assert.deepEqual(await address({ SitusStreet }), [null, null, ...street, null, 'LANCASTER', '93534'], SitusStreet)
@@ -52,7 +53,11 @@ for (const transform of ['county', 'tax', 'sales_history']) {
       // the lexicon refuses a name that ends in N, S, E or W, and AVE 08 may be O8
       { SitusStreet: 'VAC/AVE N/VIC 22ND STW' }, { SitusStreet: 'VAC/AVE 08/190 STE' },
       { SitusStreet: 'VAC/SAMPLE MESA(DRT)/VIC 113 STE' }, { SitusStreet: 'VAC/PB HWY/VIC 190TH STE' }, { SitusStreet: '(PRIV STREET AND YARD IMPS)' }, { SitusStreet: '0 SAMPLE AVE' },
-      { SitusStreet: 'VAC/AVE R/VIC 22ND STW', SitusCity: ' ' },
+      { SitusStreet: 'VAC/AVE R/VIC 22ND STW', SitusCity: ' ' }, { SitusStreet: 'VAC/(VIC) AVE R/VIC 22ND STW' },
+      { SitusStreet: 'VAC/0 MAIN ST/VIC ELM RD' }, { SitusStreet: 'VAC/NONE ST/VIC ELM RD' }, { SitusStreet: 123 },
+      { SitusCity: 'LAS VEGAS NV' },
+      // 302 may be a unit, but no unit in the legal text says so
+      { SitusStreet: '100 SAMPLE ST, 302', SitusCity: 'STUDIO CITY', UseType: 'Condominium', LegalDescription: 'UNIT 8', SqftMain: 900 },
       // a building needs its number
       { SitusStreet: 'VAC/AVE R/VIC 22ND STW', SqftMain: 900 },
     ])
@@ -64,6 +69,8 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     assert.deepEqual(await address({ SitusStreet: '34230 198TH STE' }), ['34230', null, '198TH', 'St', 'E', null, 'LANCASTER', '93534'])
     assert.deepEqual(await address({ SitusStreet: '100-A SAMPLE ST' }), ['100-A', null, 'SAMPLE', 'St', null, null, 'LANCASTER', '93534'])
     assert.deepEqual(await address({ SitusStreet: '100 SAMPLE ST STE 5' }), ['100', null, 'SAMPLE', 'St', null, '5', 'LANCASTER', '93534'])
+    const condominium = { SitusStreet: '100 SAMPLE AVE, 302', UseType: 'Condominium', LegalDescription: 'UNIT 302' }
+    assert.deepEqual(await address({ ...condominium, SitusCity: 'STUDIO CITY' }), ['100', null, 'SAMPLE', 'Ave', null, '302', 'STUDIO CITY', '93534'])
     assert.deepEqual(await address({ SitusCity: 'STUDIO CITY' }), ['100', null, 'SAMPLE', 'Ave', null, null, 'STUDIO CITY', '93534'])
   })
 }
