@@ -1,17 +1,33 @@
+// What is unknown or unclear is null. The other facts of the address stay.
 function situs(street, city = null, zip = null) {
-  if (
-    typeof street !== 'string' ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNADDRESSED|UNAVAILABLE|TBD|VACANT|NONE|NULL|N A|NO ADDRESS|NOT ASSIGNED|UNNAMED|UNDETERMINED|MULTIPLE|VARIOUS|UNK)\b/i.test(
-      street,
-    )
-  )
-    throw invalidSourceRecord;
+  const text = String(street ?? '').toUpperCase().trim().replace(/\s+/g, ' ')
+    // `12 #9 MAPLE RD` puts the unit before the street. `S. R. 20` is a state road, not a direction.
+    .replace(/^(\d+[A-Z]?) #\s*([A-Z0-9-]+) (.+)$/, '$1 $3 # $2')
+    .replace(/^(\d+[A-Z]? )?S\. ?R\. ?(?=\d+$)/, '$1SR ');
+  const validCity = /^[A-Z][A-Z '-]+$/i.test(city) && !/^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city);
+  const validZip = /^3\d{4}(-\d{4})?$/.test(zip);
+  const address = {
+    country_code: 'US',
+    county_name: 'Cherokee',
+    state_code: 'GA',
+    city_name: validCity ? city.toUpperCase() : null,
+    postal_code: validZip ? zip.slice(0, 5) : null,
+    plus_four_postal_code: (validZip && zip.slice(6)) || null,
+    street_number: /^[1-9]\d*[A-Z]?(?= )/.exec(text)?.[0] ?? null,
+    street_name: null,
+    street_suffix_type: null,
+    street_pre_directional_text: null,
+    street_post_directional_text: null,
+    unit_identifier: null,
+    route_number: null,
+  };
   // Land without a building can have no street number, or the number 0.
-  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG \d+))?$/.exec(
-    street.toUpperCase().trim().replace(/\s+/g, ' '),
-  );
-  if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2]))
-    throw invalidSourceRecord;
+  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG \d+))?$/.exec(text);
+  if (
+    /\b(?:UNKNOWN|UNASSIGNED|UNADDRESSED|UNAVAILABLE|TBD|VACANT|NONE|NULL|N A|NO ADDRESS|NOT ASSIGNED|UNNAMED|UNDETERMINED|MULTIPLE|VARIOUS|UNK)\b/.test(text) ||
+    !m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2])
+  )
+    return address;
   const parts = m[2].replace(/\./g, '').split(' ');
   const dir = /^(N|S|E|W|NE|SE|NW|SW)$/;
   const pre = parts.length > 2 && dir.test(parts[0]) ? parts.shift() : null;
@@ -42,36 +58,22 @@ function situs(street, city = null, zip = null) {
   const road = /\b(?:HIGHWAY|HWY|ROUTE|RTE|RT|SR|CR|US|I|(?:COUNTY|STATE|FARM|FOREST|US|GA)(?: \S+)?) \d+$/.test(parts.join(' '));
   let bare = null;
   if (/ \d+$/.test(m[2]) && !road) {
-    if (m[3] || m[4] || parts.length < 3 || !suffixes[parts.at(-2)]) throw invalidSourceRecord;
+    if (m[3] || m[4] || parts.length < 3 || !suffixes[parts.at(-2)]) return address;
     bare = parts.pop();
   }
   const suffix = parts.length > 1 ? suffixes[parts.at(-1)] || null : null;
   if (suffix) parts.pop();
-  const number = m[1] === '0' ? null : (m[1] ?? null);
   // The schema reads the S of REBEL'S as a direction.
   const name = parts.join(' ').replace(/'S$/, 'S');
-  // Without a number only a street type or a road number shows that this is a street.
-  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !road)))) throw invalidSourceRecord;
-  if (
-    city !== null &&
-    (!/^[A-Z][A-Z '-]+$/i.test(city) || /^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city))
-  )
-    throw invalidSourceRecord;
-  if (zip !== null && !/^3\d{4}(-\d{4})?$/.test(zip)) throw invalidSourceRecord;
+  // A name that begins with digits can hold a number in another form, such as `1-3 MAPLE RD`.
+  if (!/[A-Z]/.test(name) || (!address.street_number && !/^[A-Z]/.test(name))) return address;
   return {
-    country_code: 'US',
-    county_name: 'Cherokee',
-    state_code: 'GA',
-    city_name: city?.toUpperCase() ?? null,
-    postal_code: zip?.slice(0, 5) ?? null,
-    plus_four_postal_code: zip?.slice(6) || null,
-    street_number: number,
+    ...address,
     street_name: name,
     street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     unit_identifier: m[3] ?? m[4] ?? bare,
-    route_number: null,
   };
 }
 
@@ -144,33 +146,32 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     range: null,
     section: null,
     block: /\b(?:BLOCK|BLK) ([A-Z0-9]+)\b/i.exec(legal)?.[1] || null,
-    lot: /\b(?:LOT|LT)\s+([A-Z0-9-]+)\b/i.exec(legal)?.[1] || null,
+    // A part of a lot or several lots are not one lot.
+    lot: /\b(?<!\b(?:PT|PART|PORTION)\s+(?:OF\s+)?)(?:LOT|LT)\s+(?!PT\b|PART\b)([A-Z0-9-]+)\b(?!\s*(?:&|,\s*\d))/i.exec(legal)?.[1] || null,
   };
   if (d.lat || d.lng) {
     const latitude = Number(d.lat),
       longitude = Number(d.lng);
-    if (!(latitude > 33 && latitude < 35 && longitude > -86 && longitude < -83))
-      throw invalidSourceRecord;
-    Object.assign(location, { latitude, longitude });
+    if (latitude > 33 && latitude < 35 && longitude > -86 && longitude < -83)
+      Object.assign(location, { latitude, longitude });
   }
   await link('property_has_location', 'property', await entity('location', location));
   // The assessor publishes all transfers, including unqualified and zero-dollar rows.
   const history = d.saleshistory
-    .map((s) => {
+    .flatMap((s) => {
       const day = s.Sale_Date?.split(' ')[0];
+      const time = /^\d{4}-\d\d-\d\d$/.test(day) ? new Date(day).getTime() : NaN;
+      // A transfer without one clear date is left out.
       if (
-        !/^\d{4}-\d\d-\d\d$/.test(day) ||
-        new Date(day).toISOString().slice(0, 10) !== day ||
+        Number.isNaN(time) ||
+        new Date(time).toISOString().slice(0, 10) !== day ||
         s.saledate !== day.slice(5) + '-' + day.slice(0, 4)
       )
-        throw invalidSourceRecord;
+        return [];
       const sale = { ownership_transfer_date: day };
-      if (s.SalePrice != null && s.SalePrice !== '') {
-        if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(s.SalePrice))
-          throw Error('Invalid sale price');
-        sale.purchase_price_amount = Number(s.SalePrice.replaceAll(',', ''));
-      }
-      return sale;
+      if (/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(s.SalePrice))
+        sale.purchase_price_amount = Number(String(s.SalePrice).replaceAll(',', ''));
+      return [sale];
     })
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date));
 

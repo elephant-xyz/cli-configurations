@@ -1,17 +1,33 @@
+// What is unknown or unclear is null. The other facts of the address stay.
 function situs(street, city = null, zip = null) {
-  if (
-    typeof street !== 'string' ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNADDRESSED|UNAVAILABLE|TBD|VACANT|NONE|NULL|N A|NO ADDRESS|NOT ASSIGNED|UNNAMED|UNDETERMINED|MULTIPLE|VARIOUS|UNK)\b/i.test(
-      street,
-    )
-  )
-    throw invalidSourceRecord;
+  const text = String(street ?? '').toUpperCase().trim().replace(/\s+/g, ' ')
+    // `12 #9 MAPLE RD` puts the unit before the street. `S. R. 20` is a state road, not a direction.
+    .replace(/^(\d+[A-Z]?) #\s*([A-Z0-9-]+) (.+)$/, '$1 $3 # $2')
+    .replace(/^(\d+[A-Z]? )?S\. ?R\. ?(?=\d+$)/, '$1SR ');
+  const validCity = /^[A-Z][A-Z '-]+$/i.test(city) && !/^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city);
+  const validZip = /^3\d{4}(-\d{4})?$/.test(zip);
+  const address = {
+    country_code: 'US',
+    county_name: 'Cherokee',
+    state_code: 'GA',
+    city_name: validCity ? city.toUpperCase() : null,
+    postal_code: validZip ? zip.slice(0, 5) : null,
+    plus_four_postal_code: (validZip && zip.slice(6)) || null,
+    street_number: /^[1-9]\d*[A-Z]?(?= )/.exec(text)?.[0] ?? null,
+    street_name: null,
+    street_suffix_type: null,
+    street_pre_directional_text: null,
+    street_post_directional_text: null,
+    unit_identifier: null,
+    route_number: null,
+  };
   // Land without a building can have no street number, or the number 0.
-  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG \d+))?$/.exec(
-    street.toUpperCase().trim().replace(/\s+/g, ' '),
-  );
-  if (!m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2]))
-    throw invalidSourceRecord;
+  const m = /^(?:(0|[1-9]\d*[A-Z]?) )?([A-Z0-9 .'-]+?)(?: (?:UNIT |APT |STE |SUITE |#\s*)([A-Z0-9-]+)| (BLDG \d+))?$/.exec(text);
+  if (
+    /\b(?:UNKNOWN|UNASSIGNED|UNADDRESSED|UNAVAILABLE|TBD|VACANT|NONE|NULL|N A|NO ADDRESS|NOT ASSIGNED|UNNAMED|UNDETERMINED|MULTIPLE|VARIOUS|UNK)\b/.test(text) ||
+    !m || !/[A-Z]/.test(m[2]) || /\b(?:APT|UNIT|SUITE|STE|PO BOX|BOX|LOT)\b/.test(m[2])
+  )
+    return address;
   const parts = m[2].replace(/\./g, '').split(' ');
   const dir = /^(N|S|E|W|NE|SE|NW|SW)$/;
   const pre = parts.length > 2 && dir.test(parts[0]) ? parts.shift() : null;
@@ -42,36 +58,22 @@ function situs(street, city = null, zip = null) {
   const road = /\b(?:HIGHWAY|HWY|ROUTE|RTE|RT|SR|CR|US|I|(?:COUNTY|STATE|FARM|FOREST|US|GA)(?: \S+)?) \d+$/.test(parts.join(' '));
   let bare = null;
   if (/ \d+$/.test(m[2]) && !road) {
-    if (m[3] || m[4] || parts.length < 3 || !suffixes[parts.at(-2)]) throw invalidSourceRecord;
+    if (m[3] || m[4] || parts.length < 3 || !suffixes[parts.at(-2)]) return address;
     bare = parts.pop();
   }
   const suffix = parts.length > 1 ? suffixes[parts.at(-1)] || null : null;
   if (suffix) parts.pop();
-  const number = m[1] === '0' ? null : (m[1] ?? null);
   // The schema reads the S of REBEL'S as a direction.
   const name = parts.join(' ').replace(/'S$/, 'S');
-  // Without a number only a street type or a road number shows that this is a street.
-  if (!/[A-Z]/.test(name) || (!number && (!/^[A-Z]/.test(name) || (!suffix && !road)))) throw invalidSourceRecord;
-  if (
-    city !== null &&
-    (!/^[A-Z][A-Z '-]+$/i.test(city) || /^(?:UNKNOWN|NONE|TBD|NULL|UNASSIGNED|NA)$/i.test(city))
-  )
-    throw invalidSourceRecord;
-  if (zip !== null && !/^3\d{4}(-\d{4})?$/.test(zip)) throw invalidSourceRecord;
+  // A name that begins with digits can hold a number in another form, such as `1-3 MAPLE RD`.
+  if (!/[A-Z]/.test(name) || (!address.street_number && !/^[A-Z]/.test(name))) return address;
   return {
-    country_code: 'US',
-    county_name: 'Cherokee',
-    state_code: 'GA',
-    city_name: city?.toUpperCase() ?? null,
-    postal_code: zip?.slice(0, 5) ?? null,
-    plus_four_postal_code: zip?.slice(6) || null,
-    street_number: number,
+    ...address,
     street_name: name,
     street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     unit_identifier: m[3] ?? m[4] ?? bare,
-    route_number: null,
   };
 }
 
@@ -140,7 +142,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   if (t.digclass === 'R') property.property_usage_type = 'Residential';
   await entity('property', property);
   await link('property_has_address', 'property', await entity('normalized_address', address));
-  const label = (v) => (v?.trim() && v.trim() !== '-' ? v.trim() : null);
+  // Several lots, a part of one or a suite (`2,3,4`, `PT12`, `STE H`) are not one lot.
+  const label = (v) => (v?.trim() && !/^-$|[,&]|^(?:STE|UNIT|PART|PT)(?![A-Z])/i.test(v.trim()) ? v.trim() : null);
   await link(
     'property_has_location',
     'property',
@@ -157,7 +160,6 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     original_url: endpoint,
   });
   await link('property_has_file', 'property', file);
-  let count = 0;
   for (const tax_year of [2024, 2023]) {
     const v = (field) => t[field + '_' + String(tax_year).slice(-2) + 'TY'];
     const total = v('TOTAL_VAL'),
@@ -187,9 +189,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     );
     await link('property_has_tax', 'property', key);
     await link('tax_has_file', key, file);
-    count++;
   }
-  if (!count) throw invalidSourceRecord;
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
