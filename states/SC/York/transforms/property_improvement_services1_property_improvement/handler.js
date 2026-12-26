@@ -2,7 +2,7 @@ const norm = (s) =>
   String(s ?? '')
     .trim()
     .toUpperCase()
-    .replace(/\./g, '')
+    .replace(/[.’]/g, (c) => (c === '.' ? '' : "'"))
     .replace(/\s+/g, ' ')
 const suffix = {
   AV: 'Ave',
@@ -35,33 +35,100 @@ const suffix = {
   RUN: 'Run',
   LOOP: 'Loop',
   XING: 'Xing',
+  CROSSING: 'Xing',
+  TR: 'Trl',
+  TRC: 'Trce',
+  TRCE: 'Trce',
+  RDG: 'Rdg',
+  PT: 'Pt',
+  WALK: 'Walk',
+  GLN: 'Gln',
+  HTS: 'Hts',
+  ROW: 'Row',
+  HL: 'Hl',
+  PASS: 'Pass',
+  PATH: 'Path',
+  CV: 'Cv',
+  LNDG: 'Lndg',
+  BND: 'Bnd',
+  BYP: 'Byp',
+  BLF: 'Blf',
+  HOLW: 'Holw',
+  PLZ: 'Plz',
+  KNL: 'Knl',
+  SQ: 'Sq',
+  CRST: 'Crst',
+  HVN: 'Hvn',
+  ALY: 'Aly',
+  ALLEY: 'Aly',
+  FRD: 'Frd',
+  FRST: 'Frst',
+  CRK: 'Crk',
+  MDW: 'Mdw',
+  EXT: 'Ext',
+  COVE: 'Cv',
+  POINT: 'Pt',
+  TRACE: 'Trce',
+  TERRACE: 'Ter',
+  RIDGE: 'Rdg',
+  LANDING: 'Lndg',
+  EXTENSION: 'Ext',
 }
+// A permit can name a road without a house number. Absent parts stay null.
 function siteAddress(raw) {
   const line = norm(raw).replace(/ ,/g, ',').replace(/,$/, '')
-  const unit = line.match(/,? (?:APT|UNIT|STE|SUITE|#) *([A-Z0-9-]+)$/)
-  const parts = (unit ? line.slice(0, unit.index) : line).split(' ')
-  const street_number = parts.shift()
+  const unit = line.match(
+    /(?:,? (?:APT|UNIT|STE|SUITE)(?![A-Z])|,? ?#) *([A-Z0-9-]+(?: [A-Z0-9-]+)?)$/,
+  )
+  const parts = (unit ? line.slice(0, unit.index) : line)
+    .replace(/^(\d+) ?1\/2 /, '$1½ ')
+    .split(' ')
+  const street_number = /^[1-9]\d{0,6}[A-Z½]?$/.test(parts[0])
+    ? parts.shift().replace('½', ' 1/2')
+    : null
   const dir = (s) =>
     ({ NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' })[s] ||
     (/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s) ? s : null)
-  const street_post_directional_text = dir(parts.at(-1))
+  let street_post_directional_text = parts.length > 1 ? dir(parts.at(-1)) : null
+  // "VILLAGE WEST" is a name: a spelled direction needs a suffix or a route before it.
+  if (
+    parts.at(-1)?.length > 2 &&
+    !suffix[parts.at(-2)] &&
+    !/^\d+$/.test(parts.at(-2))
+  )
+    street_post_directional_text = null
   if (street_post_directional_text) parts.pop()
-  const street_suffix_type = suffix[parts.pop()]
+  const street_suffix_type =
+    (parts.length > 1 && suffix[parts.at(-1)]) || null
+  if (street_suffix_type) parts.pop()
   const street_pre_directional_text = parts.length > 1 ? dir(parts[0]) : null
   if (street_pre_directional_text) parts.shift()
-  const street_name = parts.join(' ')
+  // The assessor prints HIGHWAY 160.
+  const street_name = parts.join(' ').replace(/^((?:US|SC) )?HWY (?=\d)/, '$1HIGHWAY ')
   if (
     parts
       .slice(0, -1)
-      .some((word, i) => suffix[word] && /^\d/.test(parts[i + 1]))
+      .some(
+        (word, i) =>
+          suffix[word] && !/^H(?:IGH)?WA?Y$/.test(word) && /^\d/.test(parts[i + 1]),
+      )
   )
     return null
   if (
-    !/^[1-9]\d{0,6}[A-Z]?$/.test(street_number) ||
-    !street_suffix_type ||
     !/^[A-Z0-9'-]+(?: [A-Z0-9'-]+)*$/.test(street_name) ||
-    !/[A-Z]/.test(street_name) ||
-    /\b(?:UNKNOWN|UNK|NONE|NULL|VACANT|NOT AVAILABLE|UNDETERMINED|TBA|UNASSIGNED|UNNAMED|TBD|UNAVAILABLE|NOT ASSIGNED|NO ADDRESS|LOT|TRACT|BOX|UNIT|APT|MULTIPLE)\b/.test(
+    !/[A-Z]{2}/.test(street_name) ||
+    /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(street_name) ||
+    // Without a house number the text must clearly be one road.
+    (!street_number &&
+      (/^\d+(?!\d*(?:ST|ND|RD|TH)\b)/.test(street_name) ||
+        (!street_suffix_type &&
+          !/^(?:(?:US|SC|HIGHWAY|SC HIGHWAY|US HIGHWAY) \d+|AVENUE OF THE [A-Z]+)$/.test(
+            street_name,
+          )))) ||
+    /\b(?:AND|AT|OFF|NEAR|CORNER|INTERSECTION|BLOCK|LOTS|PHASE)\b/.test(
+      street_name,
+    ) ||
+    /\b(?:UNKNOWN|UNK|NONE|NULL|VACANT|NOT AVAILABLE|UNDETERMINED|TBA|UNASSIGNED|UNNAMED|TBD|UNAVAILABLE|NOT ASSIGNED|NO ADDRESS|LOT|TRACT|BOX \d+|UNIT|APT|MULTIPLE)\b/.test(
       street_name,
     ) ||
     /^(?:UNKNOWN|NONE|NULL|TBD)$/.test(unit?.[1])
@@ -119,21 +186,20 @@ export async function handler({
     if (!Number.isSafeInteger(ms) || ms <= 0) throw Error('Missing permit date')
     return new Date(ms).toISOString().slice(0, 10)
   }
-  if (
-    typeof r.PermitNumber !== 'string' ||
-    !/^(?:\d{2,10}(?:-\d+)?|\d{2}-\d{5}(?:A|EXP|EXT|SP\d{2,3}|RO(?:SP\d{3}|EXP| ?\d)?)|YCP \d{2}-\d{2})$/.test(
-      r.PermitNumber,
+  // Some approvals have no number yet: "TBD", "n/a" or "LCP (PLAT ONLY)".
+  const printed = r.PermitNumber ?? ''
+  const numbered = (value) =>
+    /^(?:\d{2,10}(?:-\d+)?|\d{2}-\d{5}(?:A|EXP|EXT|SP\d{2,3}|RO(?:SP\d{3}|EXP| ?\d)?)|YCP \d{2}-\d{2})$/.test(
+      value,
     )
-  )
-    return reject('INVALID_PERMIT_NUMBER')
   const approved = day(r.DateApproved)
   const next = day(Date.parse(approved) + 86400000)
   const where =
     'OBJECTID=' +
     r.OBJECTID +
-    " AND PermitNumber='" +
-    r.PermitNumber +
-    "' AND DateApproved >= DATE '" +
+    // The list names no number for these, so the query has none either.
+    (numbered(printed) ? " AND PermitNumber='" + printed + "'" : '') +
+    " AND DateApproved >= DATE '" +
     approved +
     "' AND DateApproved < DATE '" +
     next +
@@ -145,22 +211,36 @@ export async function handler({
     request.multiValueQueryString.where.join() !== where
   )
     return reject('STORMWATER_APPROVAL_MISMATCH')
-  const road = norm(r.RoadLocation).replace(
-    /^([A-Z][A-Z ]+) \((\d+)\)$/,
-    '$2 $1',
-  )
+  // "OAK RD (394)", "OAK RD 394" and "OAK RD, 394". With several numbers or a
+  // block, "OAK RD (394, 398)", only the road is certain.
+  const road = norm(r.RoadLocation)
+    .replace(/\( /g, '(')
+    .replace(/^BLOCK OF (.+) \(\d+\)$/, '$1')
+    .replace(/^([A-Z][^(]*?),? ?\((\d+)\)$/, '$2 $1')
+    .replace(/^([A-Z][A-Z ]+), (\d+)$/, '$2 $1')
+    .replace(/^([A-Z][A-Z ]*? [A-Z]+) (\d+)$/, (all, street, number) =>
+      /^H(?:IGH)?WA?Y$/.test(street.split(' ').at(-1)) ||
+      !suffix[street.split(' ').at(-1)]
+        ? all
+        : number + ' ' + street,
+    )
+    .replace(
+      /^([A-Z][^(]*?),? ?\(\d+(?:(?:,| &| AND|-) ?\d+)*(?: (?:BLOCK|BLK))?\)$/,
+      '$1',
+    )
   const address = siteAddress(road)
   if (!address) return reject('INVALID_PERMIT_SITUS')
-  const id = r.TaxmapIDVerified?.trim()
-  if (id && (!/^[0-9]{10}$/.test(id) || /^0+$/.test(id)))
-    return reject('INVALID_PERMIT_CAPTURE')
-  const received = r.DateReceived == null ? null : day(r.DateReceived)
-  if (received && received > approved) throw Error('Reversed permit dates')
+  // Several parcels, or a date typed in this column, name no single parcel.
+  const id = /^(?!0+$)\d{10}$/.exec(r.TaxmapIDVerified?.trim())?.[0]
+  const known = (ms) => (Number.isSafeInteger(ms) && ms > 0 ? day(ms) : null)
+  // A date that contradicts the approval is left out.
+  let received = known(r.DateReceived)
+  if (received > approved) received = null
   // DateApproved records plan approval. FinGradPermit is the final grading permit date.
-  const issue = r.FinGradPermit == null ? null : day(r.FinGradPermit)
-  if (issue && issue < approved) throw Error('Grading permit predates approval')
+  let issue = known(r.FinGradPermit)
+  if (issue < approved) issue = null
   const item = {
-    permit_number: r.PermitNumber,
+    permit_number: numbered(printed.trim()) ? printed.trim() : null,
     improvement_type: 'SiteDevelopment',
     improvement_status: 'Permitted',
     contractor_type: null,

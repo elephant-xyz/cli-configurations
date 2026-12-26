@@ -35,33 +35,92 @@ const suffix = {
   RUN: 'Run',
   LOOP: 'Loop',
   XING: 'Xing',
+  CROSSING: 'Xing',
+  TR: 'Trl',
+  TRC: 'Trce',
+  TRCE: 'Trce',
+  RDG: 'Rdg',
+  PT: 'Pt',
+  WALK: 'Walk',
+  GLN: 'Gln',
+  HTS: 'Hts',
+  ROW: 'Row',
+  HL: 'Hl',
+  PASS: 'Pass',
+  PATH: 'Path',
+  CV: 'Cv',
+  LNDG: 'Lndg',
+  BND: 'Bnd',
+  BYP: 'Byp',
+  BLF: 'Blf',
+  HOLW: 'Holw',
+  PLZ: 'Plz',
+  KNL: 'Knl',
+  SQ: 'Sq',
+  CRST: 'Crst',
+  HVN: 'Hvn',
+  ALY: 'Aly',
+  ALLEY: 'Aly',
+  FRD: 'Frd',
+  FRST: 'Frst',
+  CRK: 'Crk',
+  MDW: 'Mdw',
+  EXT: 'Ext',
+  COVE: 'Cv',
+  POINT: 'Pt',
+  TRACE: 'Trce',
+  TERRACE: 'Ter',
+  RIDGE: 'Rdg',
+  LANDING: 'Lndg',
+  EXTENSION: 'Ext',
 }
+// Vacant land often has a street but no house number, and some streets have no
+// suffix ("3 INTREPID", "2404 HIGHWAY 160 W"). Absent parts stay null.
 function siteAddress(raw) {
   const line = norm(raw).replace(/ ,/g, ',').replace(/,$/, '')
-  const unit = line.match(/,? (?:APT|UNIT|STE|SUITE|#) *([A-Z0-9-]+)$/)
-  const parts = (unit ? line.slice(0, unit.index) : line).split(' ')
-  const street_number = parts.shift()
+  const unit = line.match(
+    /(?:,? (?:APT|UNIT|STE|SUITE)(?![A-Z])|,? ?#) *([A-Z0-9-]+(?: [A-Z0-9-]+)?)$/,
+  )
+  const parts = (unit ? line.slice(0, unit.index) : line)
+    .replace(/^(\d+) ?1\/2 /, '$1½ ')
+    .split(' ')
+  const street_number = /^[1-9]\d{0,6}[A-Z½]?$/.test(parts[0])
+    ? parts.shift().replace('½', ' 1/2')
+    : null
   const dir = (s) =>
     ({ NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' })[s] ||
     (/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s) ? s : null)
-  const street_post_directional_text = dir(parts.at(-1))
+  let street_post_directional_text = parts.length > 1 ? dir(parts.at(-1)) : null
+  // "VILLAGE WEST" is a name: a spelled direction needs a suffix or a route before it.
+  if (
+    parts.at(-1)?.length > 2 &&
+    !suffix[parts.at(-2)] &&
+    !/^\d+$/.test(parts.at(-2))
+  )
+    street_post_directional_text = null
   if (street_post_directional_text) parts.pop()
-  const street_suffix_type = suffix[parts.pop()]
+  const street_suffix_type =
+    (parts.length > 1 && suffix[parts.at(-1)]) || null
+  if (street_suffix_type) parts.pop()
   const street_pre_directional_text = parts.length > 1 ? dir(parts[0]) : null
   if (street_pre_directional_text) parts.shift()
   const street_name = parts.join(' ')
   if (
     parts
       .slice(0, -1)
-      .some((word, i) => suffix[word] && /^\d/.test(parts[i + 1]))
+      .some(
+        (word, i) =>
+          suffix[word] && !/^H(?:IGH)?WA?Y$/.test(word) && /^\d/.test(parts[i + 1]),
+      )
   )
     throw Error('Multiple numbered streets')
   if (
-    !/^[1-9]\d{0,6}[A-Z]?$/.test(street_number) ||
-    !street_suffix_type ||
     !/^[A-Z0-9'-]+(?: [A-Z0-9'-]+)*$/.test(street_name) ||
-    !/[A-Z]/.test(street_name) ||
-    /\b(?:UNKNOWN|UNK|NONE|NULL|VACANT|NOT AVAILABLE|UNDETERMINED|TBA|UNASSIGNED|UNNAMED|TBD|UNAVAILABLE|NOT ASSIGNED|NO ADDRESS|LOT|TRACT|BOX|UNIT|APT|MULTIPLE)\b/.test(
+    !/[A-Z]{2}/.test(street_name) ||
+    /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(street_name) ||
+    // Without a house number a leading digit must be a numbered street.
+    (!street_number && /^\d+(?!\d*(?:ST|ND|RD|TH)\b)/.test(street_name)) ||
+    /\b(?:UNKNOWN|UNK|NONE|NULL|VACANT|NOT AVAILABLE|UNDETERMINED|TBA|UNASSIGNED|UNNAMED|TBD|UNAVAILABLE|NOT ASSIGNED|NO ADDRESS|LOT|TRACT|BOX \d+|UNIT|APT|MULTIPLE)\b/.test(
       street_name,
     ) ||
     /^(?:UNKNOWN|NONE|NULL|TBD)$/.test(unit?.[1])
@@ -171,9 +230,8 @@ async function mapPreparedRecord({
   const legalUnit = norm(p.LegalDescription).match(
     /^UNIT #?([A-Z0-9-]+)\b/,
   )?.[1]
-  if (legalUnit && a.unit_identifier && legalUnit !== a.unit_identifier)
-    throw Error('Conflicting parcel unit')
-  if (legalUnit) a.unit_identifier = legalUnit
+  // The legal description names the unit of the plan, such as UNIT 516-B for "Unit 516".
+  if (legalUnit) a.unit_identifier ??= legalUnit
   if (
     /^RESIDENTIAL/.test(p.LandUseDesc) &&
     /^(?:MULTIPLE|VARIOUS)\b/.test(norm(p.LegalDescription))
@@ -259,7 +317,7 @@ async function mapPreparedRecord({
     throw Error('Conflicting parcel transfer')
   if (new Set(history.map((r) => r.OBJECTID)).size !== history.length)
     throw Error('Repeated York deed row')
-  if (!history.length) throw Error('No York transfers')
+  if (!history.length) throw noTransfer
   const primary =
     history.find(
       (r) => r.Book === p.TransferBook && r.Page === p.TransferPage,
@@ -290,6 +348,7 @@ async function mapPreparedRecord({
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
+const noTransfer = Symbol("noTransfer")
 
 
 export async function handler(context) {
@@ -315,6 +374,7 @@ export async function handler(context) {
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
     })
   } catch (error) {
+    if (error === noTransfer) return context.skip('NO_QUALIFYING_SALE')
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
     throw error
   }

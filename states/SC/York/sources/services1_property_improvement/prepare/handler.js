@@ -43,6 +43,7 @@ function key(row) {
     throw Error('Invalid approved permit')
   return {
     object_id: String(row.OBJECTID),
+    // Some approvals have no number yet ("TBD"). OBJECTID selects them.
     // Do not put malformed text in the selector or interpolate it into a query.
     permit_number:
       typeof row.PermitNumber === 'string' &&
@@ -72,7 +73,6 @@ export async function list({ from, to, params, tools }) {
     end +
     "' AND STATUS LIKE 'APPROVED%'"
   const keys = []
-  const gaps = []
   let cursor = 0
   for (;;) {
     const { rows, more } = await query(
@@ -89,14 +89,9 @@ export async function list({ from, to, params, tools }) {
       const record = key(row)
       if (record.approved < from || record.approved > to)
         throw Error('Inconsistent York approval date')
-      if (record.permit_number === null)
-        gaps.push(
-          'Missing or unsupported permit number at York OBJECTID ' +
-            record.object_id,
-        )
       keys.push(record)
     }
-    if (!more) return { rows: keys, listed_count: keys.length, gaps }
+    if (!more) return { rows: keys, listed_count: keys.length }
   }
 }
 export async function fetch({ input, params, tools }) {
