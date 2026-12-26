@@ -13,7 +13,7 @@ function parseAddress(line, city, postal) {
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '').replace(/\s+/g, ' ')
   street = street.replace(/, ?LOT# ?[A-Z0-9-]+$/, '') // The lot of a subdivision is not a unit.
-  const secondary = /^(.+?), ?(?:APT|UNIT|STE)# ?([A-Z0-9-]+(?: ?[,/&] ?[A-Z0-9-]+)*)$/.exec(street) ?? // also a list, as printed: APT# 4,5,6
+  const secondary = /^(.+?), ?(?:APT|UNIT|STE)# ?([A-Z0-9-]+(?: ?[,/&] ?(?:[A-Z]?\d[A-Z0-9-]*|[A-Z]))*)$/.exec(street) ?? // also a list, as printed: APT# 4,5,6
     /^(.*?),?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)$/.exec(street)
   let identifier = secondary?.[2] ?? null
   if (secondary) {

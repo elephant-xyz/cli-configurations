@@ -13,7 +13,7 @@ function parseAddress(line, city, postal) {
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '').replace(/\s+/g, ' ')
   street = street.replace(/, ?LOT# ?[A-Z0-9-]+$/, '') // The lot of a subdivision is not a unit.
-  const secondary = /^(.+?), ?(?:APT|UNIT|STE)# ?([A-Z0-9-]+(?: ?[,/&] ?[A-Z0-9-]+)*)$/.exec(street) ?? // also a list, as printed: APT# 4,5,6
+  const secondary = /^(.+?), ?(?:APT|UNIT|STE)# ?([A-Z0-9-]+(?: ?[,/&] ?(?:[A-Z]?\d[A-Z0-9-]*|[A-Z]))*)$/.exec(street) ?? // also a list, as printed: APT# 4,5,6
     /^(.*?),?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)$/.exec(street)
   let identifier = secondary?.[2] ?? null
   if (secondary) {
@@ -147,7 +147,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (typeof record.Address !== 'string') return reject('INVALID_SITUS_ADDRESS')
   const rawAddress = record.Address.trim()
   if (!rawAddress) return reject('MISSING_SITUS_ADDRESS')
-  const parts = /^([^]*?)(?:(?:,\s*(?!CA\b)([^,#\d]+))?,\s*CA(?:\s+(\S+))?)?$/i.exec(rawAddress)
+  const parts = /^([^]*?)(?:(?:,(?!\s*(?:CA|APT|UNIT|STE|SUITE|SPACE|LOT|BLDG)\b)\s*([^,#\d]+))?,\s*CA(?:\s+(\S+))?)?$/i.exec(rawAddress)
   const site = parseAddress(parts[1], parts[2], parts[3])
   if (!site.street_name && !site.city_name && !site.postal_code) return reject('NO_LOCAL_ADDRESS')
 

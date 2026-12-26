@@ -155,7 +155,7 @@ for (const [name, permit] of Object.entries({
     const city_name = name === 'services1' ? 'SACRAMENTO' : null // the other two print no city
     for (const line of [
       '100 SAMPLE OAK WAY, BLDG#', '100 SAMPLE OAK WAY, BLDG# 14 UNITS', 'SAMPLE OAK', 'US HWY', 'UNKNOWN', '100 - 110 SAMPLE MALL, UNIT# 19',
-      '100 SAMPLE OAK WAY, APT# 4, 200 OTHER ST', '100 COUNTY RD 19', '100 AVE 26', '100 SAMPLE OAK WAY 95815', '100 SAMPLE OAK WAY 958151234',
+      '100 SAMPLE OAK WAY, APT# 4, 200 OTHER ST', '100 SAMPLE OAK WAY, APT# 4, FOLSOM', '100 COUNTY RD 19', '100 AVE 26', '100 SAMPLE OAK WAY 95815', '100 SAMPLE OAK WAY 958151234',
     ]) assert.deepEqual((await permit(line)).files?.normalized_address, { ...local, city_name }, line)
     for (const line of ['E ST', 'SAMPLE OAK WAY']) assert.equal((await permit(line)).files.normalized_address.street_number, null)
     assert.equal((await permit('E ST')).files.normalized_address.street_name, 'E')
@@ -168,6 +168,7 @@ test('Sacramento permits services1: an address without a city or ZIP', async () 
   for (const [place, city_name, postal_code] of [
     ['', null, null], [', CA', null, null], [', SACRAMENTO, CA', 'SACRAMENTO', null], [', SACRAMENTO, CA 0', 'SACRAMENTO', null], [', SACRAMENTO, CA N/A', 'SACRAMENTO', null], [', CARMICHAEL, CA 95608', 'CARMICHAEL', '95608'],
   ]) assert.deepEqual((await services1('100 Sample Oak WAY', place)).files?.normalized_address, { ...sample, city_name, postal_code }, place)
+  assert.deepEqual((await services1('100 Sample Oak WAY', ', UNIT A, CA')).files.normalized_address, { ...sample, unit_identifier: 'A', city_name: null, postal_code: null })
   for (const unit of ['4,5,6', '19'])
     assert.equal((await services1('100 SAMPLE OAK WAY, APT# ' + unit, ', CA 95814')).files.normalized_address.unit_identifier, unit)
   assert.equal((await services1('', '')).reason, 'MISSING_SITUS_ADDRESS')
