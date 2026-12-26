@@ -20,24 +20,26 @@ const street = (value) =>
       })[word]
   )
 
-function address(line, city, zip, county, unit = null) {
+function address(number, line, city, zip, county, unit = null) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord;
   const words = street(line).split(' ')
-  const number = words.shift()
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
   const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // TCAD prints "E 38 ST" for East 38th Street.
+  const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
+  if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/^[1-9]\d*(?: ?[A-Z])?(?: 1\/2)?$/.test(number ?? '1') ||
     !words.length ||
-    !/[A-Z]/.test(words.join(' ')) ||
+    (!numbered && !/[A-Z]/.test(words.join(' '))) ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
       clean(line + ' ' + (city ?? ''))
     ) ||
     (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
-    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    (zip != null && !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip)) ||
     /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw invalidSourceRecord;
@@ -52,23 +54,38 @@ function address(line, city, zip, county, unit = null) {
     city_name: clean(city) || null,
     state_code: 'TX',
     country_code: 'US',
-    postal_code: zip.slice(0, 5),
-    plus_four_postal_code: zip.slice(6) || null,
+    postal_code: zip?.slice(0, 5) ?? null,
+    plus_four_postal_code: zip?.slice(6) || null,
     ...(county ? { county_name: county } : {}),
   }
 }
 
+// Words that no person's name has here. They are looked for in the whole party, before it is split.
+// A missing owner is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|FOR|AT|BY|THE|TRUST|TRUSTEES?|TURSTEE|TTEE|TR|LIVING|REVOC(?:ABLE)?|FAMILY|ESTATES?|EST|EXEC(?:UTOR|UTRIX)?|ADMIN(?:ISTRATOR)?|HEIRS|WIFE|HUSBAND|SPOUSE|LIFE|LE|ET|ETAL|ETUX|UX|VIR|CUSTODIAN|GUARDIAN|[AFN]\/?KA|DBA|MRS?|COUNTY|CITY|TOWN|VILLAGE|TOWNSHIP|MUNICIPAL|STATES?|TEXAS|USA|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DIV|DISTRICT|DIST|COMMISSION|COMMISSIONERS?|SECRETARY|ADMINISTRATION|BUREAU|AGENCY|OFFICE|VETERANS|AFFAIRS|FEMA|HUD|FDIC|BOARD|SCHOOLS?|ISD|MUD|WCID|LID|HOUSING|URBAN|RURAL|WATER|UTILIT(?:Y|IES)|POWER|ELECTRIC|ENERGY|OIL|GAS|PIPELINE|FEDERAL|FED|NATIONAL|NATL|AMERICA|AMERICAN|INTERNATIONAL|FANNIE|FREDDIE|RCVR|RECVR|RECEIVER|ASSOC|ASSN|ASSOCIAT(?:ION|ES?)|ASSOCIATI|MORTGAGE|MTG|SAVINGS|SVGS|LOANS?|LENDING|CREDIT|FINANC(?:E|IAL)|FUND(?:ING)?|INSURANCE|ASSURANCE|ANNUITY|CORPORATION|CORPORAT|CORP|COMPAN(?:Y|IES)|COMP|CO|INC|INCORPORATED|LLC|LTD|LIMITED?|LLP|LP|PLLC|GP|JV|[A-Z]*BANK|BK|FSB|SSB|NA|REAL|LAND|RANCH|LEAS(?:E|ING)|HOMES?|HOMEBUILDERS|HOMEOWNERS|COMMUNITY|CIVIC|UNION|LOCAL|CAMP|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS?)|HOLDINGS?|ASSETS?|ACQUISITIONS?|CAPITAL|INTERESTS|PARTNERS(?:HIP)?|PARTNERSH|GROUP|VENTURES?|VENT|ENTERPRISES?|DEVELOP(?:MENTS?|ERS?)|BUILD(?:ERS?|INGS?)|CONSTRUCTION|CONTRACT(?:ORS?|ING)|DRILLING|EQUIPMENT|SUPPLY|INDUSTR(?:Y|IES|IAL)|MARINE|MOTORS|SYSTEMS?|TECHNOLOG(?:Y|IES)|MANAGEMENT|MGMT|SERVICES?|SVCS?|SOLUTIONS|RELOCATION|MOBILITY|CHURCH|IGLESIA|TEMPLE|TEMPLO|ASSEMBLY|BAPTIST|METHODIST|LUTHERAN|PRESBYTERIAN|CATHOLIC|DIOCESE|FELLOWSHIP|MISSIONARY|REV|MINISTR(?:Y|IES)|MOSQUE|ISLAMIC|SOCIETY|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|ACADEMY|HOSPITAL|HEALTH|MEDICAL|CLINIC|CENTER|CENTRE|PLAZA|APARTMENTS?|TOWNHOMES|TOWNHOUSES|CONDOMINIUMS?|HOA|POA|RAILROAD|RAILWAY|RR|RESOURCES|TRADING|DESIGNS?|STORES?|GROCERY|OUTLET|FACTORY|PROJECT|MARKET|RESTAURANTS?|FITNESS|COVERS|ONE|TWO|THREE|FOUR|FIVE|SIX|UNKNOWN|CONFIDENTIAL|REDACTED)\b/
+const companyEnd = /\b(?:LLC|LTD|LP|INC|CORP|CORPORATION|MORTGAGE)\.?$/
+// Governments, trustees, estates, receivers and savings associations are no ordinary companies.
+const notCompany =
+  /\b(?:(?:CITY|COUNTY|STATE|TOWN|VILLAGE|ESTATE|EST) OF|LIFE ESTATE|UNITED STATES|DEPARTMENT|DEPT|AUTHORITY|SECRETARY|DISTRICT|DIST|ISD|TRUST|TRUSTEES?|TTEE|FDIC|RCVR|RECVR|RECEIVER|SAVINGS|SVGS|S&L|DBA|AS|ET|ETAL|ATTN|UNKNOWN|CONFIDENTIAL|REDACTED)\b|[/(%]|\b(?:LLC|LTD)[A-Z0-9]/
+
+// The companies of a party, or none when it is unclear where one ends. Each side of an "&" needs its own suffix.
+function companies(name) {
+  // "K & K CONSTRUCTION INC" is one name.
+  const parts = /^[A-Z](?: [A-Z])* & [^&]+$/.test(name) ? [name] : name.split(' & ')
+  const clear = !notCompany.test(name) && parts.every((part) => {
+    const [body, ...more] = part.split(/\b(?=(?:LLC|LTD|LP|INC|CORP|CORPORATION)\b)/)
+    return companyEnd.test(part) && more.length < 2 && !/,/.test(body.replace(/, ?$/, ''))
+  })
+  return clear ? parts : []
+}
+
 function person(raw, surnameFirst) {
-  const parts = clean(raw).split(' ')
-  if (
-    parts.length < 2 ||
-    parts.length > 4 ||
-    parts.some((x) => !/^[A-Z]+$/.test(x)) ||
-    /\b(?:INC|LLC|TRUST|BANK|LTD|COMPANY|MORTGAGE|CORP|UNKNOWN|CONFIDENTIAL|ET AL|JR|SR|III|II|LP|AND)\b/.test(
-      clean(raw)
-    )
-  )
-    return null
+  const parts = raw.split(' ')
+  if (parts.length < 2 || parts.length > 4 || parts.some((x) => !/^[A-Z]+$/.test(x)) ||
+      /\b(?:JR|SR|II|III|IV|L ?P|L ?C|P ?C|N ?A)\b/.test(raw) ||
+      // "DE LA CRUZ MARIA": it is not clear where the surname ends.
+      (surnameFirst && /^(?:DEL?|DELA|LAS?|LOS|EL|AL|VAN|VON|DER|DEN|DA|DI|DOS|DU|SAN|SANTA|SAINT|ST|MC|MAC|O)$/.test(parts[0]))) return null
   const title = (x) => x[0] + x.slice(1).toLowerCase()
   const last = surnameFirst ? parts.shift() : parts.pop()
   return {
@@ -81,6 +98,56 @@ function person(raw, surnameFirst) {
     us_citizenship_status: null,
     veteran_status: null,
   }
+}
+
+// The people and companies of one party, as [type, value]. `more` is the second name line of the roll: it names the
+// next owner when the first line ends in "&". A care-of line or a unit says nothing about the owner.
+// `sure` tells whether the first and the second person's name order is certain.
+function parties(label, more, cut = false, sure = () => true) {
+  const second = /^(?:%|C\/O|ATTN|APT|UNIT|STE)/.test(clean(more)) ? '' : clean(more)
+  const joined = [clean(label), second].filter(Boolean).join(' ').replace(/\s*&$/, '')
+  if (/\b(?:LLC|INC|CORP|LTD|LP|CORPORATION)\b|\bMORTGAGE$/.test(joined))
+    return companies(joined).map((name) => ['company', { name, sunbiz_document_number: null }])
+  if (!joined || notPerson.test(joined)) return []
+  const [primary, ...others] = joined.split(' & ')
+  if (others.length > 1) return []
+  // Deed parties are cut to 30 characters: the last name can be incomplete.
+  const found = (cut && !others.length) || !sure(primary, 0) ? [] : [person(primary, true)]
+  // The second person can lack a surname, or have it first. Only "MARY T SAMPLE" is clear.
+  if (!cut && /^[A-Z]+ [A-Z] [A-Z]{2,}$/.test(others[0] ?? '') && sure(others[0], 1)) found.push(person(others[0], false))
+  return found.filter(Boolean).map((value) => ['person', value])
+}
+
+// The name after the lot, without a closing note such as "(1-D-1)". What still describes land is no name.
+const noName = /^[^A-Z0-9]|[#*+%]|\/\/|\([^)]{3,}|\)\)|\d ?(?:FT|AC|ACR|SQ)\b|\bMH \S*\d|\b(?:LO?TS?|BL|BLKS?|BLOCK|OLT|DIV|DIVISION|ABS|PLUS|ADJ|TITLE|RSB|COMMON AREA|OPEN SPACE|RESUB OF \d+)\b/
+function subdivisionOf(legal) {
+  const name = /^LOT \S+ (?:(?:BLK|BLOCK) \S+ )?(?:OLT \S+ DIV \S+ )?(.+?)(?: \([^()]*\)| \[[^\]]*\])*$/.exec(legal)?.[1]
+  return name && !noName.test(name) ? name : null
+}
+// The county's lot field can name several lots, a part of one, or an old number. The legal description decides: lot,
+// block and subdivision are published only when it names exactly one whole lot, tract or reserve and the fields agree.
+// Otherwise they stay empty, and the legal description keeps the facts.
+const designation = "((?!(?:OF|AT|IN|NO|ON|TO|PH)\\b)[A-Z]{1,2}|([A-Z])\\2\\2|(?=[A-Z-]*\\d)[A-Z0-9-]+)(?![\\w/'%-]|\\.\\d)"
+const lotNames = new RegExp('\\b(?:LO?TS?|TRACTS?|TRT?S?|RES) (?:# ?)?' + designation + '|\\bRESERVE ([A-Z](?:-?\\d+)?)(?![\\w-])', 'g')
+const blockNames = new RegExp('\\b(?:BLOCKS?|BLKS?|BKS?|BL) (?:# ?)?' + designation, 'g')
+// "LOT 4, 5-A" goes on with another lot, "TR 17, 3.3200 ACRES" does not.
+const another = /^ ?(?:,|&|;|\/|AND\b|THRU\b|TO\b) ?(?:[A-Z]|(?=[A-Z-]*\d)[A-Z0-9-]+)(?![\w'%-]|\.\d| ?(?:X|AC|ACR|ACRES?|FT|SQ|SQFT|FEET)\b)/
+const partial = new RegExp("\\*|\\b(?:PTS?(?! \\d)|PARTS?|PORTIONS?|LESS|EXC|EXCEPT|SAVE|UND|SPLIT|FOR (?:AG|TIM(?:BER)?)|OF (?:LO?TS?|TR(?:AC)?TS?)|[NSEW] ?1?\\/2)\\b" +
+  // "W 50FT LOT 12"
+  "|\\d ?(?:FT|AC|ACR|ACRES?|'|%)(?![A-Z]).*\\b(?:LO?TS?|TR(?:AC)?TS?)\\b")
+function legalLot(legalText, lotField, blockField) {
+  const legal = clean(legalText)
+  const only = (names) => {
+    const [found, ...others] = legal.matchAll(names)
+    const name = found?.[1] ?? found?.[3]
+    const range = /^(\d+)-(\d+)$/.exec(name)
+    return !name || others.length || another.test(legal.slice(found.index + found[0].length)) || (range && +range[1] < +range[2]) ? null : name
+  }
+  const plain = (text) => clean(text).replace(/^RES(?:ERVE)? /, '').replace(/(\d)-(?=[A-Z])|([A-Z])-(?=\d)/g, '$1$2')
+  const agrees = (names, field) => !clean(field) || plain(only(names)) === plain(field)
+  if (partial.test(legal) || !only(lotNames) || !agrees(lotNames, lotField) || !agrees(blockNames, blockField))
+    return { lot: null, block: null, subdivision: null }
+  return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: subdivisionOf(legal) }
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -172,25 +239,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // Some TCAD situs records have no city. Keep it null even when the mailing city is populated.
-  const situs = address(site.streetPrimary, site.city, site.zip, 'Travis', unit)
+  const situs = address(clean(site.streetNum), [site.streetPrefix, site.streetName, site.streetSuffix].filter(Boolean).join(' '), site.city, site.zip, 'Travis', unit)
   await writeJson('normalized_address', situs)
   await evidence('roll', 'normalized_address')
   await writeJson('parcel', { parcel_identifier: id })
   await evidence('roll', 'parcel')
+  const { subdivision, ...position } = legalLot(site.legalDescription, site.lot, site.block)
   const property = {
     parcel_identifier: id,
     property_type: unit ? 'Unit' : 'LandParcel',
     property_legal_description_text: site.legalDescription || null,
     zoning: site.zoning || null,
-    subdivision:
-      site.legalDescription?.match(/^LOT \S+ (?:BLK \S+ )?(?:OLT \S+ DIV \S+ )?(.+)$/)?.[1] ?? null,
+    subdivision,
   }
   await writeJson('property', property)
   await evidence('roll', 'property')
   await link('property_has_address', 'property', 'normalized_address')
   const location = {
-    block: site.block || null,
-    lot: site.lot || null,
+    ...position,
     township: null,
     range: null,
     section: null,
@@ -225,6 +291,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   // Appraised and market values are distinct from tax levies or payments.
   for (const row of years) {
+    // The district corrected some old years with a negative value. The lexicon refuses it, so leave that year out.
+    if ([row.landValue, row.improvementValue, row.marketValue, row.appraisedValue].some((value) => value < 0)) continue
     const key = 'tax_' + row.pYear
     if (
       !/^\d{4}$/.test(row.pYear) ||
@@ -256,31 +324,56 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     (site.deedDt && !deeds.some((d) => d.deedDt === site.deedDt))
   )
     throw invalidSourceRecord;
-  const parties = new Map()
-  async function party(raw, surnameFirst = true) {
-    const name = clean(raw).replace(/\s*&$/, '')
-    const company = /\b(?:LLC|INC|CORP|LTD|LP|MORTGAGE|CORPORATION)$/.test(name)
-    const value = company ? { name, sunbiz_document_number: null } : person(name, surnameFirst)
-    if (!value) return null
-    const signature = JSON.stringify(value)
-    if (!parties.has(signature)) {
-      const type = company ? 'company' : 'person'
-      const key = type + '_' + parties.size
-      await writeJson(key, value)
-      parties.set(signature, { key, type })
+  // The roll writes its first owner surname first, but the second owner given name first, and an owner can move from one
+  // place to the other. A deed prints either order, and leaves out that an owner is a trustee.
+  const lines = roll.results.map((x) => [clean(x.name), clean(x.nameSecondary)])
+  const first = (line) => line.split(' & ')[0].replace(/ &$/, '')
+  const seconds = new Set(lines.flatMap(([name, more]) => [more, ...name.split(' & ').slice(1)]))
+  const qualified = new Set(
+    lines.filter(([name, more]) => !parties(name, more).length && !parties(more).some(([type]) => type === 'company')).flatMap(([name]) => [name, first(name)]),
+  )
+  const owned = new Set(lines.filter(([name, more]) => parties(name, more)[0]?.[0] === 'person').map(([name]) => first(name)))
+  const initialLast = /^[A-Z]{2,}(?: [A-Z]{2,})?(?: [A-Z]){1,2}$/
+  const surname = (name) => name.split(' ')[0]
+  const ordered = (name) =>
+    !seconds.has(name) &&
+    !/^[A-Z]+ [A-Z] [A-Z]{2,}$/.test(name) &&
+    (initialLast.test(name) || ![...owned].some((other) => other !== name && surname(other) === name.split(' ').at(-1)))
+  const onRoll = (name, place) => place === 1 || ordered(name)
+  const onDeed = (name, place) =>
+    place === 1 ? seconds.has(name) : ordered(name) && !qualified.has(name) && (owned.has(name) || initialLast.test(name))
+  const known = new Map()
+  async function write(found) {
+    const actors = []
+    for (const [type, value] of found) {
+      const signature = JSON.stringify(value)
+      if (!known.has(signature)) {
+        const key = type + '_' + known.size
+        await writeJson(key, value)
+        known.set(signature, { key, type })
+      }
+      actors.push(known.get(signature))
     }
-    return parties.get(signature)
+    return actors
   }
-  const owners = [await party(site.name), await party(site.nameSecondary, false)].filter(Boolean)
-  const mail =
+  const owners = [...new Set(await write(parties(site.name, site.nameSecondary, false, onRoll)))]
+  const delivery = /^(\d\S*) (.+)$/.exec(clean(site.addrDeliveryLine))
+  let mail =
     site.addrState === 'TX' &&
     !site.addrUnitDesignator &&
-    /^\d+ /.test(site.addrDeliveryLine) &&
+    delivery &&
     site.addrCity &&
     site.addrZip &&
     owners.length
   if (mail) {
-    await writeJson('normalized_address_mail', address(site.addrDeliveryLine, site.addrCity, site.addrZip))
+    try { mail = address(delivery[1], delivery[2], site.addrCity, site.addrZip) }
+    catch (error) {
+      if (error !== invalidSourceRecord) throw error
+      mail = null // An unclear mailing address is left out.
+    }
+  }
+  if (mail) {
+    await writeJson('normalized_address_mail', mail)
     await evidence('roll', 'normalized_address', 'normalized_address_mail')
   }
   for (const owner of owners) {
@@ -295,11 +388,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'SUBSTITUTE TRUSTEE DEED': "Trustee's Deed",
     'TRUSTEE DEED': "Trustee's Deed",
     'QUITCLAIM DEED': 'Quitclaim Deed',
+    'QUIT CLAIM DEED': 'Quitclaim Deed',
+    // Texas law counts an executor among the personal representatives of an estate.
+    'EXECUTOR DEED': 'Personal Representative Deed',
     'GIFT DEED': 'Gift Deed',
   }
-  // Listing, divorce and miscellaneous entries alone do not establish a conveyance.
+  // Listing, divorce and miscellaneous entries alone do not establish a conveyance. A correction repeats an
+  // earlier deed; a partition or an assumption of a loan has no exact type here. A deleted or voided deed transferred nothing.
   const transfers = deeds
-    .filter((d) => types[clean(d.deedDescription)] && d.deedDt)
+    .filter((d) => types[clean(d.deedDescription)] && d.deedDt && !/DELET|VOID/i.test(d.deedType))
     .sort((a, b) => b.deedDt.localeCompare(a.deedDt))
   if (!transfers.length) throw invalidSourceRecord;
   for (const [index, d] of transfers.entries()) {
@@ -333,15 +430,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await evidence('deeds', 'deed', deed)
     const participants = new Set()
     const actors = []
-    for (const raw of [d.buyer, d.seller]) {
-      const [primary, other] = clean(raw).split(' & ')
-      actors.push(await party(primary))
-      // Secondary names can omit their surname. Keep only complete
-      // given, middle and family names in this unstructured field.
-      if (other?.split(' ').length === 3) actors.push(await party(other, false))
-    }
+    for (const raw of [d.buyer, d.seller])
+      if (!qualified.has(clean(raw))) actors.push(...await write(parties(raw, '', clean(raw).length >= 30, onDeed)))
     for (const actor of actors) {
-      if (!actor || participants.has(actor.key)) continue
+      if (participants.has(actor.key)) continue
       participants.add(actor.key)
       await link('sales_history_has_' + actor.type, key, actor.key)
       if (!cited.has(actor.key)) await evidence('deeds', actor.type, actor.key)

@@ -20,24 +20,26 @@ const street = (value) =>
       })[word]
   )
 
-function address(line, city, zip, county, unit = null) {
+function address(number, line, city, zip, county, unit = null) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord;
   const words = street(line).split(' ')
-  const number = words.shift()
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
   const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // TCAD prints "E 38 ST" for East 38th Street.
+  const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
+  if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/^[1-9]\d*(?: ?[A-Z])?(?: 1\/2)?$/.test(number ?? '1') ||
     !words.length ||
-    !/[A-Z]/.test(words.join(' ')) ||
+    (!numbered && !/[A-Z]/.test(words.join(' '))) ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
       clean(line + ' ' + (city ?? ''))
     ) ||
     (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
-    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    (zip != null && !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip)) ||
     /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw invalidSourceRecord;
@@ -52,10 +54,42 @@ function address(line, city, zip, county, unit = null) {
     city_name: clean(city) || null,
     state_code: 'TX',
     country_code: 'US',
-    postal_code: zip.slice(0, 5),
-    plus_four_postal_code: zip.slice(6) || null,
+    postal_code: zip?.slice(0, 5) ?? null,
+    plus_four_postal_code: zip?.slice(6) || null,
     ...(county ? { county_name: county } : {}),
   }
+}
+
+// The name after the lot, without a closing note such as "(1-D-1)". What still describes land is no name.
+const noName = /^[^A-Z0-9]|[#*+%]|\/\/|\([^)]{3,}|\)\)|\d ?(?:FT|AC|ACR|SQ)\b|\bMH \S*\d|\b(?:LO?TS?|BL|BLKS?|BLOCK|OLT|DIV|DIVISION|ABS|PLUS|ADJ|TITLE|RSB|COMMON AREA|OPEN SPACE|RESUB OF \d+)\b/
+function subdivisionOf(legal) {
+  const name = /^LOT \S+ (?:(?:BLK|BLOCK) \S+ )?(?:OLT \S+ DIV \S+ )?(.+?)(?: \([^()]*\)| \[[^\]]*\])*$/.exec(legal)?.[1]
+  return name && !noName.test(name) ? name : null
+}
+// The county's lot field can name several lots, a part of one, or an old number. The legal description decides: lot,
+// block and subdivision are published only when it names exactly one whole lot, tract or reserve and the fields agree.
+// Otherwise they stay empty, and the legal description keeps the facts.
+const designation = "((?!(?:OF|AT|IN|NO|ON|TO|PH)\\b)[A-Z]{1,2}|([A-Z])\\2\\2|(?=[A-Z-]*\\d)[A-Z0-9-]+)(?![\\w/'%-]|\\.\\d)"
+const lotNames = new RegExp('\\b(?:LO?TS?|TRACTS?|TRT?S?|RES) (?:# ?)?' + designation + '|\\bRESERVE ([A-Z](?:-?\\d+)?)(?![\\w-])', 'g')
+const blockNames = new RegExp('\\b(?:BLOCKS?|BLKS?|BKS?|BL) (?:# ?)?' + designation, 'g')
+// "LOT 4, 5-A" goes on with another lot, "TR 17, 3.3200 ACRES" does not.
+const another = /^ ?(?:,|&|;|\/|AND\b|THRU\b|TO\b) ?(?:[A-Z]|(?=[A-Z-]*\d)[A-Z0-9-]+)(?![\w'%-]|\.\d| ?(?:X|AC|ACR|ACRES?|FT|SQ|SQFT|FEET)\b)/
+const partial = new RegExp("\\*|\\b(?:PTS?(?! \\d)|PARTS?|PORTIONS?|LESS|EXC|EXCEPT|SAVE|UND|SPLIT|FOR (?:AG|TIM(?:BER)?)|OF (?:LO?TS?|TR(?:AC)?TS?)|[NSEW] ?1?\\/2)\\b" +
+  // "W 50FT LOT 12"
+  "|\\d ?(?:FT|AC|ACR|ACRES?|'|%)(?![A-Z]).*\\b(?:LO?TS?|TR(?:AC)?TS?)\\b")
+function legalLot(legalText, lotField, blockField) {
+  const legal = clean(legalText)
+  const only = (names) => {
+    const [found, ...others] = legal.matchAll(names)
+    const name = found?.[1] ?? found?.[3]
+    const range = /^(\d+)-(\d+)$/.exec(name)
+    return !name || others.length || another.test(legal.slice(found.index + found[0].length)) || (range && +range[1] < +range[2]) ? null : name
+  }
+  const plain = (text) => clean(text).replace(/^RES(?:ERVE)? /, '').replace(/(\d)-(?=[A-Z])|([A-Z])-(?=\d)/g, '$1$2')
+  const agrees = (names, field) => !clean(field) || plain(only(names)) === plain(field)
+  if (partial.test(legal) || !only(lotNames) || !agrees(lotNames, lotField) || !agrees(blockNames, blockField))
+    return { lot: null, block: null, subdivision: null }
+  return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: subdivisionOf(legal) }
 }
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
@@ -147,23 +181,22 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // Some TCAD situs records have no city. Keep it null even when the mailing city is populated.
-  const situs = address(site.streetPrimary, site.city, site.zip, 'Travis', unit)
+  const situs = address(clean(site.streetNum), [site.streetPrefix, site.streetName, site.streetSuffix].filter(Boolean).join(' '), site.city, site.zip, 'Travis', unit)
   await writeJson('normalized_address', situs)
   await evidence('roll', 'normalized_address')
+  const { subdivision, ...position } = legalLot(site.legalDescription, site.lot, site.block)
   const property = {
     parcel_identifier: id,
     property_type: unit ? 'Unit' : 'LandParcel',
     property_legal_description_text: site.legalDescription || null,
     zoning: site.zoning || null,
-    subdivision:
-      site.legalDescription?.match(/^LOT \S+ (?:BLK \S+ )?(?:OLT \S+ DIV \S+ )?(.+)$/)?.[1] ?? null,
+    subdivision,
   }
   await writeJson('property', property)
   await evidence('roll', 'property')
   await link('property_has_address', 'property', 'normalized_address')
   const location = {
-    block: site.block || null,
-    lot: site.lot || null,
+    ...position,
     township: null,
     range: null,
     section: null,
@@ -193,11 +226,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'SUBSTITUTE TRUSTEE DEED': "Trustee's Deed",
     'TRUSTEE DEED': "Trustee's Deed",
     'QUITCLAIM DEED': 'Quitclaim Deed',
+    'QUIT CLAIM DEED': 'Quitclaim Deed',
+    // Texas law counts an executor among the personal representatives of an estate.
+    'EXECUTOR DEED': 'Personal Representative Deed',
     'GIFT DEED': 'Gift Deed',
   }
-  // Listing, divorce and miscellaneous entries alone do not establish a conveyance.
+  // Listing, divorce and miscellaneous entries alone do not establish a conveyance. A correction repeats an
+  // earlier deed; a partition or an assumption of a loan has no exact type here. A deleted or voided deed transferred nothing.
   const transfers = deeds
-    .filter((d) => types[clean(d.deedDescription)] && d.deedDt)
+    .filter((d) => types[clean(d.deedDescription)] && d.deedDt && !/DELET|VOID/i.test(d.deedType))
     .sort((a, b) => b.deedDt.localeCompare(a.deedDt))
   if (!transfers.length) throw noPublishedTransfer;
   for (const [index, d] of transfers.entries()) {

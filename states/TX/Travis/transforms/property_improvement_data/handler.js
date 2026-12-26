@@ -9,6 +9,8 @@ const fields = [
   'housing_units', 'number_of_floors', 'total_new_add_sqft', 'contractor_trade',
   'contractor_company_name', 'link',
 ]
+// The source leaves the description out when it holds a telephone number or an email address.
+const withoutDescription = fields.filter((name) => name !== 'description')
 function safePermit(row) {
   const contact = /[^\s@]+@[^\s@]+|(?:^|\D)(?:\+?1[ .-]*)?(?:\(\d{3}\)|\d{3})[ .-]*\d{3}[ .-]*\d{4}(?!\d)|\b\d{3}[-. ]\d{4}\b|\b(?:tel|mailto):/i
   return Object.keys(row).every((key) => {
@@ -21,6 +23,8 @@ function safePermit(row) {
       )
     if (value == null) return true
     if (typeof value !== 'string') return false
+    // A legal description has acres and lot numbers that look like a telephone number ("212.0789 AC").
+    if (key === 'legal_description') return !/@|\b(?:tel|mailto):/i.test(value)
     return ['project_id', 'tcad_id', 'permit_number'].includes(key) || !contact.test(value)
   })
 }
@@ -46,24 +50,26 @@ const street = (value) =>
       })[word]
   )
 
-function address(line, city, zip, county, unit = null) {
+function address(number, line, city, zip, county, unit = null) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord;
   const words = street(line).split(' ')
-  const number = words.shift()
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
   const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // TCAD prints "E 38 ST" for East 38th Street.
+  const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
+  if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/^[1-9]\d*(?: ?[A-Z])?(?: 1\/2)?$/.test(number ?? '1') ||
     !words.length ||
-    !/[A-Z]/.test(words.join(' ')) ||
+    (!numbered && !/[A-Z]/.test(words.join(' '))) ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
       clean(line + ' ' + (city ?? ''))
     ) ||
     (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
-    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    (zip != null && !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip)) ||
     /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw invalidSourceRecord;
@@ -78,8 +84,8 @@ function address(line, city, zip, county, unit = null) {
     city_name: clean(city) || null,
     state_code: 'TX',
     country_code: 'US',
-    postal_code: zip.slice(0, 5),
-    plus_four_postal_code: zip.slice(6) || null,
+    postal_code: zip?.slice(0, 5) ?? null,
+    plus_four_postal_code: zip?.slice(6) || null,
     ...(county ? { county_name: county } : {}),
   }
 }
@@ -96,6 +102,38 @@ function day(timestamp) {
   return timestamp.slice(0, 10)
 }
 
+// The name after the lot, without a closing note such as "(1-D-1)". What still describes land is no name.
+const noName = /^[^A-Z0-9]|[#*+%]|\/\/|\([^)]{3,}|\)\)|\d ?(?:FT|AC|ACR|SQ)\b|\bMH \S*\d|\b(?:LO?TS?|BL|BLKS?|BLOCK|OLT|DIV|DIVISION|ABS|PLUS|ADJ|TITLE|RSB|COMMON AREA|OPEN SPACE|RESUB OF \d+)\b/
+function subdivisionOf(legal) {
+  const name = /^LOT \S+ (?:(?:BLK|BLOCK) \S+ )?(?:OLT \S+ DIV \S+ )?(.+?)(?: \([^()]*\)| \[[^\]]*\])*$/.exec(legal)?.[1]
+  return name && !noName.test(name) ? name : null
+}
+// The county's lot field can name several lots, a part of one, or an old number. The legal description decides: lot,
+// block and subdivision are published only when it names exactly one whole lot, tract or reserve and the fields agree.
+// Otherwise they stay empty, and the legal description keeps the facts.
+const designation = "((?!(?:OF|AT|IN|NO|ON|TO|PH)\\b)[A-Z]{1,2}|([A-Z])\\2\\2|(?=[A-Z-]*\\d)[A-Z0-9-]+)(?![\\w/'%-]|\\.\\d)"
+const lotNames = new RegExp('\\b(?:LO?TS?|TRACTS?|TRT?S?|RES) (?:# ?)?' + designation + '|\\bRESERVE ([A-Z](?:-?\\d+)?)(?![\\w-])', 'g')
+const blockNames = new RegExp('\\b(?:BLOCKS?|BLKS?|BKS?|BL) (?:# ?)?' + designation, 'g')
+// "LOT 4, 5-A" goes on with another lot, "TR 17, 3.3200 ACRES" does not.
+const another = /^ ?(?:,|&|;|\/|AND\b|THRU\b|TO\b) ?(?:[A-Z]|(?=[A-Z-]*\d)[A-Z0-9-]+)(?![\w'%-]|\.\d| ?(?:X|AC|ACR|ACRES?|FT|SQ|SQFT|FEET)\b)/
+const partial = new RegExp("\\*|\\b(?:PTS?(?! \\d)|PARTS?|PORTIONS?|LESS|EXC|EXCEPT|SAVE|UND|SPLIT|FOR (?:AG|TIM(?:BER)?)|OF (?:LO?TS?|TR(?:AC)?TS?)|[NSEW] ?1?\\/2)\\b" +
+  // "W 50FT LOT 12"
+  "|\\d ?(?:FT|AC|ACR|ACRES?|'|%)(?![A-Z]).*\\b(?:LO?TS?|TR(?:AC)?TS?)\\b")
+function legalLot(legalText, lotField, blockField) {
+  const legal = clean(legalText)
+  const only = (names) => {
+    const [found, ...others] = legal.matchAll(names)
+    const name = found?.[1] ?? found?.[3]
+    const range = /^(\d+)-(\d+)$/.exec(name)
+    return !name || others.length || another.test(legal.slice(found.index + found[0].length)) || (range && +range[1] < +range[2]) ? null : name
+  }
+  const plain = (text) => clean(text).replace(/^RES(?:ERVE)? /, '').replace(/(\d)-(?=[A-Z])|([A-Z])-(?=\d)/g, '$1$2')
+  const agrees = (names, field) => !clean(field) || plain(only(names)) === plain(field)
+  if (partial.test(legal) || !only(lotNames) || !agrees(lotNames, lotField) || !agrees(blockNames, blockField))
+    return { lot: null, block: null, subdivision: null }
+  return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: subdivisionOf(legal) }
+}
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
@@ -110,7 +148,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       .join() !== '$select,issue_date,permit_number,project_id' ||
     !Array.isArray(query.$select) ||
     query.$select.length !== 1 ||
-    query.$select[0] !== fields.join(',')
+    ![fields, withoutDescription].some((names) => query.$select[0] === names.join(','))
   )
     throw invalidSourceRecord;
   const rows = JSON.parse(await readCapture('permit'))
@@ -132,32 +170,29 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     !/^(?!0{10}$|9{10}$)\d{10}$/.test(p.tcad_id)
   )
     throw invalidSourceRecord;
-  if (
-    !p.original_city ||
-    p.original_state !== 'TX' ||
-    !p.original_address1 ||
-    p.original_address2 ||
-    street(p.original_address1) !== street(p.permit_location)
-  )
-    throw invalidSourceRecord;
+  if (p.original_state !== 'TX' || !p.original_address1 || p.original_address2) throw invalidSourceRecord;
+  // Split "100 OAK DR BLDG 4 UNIT 12". Keep both qualifiers: unit numbers can repeat across buildings.
   const line = clean(p.original_address1)
-  // Keep both qualifiers. Unit numbers can repeat across buildings at a site.
-  const compound = line.match(/ (BLDG ([A-Z0-9-]+) UNIT ([A-Z0-9-]+))$/)
-  if (compound && compound.slice(2).some(v => /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/.test(v)))
-    throw invalidSourceRecord
-  const secondary = compound ?? line.match(/\s+(?:APT |UNIT |STE |SUITE |#\s*)([A-Z0-9-]+)$/)
-  const situs = address(
-    secondary ? line.slice(0, secondary.index) : line,
-    p.original_city,
-    p.original_zip,
-    'Travis',
-    secondary?.[1]
-  )
+  const [, number, name, bldg, bldgUnit, plain] =
+    /^(\d+[A-Z]?(?: 1\/2)?) (.+?)(?: (BLDG [A-Z0-9.-]+)(?: UNIT ([A-Z0-9-]+))?|\s+(?:APT |UNIT |STE |SUITE |#\s*)([A-Z0-9-]+))?$/.exec(line) ?? []
+  if (!number || [bldg?.slice(5), bldgUnit, plain].some(v => /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/.test(v)))
+    throw invalidSourceRecord;
+  // permit_location is typed by hand. It must hold the same number and street, sometimes behind a note.
+  // When it names another unit, the unit is unclear and is left out.
+  const words = (value) => ' ' + clean(value).replace(/[^A-Z0-9/]+|\/(?!2\b)/g, ' ')
+    .replace(/\bPARKWAY\b/g, 'PKWY').replace(/\b(?:DRIVE|LANE|STREET|ROAD|COURT|AVENUE|BOULEVARD|TRAIL)\b/g, street).trim() + ' '
+  const base = words(number + ' ' + name)
+  const location = words(p.permit_location || line)
+  if (!location.includes(base)) throw invalidSourceRecord;
+  const agrees = location.slice(location.indexOf(base) + base.length) === words(line).slice(base.length)
+  const unit = !agrees ? null : bldg ? [bldg, bldgUnit && 'UNIT ' + bldgUnit].filter(Boolean).join(' ') : plain ?? null
+  const situs = address(number, name, p.original_city || null, p.original_zip || null, 'Travis', unit)
   const issue = day(p.issue_date)
-  const applied = day(p.applieddate)
-  const closed = day(p.completed_date)
-  if ((applied && applied > issue) || (closed && closed < issue))
-    throw Error('Conflicting Austin permit dates')
+  let applied = day(p.applieddate)
+  let closed = day(p.completed_date)
+  // Leave out a date that contradicts the issue date.
+  if (applied > issue) applied = null
+  if (closed && closed < issue) closed = null
 
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const ref = 'source_http_request_permit'
@@ -173,9 +208,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('parcel', { parcel_identifier: p.tcad_id })
   const property = {
     parcel_identifier: p.tcad_id,
-    property_type: situs.unit_identifier ? 'Unit' : 'LandParcel',
+    property_type: !unit ? 'LandParcel' : bldg && !bldgUnit ? 'Building' : 'Unit',
     property_legal_description_text: p.legal_description || null,
-    subdivision: p.legal_description?.match(/^LOT \S+ (?:BLK \S+ )?(?:OLT \S+ DIV \S+ )?(.+)$/)?.[1] ?? null,
+    subdivision: legalLot(p.legal_description).subdivision,
   }
   if (['Residential', 'Commercial'].includes(p.permit_class_mapped))
     property.property_usage_type = p.permit_class_mapped
