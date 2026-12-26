@@ -29,17 +29,41 @@ const emptyStructure = `
 // The address rules of transforms/property_roll, for a street printed in one line.
 const suffixed =
   /^(.+) (ST|DR|CT|CIR|LN|AVE|BLVD|PKWY|HWY|RD|PL|WAY|TER|TRL|LOOP|RUN|CV|SQ|PT|PATH|TRCE|PASS|XING|WALK|LNDG|GLN|PLZ|ROW|BND|HOLW|PARK|BLF|PLN|BR|KY|HBR|LKS|CSWY|GRV|LK|RTE|VW|RDG|MDWS|ML|GDNS|COR|HTS|SHRS|TRAK|IS|VLG|GTWY|PNE|VIS|EST|BCH|TR|ALY|FWY)(?: (\S+))?$/
-// The lexicon's own rule for street_name: no direction words.
+// The lexicon's own rule for street_name: no direction words, except in AVENUE E.
 const lexiconStreet =
-  /^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*\b(?:E|N|S|W)$)/
+  /^(?:AVE(?:NUE)? )?[ENSW]$|^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*[^\w'](?:E|N|S|W)$)/
 // Notes VCPA types instead of a street, and what land without a number may lie on instead.
 const noStreet =
   /^$|^NO (?:ST(?:R?E+T|RESET)?|ROAD|SITUS|PHYSICAL ADDRESS)\b| - NO (?:ROAD|NAME)$|\bNOT AVAIL|^VACANT$|^MULTIPLE LOCATIONS$|^ALL (?:SUBDIVISION )?STREETS$|^RIGHT OF WAY$/
 const waterOrRail = /\bRETENTION AREA$|^LAKE \w+$|\b(?:LAKES?|RIVER|CANAL|RR)$/
-function address(r, propertyType) {
-  // (PAPER) marks a platted street that was never built.
-  const line = clean(r.PHY_ADDR1).toUpperCase().replace(' (PAPER)', '')
-  const labelled = / (?:(?:UNIT|UT|APT|STE|SUITE) |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(line)
+// What the source does not say clearly stays null. Only `validate` decides whether the rest is enough.
+function address(r) {
+  const placeholder =
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|NA|TBD|VACANT|NONE|NULL|NO ADDRESS|NO CITY|NOT (?:ASSIGNED|AVAILABLE|APPLICABLE)|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL|WITHHELD|PROTECTED)\b/
+  const city = clean(r.PHY_CITY).toUpperCase()
+  const zip = clean(r.PHY_ZIPCD)
+  const local = {
+    street_number: null,
+    street_name: null,
+    street_pre_directional_text: null,
+    street_post_directional_text: null,
+    street_suffix_type: null,
+    // COUNTY means outside any city.
+    city_name: /^(?!COUNTY$)[A-Z][A-Z '-]+$/.test(city) && !placeholder.test(city) ? city : null,
+    postal_code: /^3[2-4]\d{3}$/.test(zip) ? zip : null,
+    plus_four_postal_code: null,
+    state_code: 'FL',
+    county_name: 'Volusia',
+    country_code: 'US',
+    unit_identifier: null,
+    route_number: null,
+  }
+  // (PAPER) marks a platted street that was never built. A second house number may follow: 98 IVY LN & 90.
+  const line = clean(r.PHY_ADDR1)
+    .toUpperCase()
+    .replace(' (PAPER)', '')
+    .replace(/(?<=^\d.* [A-Z]+) & \d\S*$/, '')
+  const labelled = / (?:(?:UNIT|UT|APT|STE|SUITE) |# ?)([A-Z0-9]+(?:(?:-| ?[&,/] ?)[A-Z0-9]+)*)$/.exec(line)
   const [, no, pre, rest] = /^(?:(0+|[1-9]\d*[A-Z]?) )?(?:(N|NE|E|SE|S|SW|W|NW) )?(.*)$/.exec(
     line.slice(0, labelled?.index),
   )
@@ -48,18 +72,12 @@ function address(r, propertyType) {
   const [, street = rest, suffix, last] =
     (!/\b(?:US|STATE|COUNTY) (?:HWY|RD) \S+$/.test(rest) && suffixed.exec(rest)) || []
   const unit = labelled?.[1] ?? last
-  if (noStreet.test(rest) || (!number && !suffix && waterOrRail.test(rest)))
-    return 'NO_STREET_ADDRESS'
-  const cityText = clean(r.PHY_CITY).toUpperCase()
-  const city = cityText === 'COUNTY' ? '' : cityText // outside any city
-  const zip = clean(r.PHY_ZIPCD)
   if (
-    // The lexicon lets only land have no street number.
-    (!number && (propertyType !== 'LandParcel' || unit)) ||
-    (propertyType === 'Unit' && !unit) ||
-    (labelled && (last || /^(?:0+|NA|TBD|NONE|UNKNOWN)$/.test(unit))) ||
-    // Words last in the line are notes, and a single N, E, S or W may be a unit or a direction.
-    (last && !/^(?=.*[1-9]|[A-Z]$)(?![NESW]$)[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(last)) ||
+    noStreet.test(rest) ||
+    (!number && !suffix && waterOrRail.test(rest)) ||
+    (labelled && last) ||
+    // A single N, E, S or W may be a unit or a direction, and OFF is not on the street.
+    /^(?:[NESW]|OFF)$/.test(last) ||
     !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
     !/[A-Z]/.test(street) ||
     !lexiconStreet.test(street) ||
@@ -67,16 +85,17 @@ function address(r, propertyType) {
     / OFF$|\b(?:UNIT|UT|APT|STE|SUITE)\b|\b(?:SR|CR|HWY|RD|AVE|ST|DR|LN|BLVD|CT|CIR) \d\S* /.test(
       street,
     ) ||
-    (number && !suffix && / [A-Z]$/.test(street)) ||
+    (number && !suffix && /(?<!^AVE(?:NUE)?) [A-Z]$/.test(street)) ||
     clean(r.PHY_ADDR2) ||
-    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
-    (zip && !/^3[2-4]\d{3}$/.test(zip)) ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|NA|TBD|VACANT|NONE|NULL|NO ADDRESS|NO CITY|NOT (?:ASSIGNED|AVAILABLE|APPLICABLE)|P\.?O\.? BOX|REDACTED|MULTIPLE|CONFIDENTIAL|WITHHELD|PROTECTED)\b/.test(
-      line + ' ' + city,
-    )
+    placeholder.test(rest)
   )
-    return 'NO_UNAMBIGUOUS_SITUS'
+    return local
+  // Other words last in the line are notes.
+  const isUnit = labelled
+    ? !/^(?:0+|NA|TBD|NONE|UNKNOWN)$/.test(unit)
+    : /^(?:(?=.*[1-9]|[A-Z]$)[A-Z0-9]+(?:-[A-Z0-9]+)*|1\/2)$/.test(unit)
   return {
+    ...local,
     street_number: number ?? null,
     street_name: street,
     street_pre_directional_text: pre ?? null,
@@ -84,14 +103,7 @@ function address(r, propertyType) {
     // In Volusia street names TR is always Trail; Terrace is TER.
     street_suffix_type:
       suffix === 'TR' ? 'Trl' : suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    city_name: city || null,
-    postal_code: zip || null,
-    plus_four_postal_code: null,
-    state_code: 'FL',
-    county_name: 'Volusia',
-    country_code: 'US',
-    unit_identifier: unit ?? null,
-    route_number: null,
+    unit_identifier: isUnit ? unit : null,
   }
 }
 
@@ -152,8 +164,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     return reject('INVALID_ROLL_ROW')
   const property = parcel(r)
-  const site = address(r, property.property_type)
-  if (typeof site === 'string') return reject(site)
+  const site = address(r)
+  if (!site.street_name && !site.city_name && !site.postal_code) return reject('NO_LOCAL_ADDRESS')
 
   // The lexicon supports one exterior ring. Never collapse parts or erase holes.
   const rings = data.features[0].geometry?.rings
