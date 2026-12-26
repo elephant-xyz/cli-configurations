@@ -258,10 +258,10 @@ async function improvements({ rows, fields, site, emit, link }) {
   if (Boolean(permits.length) !== Boolean(permit['Permit #'])) throw invalidSourceRecord;
   if (new Set(permits.map((row) => row[0])).size !== permits.length) throw invalidSourceRecord;
   const house = (address) => /^\d+/.exec(address)?.[0]
-  for (const [i, [num, address, when, status]] of permits.entries()) {
+  if (house(permit.Address) && house(permit.Address) !== house(site)) throw invalidSourceRecord;
+  for (const [i, [num, , when, status]] of permits.entries()) {
     if (
       !num ||
-      (house(address) && house(address) !== house(site)) ||
       (i === 0 &&
         (num !== permit['Permit #'] || when !== permit['Permit Date'] || status !== permit.Status))
     )
@@ -294,6 +294,24 @@ async function improvements({ rows, fields, site, emit, link }) {
       'permits_summary',
     )
     await link('property_has_property_improvement', 'property', name)
+  }
+}
+async function outbuildings({ hasBuilding, id, emit, link, rows }) {
+  // The outbuilding card does not distinguish an attached from a detached garage.
+  // Without a building it can list other things, such as a ground lease, by other units.
+  for (const [i, [, description, , , , , built, , , size]] of rows('OBY').entries()) {
+    const name = 'file_oby_' + i
+    await emit(
+      'file',
+      name,
+      {
+        name: [description, built, hasBuilding && size && size + ' sq ft'].filter(Boolean).join(', '),
+        original_url:
+          root + '/Datalets/Datalet.aspx?mode=oby&UseSearch=no&pin=' + encodeURIComponent(id),
+      },
+      'oby',
+    )
+    await link('property_has_file', 'property', name)
   }
 }
 async function buildings(c) {
@@ -338,21 +356,6 @@ async function buildings(c) {
     ...sources,
     'land',
   )
-  // The outbuilding card does not distinguish an attached from a detached garage.
-  for (const [i, [, description, , , , , built, , , size]] of rows('OBY').entries()) {
-    const name = 'file_oby_' + i
-    await emit(
-      'file',
-      name,
-      {
-        name: [description, built, size && size + ' sq ft'].filter(Boolean).join(', '),
-        original_url:
-          root + '/Datalets/Datalet.aspx?mode=oby&UseSearch=no&pin=' + encodeURIComponent(id),
-      },
-      'oby',
-    )
-    await link('property_has_file', 'property', name)
-  }
   const walls = home['Exterior Walls']?.split(' - ')[1]
   const foundation = home.Foundation?.split(' - ')[1]
   const structure = {
@@ -646,7 +649,7 @@ async function owners({ rows, emit, link }) {
 }
 
 // CSVSales includes separate instruments even when dates and consideration coincide.
-async function transfers({ readCapture, req, fields, year, id, emit, link }) {
+async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit, link }) {
   const report = req('report'),
     download = req('transfers')
   const q = report.multiValueQueryString
@@ -686,6 +689,7 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
     })
     .sort((a, b) => (a.day === b.day ? b.key.localeCompare(a.key) : b.day.localeCompare(a.day)))
   const latest = fields('APPEAL_SALE_INFO')
+  if (hasBuilding && !Object.prototype.hasOwnProperty.call(latest, 'Latest Sale Date')) throw invalidSourceRecord;
   // The summary can be blank, and a parcel without a building card has none.
   // It backs one instrument only when it selects exactly one of the newest.
   const day = date(latest['Latest Sale Date'])
@@ -763,6 +767,7 @@ async function mapPreparedRecord(ctx) {
   await buildings(c)
   await c.emit('parcel', 'parcel', { parcel_identifier: c.id }, c.hasBuilding ? 'residential' : 'land')
   await c.link('property_has_parcel', 'property', 'parcel')
+  await outbuildings(c)
   await improvements(c)
   await owners(c)
   const appraisal = c.rows('VALUE_HISTORY_MAIN').find((row) => +row[0] === c.year)
