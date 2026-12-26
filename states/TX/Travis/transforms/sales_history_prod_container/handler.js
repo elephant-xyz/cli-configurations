@@ -210,8 +210,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'EXECUTOR DEED': 'Personal Representative Deed',
     'GIFT DEED': 'Gift Deed',
   }
-  // Listing, divorce and miscellaneous entries alone do not establish a conveyance. A correction, a partition or an
-  // assumption of a loan has no exact type here. A deleted or voided deed transferred nothing.
+  // Listing, divorce and miscellaneous entries alone do not establish a conveyance. A correction repeats an
+  // earlier deed; a partition or an assumption of a loan has no exact type here. A deleted or voided deed transferred nothing.
   const transfers = deeds
     .filter((d) => types[clean(d.deedDescription)] && d.deedDt && !/DELET|VOID/i.test(d.deedType))
     .sort((a, b) => b.deedDt.localeCompare(a.deedDt))
