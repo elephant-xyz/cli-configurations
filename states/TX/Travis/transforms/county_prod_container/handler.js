@@ -398,7 +398,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const transfers = deeds
     .filter((d) => types[clean(d.deedDescription)] && d.deedDt && !/DELET|VOID/i.test(d.deedType))
     .sort((a, b) => b.deedDt.localeCompare(a.deedDt))
-  if (!transfers.length) throw invalidSourceRecord;
   for (const [index, d] of transfers.entries()) {
     const key = 'sales_history_' + index
     const date = d.deedDt.slice(0, 10)

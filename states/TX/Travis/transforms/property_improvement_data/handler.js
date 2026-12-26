@@ -24,7 +24,7 @@ function safePermit(row) {
     if (value == null) return true
     if (typeof value !== 'string') return false
     // A legal description has acres and lot numbers that look like a telephone number ("212.0789 AC").
-    if (key === 'legal_description') return !/@|\b(?:tel|mailto):/i.test(value)
+    if (key === 'legal_description') return !/[^\s@]@[^\s@]+\.[a-z]|\b(?:tel|mailto):/i.test(value)
     return ['project_id', 'tcad_id', 'permit_number'].includes(key) || !contact.test(value)
   })
 }
@@ -50,9 +50,12 @@ const street = (value) =>
       })[word]
   )
 
+// Words that stand where a place is not known. Such a part of the address stays empty.
+const unplaced = /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED|PO BOX)\b/
+
 function address(number, line, city, zip, county, unit = null) {
-  if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord;
-  const words = street(line).split(' ')
+  // "INTERSTATE HY 35 BLDG B" is on Interstate Hy 35. "SPACE LN" is a street.
+  const words = street(clean(line).replace(/(?<=\S) ?(?:#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE)\b(?! [A-Z]{2,}$)).*$/, '')).split(' ')
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
@@ -61,31 +64,22 @@ function address(number, line, city, zip, county, unit = null) {
   // TCAD prints "E 38 ST" for East 38th Street.
   const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
   if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
-  if (
-    !/^[1-9]\d*(?: ?[A-Z])?(?: 1\/2)?$/.test(number ?? '1') ||
-    !words.length ||
-    (!numbered && !/[A-Z]/.test(words.join(' '))) ||
-    /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
-      clean(line + ' ' + (city ?? ''))
-    ) ||
-    (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
-    (zip != null && !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip)) ||
-    /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
-  )
-    throw invalidSourceRecord;
+  const named = (numbered || /[A-Z]/.test(words.join(' '))) && !unplaced.test(clean(line))
+  const town = clean(city)
+  const post = /^(?!00000|99999)(\d{5})(?:-(\d{4}))?$/.exec(zip ?? '')
   return {
-    street_number: number,
-    street_pre_directional_text: pre,
-    street_name: words.join(' '),
-    street_suffix_type: suffix ?? null,
+    street_number: /^[1-9]/.test(number ?? '') ? number : null,
+    street_pre_directional_text: named ? pre : null,
+    street_name: named ? words.join(' ') : null,
+    street_suffix_type: (named && suffix) || null,
     street_post_directional_text: null,
     route_number: null,
-    unit_identifier: unit,
-    city_name: clean(city) || null,
+    unit_identifier: /[A-Z0-9]/i.test(unit ?? '') && !/^(?:0+|UNKNOWN|NONE|NULL|NA|TBD)$/i.test(unit) ? unit : null,
+    city_name: /^[A-Z][A-Z '-]*$/.test(town) && !unplaced.test(town) ? town : null,
     state_code: 'TX',
     country_code: 'US',
-    postal_code: zip?.slice(0, 5) ?? null,
-    plus_four_postal_code: zip?.slice(6) || null,
+    postal_code: post?.[1] ?? null,
+    plus_four_postal_code: post?.[2] ?? null,
     ...(county ? { county_name: county } : {}),
   }
 }
@@ -98,7 +92,7 @@ function day(timestamp) {
     !Number.isFinite(Date.parse(timestamp + 'Z')) ||
     new Date(timestamp + 'Z').toISOString() !== timestamp + 'Z'
   )
-    throw invalidSourceRecord;
+    return null
   return timestamp.slice(0, 10)
 }
 
@@ -170,22 +164,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     !/^(?!0{10}$|9{10}$)\d{10}$/.test(p.tcad_id)
   )
     throw invalidSourceRecord;
-  if (p.original_state !== 'TX' || !p.original_address1 || p.original_address2) throw invalidSourceRecord;
   // Split "100 OAK DR BLDG 4 UNIT 12". Keep both qualifiers: unit numbers can repeat across buildings.
   const line = clean(p.original_address1)
-  const [, number, name, bldg, bldgUnit, plain] =
-    /^(\d+[A-Z]?(?: 1\/2)?) (.+?)(?: (BLDG [A-Z0-9.-]+)(?: UNIT ([A-Z0-9-]+))?|\s+(?:APT |UNIT |STE |SUITE |#\s*)([A-Z0-9-]+))?$/.exec(line) ?? []
-  if (!number || [bldg?.slice(5), bldgUnit, plain].some(v => /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/.test(v)))
-    throw invalidSourceRecord;
-  // permit_location is typed by hand. It must hold the same number and street, sometimes behind a note.
-  // When it names another unit, the unit is unclear and is left out.
+  const none = (value) => (/^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/.test(value ?? '') ? undefined : value)
+  const [, number = null, name = line, ...parts] =
+    /^(\d+[A-Z]?(?: 1\/2)?) (.+?)(?: BLDG (.+?)(?: UNIT (.+))?|\s+(?:APT |UNIT |STE |SUITE |#\s*)(.+))?$/.exec(line) ?? []
+  const [bldg, bldgUnit, plain] = parts.map(none)
+  // permit_location is typed by hand, sometimes behind a note, and can be misspelled or name a neighbour. The address
+  // column counts. When the location names another unit, the unit is unclear and is left out.
   const words = (value) => ' ' + clean(value).replace(/[^A-Z0-9/]+|\/(?!2\b)/g, ' ')
     .replace(/\bPARKWAY\b/g, 'PKWY').replace(/\b(?:DRIVE|LANE|STREET|ROAD|COURT|AVENUE|BOULEVARD|TRAIL)\b/g, street).trim() + ' '
-  const base = words(number + ' ' + name)
+  const base = words([number, name].filter(Boolean).join(' '))
+  const rest = words(line).slice(base.length)
   const location = words(p.permit_location || line)
-  if (!location.includes(base)) throw invalidSourceRecord;
-  const agrees = location.slice(location.indexOf(base) + base.length) === words(line).slice(base.length)
-  const unit = !agrees ? null : bldg ? [bldg, bldgUnit && 'UNIT ' + bldgUnit].filter(Boolean).join(' ') : plain ?? null
+  const agrees = location.includes(base) ? location.slice(location.indexOf(base) + base.length) === rest : rest && location.endsWith(' ' + rest)
+  const unit = !agrees ? null : bldg ? ['BLDG ' + bldg, bldgUnit && 'UNIT ' + bldgUnit].filter(Boolean).join(' ') : bldgUnit ?? plain ?? null
   const situs = address(number, name, p.original_city || null, p.original_zip || null, 'Travis', unit)
   const issue = day(p.issue_date)
   let applied = day(p.applieddate)
