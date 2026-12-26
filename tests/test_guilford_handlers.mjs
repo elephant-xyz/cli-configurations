@@ -101,6 +101,14 @@ test('a placeholder date costs only the date, and an old deed keeps its own', as
   const line = await run('sales_history', { ...deed({ deedDate: null, salePrice: 141000 }), packageSaleDate: '2003-04-05T00:00:00', packageSalePrice: 141000 })
   assert.deepEqual(Object.keys(line.files).filter((f) => f.startsWith('sales_history_')), ['sales_history_0'])
   assert.equal(line.files.sales_history_0.ownership_transfer_date, '2003-04-05')
+  // Two deeds or two sale lines of that price: nobody knows which belong together, so no dated sale is lost.
+  const undated = { ...card.deeds[0], deedDate: null, salePrice: 141000 }
+  const package_ = { packageSaleDate: '2003-04-05T00:00:00', packageSalePrice: 141000 }
+  const datesOf = async (more) => Object.entries((await run('sales_history', more)).files)
+    .filter(([f]) => f.startsWith('sales_history_')).map(([, v]) => v.ownership_transfer_date)
+  assert.deepEqual(await datesOf({ ...package_, deeds: [undated, { ...undated, deedPk: 2, page: '3' }] }), ['2003-04-05', null, null])
+  assert.deepEqual(await datesOf({ ...package_, deeds: [undated], landSaleDate: '1997-02-01T00:00:00', landSalePrice: 141000 }), ['2003-04-05', '1997-02-01', null])
+  assert.deepEqual(await datesOf({ ...package_, deeds: [undated], landSaleDate: '2003-04-05T00:00:00', landSalePrice: 141000 }), ['2003-04-05'])
   assert.deepEqual((await sale({ deedDate: '1883-05-02T00:00:00', salePrice: 0 }))[0], '1883-05-02')
 })
 

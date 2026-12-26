@@ -326,13 +326,15 @@ function transfers(p) {
     for (const row of rows) for (const name of partyNames(row.ownerName)) t.owners.add(name)
     byDeed.set(key, t)
   }
-  for (const [stamp, price] of [
-    [p.packageSaleDate, p.packageSalePrice],
-    [p.landSaleDate, p.landSalePrice],
-  ]) {
-    const date = day(stamp)
-    if (!date || !(price > 0)) continue
-    const same = [...byDeed.values()].filter((t) => t.dates?.has(date) || (t.dates?.size === 0 && t.price === price))
+  const lines = [
+    [day(p.packageSaleDate), p.packageSalePrice],
+    [day(p.landSaleDate), p.landSalePrice],
+  ].filter(([date, price]) => date && price > 0)
+  for (const [date, price] of lines) {
+    let same = [...byDeed.values()].filter((t) => t.dates?.has(date))
+    // An undated deed belongs to the line of its price, if there is only one of each.
+    const undated = [...byDeed.values()].filter((t) => t.dates?.size === 0 && t.price === price)
+    if (!same.length && undated.length === 1 && lines.every((l) => l[1] !== price || l[0] === date)) same = undated
     // The sale line of the parcel says which of two dates is the sale's.
     if (same.length === 1) same[0].date = date
     if (same.some((t) => t.price === price)) continue
