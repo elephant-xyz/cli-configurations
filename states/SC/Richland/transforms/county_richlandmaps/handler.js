@@ -64,7 +64,7 @@ function address(number, line, city, state, zip) {
 
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
-  /\b(?:AND|OR|AS|OF|THE|TRUST|TRUSTEES?|ESTATE|ET ?AL|COUNTY|CITY|TOWN|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|HOMEOWNERS|COMMUNITY|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|LP|LLP|GP|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|TEMPLE|BAPTIST|METHODIST|PRESBYTERIAN|MINISTRIES|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CO|HOA|TOWNHOUSES|TOWNHOMES|CONDOMINIUMS?|HEALTH|ALLIANCE|COMMUNICATIONS|CHIROPRACTIC|NATION)\b/
+  /\b(?:AND|OR|AS|OF|THE|TRUST|TRUSTEES?|ESTATE|ET ?AL|COUNTY|CITY|TOWN|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|HOMEOWNERS|COMMUNITY|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|LP|LLP|GP|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|TEMPLE|BAPTIST|METHODIST|PRESBYTERIAN|MINISTRIES|ARMY|CLUB|LODGE|CEMETERY|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CO|HOA|TOWNHOUSES|TOWNHOMES|CONDOMINIUMS?|HEALTH|ALLIANCE|COMMUNICATIONS|CHIROPRACTIC|NATION|RAILROAD|RAILWAY|RR|CENTER|ASSOCIATES|PENTECOSTAL|HOLINESS|REGIME|AME|CHAPEL|AFRICAN|RESOURCES|ONE|TWO|THREE|FOUR|FIVE|SIX)\b/
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const request = (name) => input.captures.captures.find((c) => c.name === name).request
@@ -121,14 +121,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
   const parsed = address(/[1-9]/.test(number) ? number : null, line, place[1], 'SC', place[2])
   if (!parsed) throw invalidSourceRecord;
-  const situs = { ...parsed, county_name: 'Richland' }
-  const parcelSource = await source('parcel')
-  await emit('normalized_address', 'normalized_address', situs, parcelSource)
   const legal =
     ['Legal_Desc', 'Legal_De_1', 'Legal_De_2', 'Legal_De_3']
       .map(field)
       .filter((x) => x && x !== 'NA')
       .join(' ') || null
+  // "29 BATTERY WALK CT UNIT" lacks its unit. Take it from the legal description only if that names one.
+  const doors = [...clean(legal ?? '').matchAll(/\b(?:APT|UNIT)(?: (\d+(?:-?[A-Z])?|[A-Z])(?= #|$))?/g)]
+  const door = / UNIT$/.test(site) && doors.length === 1 && doors[0][1]
+  const situs = { ...parsed, unit_identifier: door || parsed.unit_identifier, county_name: 'Richland' }
+  const parcelSource = await source('parcel')
+  await emit('normalized_address', 'normalized_address', situs, parcelSource)
   const year = Number(field('Bldg1_YrBu'))
   const property = {
     parcel_identifier: id,

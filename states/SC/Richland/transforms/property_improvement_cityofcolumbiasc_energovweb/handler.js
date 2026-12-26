@@ -38,7 +38,8 @@ function address(row) {
   number = number.replace(/^(\d+)\.5$/, '$1 1/2')
   const dir = /^(N|S|E|W|NE|NW|SE|SW)?$/
   if (
-    !/^[1-9]\d*(?:[A-Z]| 1\/2)?$/.test(number) ||
+    // Work in the street has no house number, but names the street in full.
+    !(number ? /^[1-9]\d*(?:[A-Z]| 1\/2)?$/.test(number) : suffix && city) ||
     !/^[A-Z0-9 '\-]+$/.test(name) ||
     !/[A-Z]/.test(name) ||
     !/^(?:[A-Z][A-Z '\-]*)?$/.test(city) ||
@@ -65,7 +66,7 @@ function address(row) {
     city_name: city || null,
     postal_code: zip.slice(0, 5) || null,
     plus_four_postal_code: zip.slice(6) || null,
-    street_number: number,
+    street_number: number || null,
     street_name: name,
     street_pre_directional_text: pre || null,
     street_post_directional_text: post || null,

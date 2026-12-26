@@ -116,7 +116,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
   const parsed = address(/[1-9]/.test(number) ? number : null, line, place[1], 'SC', place[2])
   if (!parsed) throw invalidSourceRecord;
-  const situs = { ...parsed, county_name: 'Richland' }
+  const legal =
+    ['Legal_Desc', 'Legal_De_1', 'Legal_De_2', 'Legal_De_3']
+      .map(field)
+      .filter((x) => x && x !== 'NA')
+      .join(' ') || null
+  // "29 BATTERY WALK CT UNIT" lacks its unit. Take it from the legal description only if that names one.
+  const doors = [...clean(legal ?? '').matchAll(/\b(?:APT|UNIT)(?: (\d+(?:-?[A-Z])?|[A-Z])(?= #|$))?/g)]
+  const door = / UNIT$/.test(site) && doors.length === 1 && doors[0][1]
+  const situs = { ...parsed, unit_identifier: door || parsed.unit_identifier, county_name: 'Richland' }
   const layerReq = request('layer')
   const rows = JSON.parse(await readCapture('layer')).data
   const row = rows?.[0]
@@ -134,11 +142,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
   const parcelSource = await source('parcel')
   await emit('normalized_address', 'normalized_address', situs, parcelSource)
-  const legal =
-    ['Legal_Desc', 'Legal_De_1', 'Legal_De_2', 'Legal_De_3']
-      .map(field)
-      .filter((x) => x && x !== 'NA')
-      .join(' ') || null
   const year = Number(field('Bldg1_YrBu'))
   const property = {
     parcel_identifier: id,
@@ -215,6 +218,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     )
       throw invalidSourceRecord;
   }
+  // The map layer must name the same latest sale.
+  if (
+    !sales.some(
+      (sale) =>
+        sale.ownership_transfer_date.replace(/-/g, '') === row.Sale_Date &&
+        sale.ownership_transfer_date === sales[0].ownership_transfer_date &&
+        (sale.purchase_price_amount ?? 0) === Number(row.Sale_Price),
+    )
+  )
+    throw invalidSourceRecord;
   for (const [i, sale] of sales.entries()) {
     const key = 'sales_history_' + (i + 1)
     await emit('sales_history', key, sale, parcelSource)
