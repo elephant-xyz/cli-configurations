@@ -1,5 +1,6 @@
 const root = 'https://forsythproperty.assurancegov.com/Property/'
 const PARCEL = /^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/
+const LISTED = ['parcel_id', 'parcel_info_id', 'account', 'tax_year', 'bill_number']
 const checkParams = (params) => {
   if (Object.keys(params).some((k) => k !== 'skip_tax_bill' || params[k] !== true)) throw Error('Unknown parameter')
 }
@@ -12,9 +13,16 @@ async function searchParcels(tools, year, criteria) {
       'PropertySearchYear=' + year + '&PropertySearchType=parcel&SearchCriteria.Criteria1=' +
       encodeURIComponent(criteria),
   })
+  if (search.status !== 200) throw Error('HTTP ' + search.status)
   const raw = /"data":\{"Data":(\[.*?\]),"Total":(\d+)\}/.exec(search.body.toString())
-  if (search.status !== 200 || !raw) throw Error('Missing public tax history')
-  const rows = JSON.parse(raw[1])
+  if (!raw) throw Error('Missing public tax history')
+  let rows
+  try {
+    rows = JSON.parse(raw[1])
+  } catch {
+    // The parser's own message would quote the answer, with owner names.
+    throw Error('Unreadable parcel search')
+  }
   if (rows.length !== Number(raw[2])) throw Error('Incomplete parcel search')
   return { search, rows }
 }
@@ -46,9 +54,12 @@ export async function list({ from, to, params = {}, tools }) {
     .filter(
       ([r, second]) =>
         !second && r.BalanceDue === 0 && r.PropertyType === 'Real' && PARCEL.test(r.ParcelNumber) &&
-        /^[A-Z0-9]+$/.test(r.Account) && Number.isSafeInteger(r.ParcelInfoID),
+        /^[A-Z0-9]+$/.test(r.Account) && Number.isSafeInteger(r.ParcelInfoID) && /^\d+$/.test(r.BillNum),
     )
-    .map(([r]) => ({ parcel_id: r.ParcelNumber, parcel_info_id: String(r.ParcelInfoID), account: r.Account }))
+    .map(([r]) => ({
+      parcel_id: r.ParcelNumber, parcel_info_id: String(r.ParcelInfoID), account: r.Account,
+      tax_year: String(r.tyYEAR), bill_number: r.BillNum,
+    }))
   return { rows, portal_total: total, listed_count: rows.length, truncated: false, gaps: [] }
 }
 
@@ -70,11 +81,20 @@ function isNewestBill(html, bill, years) {
   )
 }
 
+// What a tax bill says about itself: its labelled number and the ids in the link to its payment history.
+const billIdentity = (html) =>
+  [/Bill No:\s*([^<]*?)\s*</g, /TaxHistory\?([^'"\s]*)/g]
+    .map((field) => [...new Set([...html.matchAll(field)].map((m) => decodeURIComponent(m[1].replaceAll('&amp;', '&'))))].join())
+    .join(' ')
+
 // The bill was found by a wide search. No search page is stored with it, so the pages themselves
-// must show that they are the newest bill of this parcel.
+// must show that they are exactly the listed bill and the newest one of this parcel.
 async function acquireListed({ input, params = {}, tools }) {
-  if (!PARCEL.test(input.parcel_id) || !/^[1-9]\d*$/.test(input.parcel_info_id) || !/^[A-Z0-9]+$/.test(input.account))
-    throw Error('Expected parcel_id, parcel_info_id and account of one bill')
+  if (
+    !PARCEL.test(input.parcel_id) || !/^[1-9]\d*$/.test(input.parcel_info_id) || !/^[A-Z0-9]+$/.test(input.account) ||
+    !/^\d{4}$/.test(input.tax_year) || !/^\d+$/.test(input.bill_number)
+  )
+    throw Error('Expected ' + LISTED.join(', ') + ' of one bill')
   checkParams(params)
   const summary = await page(tools, 'Summary', input)
   const $ = tools.cheerio.load(summary.text())
@@ -85,21 +105,19 @@ async function acquireListed({ input, params = {}, tools }) {
   if (
     fact('PARCEL') !== input.parcel_id ||
     fact('ACCOUNT NUMBER') !== input.account ||
+    fact('BILL NUMBER') !== input.bill_number ||
+    years[0] !== input.tax_year ||
     !isNewestBill(summary.text(), bill, years) ||
     years[0] !== $('#collapseTaxInfo tbody td:nth-child(2)').first().text().trim()
   )
-    throw Error('Not the newest bill of this parcel')
+    throw Error('Not the listed newest bill of this parcel')
   const taxbill = params.skip_tax_bill ? null : await page(tools, 'TaxBill', input)
-  if (taxbill) {
-    const html = taxbill.text()
-    const numbers = [...html.matchAll(/>\s*(?:Bill No:)?\s*(\d{4}-\d+)\s*</g)].map((m) => m[1])
-    const ids = [...html.matchAll(/TaxHistory\?pcliID=(\d+)&(?:amp;)?pan=(\w+)/g)].map((m) => m[1] + ',' + m[2])
-    if (
-      !numbers.length || numbers.some((n) => n !== years[0] + '-' + fact('BILL NUMBER')) ||
-      !ids.length || ids.some((i) => i !== bill)
-    )
-      throw Error('Not the tax bill of this parcel')
-  }
+  if (
+    taxbill &&
+    billIdentity(taxbill.text()) !==
+      input.tax_year + '-' + input.bill_number + ' pcliID=' + input.parcel_info_id + '&pan=' + input.account
+  )
+    throw Error('Not the tax bill of this parcel')
   await tools.capture.save('summary', summary)
   if (taxbill) await tools.capture.save('taxbill', taxbill)
 }
@@ -140,9 +158,9 @@ async function acquireParcel({ input, params = {}, tools }) {
 export async function fetch(context) {
   const row = context.input
   const keys = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row) : []
-  if (keys.join() === 'parcel_id,parcel_info_id,account' && keys.every((k) => typeof row[k] === 'string')) {
-    // A parcel that the wide search did not list has both columns empty.
-    if (row.parcel_info_id || row.account) return acquireListed(context)
+  if (keys.join() === LISTED.join() && keys.every((k) => typeof row[k] === 'string')) {
+    // A parcel that the wide search did not list has the other columns empty.
+    if (LISTED.slice(1).some((k) => row[k])) return acquireListed(context)
     return acquireParcel({ ...context, input: { parcel_id: row.parcel_id } })
   }
   if (keys.length !== 1 || !['request_identifier', 'parcel_id'].includes(keys[0]) ||

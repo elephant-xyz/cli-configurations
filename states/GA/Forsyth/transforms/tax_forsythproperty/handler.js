@@ -112,6 +112,12 @@ function isNewestBill(html, bill, years) {
   )
 }
 
+// What a tax bill says about itself: its labelled number and the ids in the link to its payment history.
+const billIdentity = (html) =>
+  [/Bill No:\s*([^<]*?)\s*</g, /TaxHistory\?([^'"\s]*)/g]
+    .map((field) => [...new Set([...html.matchAll(field)].map((m) => decodeURIComponent(m[1].replaceAll('&amp;', '&'))))].join())
+    .join(' ')
+
 // The annual bills of a parcel whose newest bill is paid. The history adds late charges to the
 // tax of older years, so their tax amount stays empty.
 function summaryRecords(html, summary, history, facts, c) {
@@ -186,8 +192,6 @@ async function assessment(ctx, c) {
     const credits = [...body.matchAll(/HTRG Credit (-?\$[0-9,.]+)/gi)]
     if (credits.length > 1) throw Error('Ambiguous tax credit')
     if (credits.length) credit = money(credits[0][1])
-    const numbers = [...page.matchAll(/>\s*(?:Bill No:)?\s*(\d{4}-\d+)\s*</g)].map((m) => m[1])
-    const ids = [...page.matchAll(/TaxHistory\?pcliID=(\d+)&(?:amp;)?pan=(\w+)/g)].map((m) => m[1] + ',' + m[2])
     const locations = [...body.matchAll(/Map\/Parcel: (.*?) Location: /g)]
     if (
       !locations.length ||
@@ -196,8 +200,10 @@ async function assessment(ctx, c) {
           x[1] !== text(c.id) ||
           !body.slice(x.index + x[0].length).startsWith(facts['PROPERTY ADDRESS'] + ' '),
       ) ||
-      !numbers.length || numbers.some((n) => n !== current.tyYEAR + '-' + current.BillNum) ||
-      (!searched && (!ids.length || ids.some((i) => i !== current.ParcelInfoID + ',' + current.Account))) ||
+      (searched
+        ? !body.includes(current.tyYEAR + '-' + current.BillNum)
+        : billIdentity(page) !==
+          current.tyYEAR + '-' + current.BillNum + ' pcliID=' + current.ParcelInfoID + '&pan=' + current.Account) ||
       !rows.some((r) => r.length === 1 && r[0] === legal)
     )
       throw invalidSourceRecord;
