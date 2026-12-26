@@ -20,24 +20,26 @@ const street = (value) =>
       })[word]
   )
 
-function address(line, city, zip, county, unit = null) {
+function address(number, line, city, zip, county, unit = null) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord;
   const words = street(line).split(' ')
-  const number = words.shift()
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
   const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // TCAD prints "E 38 ST" for East 38th Street.
+  const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
+  if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/^[1-9]\d*(?: ?[A-Z])?(?: 1\/2)?$/.test(number ?? '1') ||
     !words.length ||
-    !/[A-Z]/.test(words.join(' ')) ||
+    (!numbered && !/[A-Z]/.test(words.join(' '))) ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
       clean(line + ' ' + (city ?? ''))
     ) ||
     (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
-    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    (zip != null && !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip)) ||
     /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw invalidSourceRecord;
@@ -52,8 +54,8 @@ function address(line, city, zip, county, unit = null) {
     city_name: clean(city) || null,
     state_code: 'TX',
     country_code: 'US',
-    postal_code: zip.slice(0, 5),
-    plus_four_postal_code: zip.slice(6) || null,
+    postal_code: zip?.slice(0, 5) ?? null,
+    plus_four_postal_code: zip?.slice(6) || null,
     ...(county ? { county_name: county } : {}),
   }
 }
@@ -147,7 +149,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // Some TCAD situs records have no city. Keep it null even when the mailing city is populated.
-  const situs = address(site.streetPrimary, site.city, site.zip, 'Travis', unit)
+  const situs = address(clean(site.streetNum), [site.streetPrefix, site.streetName, site.streetSuffix].filter(Boolean).join(' '), site.city, site.zip, 'Travis', unit)
   await writeJson('normalized_address', situs)
   await evidence('roll', 'normalized_address')
   const property = {

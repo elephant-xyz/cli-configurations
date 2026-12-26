@@ -23,6 +23,8 @@ function safePermit(row) {
       )
     if (value == null) return true
     if (typeof value !== 'string') return false
+    // A legal description has acres and lot numbers that look like a telephone number ("212.0789 AC").
+    if (key === 'legal_description') return !/@|\b(?:tel|mailto):/i.test(value)
     return ['project_id', 'tcad_id', 'permit_number'].includes(key) || !contact.test(value)
   })
 }
@@ -95,35 +97,35 @@ export async function fetch({ input, params = {}, tools }) {
     Object.keys(params).length
   )
     throw Error('Use an unchanged Austin permit list row')
-  const response = await tools.http.request({
+  const select = (names) => tools.http.request({
     url,
     multiValueQueryString: {
-      $select: [fields.join(',')],
+      $select: [names.join(',')],
       project_id: [input.project_id],
       permit_number: [input.permit_number],
       issue_date: [input.issue_date],
     },
   })
-  if (response.status !== 200) throw Error('Austin permit HTTP ' + response.status)
-  const rows = response.json()
-  if (
-    !Array.isArray(rows) ||
-    rows.length !== 1 ||
-    !travis(rows[0]?.tcad_id) ||
-    Object.keys(input).some((key) => rows[0][key] !== input[key])
-  )
-    throw Error('Missing, ambiguous or conflicting Austin permit')
-  const permit = rows[0]
-  if (
-    !safePermit(permit) ||
-    !permit.original_address1 ||
-    !permit.permit_location ||
-    !permit.original_city ||
-    permit.original_state !== 'TX' ||
-    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(permit.original_zip) ||
-    !permit.permittype ||
-    !permit.permit_number.endsWith(' ' + permit.permittype)
-  )
+  const read = (response) => {
+    if (response.status !== 200) throw Error('Austin permit HTTP ' + response.status)
+    const rows = response.json()
+    if (
+      !Array.isArray(rows) ||
+      rows.length !== 1 ||
+      !travis(rows[0]?.tcad_id) ||
+      Object.keys(input).some((key) => rows[0][key] !== input[key])
+    )
+      throw Error('Missing, ambiguous or conflicting Austin permit')
+    return rows[0]
+  }
+  let response = await select(fields)
+  let permit = read(response)
+  // Some descriptions hold a telephone number or an email address. Read those permits without the description.
+  if (!safePermit(permit)) {
+    response = await select(fields.filter((name) => name !== 'description'))
+    permit = read(response)
+  }
+  if (!safePermit(permit) || !permit.permittype || !permit.permit_number.endsWith(' ' + permit.permittype))
     throw Error('Missing or conflicting Austin permit details')
   await tools.capture.save('permit', response)
 }

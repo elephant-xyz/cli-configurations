@@ -20,24 +20,26 @@ const street = (value) =>
       })[word]
   )
 
-function address(line, city, zip, county, unit = null) {
+function address(number, line, city, zip, county, unit = null) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord
   const words = street(line).split(' ')
-  const number = words.shift()
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
   if (suffix) words.pop()
   const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
+  // TCAD prints "E 38 ST" for East 38th Street.
+  const numbered = suffix && /^\d+(?: 1\/2)?$/.test(words.join(' '))
+  if (numbered && words.length === 1) words[0] += /1\d$/.test(words[0]) ? 'TH' : ({ 1: 'ST', 2: 'ND', 3: 'RD' }[words[0].at(-1)] ?? 'TH')
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/^[1-9]\d*(?: ?[A-Z])?(?: 1\/2)?$/.test(number ?? '1') ||
     !words.length ||
-    !/[A-Z]/.test(words.join(' ')) ||
+    (!numbered && !/[A-Z]/.test(words.join(' '))) ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
       clean(line + ' ' + (city ?? ''))
     ) ||
     (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
-    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    (zip != null && !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip)) ||
     /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw invalidSourceRecord
@@ -52,8 +54,8 @@ function address(line, city, zip, county, unit = null) {
     city_name: clean(city) || null,
     state_code: 'TX',
     country_code: 'US',
-    postal_code: zip.slice(0, 5),
-    plus_four_postal_code: zip.slice(6) || null,
+    postal_code: zip?.slice(0, 5) ?? null,
+    plus_four_postal_code: zip?.slice(6) || null,
     ...(county ? { county_name: county } : {}),
   }
 }
@@ -86,22 +88,31 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       provenance?.source_id !== 'certified_2026' || provenance?.member !== 'PROP.TXT' ||
       provenance.selector !== 'prop_id=' + id ||
       provenance.lines?.length !== 1 || !Number.isSafeInteger(provenance.lines[0]) ||
-      provenance.lines[0] < 1 || provenance.lines[0] > 493324 ||
-      !/^[1-9]\d*[A-Z]?$/.test(row.situs_num) || !row.situs_street ||
-      (row.situs_unit && !/^[A-Z0-9-]+$/i.test(row.situs_unit)))
+      provenance.lines[0] < 1 || provenance.lines[0] > 493324)
     throw invalidSourceRecord
-  const line = [row.situs_num, row.situs_street_prefx, row.situs_street, row.situs_street_suffix].filter(Boolean).join(' ')
-  const situs = address(line, row.situs_city || null, row.situs_zip, 'Travis', clean(row.situs_unit) || null)
+  const legal = [row.legal_desc, row.legal_desc2].filter(Boolean).join(' ')
+  const line = [row.situs_street_prefx, row.situs_street, row.situs_street_suffix].filter(Boolean).join(' ')
+  // The export cuts the unit to five characters. The legal description has the complete one ("UNT B-179").
+  let unit = clean(row.situs_unit).replace(/^# ?/, '').replace(' ', '-') || null
+  const full = /^UNT ([A-Z0-9-]+)(?: |$)/.exec(clean(legal))?.[1]
+  if (row.situs_unit.length === 5 && full?.startsWith(unit)) unit = full
+  const number = /^0*$/.test(row.situs_num) ? null : clean(row.situs_num)
+  if (!row.situs_street || (unit && !/^[A-Z0-9-]+$/.test(unit)) ||
+      // The lexicon accepts a missing number for a LandParcel only. Without number and suffix the name can be a subdivision,
+      // unless it is a highway ("F M RD 973", "STATE HY 71").
+      (number == null && (unit || !(row.situs_street_suffix || /\b(?:HY|(?:HY|RD) \d+)$/.test(clean(row.situs_street))))))
+    throw invalidSourceRecord
+  const situs = address(number, line, row.situs_city || null, row.situs_zip || null, 'Travis', unit)
   function amount(value) {
     if (!/^\d{15}$/.test(value)) throw invalidSourceRecord
     return Number(value)
   }
-  const land = amount(row.land_hstd_val) + amount(row.land_non_hstd_val)
   const building = amount(row.imprv_hstd_val) + amount(row.imprv_non_hstd_val)
   if (!/^\d{14}$/.test(row.market_value)) throw invalidSourceRecord
   const market = Number(row.market_value)
-  if (land + building !== market || !Number.isSafeInteger(Number(row.legal_acreage))) throw invalidSourceRecord
-  const legal = [row.legal_desc, row.legal_desc2].filter(Boolean).join(' ')
+  // Land under a farm or timber valuation is in the market value only, not in the two land columns.
+  const land = market - building
+  if (land < amount(row.land_hstd_val) + amount(row.land_non_hstd_val) || !Number.isSafeInteger(Number(row.legal_acreage))) throw invalidSourceRecord
   const property = {
     parcel_identifier: id,
     property_type: situs.unit_identifier ? 'Unit' : 'LandParcel',
