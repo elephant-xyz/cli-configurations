@@ -87,6 +87,9 @@ test('a line that contradicts the other fields is not used', async () => {
     ['0 MAPLE', {}, '0 MAPLE'],
     ['12 MAPLE RD #4', { UnitOrSuite: '5' }, '12 MAPLE RD #4 Unit/Suite: 5'],
     ['12 MAPLE RD #4 REAR', {}, '12 MAPLE RD #4 REAR'],
+    ['12 MAPLE RD BLDG 300 #800', {}, '12 MAPLE RD BLDG 300 #800'],
+    ['12 MAPLE RD BLDG 300', { AddressLine3: 'BLDG 400' }, '12 MAPLE RD BLDG 300 BLDG 400'],
+    ['12 MAPLE RD', { UnitOrSuite: 'UNIT 4', AddressLine3: 'BLDG 300' }, '12 MAPLE RD Unit/Suite: UNIT 4 BLDG 300'],
     ['12 MAPLE PLACE', { UnitOrSuite: '800', AddressLine3: 'REAR' }, '12 MAPLE PLACE Unit/Suite: 800 REAR'],
   ])
     assert.equal(await read({ AddressLine1: line, ...more }, printed), 'INVALID_SOURCE_EVIDENCE', line)

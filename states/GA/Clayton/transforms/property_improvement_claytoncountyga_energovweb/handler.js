@@ -44,8 +44,10 @@ function separate(a) {
     street = street.slice(0, named.index)
     unit = [named[1], named[2]].filter(Boolean).join(' ')
   }
-  if (street.includes('#')) throw invalidSourceRecord
   const building = /^BLDG \S+$/.exec(upper(a.AddressLine3))?.[0]
+  // Two units or buildings in one address, or a unit that already has a label: do not guess.
+  if (/#| (?:APT|STE|SUITE|UNIT|BLDG|LOT|SHELTER|UTIL)\.? \S+$/.test(street) || (building && (named || /[ #]/.test(unit))))
+    throw invalidSourceRecord
   if (clean(a.StreetType) && upper(a.StreetType) !== named?.[1]) throw invalidSourceRecord
   const pre = upper(a.PreDirection)
   let post = upper(a.PostDirection)
