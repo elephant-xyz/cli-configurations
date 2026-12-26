@@ -594,6 +594,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         second = detail[role + ' 2']
       if (first && nameEnd.test(second) && !/\b(?:LLC|INC|CORP|LTD|LP)$/.test(first))
         names.add(first + ' ' + second)
+      // The trust is named in the second field.
+      else if (/ TRUSTEE OF$/.test(first)) continue
       // One company over both fields, or a person and a company: not clear.
       else if (/ (?:AND|&)$/.test(first) && /\b(?:LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)$/.test(second)) continue
       else {
