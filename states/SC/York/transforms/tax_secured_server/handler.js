@@ -36,6 +36,7 @@ const suffix = {
   LOOP: 'Loop',
   XING: 'Xing',
 }
+// The address of a bill, or null: many bills describe land.
 function siteAddress(raw) {
   const line = norm(raw).replace(/ ,/g, ',').replace(/,$/, '')
   const unit = line.match(/,? (?:APT|UNIT|STE|SUITE|#) *([A-Z0-9-]+)$/)
@@ -55,7 +56,7 @@ function siteAddress(raw) {
       .slice(0, -1)
       .some((word, i) => suffix[word] && /^\d/.test(parts[i + 1]))
   )
-    throw Error('Multiple numbered streets')
+    return null
   if (
     !/^[1-9]\d{0,6}[A-Z]?$/.test(street_number) ||
     !street_suffix_type ||
@@ -66,7 +67,7 @@ function siteAddress(raw) {
     ) ||
     /^(?:UNKNOWN|NONE|NULL|TBD)$/.test(unit?.[1])
   )
-    throw invalidSourceRecord
+    return null
   return {
     country_code: 'US',
     state_code: 'SC',
@@ -131,8 +132,7 @@ async function mapPreparedRecord({
     'bill1',
   )
   const sites = []
-  let lot = null,
-    lotSource = 'bill1'
+  const lots = new Map()
 
   // The index contains amounts paid. The individual receipt supplies
   // the actual levy, its parcel number and the annual valuations.
@@ -198,7 +198,7 @@ async function mapPreparedRecord({
       const value = html
         .match(new RegExp('id="' + key + '">([^<]*)<'))?.[1]
         .trim()
-      if (html.split('id="' + key + '"').length !== 2 || !value)
+      if (html.split('id="' + key + '"').length !== 2 || (!value && key !== 'propertyDescription'))
         throw invalidSourceRecord
       return value
     }
@@ -239,25 +239,9 @@ async function mapPreparedRecord({
       '',
     )
     const reported = description.match(/^(?:LOT|LT) +#? *(\d+[A-Z]?)\b/)?.[1]
-    if (reported && lot && reported !== lot) throw invalidSourceRecord
-    if (reported) {
-      lot = reported
-      lotSource = source
-    }
-    if (/^\d+[A-Z]? /.test(description))
-      sites.push({ source, a: siteAddress(description) })
-    const indexed = norm(row.propertyDescription)
-    if (
-      /^\d+[A-Z]? /.test(indexed) &&
-      !norm(field('propertyDescription')).startsWith(indexed)
-    ) {
-      const indexSite = siteAddress(indexed.replace(/ +\([0-9.]+\)$/, ''))
-      if (
-        !sites.length ||
-        JSON.stringify(indexSite) !== JSON.stringify(sites.at(-1).a)
-      )
-        throw conflictingSite
-    }
+    if (reported) lots.set(reported, source)
+    const site = siteAddress(description)
+    if (site) sites.push({ source, a: site })
     const key = 'tax_' + (i + 1),
       file = 'file_' + (i + 1)
     await emit('tax', key, tax, source)
@@ -277,16 +261,18 @@ async function mapPreparedRecord({
       await link('tax_has_authority', key, 'tax_authority')
     }
   }
-  if (!sites.length) throw missingSite
-  const a =
-    sites.find(
-      (s) =>
-        s.a.street_pre_directional_text || s.a.street_post_directional_text,
-    )?.a || sites[0].a
-  for (const site of sites)
-    for (const [key, value] of Object.entries(site.a))
-      if ((value !== null || key === 'unit_identifier') && a[key] !== value)
-        throw conflictingSite
+  // Bills can leave out the direction. When they name different addresses, the newest bill is right.
+  const agrees = (a) => (site) =>
+    Object.entries(site.a).every(([key, value]) => (value === null && key !== 'unit_identifier') || a[key] === value)
+  const full = sites.find((s) => s.a.street_pre_directional_text || s.a.street_post_directional_text)?.a
+  const a = (full && sites.every(agrees(full)) ? full : sites[0]?.a) ?? {
+    country_code: 'US', state_code: 'SC', county_name: 'York', city_name: null, postal_code: null, plus_four_postal_code: null,
+    street_number: null, street_name: null, street_pre_directional_text: null, street_post_directional_text: null,
+    street_suffix_type: null, unit_identifier: null, route_number: null,
+  }
+  const named = sites.filter(agrees(a)).map((site) => site.source)
+  // Bills with different lots leave the lot open.
+  const [[lot, lotSource]] = lots.size === 1 ? lots : [[null, 'bill1']]
   await emit(
     'location',
     'location',
@@ -303,18 +289,16 @@ async function mapPreparedRecord({
   )
   await link('property_has_location', 'property', 'location')
   await writeJson('normalized_address', a)
-  for (const site of sites)
+  for (const source of named.length ? named : ['bill1'])
     await link(
       'normalized_address_has_source_http_request',
       'normalized_address',
-      'source_http_request_' + site.source,
+      'source_http_request_' + source,
     )
   await link('property_has_address', 'property', 'normalized_address')
 }
 
 const invalidSourceRecord = Symbol('invalidSourceRecord')
-const missingSite = Symbol('missingSite')
-const conflictingSite = Symbol('conflictingSite')
 
 export async function handler(context) {
   const archive = context.input?.captures
@@ -342,9 +326,6 @@ export async function handler(context) {
       },
     })
   } catch (error) {
-    if (error === missingSite) return context.reject('MISSING_TAX_SITUS')
-    if (error === conflictingSite)
-      return context.reject('CONFLICTING_TAX_SITUS')
     if (error === invalidSourceRecord)
       return context.reject('INVALID_SOURCE_EVIDENCE')
     throw error

@@ -237,8 +237,18 @@ export async function handler({
       /^([A-Z][^(]*?),? ?\(\d+(?:(?:,| &| AND|-) ?\d+)*(?: (?:BLOCK|BLK))?\)$/,
       '$1',
     )
-  const address = siteAddress(road)
-  if (!address) return reject('INVALID_PERMIT_SITUS')
+  // "MAPLE HWY (HWY 274)", "OAK CT (720/728)" and "1181, 1193 ELM ST" name one road, "OAK RD & ELM RD" does not.
+  const [, before, inside] = /^([^(,&]+?) ?\(([^()]*)\)?(?: \*.*)?$/.exec(road) ?? []
+  const address =
+    siteAddress(road) ??
+    siteAddress(before && (/^\d+ ?$/.test(inside) ? house(null, before, inside.trim()) : before)) ??
+    siteAddress(road.replace(/^\d+(?:(?:,| &) ?\d+)+ (?=[A-Z])/, '').replace(/^(H(?:IGH)?WA?Y \d+), (\d+)$/, '$2 $1')) ??
+    // Several roads, or none.
+    {
+      country_code: 'US', state_code: 'SC', county_name: 'York', city_name: null, postal_code: null, plus_four_postal_code: null,
+      street_number: null, street_name: null, street_pre_directional_text: null, street_post_directional_text: null,
+      street_suffix_type: null, unit_identifier: null, route_number: null,
+    }
   // Several parcels, or a date typed in this column, name no single parcel.
   const id = /^(?!0+$)\d{10}$/.exec(r.TaxmapIDVerified?.trim())?.[0]
   const known = (ms) => (Number.isSafeInteger(ms) && ms > 0 ? day(ms) : null)

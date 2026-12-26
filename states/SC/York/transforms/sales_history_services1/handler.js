@@ -75,11 +75,11 @@ const suffix = {
   EXTENSION: 'Ext',
 }
 // Vacant land often has a street but no house number, and some streets have no
-// suffix ("3 INTREPID", "2404 HIGHWAY 160 W"). Absent parts stay null.
+// suffix ("3 INTREPID", "2404 HIGHWAY 160 W"). Absent and unreadable parts stay null.
 function siteAddress(raw) {
-  const line = norm(raw).replace(/ ,/g, ',').replace(/,$/, '')
+  const line = norm(raw).replace(/`/g, '').replace(/ ,/g, ',').replace(/,$/, '')
   const unit = line.match(
-    /(?:,? (?:APT|UNIT|STE|SUITE)(?![A-Z])|,? ?#) *([A-Z0-9-]+(?: [A-Z0-9-]+)?)$/,
+    /(?:,? (?:APT|UNIT|STE|SUITE)(?![A-Z])|,? ?#) *([A-Z0-9/-]+(?: [A-Z0-9-]+)?)$/,
   )
   const parts = (unit ? line.slice(0, unit.index) : line)
     .replace(/^(\d+) ?1\/2 /, '$1½ ')
@@ -103,20 +103,20 @@ function siteAddress(raw) {
     (parts.length > 1 && suffix[parts.at(-1)]) || null
   if (street_suffix_type) parts.pop()
   const street_pre_directional_text = parts.length > 1 ? dir(parts[0]) : null
-  if (street_pre_directional_text) parts.shift()
+  // "131 E E MAIN ST" repeats the direction.
+  if (street_pre_directional_text)
+    while (parts.length > 1 && dir(parts[0]) === street_pre_directional_text) parts.shift()
   const street_name = parts.join(' ')
-  if (
+  const readable = !(
+    // Several numbered streets.
     parts
       .slice(0, -1)
       .some(
         (word, i) =>
           suffix[word] && !/^H(?:IGH)?WA?Y$/.test(word) && /^\d/.test(parts[i + 1]),
-      )
-  )
-    throw Error('Multiple numbered streets')
-  if (
+      ) ||
     !/^[A-Z0-9'-]+(?: [A-Z0-9'-]+)*$/.test(street_name) ||
-    !/[A-Z]{2}/.test(street_name) ||
+    !/[A-Z]/.test(street_name) ||
     /^(?:N|S|E|W)\b|\b(?:N|S|E|W)$|\b(?:NE|NW|SE|SW)\b/.test(street_name) ||
     // Without a house number a leading digit must be a numbered street.
     (!street_number && /^\d+(?!\d*(?:ST|ND|RD|TH)\b)/.test(street_name)) ||
@@ -125,7 +125,6 @@ function siteAddress(raw) {
     ) ||
     /^(?:UNKNOWN|NONE|NULL|TBD)$/.test(unit?.[1])
   )
-    throw invalidSourceRecord;
   return {
     country_code: 'US',
     state_code: 'SC',
@@ -134,32 +133,14 @@ function siteAddress(raw) {
     postal_code: null,
     plus_four_postal_code: null,
     street_number,
-    street_name,
-    street_pre_directional_text,
-    street_post_directional_text,
-    street_suffix_type,
-    unit_identifier: unit?.[1] || null,
+    street_name: readable ? street_name : null,
+    street_pre_directional_text: readable ? street_pre_directional_text : null,
+    street_post_directional_text: readable ? street_post_directional_text : null,
+    street_suffix_type: readable ? street_suffix_type : null,
+    unit_identifier: (readable && unit?.[1]) || null,
     route_number: null,
   }
 }
-// The legal description can print the unit of the address in the form of the plan.
-function samePlanUnit({ street_number, unit_identifier }, legal) {
-  const plain = (s) => s.replace(/[ -]/g, '')
-  const site = plain(unit_identifier)
-  const [, unit, letter = ''] = legal.match(/^UNIT #?([A-Z0-9-]+)(?: ([A-Z])\b)?/)
-  const building = legal.match(/\bBLDG ([A-Z0-9]+)\b/)?.[1] ?? ''
-  return (
-    // "30 B" is UNIT 30-B or 30 B, "G 202" is UNIT 202 BLDG G and "C" at 1969 is UNIT 1969C.
-    [plain(unit), plain(unit) + letter, building + plain(unit)].includes(site) ||
-    street_number + site === plain(unit) ||
-    // Unit 404 is UNIT 404-D1: the plan adds a type to the door number.
-    (/^\d{3,}$/.test(site) && unit.startsWith(site + '-')) ||
-    // Door C of a building is its third unit: UNIT H-3, UNIT 3 or 4130-3.
-    (/^[A-Z]$/.test(site) &&
-      Number(unit.match(/^(?:[A-Z]-?)?(\d{1,2})$/)?.[1]) === site.charCodeAt(0) - 64)
-  )
-}
-
 function one(list, label) {
   if (list.length !== 1) throw Error('Expected one ' + label)
   return list[0]
@@ -247,8 +228,7 @@ async function mapPreparedRecord({
   const legalUnit = norm(p.LegalDescription).match(
     /^UNIT #?([A-Z0-9-]+)\b/,
   )?.[1]
-  if (legalUnit && a.unit_identifier && !samePlanUnit(a, norm(p.LegalDescription)))
-    throw Error('Conflicting parcel unit')
+  // The plan often counts the units in another way than the doors: "Unit 102" is UNIT 1 BLDG G.
   if (legalUnit) a.unit_identifier ??= legalUnit
   if (
     /^RESIDENTIAL/.test(p.LandUseDesc) &&
