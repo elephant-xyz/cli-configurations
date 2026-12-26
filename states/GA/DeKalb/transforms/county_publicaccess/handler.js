@@ -60,7 +60,8 @@ function street(line, city, state, postal, unit) {
     !/[A-Z]/.test(name) ||
     bad.test(name) ||
     tokens.some(dir) ||
-    /\b(?:APT|UNIT|STE|SUITE|BLDG|FLOOR|PO BOX)\b|#/.test(name)
+    /\b(?:APT|UNIT|STE|SUITE|BLDG|FLOOR|PO BOX)\b|#/.test(name) ||
+    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(name)
   )
     throw invalidSourceRecord;
   return {
@@ -217,6 +218,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const home = data.residential
   const dwelling =
     clean(home('.holder').text()) !== '-- No Data --' ? fields(home, 'Residential Structure') : null
+  if (home('div[name="RESIDENTIAL"] a.NavArrows[title="next page"]').length) throw invalidSourceRecord;
   if (dwelling) {
     property.property_structure_built_year = Number(dwelling['Year Built'])
     if (/^\d{4}$/.test(dwelling['Effective Year']))

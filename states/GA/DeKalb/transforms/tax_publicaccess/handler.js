@@ -58,7 +58,8 @@ function street(line, city, state, postal, unit) {
     !/[A-Z]/.test(name) ||
     bad.test(name) ||
     tokens.some(dir) ||
-    /\b(?:APT|UNIT|STE|SUITE|BLDG|FLOOR|PO BOX)\b|#/.test(name)
+    /\b(?:APT|UNIT|STE|SUITE|BLDG|FLOOR|PO BOX)\b|#/.test(name) ||
+    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(name)
   )
     throw invalidSourceRecord;
   return {
