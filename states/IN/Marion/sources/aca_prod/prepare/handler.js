@@ -74,6 +74,12 @@ function verified(text,date) {
 const url = origin + '/INDY/Cap/CapHome.aspx?module=Permits&TabName=Permits'
 const main = 'ctl00$PlaceHolderMain$'
 const field = main + 'generalSearchForm$txtGS'
+// The site gets one request at a time, at least two seconds after the last one.
+// Any status but 200 ends the search, so nothing is asked after a 403 or 429.
+async function send(tools, request) {
+  await new Promise((resolve) => setTimeout(resolve, 2000))
+  return tools.http.request(request)
+}
 async function submit(tools, $, event, values = {}) {
   const form = {}
   $('input[name]').each((_, el) => {
@@ -86,7 +92,7 @@ async function submit(tools, $, event, values = {}) {
   })
   if (!form.ACA_CS_FIELD || !form.__VIEWSTATE) throw Error('Indy form unavailable')
   Object.assign(form, values, { __EVENTTARGET: main + event, __EVENTARGUMENT: '' })
-  const res = await tools.http.request({
+  const res = await send(tools, {
     url,
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', Referer: url, Origin: origin },
@@ -98,7 +104,7 @@ async function submit(tools, $, event, values = {}) {
   return tools.cheerio.load(res.text())
 }
 async function search(tools, date) {
-  const home = await tools.http.get(url)
+  const home = await send(tools, { url })
   if (home.status !== 200) throw Error('Indy HTTP ' + home.status)
   const day = date.slice(5, 7) + '/' + date.slice(8) + '/' + date.slice(0, 4)
   const $ = await submit(tools, tools.cheerio.load(home.text()), 'btnNewSearch', {
@@ -113,7 +119,7 @@ async function search(tools, date) {
   // WebForms postbacks contain session state. Capture only the complete public CSV download.
   await submit(tools, $, 'dgvPermitList$gdvPermitList$gdvPermitListtop4btnExport')
   const now = new Date()
-  const res = await tools.http.request({
+  const res = await send(tools, {
     url: exportUrl + '?flag=' + now.getSeconds() + now.getMinutes(),
     headers: { Referer: url },
   })
