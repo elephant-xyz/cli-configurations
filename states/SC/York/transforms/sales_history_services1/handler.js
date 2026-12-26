@@ -152,6 +152,8 @@ function samePlanUnit({ street_number, unit_identifier }, legal) {
     // "30 B" is UNIT 30-B or 30 B, "G 202" is UNIT 202 BLDG G and "C" at 1969 is UNIT 1969C.
     [plain(unit), plain(unit) + letter, building + plain(unit)].includes(site) ||
     street_number + site === plain(unit) ||
+    // Unit 404 is UNIT 404-D1: the plan adds a type to the door number.
+    (/^\d{3,}$/.test(site) && unit.startsWith(site + '-')) ||
     // Door C of a building is its third unit: UNIT H-3, UNIT 3 or 4130-3.
     (/^[A-Z]$/.test(site) &&
       Number(unit.match(/^(?:[A-Z]-?)?(\d{1,2})$/)?.[1]) === site.charCodeAt(0) - 64)
