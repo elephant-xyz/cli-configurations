@@ -52,9 +52,10 @@ for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
       return [files?.address.street_name, files?.address.city_name, files?.address.postal_code]
     }
     assert.deepEqual(await at('100 SAMPLE RD  LAKELAND'), ['SAMPLE', 'LAKELAND', null])
+    assert.deepEqual(await at('100 SAMPLE RD  '), ['SAMPLE', null, null])
     assert.deepEqual(await at('100 SAMPLE RD  33801'), ['SAMPLE', null, '33801'])
     // The number of a unit is not a ZIP.
-    for (const line of [' ', '100 SAMPLE RD UNIT 33801']) assert.equal((await parcel(transform, { PROP_LOCATION: line })).reason, 'NO_LOCAL_ADDRESS')
+    for (const line of [' ', '100 SAMPLE RD UNIT 33801', '100 SAMPLE RD Unit 33801']) assert.equal((await parcel(transform, { PROP_LOCATION: line })).reason, 'NO_LOCAL_ADDRESS')
   })
 
   test('Polk ' + transform + ': the address forms of the roll', async () => {
@@ -133,7 +134,7 @@ test('Polk permit: the units and half numbers of the Lakeland list', async () =>
     ['100 SAMPLE AVE # 8 VCTRY', '100', 'SAMPLE', 'Ave', null, '8 VCTRY'], ['100 SAMPLE AVE APT 5', '100', 'SAMPLE', 'Ave', null, '5'],
     ['100 1/2 SAMPLE ST W', '100 1/2', 'SAMPLE', 'St', 'W', null], ['100 SAMPLE  N', '100', 'SAMPLE', null, 'N', null],
     ['100 E ST', '100', 'E', 'St', null, null], ['SAMPLE OAK', null, null, null, null, null], ['100 AVENUE N SW', '100', 'AVENUE N', null, 'SW', null],
-    ['SAMPLE RD', null, 'SAMPLE', 'Rd', null, null], ['100 SAMPLE- RD', '100', 'SAMPLE-', 'Rd', null, null], ['100 UNKNOWN RD', null, null, null, null, null],
+    ['SAMPLE RD', null, 'SAMPLE', 'Rd', null, null], ['AVENUE N SW', null, 'AVENUE N', null, 'SW', null], ['US HWY 98 N', null, 'US HWY 98', null, 'N', null], ['100 SAMPLE- RD', '100', 'SAMPLE-', 'Rd', null, null], ['100 UNKNOWN RD', null, null, null, null, null],
   ]) {
     const at = (await permit(line)).files?.address ?? {}
     assert.deepEqual([at.street_number, at.street_name, at.street_suffix_type, at.street_post_directional_text, at.unit_identifier, at.city_name, at.postal_code],
@@ -141,6 +142,8 @@ test('Polk permit: the units and half numbers of the Lakeland list', async () =>
   }
   assert.equal((await permit('100 SAMPLE RD', { SITE_CITY: ' ', SITE_ZIP: '' })).files.address.street_name, 'SAMPLE')
   assert.equal((await permit('100 SAMPLE RD', { SITE_CITY: null, SITE_STATE: null, SITE_ZIP: null })).files.address.street_name, 'SAMPLE')
+  for (const SITE_STATE of ['', ' ', 'fl'])
+    assert.equal((await permit('100 SAMPLE RD', { SITE_STATE })).files.address.street_name, 'SAMPLE')
   assert.equal((await permit(null)).files.address.city_name, 'LAKELAND')
   for (const place of [{ SITE_CITY: ' ', SITE_ZIP: '' }, { SITE_STATE: 'GA' }])
     assert.equal((await permit(' ', place)).reason, 'NO_LOCAL_ADDRESS')

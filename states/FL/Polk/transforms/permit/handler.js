@@ -57,7 +57,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const applied = localDate(row.APPLIED)
   if (!issued || (row.APPLIED != null && (!applied || applied > issued))) return reject('INVALID_PERMIT_DATES')
   // An address in another state is not the property's.
-  const [line, city, zip] = ['SITE_ADDR', 'SITE_CITY', 'SITE_ZIP'].map(key => (row.SITE_STATE ?? 'FL') === 'FL' && row[key] || '')
+  const [line, city, zip] = ['SITE_ADDR', 'SITE_CITY', 'SITE_ZIP'].map(key => /^(?:FL)?$/i.test(row.SITE_STATE?.trim() ?? '') && row[key] || '')
   const site = address(line, city.trim().toUpperCase(), zip.trim())
   if (!site.street_name && !site.city_name && !site.postal_code) return reject('NO_LOCAL_ADDRESS')
   if (typeof row.PERMITORPROJECTTYPE !== 'string') return reject('INVALID_PERMIT_TYPE')
@@ -112,7 +112,9 @@ function address(line, city, postal) {
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
   const pre = parts.length > 1 && directions[parts[0]] ? directions[parts.shift()] : null
   const name = parts.join(' ')
-  if (!(numberless ? suffix && !/^\d(?!\d*(?:ST|ND|RD|TH)\b)/.test(name) : parseInt(number,10)) || !/[A-Z]/.test(name) || !(suffix ? /^[NSEW]$/ : /^AVE(?:NUE)? [NSEW]$/).test(name) && /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
+  // Without a number only a clear road is a street.
+  const road = suffix && !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b))/.test(name) || /^(?:(?:STATE|COUNTY|U ?S|OLD) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US|INTERSTATE|I)[ -]?(?:17 92|\d+(?:[ -]?A|[B-Z])?)$|^AVE(?:NUE)? [A-Z]$/.test(name)
+  if (!(numberless ? road : parseInt(number,10)) || !/[A-Z]/.test(name) || !(suffix ? /^[NSEW]$/ : /^AVE(?:NUE)? [NSEW]$/).test(name) && /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
       /\b(?:RD|ST|LN|DR|AVE|CT|BLVD|ROAD|DRIVE|STREET) \d+[A-Z]?$/.test(name) && !/^(?:STATE|COUNTY|US) /.test(name))
     return local
   return {

@@ -17,7 +17,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (retained && (Number(retained[2]) & 4)) return skip('ALREADY_PUBLISHED_OR_COMPLETED')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
   // Two blanks separate street and city, and one stands before a city without a street. With a second gap the border is not known.
-  const site = /^(?:\s*(\S+(?: \S+)*)\s{2,}|\s+)(\S+(?: \S+)*?)(?:\s+\d{5}(?:-\d{4})?)?\s*$/.exec(row.PROP_LOCATION)
+  const site = /^(?:\s*(\S+(?: \S+)*)\s{2,}|\s+)(\S+(?: \S+)*?)?(?:\s+\d{5}(?:-\d{4})?)?\s*$/.exec(row.PROP_LOCATION)
   const physical = address(site?.[1], site?.[2], row.PROP_LOCATION)
   if (!physical.street_name && !physical.city_name && !physical.postal_code) return reject('NO_LOCAL_ADDRESS')
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||
@@ -113,7 +113,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 // What cannot be read stays null. Only `validate` decides whether the rest is enough.
 function address(line = '', cityText = '', full) {
   const city = cityText.toUpperCase()
-  const zip = /(?<!(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING|#)\s*#?\s*)\b(3[2-4]\d{3})(?:-(\d{4}))?\s*$/.exec(full)
+  const zip = /(?<!(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING|#)\s*#?\s*)\b(3[2-4]\d{3})(?:-(\d{4}))?\s*$/i.exec(full)
   const local = {
     county_name: 'Polk', state_code: 'FL', country_code: 'US',
     city_name: /^[A-Z][A-Z .'-]*$/.test(city) && !/^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city) ? city : null,

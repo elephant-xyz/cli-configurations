@@ -98,7 +98,7 @@ function ownAddress({ SITE_NUM, SITE_PFX, SITE_STR, SITE_TP, SITE_APT }, unit) {
   const street = (own ? SITE_STR : line?.[2] ?? SITE_STR).replace(inlineUnit, '')
   const end = [SITE_TP, SITE_APT.toUpperCase()].map(word => shorter[word] ?? word)
   if (!suffixes[end[1]] && !isDirection(end[1])) end.pop()
-  return number || /[A-Z]/i.test(street) && !/^(?:LOT|UNIT|APT|SUITE|STE|BLDG)\b|\b(?:ADDRESS|VACANT)\b/i.test(street) ? address(number ?? null, [SITE_PFX, street, ...end], unit) : null
+  return number || /[A-Z]/i.test(street) && !/^(?:LOT|UNIT|APT|SUITE|STE|BLDG)\b|\b(?:ADDRESS|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NULL)\b/i.test(street) ? address(number ?? null, [SITE_PFX, street, ...end], unit) : null
 }
 
 // Same parts as the County group, so that a shared address gets one CID.

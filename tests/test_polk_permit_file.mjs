@@ -106,7 +106,7 @@ test('the address comes from the permit when its number is not on the parcel, an
   assert.deepEqual(await place({ ...none, SITE_NUM: '5', SITE_STR: 'AVENUE E' }), ['5', 'AVENUE E', null, null])
   assert.deepEqual(await place({ ...none, SITE_STR: 'SAMPLE OAK', SITE_TP: 'DR' }, []), [null, 'SAMPLE OAK', 'Dr', null])
   // The site has the city, not the street.
-  for (const SITE_STR of ['LOT 5', 'NO ADDRESS', 'VACANT'])
+  for (const SITE_STR of ['LOT 5', 'NO ADDRESS', 'VACANT', 'REDACTED'])
     assert.deepEqual(await place({ ...none, SITE_STR }, [site({ STR: '', STR_NUM: '' })]), [null, null, null, 'KATHLEEN'], SITE_STR)
   assert.deepEqual(await place(none, [site({ STR: '', STR_NUM: '' })]), [null, null, null, 'KATHLEEN'])
   assert.deepEqual(await place(none), ['100', 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
