@@ -275,6 +275,24 @@ async function construction({ p, entity, link }, b) {
     await link('property_has_' + type, 'property', type)
   for (const type of ['structure', 'utility']) await link('layout_has_' + type, 'layout', type)
 }
+const company = /\b(?:LLC|INC|COMPANY|CORP|TRUST|LTD|BANK)\b/
+// One entry of the register can name several parties. A missing party is better than an invented one.
+function partyNames(entry, business) {
+  // "J/T R/S", "L/T" or "JTRS" after a name tells how the property is held.
+  const text = clean(entry).replace(/&AMP;/g, '&').replace(/(?<= )(?:J\/T|R\/S|L\/[TE]|T\/[CE]|JTRS|JTWROS)(?=[ \/]|$)/g, '')
+  return text.split(/\/(?= |$)/).map(clean).filter((name) => name && !name.includes('/')).flatMap((name) => {
+    if (!business && !company.test(name)) return [name]
+    // "& ACME BANK TRUSTEE": the role is not part of the company's name.
+    const bare = name.replace(/^& */, '')
+      .replace(/(?: ETAL| (?:AS )?(?:(?:CO-?|SUCCESSOR |SUBSTITUTE )?TRUSTEES?|CUSTODIAN(?: FBO)?))$/, '')
+    const joined = bare.split(/(?<=\b(?:LLC|INC|CORP|CORPORATION|LTD|LLP|LP)) *(?:&|\bAND\b) */)
+    if (joined.length > 1)
+      return joined.every((side) => /\b(?:LLC|INC|CORP|CORPORATION|LTD|LLP|LP)$/.test(side)) ? joined : []
+    // "JOHN DOE TRUSTEE" and "WILL OF JOHN DOE" are filed as a business and are none.
+    const unclear = /(?<!^)\b(?:TRUSTEES?|CUSTODIAN|FBO)\b|, .*&|^(?:WILL|ESTATE) OF |\bUNKNOWN\b/
+    return (bare !== name && !company.test(bare)) || unclear.test(bare) ? [] : [bare]
+  })
+}
 // Multiple owner history rows can refer to a single recorded deed.
 function transfers(p) {
   const byDeed = new Map()
@@ -293,7 +311,7 @@ function transfers(p) {
       if (t.price && t.price !== row.salePrice) t.repriced = true
       t.price = row.salePrice
     }
-    for (const name of (row.ownerName || '').split('/')) if (name.trim()) t.owners.add(clean(name))
+    for (const name of partyNames(row.ownerName)) t.owners.add(name)
   }
   // The date of a deed that is listed under two dates is unknown, so is a
   // price that differs between two rows. The other sales of the parcel stand.
@@ -323,15 +341,14 @@ const notPerson =
 
 async function ownership({ p, address, entity, link }) {
   const parties = new Map()
-  async function party(raw, owner) {
-    const key = clean(raw).replace(/&AMP;/g, '&')
+  async function party(key, owner) {
     // The register puts ENTPAKA in the middle of some names and cuts them there.
     if (/\bENTPAKA\b/.test(key)) return
     if (parties.has(key)) return parties.get(key)
     let type, value
-    if (owner?.businessName || /\b(?:LLC|INC|COMPANY|CORP|TRUST|LTD|BANK)\b/.test(key)) {
+    if (owner?.businessName || company.test(key)) {
       type = 'company'
-      value = { name: owner?.businessName || key, sunbiz_document_number: null }
+      value = { name: key, sunbiz_document_number: null }
     } else {
       const m = /^([A-Z '-]+), *([A-Z'-]+)(?: ([A-Z '.-]+))?$/.exec(key)
       if (!owner && !m) return
@@ -361,10 +378,11 @@ async function ownership({ p, address, entity, link }) {
   }
 
   const current = []
-  for (const owner of p.owners) {
-    const who = await party(owner.completeName, owner)
-    if (who) current.push(who)
-  }
+  for (const owner of p.owners)
+    for (const name of partyNames(owner.completeName, owner.businessName)) {
+      const who = await party(name, owner)
+      if (who) current.push(who)
+    }
   let mail
   const m = /^(\d+[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) (?![A-Z]\b))?(.+?)(?: (AVE|ST|DR|CT|RD|LN|CIR|PL|WAY|BLVD))?(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |UNIT |STE |#)([A-Z0-9-]+))?$/.exec(clean(p.mailingAddress1).replace(/ ([NS]) ([EW]) (?=\S+ \S)/, ' $1$2 '))
   // The mail of many owners goes to the property. Then the street is known.
@@ -441,8 +459,8 @@ async function ownership({ p, address, entity, link }) {
       )
       await link('sales_history_has_deed', sale, deed)
     }
-    for (const raw of t.owners) {
-      const who = await party(raw)
+    for (const name of t.owners) {
+      const who = await party(name)
       if (who) await link('sales_history_has_' + who.type, sale, who.name)
     }
   }
