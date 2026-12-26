@@ -4,21 +4,23 @@ const tidy = (s) =>
     .replace(/\s+/g, ' ')
     .trim()
 const upper = (s) => tidy(s).toUpperCase()
+const isSuffix = (s) =>
+  /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(s)
+// A street that is not known is null.
 function street(line) {
-  const tokens = upper(line).replace(/\./g, '').split(' ')
-  const street_number = tokens.shift()
+  const tokens = upper(line).replace(/\./g, '').split(' ').filter(Boolean)
+  // Vacant land has a street but no number, or the number 0.
+  const printed = /^\d+(?:-?[A-Z]|-\d+)?$/.test(tokens[0]) ? tokens.shift() : null
+  const street_number = /^0*$/.test(printed ?? '') ? null : printed
+  const name = tokens.join(' ')
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(street_number) ||
-    !tokens.length ||
-    !/[A-Z]/.test(tokens.join('')) ||
-    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(
-      upper(line),
-    ) ||
-    /\b(APT|STE|UNIT|SUITE)\b|#/.test(upper(line))
+    !/[A-Z]/.test(name) ||
+    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(name) ||
+    /\b(APT|STE|UNIT|SUITE)\b|#/.test(name)
   )
-    throw invalidSourceRecord;
+    return { street_number, street_name: null, street_pre_directional_text: null, street_post_directional_text: null, street_suffix_type: null }
   const dir = (s) => /^(N|S|E|W|NE|NW|SE|SW)$/.test(s)
-  const post = dir(tokens[tokens.length - 1]) ? tokens.pop() : null
+  const post = tokens.length > 1 && dir(tokens[tokens.length - 1]) ? tokens.pop() : null
   const suffixes = {
     STREET: 'ST',
     ROAD: 'RD',
@@ -37,16 +39,9 @@ function street(line) {
   }
   const last = tokens[tokens.length - 1]
   const suffix = suffixes[last] || last
-  const hasSuffix =
-    tokens.length > 1 &&
-    /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(
-      suffix,
-    )
+  const hasSuffix = tokens.length > 1 && isSuffix(suffix)
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  // A single letter inside a name with a street type is an initial.
-  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
-  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw Error('Ambiguous street direction')
   return {
     street_number,
     street_name: tokens.join(' '),
@@ -58,10 +53,7 @@ function street(line) {
 
 function number(value) {
   const text = tidy(value).replace(/[$,]/g, '')
-  if (!text) return null
-  if (!/^-?\d*(?:\.\d+)?$/.test(text) || !Number.isFinite(Number(text)))
-    throw Error('Invalid county number')
-  return Number(text)
+  return /^-?(?:\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : null
 }
 
 const root = 'https://publicaccess.claytoncountyga.gov'
@@ -110,9 +102,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       String(q.mode) !== mode ||
       $('#hdMode').attr('value') !== upper(mode) ||
       line.length !== 1 ||
-      !current ||
       (id && id !== pin) ||
-      (site && site !== current) ||
       !/^\d{4}$/.test(y) ||
       $('#hdTaxYear').attr('value') !== y ||
       (prior || year || y) !== y ||
@@ -123,18 +113,13 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       primary = key
       year = y
     }
+    // An address that differs between the pages is not known.
+    site = id && site !== current ? '' : current
     id = pin
-    site = current
-    if (
-      !$('div[id^="datalet_div"]').length &&
-      !(
-        (prior || ['oby', 'permits_summary', 'tax_by_authority'].includes(mode)) &&
-        /-- No Data --/.test($('.holder').text())
-      )
-    )
-      throw invalidSourceRecord;
-    // The parcel did not exist yet in that year.
-    if (prior && !$('div[id^="datalet_div"]').length) continue
+    const empty = !$('div[id^="datalet_div"]').length
+    if (empty && !/-- No Data --/.test($('.holder').text())) throw invalidSourceRecord;
+    // The parcel did not exist yet in that year, or has nothing of this kind.
+    if (empty) continue
     const sections = {}
     $('div[id^="datalet_div"]').each((_, div) => {
       const key = $(div).attr('name')
@@ -157,15 +142,14 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       const status = sections.DEK_PROF_C1
       if (
         summary['Tax Year'] !== y ||
-        profiles.has(y) ||
-        status?.length !== 2 ||
-        !/^Total *Millage Rate$/.test(status[0][5])
+        profiles.has(y)
       )
         throw invalidSourceRecord;
       profiles.set(y, {
         source: key,
-        rate: number(status[1][5]),
-        billing: sections.DEK_PROF_C6,
+        rate: status?.length === 2 && /^Total *Millage Rate$/.test(status[0][5]) ? number(status[1][5]) : null,
+        bills: (sections.DEK_PROF_C6 || []).slice(1).filter((row) => !/^Total:?$/i.test(row[0])),
+        appraised: number(/^100% ([\d,.]+)$/.exec(sections.DEK_PROF_C7?.[1]?.[0])?.[1]),
         assessed: number(sections.DEK_PROF_C7?.slice(-1)[0]?.[2]),
         district: summary['Tax District/Description'],
         code: Object.fromEntries(sections.DEK_PROF_C2_2 || []).Exemptions,
@@ -237,12 +221,9 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
 }
 // Tax Commissioner amounts are cycle bills including charges to date. Paid
 // and due columns are neither additional taxes nor original assessments.
-async function assessments({ year, rows, fields, emit, link, profiles }) {
-  if (number(fields('DEK_PROFILE')['Tax Year']) !== year) throw invalidSourceRecord;
+async function assessments({ rows, emit, link, profiles }) {
   const totals = new Map()
-  const cycles = new Set()
   function entry(y) {
-    if (!/^\d{4}$/.test(y)) throw Error('Bad tax year')
     if (!totals.has(y))
       totals.set(y, {
         tax_year: Number(y),
@@ -253,59 +234,66 @@ async function assessments({ year, rows, fields, emit, link, profiles }) {
       })
     return totals.get(y)
   }
-  for (const [y, cycle, billed] of rows('DEK_PROF_C6')) {
-    const key = y + '/' + cycle
-    if (cycles.has(key) || number(billed) === null) throw Error('Duplicate or empty bill')
-    cycles.add(key)
-    const tax = entry(y)
-    tax.yearly_tax_amount = Math.round(((tax.yearly_tax_amount || 0) + number(billed)) * 100) / 100
+  // Every profile lists the bills of all years. Without a current one, those that the archived ones agree on count.
+  const printed = [...profiles.values()].filter((profile) => profile.bills.length)
+  const billing =
+    printed.find((profile) => profile.source === 'dek-profile') ??
+    (new Set(printed.map((profile) => JSON.stringify(profile.bills))).size === 1 ? printed[0] : null)
+  // The rows of one key, each once. A year has four digits.
+  const listed = (table, key) => {
+    const groups = new Map()
+    for (const row of new Map(table.map((row) => [JSON.stringify(row), row])).values())
+      if (/^\d{4}$/.test(row[0])) groups.set(key(row), [...(groups.get(key(row)) || []), row])
+    return groups.values()
+  }
+  // A year has several cycles. One that is unreadable or billed twice leaves the year's sum unknown.
+  const billed = new Map()
+  for (const cycle of listed(billing?.bills ?? [], (row) => row[0] + '/' + row[1])) {
+    const y = cycle[0][0]
+    const amount = cycle.length === 1 ? number(cycle[0][2]) : null
+    const sum = billed.has(y) ? billed.get(y) : 0
+    billed.set(y, sum === null || amount === null ? null : Math.round((sum + amount) * 100) / 100)
+  }
+  for (const [y, sum] of billed) {
+    if (sum !== null) entry(y).yearly_tax_amount = sum
     const rate = profiles.get(y)?.rate
-    if (rate != null) tax.millage_rate = rate
+    if (sum !== null && rate != null) entry(y).millage_rate = rate
   }
-  if (!cycles.size || !totals.has(String(year))) throw invalidSourceRecord;
-  const bill = profiles.get(String(year)).billing
-  const total = bill[bill.length - 1]
-  if (
-    !/^Total:?$/i.test(total[0]) ||
-    Math.round(number(total[2]) * 100) !==
-      [...totals.values()].reduce((n, t) => n + Math.round(t.yearly_tax_amount * 100), 0)
-  )
-    throw Error('Tax billing total mismatch')
-  if (!rows('VALUE_HISTORY_MAIN').length || !rows('VALUE_HIST_ASMT').length)
-    throw invalidSourceRecord;
-  for (const [y, land, building, , total] of rows('VALUE_HISTORY_MAIN')) {
+  // A year with two different rows has no known values.
+  for (const [[y, land, building, , total], other] of listed(rows('VALUE_HISTORY_MAIN'), (row) => row[0])) {
+    if (other) continue
     const tax = entry(y)
-    if (tax.property_market_value_amount !== undefined) throw invalidSourceRecord;
-    tax.property_building_amount = number(building)
-    if (land) tax.property_land_amount = number(land)
-    if (total) tax.property_market_value_amount = number(total)
+    const [parts, sum] = [[number(land), number(building)], number(total)]
+    // Of values that do not add up, only a total that the year's profile states too is known.
+    const adds = [...parts, sum].includes(null) || parts[0] + parts[1] === sum
+    if (adds) tax.property_building_amount = parts[1]
+    if (adds && parts[0] !== null) tax.property_land_amount = parts[0]
+    if (sum !== null && (adds || sum === profiles.get(y)?.appraised)) tax.property_market_value_amount = sum
   }
-  for (const [y, , , assessed] of rows('VALUE_HIST_ASMT')) {
-    if (!assessed || entry(y).property_assessed_value_amount != null)
-      throw Error('Duplicate or missing assessment')
+  for (const [[y, , , assessed], other] of listed(rows('VALUE_HIST_ASMT'), (row) => row[0])) {
+    const own = profiles.get(y)?.assessed
+    if (other || number(assessed) === null || (own != null && own !== number(assessed))) continue
     entry(y).property_assessed_value_amount = number(assessed)
-  }
-  for (const [y, profile] of profiles) {
-    if (
-      JSON.stringify(profile.billing) !== JSON.stringify(bill) ||
-      !totals.has(y) ||
-      (profile.assessed != null && profile.assessed !== totals.get(y).property_assessed_value_amount)
-    )
-      throw invalidSourceRecord;
   }
   for (const [y, tax] of totals) {
     const sources = []
     const profile = profiles.get(y)
     if (profile && profile.source !== 'dek-profile') sources.push(profile.source)
-    if (tax.yearly_tax_amount != null) sources.push('dek_profile')
-    if (tax.property_market_value_amount != null || tax.property_assessed_value_amount != null)
+    if (tax.yearly_tax_amount != null) sources.push(billing.source)
+    if (['market_value', 'land', 'building', 'assessed_value'].some((part) => tax[`property_${part}_amount`] != null))
       sources.push('value_history_main')
-    if (!sources.length) throw Error('Empty assessment')
+    if (!sources.length) {
+      totals.delete(y)
+      continue
+    }
     const name = 'tax_' + y
-    await emit('tax', name, tax, ...sources)
+    await emit('tax', name, tax, ...new Set(sources))
     await link('property_has_tax', 'property', name)
     await link('tax_has_file', name, 'file')
   }
+  // The district of a year without any amount has no tax record to belong to.
+  for (const y of profiles.keys()) if (!totals.has(y)) profiles.delete(y)
+  return totals
 }
 // Only published H1 and H5 categories. Neither implies a dollar amount.
 function exemption(code) {
@@ -317,8 +305,8 @@ async function mapPreparedRecord(ctx) {
   const residential = / - Residential/.test(c.fields('DEK_PROF_C2_2')['Property Class'])
   await c.property(residential ? { property_usage_type: 'Residential' } : {})
   await c.file('dek_profile', 'Tax Commissioner summary')
-  await assessments(c)
-  const code = c.profiles.get(String(c.year)).code
+  const years = await assessments(c)
+  const code = c.profiles.get(String(c.year))?.code
   if (exemption(code)) {
     await c.emit(
       'tax_exemption',
@@ -330,12 +318,12 @@ async function mapPreparedRecord(ctx) {
   }
   // The group has one direct authority edge. Retain all other current codes
   // via their source links. GOV credits repeat the taxing authority.
-  const seen = new Map()
-  for (const [i, [code, , title]] of c.rows('TAX_BY_AUTHORITY').entries()) {
-    if (!code || !title) throw Error('Incomplete authority')
-    if (seen.has(code) && seen.get(code) !== title) throw Error('Conflicting authority')
-    if (seen.has(code)) continue
-    seen.set(code, title)
+  const listed = c.rows('TAX_BY_AUTHORITY')
+  const seen = new Set()
+  for (const [i, [code, , title]] of listed.entries()) {
+    // A code with two titles names no authority.
+    if (!code || !title || seen.has(code) || listed.some((row) => row[0] === code && row[2] !== title)) continue
+    seen.add(code)
     const name = 'tax_authority_' + i
     const category = /^COUNTY/.test(code)
       ? 'County'
@@ -354,7 +342,7 @@ async function mapPreparedRecord(ctx) {
     )
     if (code === 'COUNTY - OPER') {
       await c.link('property_has_tax_authority', 'property', name)
-      await c.link('tax_has_authority', 'tax_' + c.year, name)
+      if (years.has(String(c.year))) await c.link('tax_has_authority', 'tax_' + c.year, name)
     }
   }
 }

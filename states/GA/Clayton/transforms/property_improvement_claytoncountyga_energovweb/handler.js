@@ -30,73 +30,106 @@ const longForms = {
 }
 const streetTypeOf = (word) => longForms[word] ?? (suffixes.has(title(word)) ? title(word) : null)
 const directions = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', 'NORTH EAST': 'NE', 'NORTH WEST': 'NW', 'SOUTH EAST': 'SE', 'SOUTH WEST': 'SW' }
-// A unit at the end of a street line. SHELTER RD is a street: a street type is no unit.
-function unitOf(street) {
-  const unit = / (?:(APT|STE|SUITE|UNIT|BLDG|BUILDING|LOT|SHELTER|UTIL)\.? (?:# ?)?|# ?)([^ #]+)$/.exec(street)
-  return unit && !(unit[1] && streetTypeOf(unit[2])) ? unit : null
+const units = 'APT|STE|SUITE|UNITS?|BLDG|BUILDING|LOT|SHELTER|UTIL'
+const isUnitLabel = (word) => new RegExp(`^(?:${units})$`).test(word)
+const shortDirection = (word) => (/^(?:[NS][EW]?|[EW])$/.test(word) ? word : directions[word])
+// A street line without its unit. SHELTER RD is a street: a street type is no unit.
+function cutUnit(street) {
+  for (const cut of street.matchAll(new RegExp(` (?:(${units})\\.?(?= |$)|#) ?`, 'g'))) {
+    const text = street.slice(cut.index + cut[0].length).replace(/^# ?/, '')
+    if (!(cut[1] && streetTypeOf(text.split(' ')[0]))) return [street.slice(0, cut.index), cut[1] ?? '', text]
+  }
+  return [street, '', '']
+}
+// The other fields can repeat the street or finish it. A street that contradicts them is not known.
+function joinStreet(street, name, type) {
+  const plain = (s) => s.split(' ').map((word) => streetTypeOf(word) ?? word).join(' ')
+  const other = clean(name + ' ' + type)
+  if (!other || plain(' ' + street).endsWith(plain(' ' + other))) return street
+  if (!street || plain(other).startsWith(plain(street) + ' ')) return other
+  return !name && !street.split(' ').some(streetTypeOf) ? other && street + ' ' + type : ''
+}
+// Takes the direction at one end of the street. A field and a street that contradict each other give none.
+function direction(words, at, printed, isDirection) {
+  const inLine = words.length > 1 && isDirection ? shortDirection(words.at(at)) : undefined
+  const field = shortDirection(printed) ?? printed
+  if (!inLine) return field
+  words.splice(at, 1)
+  return field && field !== inLine ? '' : inLine
 }
 // Permits from before 2021 have the whole street line in the first field.
 // Their other fields are empty or repeat a part of that line.
 function separate(a) {
-  const line = upper(a.AddressLine1)
-  const parts = /^(0|[1-9]\d*[A-Z]?) (.+)$/.exec(line)
-  if (!parts || !['', line].includes(upper(a.AddressLine2))) return a
-  let street = parts[2].replace(/\b([A-Z]+) OR \1S\b/, '$1')
-  let unit = upper(a.UnitOrSuite)
-  const named = unitOf(street)
-  if (named) {
-    if (unit && unit.replace(/^# ?/, '') !== named[2]) throw invalidSourceRecord
-    street = street.slice(0, named.index)
-    unit = [named[1], named[2]].filter(Boolean).join(' ')
-  }
-  const building = /^BLDG \S+$/.exec(upper(a.AddressLine3))?.[0]
-  // Two units or buildings in one address, or a unit that already has a label: do not guess.
-  if (street.includes('#') || unitOf(street) || (building && (named || /[ #]/.test(unit))))
-    throw invalidSourceRecord
-  if (clean(a.StreetType) && upper(a.StreetType) !== named?.[1]) throw invalidSourceRecord
-  const pre = upper(a.PreDirection)
-  let post = upper(a.PostDirection)
-  if ((pre && !street.startsWith(pre + ' ')) || (post && !street.endsWith(' ' + post))) throw invalidSourceRecord
-  const words = street.slice(pre && pre.length + 1, post ? -post.length - 1 : undefined).split(' ')
-  if (words.length === 1 && /^[NS]?[EW]?$/.test(words[0])) throw invalidSourceRecord
-  if (!post && words.length > 2 && /^[NS]?[EW]$|^[NS]$/.test(words.at(-1)) && (streetTypeOf(words.at(-2)) || /^\d+$/.test(words.at(-2))))
-    post = words.pop()
+  const [, number = '', line] = /^(\d+(?:-?[A-Z]|-\d+)?(?: \d+\/\d+)?(?= |$))? ?(.*)$/.exec(upper(a.AddressLine1))
+  const third = upper(a.AddressLine3)
+  const field = upper(a.UnitOrSuite).replace(/^# ?/, '')
+  if (!line) return { ...a, AddressLine1: number, UnitOrSuite: withBuilding(upper(a.UnitOrSuite), third) }
+  let type = upper(a.StreetType).replace(/\./g, '')
+  const typeLabel = isUnitLabel(type) ? type : ''
+  if (typeLabel) type = ''
+  // OFF after the street type is a remark: CITIZENS PKWY OFF.
+  const remark = /^(.* ([A-Z]+)) OFF$/.exec(line)
+  let [street, label, text] = cutUnit((remark && streetTypeOf(remark[2]) ? remark[1] : line).replace(/\b([A-Z]+) OR \1S\b/, '$1'))
+  if (typeLabel && field && street.endsWith(' ' + field)) street = street.slice(0, -field.length - 1)
+  let unit = clean((label || typeLabel) + ' ' + (text || field))
+  if (!text && (!field || isUnitLabel(field.split(' ')[0]))) unit = field
+  // Two different units: do not guess.
+  if (text && field && ![text, clean(label + ' ' + text)].includes(field)) unit = ''
+  const second = upper(a.AddressLine2)
+  const name = [line, clean(number + ' ' + line)].includes(second) ? '' : second
+  const words = street.split(' ')
+  const pre = upper(a.PreDirection), post = upper(a.PostDirection)
+  // Without the field, only a direction after a street type or a highway number is one.
+  const pairs = post.includes(' ') && street.endsWith(' ' + post)
+  if (pairs) words.splice(-2, 2, directions[post])
+  const last = direction(words, -1, post, post || (words.length > 2 && (streetTypeOf(words.at(-2)) || /^\d+$/.test(words.at(-2))) && !directions[words.at(-1)]))
+  const first = direction(words, 0, pre, pre)
+  const known = joinStreet(words.join(' '), name, type)
+  // A bare number after the street type, unlike one of a highway, does not say what it numbers.
+  const parts = known.includes(',') ? [] : known.replace(/^(?!COUNTY |STATE )(.+ (?!HWY|HIGHWAY|RTE)([A-Z]+)) \d+$/, (all, rest, word) => (streetTypeOf(word) ? rest : all)).split(' ')
   return {
     ...a,
-    AddressLine1: parts[1],
-    PreDirection: directions[pre] ?? pre,
-    StreetType: words.length > 1 && streetTypeOf(words.at(-1)) ? words.pop() : '',
-    AddressLine2: words.join(' '),
-    PostDirection: directions[post] ?? post,
-    UnitOrSuite: building ? building + (unit && ' UNIT ' + unit) : unit,
-    AddressLine3: building ? '' : a.AddressLine3,
+    AddressLine1: number,
+    PreDirection: first,
+    StreetType: parts.length > 1 && streetTypeOf(parts.at(-1)) ? parts.pop() : '',
+    AddressLine2: parts.join(' '),
+    PostDirection: last,
+    UnitOrSuite: withBuilding(unit, third),
   }
+}
+// The third line can name the building or the unit. Other texts, such as SIGN, are no part of the address.
+function withBuilding(unit, third) {
+  if (!isUnitLabel(third.split(' ')[0]) || !/^\S+ \S+$/.test(third)) return unit
+  if (!unit) return third
+  const building = /^(?:BLDG|BUILDING) (\S+)/
+  if (building.test(unit) && building.test(third)) return building.exec(unit)[1] === building.exec(third)[1] ? unit : ''
+  return third.startsWith('BLDG ') && !/^(?:BLDG|BUILDING)\b/.test(unit) ? third + (/[ #]/.test(unit) ? ' ' : ' UNIT ') + unit : unit
+}
+const unknown = /\b(?:UNK|UNKNOWN|VACANT|UNASSIGNED|NONE|NULL|N\/A|UNNAMED|TBD|NO ADDRESS|NOT ASSIGNED|UNAVAILABLE|UNINCORPORATED|CONVERSION)\b/
+// Of the site of the work, only the county is known when the permit gives a post office box, a place in
+// another state or a protected address. A permit for a place "OUT OF COUNTY" has no address here: null.
+const noSite = {
+  street_number: null, street_name: null, street_suffix_type: null, street_pre_directional_text: null, street_post_directional_text: null,
+  city_name: null, state_code: 'GA', postal_code: null, plus_four_postal_code: null, unit_identifier: null, route_number: null,
+  county_name: 'Clayton', country_code: 'US',
 }
 function address(r) {
   const printed = r.MainAddressInfo
-  const a = printed && separate(printed)
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
+  const state = upper(printed?.State)
+  if (/^OUT OF COUNTY/.test(upper(printed?.City))) return null
   if (
-    !a ||
-    a.AddressProtected !== false ||
-    a.IsDeleted ||
-    a.GeneralDelivery ||
-    upper(a.AddressType) !== 'PROPERTY LOCATION' ||
-    a.POBox ||
-    a.RuralRoute ||
-    clean(a.AddressLine3) ||
-    // Work on a road without a site is filed under the number 0.
-    !(/^[1-9]\d*[A-Z]?$/.test(upper(a.AddressLine1)) || (clean(a.AddressLine1) === '0' && clean(a.StreetType))) ||
-    !/[A-Z]/.test(upper(a.AddressLine2)) ||
-    !clean(a.City) ||
-    /\b(?:UNK|NULL|NONE|UNKNOWN|TBD|UNINCORPORATED|UNASSIGNED)\b/.test(upper(a.City)) ||
-    upper(a.State) !== 'GA' ||
-    !/^(?:(?!00000)\d{5}(?:-\d{4})?)?$/.test(clean(a.PostalCode)) ||
-    /\b(UNKNOWN|VACANT|UNASSIGNED|NONE|NULL|N\/A|UNNAMED|TBD|NO ADDRESS|NOT ASSIGNED|UNAVAILABLE)\b/.test(
-      upper(r.MainAddress),
-    )
+    !printed ||
+    printed.AddressProtected !== false ||
+    printed.IsDeleted ||
+    printed.GeneralDelivery ||
+    upper(printed.AddressType) !== 'PROPERTY LOCATION' ||
+    printed.POBox ||
+    printed.RuralRoute ||
+    /^P\W*O\b\W*(?:BOX\b|\d)/.test(upper(printed.AddressLine1)) ||
+    (/^[A-Z]{2}$/.test(state) && state !== 'GA')
   )
-    throw invalidSourceRecord;
+    return noSite
   const line = [
     printed.AddressLine1,
     printed.PreDirection,
@@ -110,23 +143,28 @@ function address(r) {
     printed.PostalCode,
   ].join(' ')
   // The printed address labels the unit. The address fields do not.
-  if (norm(upper(r.MainAddress).replace(/ UNIT\/SUITE: /, ' ')) !== norm(line)) throw invalidSourceRecord
-  const [postal_code, plus] = clean(a.PostalCode).split('-')
+  if (norm(upper(r.MainAddress).replace(/ UNIT\/SUITE: /, ' ')) !== norm(line)) return noSite
+  const a = separate(printed)
+  const [, postal_code, plus] = /^(?!00000)(\d{5})(?:-(\d{4}))?\W*$/.exec(clean(a.PostalCode)) ?? []
+  const city = upper(a.City)
   const streetType = upper(a.StreetType).replace(/\./g, '')
   const type = longForms[streetType] ?? title(streetType)
   const words = upper(a.AddressLine2).split(' ')
   const pre = upper(a.PreDirection).replace(/\./g, '') || (words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)\.?$/.test(words[0]) ? words.shift().replace('.', '') : null)
   if (type && !suffixes.has(type)) words.push(upper(type))
+  const name = clean(words.join(' '))
+  // Digits are a street only with a street type, such as 85 CIRCLE.
+  const known = name && !unknown.test(name) && (/[A-Z]/.test(name) || suffixes.has(type))
   return {
-    street_number: upper(a.AddressLine1).replace(/^0$/, '') || null,
-    street_name: words.join(' '),
-    street_suffix_type: suffixes.has(type) ? type : null,
-    street_pre_directional_text: pre,
-    street_post_directional_text: upper(a.PostDirection).replace(/\./g, '') || null,
-    city_name: upper(a.City),
-    state_code: upper(a.State),
-    postal_code: postal_code || null,
-    plus_four_postal_code: plus || null,
+    street_number: upper(a.AddressLine1).replace(/^0+$/, '') || null,
+    street_name: known ? name : null,
+    street_suffix_type: known && suffixes.has(type) ? type : null,
+    street_pre_directional_text: (known && pre) || null,
+    street_post_directional_text: (known && upper(a.PostDirection).replace(/\./g, '')) || null,
+    city_name: city && !unknown.test(city) ? city : null,
+    state_code: 'GA',
+    postal_code: postal_code ?? null,
+    plus_four_postal_code: plus ?? null,
     unit_identifier: upper(a.UnitOrSuite).replace(/^(?:(?:SUITE|STE|UNIT|APT)\b[ .:#-]*|#\s*)(?=\S)/, '') || null,
     route_number: null,
     county_name: 'Clayton',
@@ -229,27 +267,22 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (input.captures.captures.length !== 4) throw invalidSourceRecord;
   const { TotalFee, TotalPaidFee, TotalUnpaidFee } = data.fees
   // EnerGov can return a binary rounding tail such as 4351.049999999999.
-  // Reconcile in cents and reject genuine fractions of a cent.
+  // Reconcile in cents. A fee with genuine fractions of a cent or that does not add up is not known.
   const cents = [TotalFee, TotalPaidFee, TotalUnpaidFee].map(value => {
     if (!Number.isFinite(value)) return null
     const scaled = value * 100
     const rounded = Math.round(scaled)
     return Number.isSafeInteger(rounded) && Math.abs(scaled - rounded) < 1e-6 ? rounded : null
   })
-  if (cents.includes(null) || cents[0] < 0 || cents[0] !== cents[1] + cents[2])
-    throw invalidSourceRecord
+  const fee = cents.includes(null) || cents[0] < 0 || cents[0] !== cents[1] + cents[2] ? null : cents[0] / 100
   const site = address(r)
-  const pin = clean(r.MainParcelNumber)
-  if (
-    pin &&
-    (!/^\d{5}[A-Z]? [A-Z0-9]{4,7}$/.test(pin) ||
-      (r.MainAddressInfo.ParcelNumber && clean(r.MainAddressInfo.ParcelNumber) !== pin))
-  )
-    throw invalidSourceRecord;
+  // A number in another form, or one that the address contradicts, does not name a parcel.
+  const printedPin = clean(r.MainParcelNumber), sitePin = clean(r.MainAddressInfo?.ParcelNumber)
+  const pin = /^\d{5}[A-Z]? [A-Z0-9]{4,7}$/.test(printedPin) && (!sitePin || sitePin === printedPin) ? printedPin : null
   const issued = localDay(r.IssueDate)
   const applied = localDay(r.ApplyDate)
   const closed = localDay(r.FinalizeDate)
-  const contractors = new Map()
+  const contractors = new Map(), unclear = new Set()
   let trade = false
   for (const row of contacts) {
     if (!/\bcontractor$/i.test(clean(row.ContactTypeName)) || !clean(row.GlobalEntityName)) continue
@@ -257,13 +290,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       trade = true
     const key = row.GlobalEntityId
     const old = contractors.get(key)
-    if (
-      !key ||
-      (old && ['FirstName', 'LastName', 'GlobalEntityName'].some((k) => upper(old[k]) !== upper(row[k])))
-    )
-      throw invalidSourceRecord;
-    contractors.set(key, row)
+    // Two names for one contractor: neither is known.
+    if (old && ['FirstName', 'LastName', 'GlobalEntityName'].some((k) => upper(old[k]) !== upper(row[k]))) unclear.add(key)
+    if (key) contractors.set(key, row)
   }
+  for (const key of unclear) contractors.delete(key)
   const improvement = 'property_improvement'
   const status =
     {
@@ -276,7 +307,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }[upper(r.PermitStatus)] || null
   await emit(improvement, improvement, {
     permit_number: r.PermitNumber,
-    fee: cents[0] / 100,
+    fee,
     permit_issue_date: issued,
     ...(applied && applied <= issued ? { application_received_date: applied } : {}),
     ...(closed && closed >= issued ? { permit_close_date: closed } : {}),
@@ -292,8 +323,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       improvement,
       'source_http_request_contacts',
     )
-  await emit('normalized_address', 'normalized_address', site)
-  await link('property_improvement_has_address', improvement, 'normalized_address')
+  if (site) {
+    await emit('normalized_address', 'normalized_address', site)
+    await link('property_improvement_has_address', improvement, 'normalized_address')
+  }
   if (pin) {
     await emit('parcel', 'parcel', { parcel_identifier: pin })
     await link('parcel_has_property_improvement', 'parcel', improvement)
@@ -340,8 +373,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }
   }
   for (const [i, row] of inspections.entries()) {
-    if (row.EntityNumber !== r.PermitNumber || upper(row.Address) !== upper(r.MainAddress))
-      throw invalidSourceRecord;
+    if (row.EntityNumber !== r.PermitNumber) throw invalidSourceRecord;
     // Empty workflow steps are inspection options, not inspection records.
     if (!hasInspection(row)) continue
     const name = 'inspection_' + i
@@ -356,7 +388,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       )
     )
       item.inspection_status = row.InspectionStatus
-    if (Object.keys(item).length === 1) throw Error('Unsupported inspection')
+    if (Object.keys(item).length === 1) continue
     await emit('inspection', name, item, 'inspections')
     await link('property_improvement_has_inspection', improvement, name)
   }
