@@ -40,24 +40,38 @@ const SUFFIX_FORMS = {
 const SUFFIX = new Map();
 for (const [standard, forms] of Object.entries(SUFFIX_FORMS))
   for (const form of forms.split(' ')) SUFFIX.set(form, standard);
-const UNIT_DESIGNATOR = /^(APT|APARTMENT|UNIT|STE|SUITE|#|LOT|LT|TRLR|BLDG|RM|ROOM|SPC|SPACE|FL|FLOOR|PH|DEPT)$/;
+const UNIT_DESIGNATOR = /^(APT|APARTMENT|UNIT|STE|SUITE|#|LOT|LT|TRLR|BLDG|HNGR|RM|ROOM|SPC|SPACE|FL|FLOOR|PH|DEPT)$/;
 const UNIT_VALUE = /^[A-Z0-9]+(?:[- ][A-Z0-9]+)*$/;
 const TRAILING_UNIT = /^(?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*$|^[A-Z]$/;
-const HOUSE = /^(\d+[A-Z]?|\d+-\d+[A-Z]?|[A-Z]?\d+)$/;
+const HOUSE = /^(\d+[A-Z]?|\d+-\d+[A-Z]?|\d+-[A-Z]|[A-Z]?\d+)$/;
 const PLACEHOLDER = /\b(?:UNKNOWN|UNASSIGNED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NOT ASSIGNED|VACANT)\b/;
 
 // A designator that names something other than a unit stays in front of its value ("BLDG 4").
 function unitText(designator, value) {
-  return /^(BLDG|LOT|LT|SPC|SPACE|TRLR|RM|ROOM|FL|FLOOR|DEPT)$/.test(designator ?? '') ? designator + ' ' + value : value;
+  return /^(BLDG|HNGR|LOT|LT|SPC|SPACE|TRLR|RM|ROOM|FL|FLOOR|DEPT)$/.test(designator ?? '') ? designator + ' ' + value : value;
 }
+
+// The district prints two streets in two ways: "RONALD W REAGAN" and "RONALD REAGAN", "A W GRIMES" and "AW GRIMES". The
+// records published first have the short form, so the short form is the street's one name.
+const spellInitials = (text) => text.replace(/\bRONALD W REAGAN\b/, 'RONALD REAGAN').replace(/\bA W GRIMES\b/, 'AW GRIMES');
+const CUT_SUFFIX = { CI: 'CIR', LA: 'LN', LP: 'LOOP', VIL: 'VLG' };
+
+// A duplex is one parcel with two house numbers ("101/103 MAPLE ST") or two units ("#A/B"). The numbers are
+// written as a range. Both units belong to the parcel, so neither is its unit.
+const duplex = (text) => text
+  .replace(/^(\d+)\/(\d+) (?=[^,]+,[^,]+,)/, (all, a, b) => (Math.abs(a - b) < 100 ? Math.min(a, b) + '-' + Math.max(a, b) + ' ' : all))
+  .replace(/^(\d+) [A-Z]\/[A-Z] /, '$1 ')
+  .replace(/ #([A-Z]|\d+) ?[/&] ?([A-Z]|\d+)(?=,)/, '');
 
 // The district prints a situs as "<number> <street>[, <unit>], <CITY>, TX  <ZIP>". Returns the lexicon fields,
 // or null when the line does not state one street address in Texas (a list, a placeholder). Land often has
 // no house number ("CR 466, COUPLAND, TX  78615"): with numberless set, such a street is returned with a
 // null street number (the lexicon allows that for a LandParcel only).
 function parseSitus(text, { numberless = false } = {}) {
-  if (typeof text !== 'string' || /[()&;/]/.test(text.replace(/\b\d\/\d\b/g, ''))) return null;
-  const parts = text.toUpperCase().replace(/[.]/g, '').replace(/\s+/g, ' ').trim().split(',').map((p) => p.trim());
+  if (typeof text !== 'string') return null;
+  text = spellInitials(duplex(text.trim().toUpperCase().replace(/ \(\d[A-Z]{2} FL\)/, '')));
+  if (/[()&;/]/.test(text.replace(/\b\d\/\d\b/g, ''))) return null;
+  const parts = text.replace(/[.]/g, '').replace(/\s+/g, ' ').trim().split(',').map((p) => p.trim());
   if (parts.length < 2 || parts.length > 4 || parts.some((p) => !p)) return null;
   const tail = /^TX(?: (7\d{4})(?:-?(\d{4}))?)?$/.exec(parts[parts.length - 1]);
   const city = parts.length >= 3 ? parts[parts.length - 2] : null;
@@ -65,7 +79,7 @@ function parseSitus(text, { numberless = false } = {}) {
       PLACEHOLDER.test(parts[0])) return null;
   let unit = null;
   if (parts.length === 4) {
-    const segment = /^(?:([A-Z]+) )?#? ?([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(parts[1]);
+    const segment = /^(?:([A-Z]+) )?#{0,2} ?([A-Z0-9]+(?:-[A-Z0-9]+)*(?: UNIT [A-Z0-9]+)?)$/.exec(parts[1]);
     if (!segment || (segment[1] && !UNIT_DESIGNATOR.test(segment[1]))) return null;
     unit = unitText(segment[1], segment[2]);
   }
@@ -87,8 +101,12 @@ function parseSitus(text, { numberless = false } = {}) {
     tokens = tokens.slice(0, i);
     break;
   }
-  if (!tokens.length) return null;
+  // "EXAMPLE AIRPORT, HNGR #D-10" has no street.
+  if (!tokens.length || (number == null && /^HNGR/.test(unit))) return null;
   const isSuffix = (i) => SUFFIX.has(tokens[i]);
+  // "MAPLE PARK CI": the suffix is cut to two or three letters.
+  const end = tokens.length - 1;
+  if (end >= 2 && isSuffix(end - 1) && CUT_SUFFIX[tokens[end]]) tokens[end] = CUT_SUFFIX[tokens[end]];
   let pre = null;
   const first = DIRECTION_WORDS[tokens[0]] ?? tokens[0];
   const directionIsName = tokens[0] in DIRECTION_WORDS && isSuffix(1) && !tokens.slice(2).some((_, j) => isSuffix(j + 2));
@@ -115,8 +133,9 @@ function parseSitus(text, { numberless = false } = {}) {
   }
   const name = nameTokens.join(' ');
   if (!name || !/[A-Z]/.test(name) || (unit != null && !UNIT_VALUE.test(unit))) return null;
-  // The lexicon rejects a street name that still carries a stand-alone direction ("RONALD W REAGAN").
-  if (/\b(E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
+  // Initials are part of a name ("JOHN S SAMPLE"). Any other lone direction leaves the name unclear
+  // ("100 FM N SAMPLE"), and the lexicon rejects one at an end.
+  if (!/^[A-Z]{3,} [NSEW] [A-Z]{3,}$/.test(name) && /\b(?:E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
   return {
     street_number: number,
     street_pre_directional_text: pre,
@@ -211,10 +230,13 @@ function interiorPoint(parts) {
 
 // The district's block and lot columns hold ten characters and sometimes carry spilled legal text instead of
 // a block or lot ("UNDIVIDED", "AKA PECAN", "GRANGER LA", "27(PT), AK"). Such a value states no block or lot
-// and is left out; a value that reads as one ("11", "1 (PT)", "A & B", "GG") is written exactly as printed.
+// and is left out. So does a value that names several ("1-4", "9, 9A", "A & B"). A value that reads as one ("11", "1 (PT)",
+// "GG") is written exactly as printed.
 function designation(value) {
   const text = clean(value);
-  if (!text || /,|\b[AN]KA\b|^[&(]|&\s*[A-Z]{3}/i.test(text)) return null;
+  if (!text || /[,&]|\b(?:[AN]KA|AND|THRU)\b|^\(|PTS/i.test(text)) return null;
+  const range = /^(\d+) ?- ?(\d+)/.exec(text);
+  if (range && Number(range[1]) < Number(range[2])) return null;
   if (/\d/.test(text)) return text;
   const tokens = text.replace(/\s*\([^)]*\)$/, '').split(/[\s\/&()-]+/).filter(Boolean);
   const reads = (token) => /^(?:[A-Z]{1,2}|([A-Z])\1+|PTS?|CTR)$/i.test(token);
@@ -272,7 +294,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const address = parseSitus(row.situsaddress, { numberless: true });
   if (!address) throw new Refused('WCAD certified row states no single site address');
   const number = clean(row.streetnumber), city = clean(row.city)?.toUpperCase(), zip = clean(row.zip);
-  if ((number && number !== address.street_number.split(' ')[0]) || (city && address.city_name && city !== address.city_name) ||
+  if ((number && !clean(row.situsaddress).startsWith(number + ' ')) || (city && address.city_name && city !== address.city_name) ||
       (zip && address.postal_code && zip.slice(0, 5) !== address.postal_code) ||
       (clean(row.state) && clean(row.state).toUpperCase() !== 'TX'))
     throw new Refused('WCAD certified row gives conflicting site address parts');
@@ -309,13 +331,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_address', 'property', 'normalized_address');
 
   // The certified row places the property by its subdivision block and lot when it has them; the parcel
-  // layer places it by a point inside its boundary when it holds the parcel. The Tax group requires one.
+  // layer places it by a point inside its boundary when it holds the parcel. Some rural accounts have neither.
   const block = designation(row.subblock), lot = designation(row.sublot);
   const point = shapes.length ? interiorPoint(polygons(shapes[0].geometry)) : null;
-  if (!block && !lot && !point) throw new Refused('WCAD states no block, lot or boundary that places the property');
   await writeJson('location', { township: null, range: null, section: null, block, lot, ...(point ?? {}) });
   await link('property_has_location', 'property', 'location');
-  if (block || lot) await cite('location');
+  if (block || lot || !point) await cite('location');
   const boundarySource = 'source_http_request_boundary';
   if (placed) {
     await writeJson(boundarySource, boundaryRequest);

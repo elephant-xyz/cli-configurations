@@ -42,24 +42,38 @@ const SUFFIX_FORMS = {
 const SUFFIX = new Map();
 for (const [standard, forms] of Object.entries(SUFFIX_FORMS))
   for (const form of forms.split(' ')) SUFFIX.set(form, standard);
-const UNIT_DESIGNATOR = /^(APT|APARTMENT|UNIT|STE|SUITE|#|LOT|LT|TRLR|BLDG|RM|ROOM|SPC|SPACE|FL|FLOOR|PH|DEPT)$/;
+const UNIT_DESIGNATOR = /^(APT|APARTMENT|UNIT|STE|SUITE|#|LOT|LT|TRLR|BLDG|HNGR|RM|ROOM|SPC|SPACE|FL|FLOOR|PH|DEPT)$/;
 const UNIT_VALUE = /^[A-Z0-9]+(?:[- ][A-Z0-9]+)*$/;
 const TRAILING_UNIT = /^(?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*$|^[A-Z]$/;
-const HOUSE = /^(\d+[A-Z]?|\d+-\d+[A-Z]?|[A-Z]?\d+)$/;
+const HOUSE = /^(\d+[A-Z]?|\d+-\d+[A-Z]?|\d+-[A-Z]|[A-Z]?\d+)$/;
 const PLACEHOLDER = /\b(?:UNKNOWN|UNASSIGNED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NOT ASSIGNED|VACANT)\b/;
 
 // A designator that names something other than a unit stays in front of its value ("BLDG 4").
 function unitText(designator, value) {
-  return /^(BLDG|LOT|LT|SPC|SPACE|TRLR|RM|ROOM|FL|FLOOR|DEPT)$/.test(designator ?? '') ? designator + ' ' + value : value;
+  return /^(BLDG|HNGR|LOT|LT|SPC|SPACE|TRLR|RM|ROOM|FL|FLOOR|DEPT)$/.test(designator ?? '') ? designator + ' ' + value : value;
 }
+
+// The district prints two streets in two ways: "RONALD W REAGAN" and "RONALD REAGAN", "A W GRIMES" and "AW GRIMES". The
+// records published first have the short form, so the short form is the street's one name.
+const spellInitials = (text) => text.replace(/\bRONALD W REAGAN\b/, 'RONALD REAGAN').replace(/\bA W GRIMES\b/, 'AW GRIMES');
+const CUT_SUFFIX = { CI: 'CIR', LA: 'LN', LP: 'LOOP', VIL: 'VLG' };
+
+// A duplex is one parcel with two house numbers ("101/103 MAPLE ST") or two units ("#A/B"). The numbers are
+// written as a range. Both units belong to the parcel, so neither is its unit.
+const duplex = (text) => text
+  .replace(/^(\d+)\/(\d+) (?=[^,]+,[^,]+,)/, (all, a, b) => (Math.abs(a - b) < 100 ? Math.min(a, b) + '-' + Math.max(a, b) + ' ' : all))
+  .replace(/^(\d+) [A-Z]\/[A-Z] /, '$1 ')
+  .replace(/ #([A-Z]|\d+) ?[/&] ?([A-Z]|\d+)(?=,)/, '');
 
 // The district prints a situs as "<number> <street>[, <unit>], <CITY>, TX  <ZIP>". Returns the lexicon fields,
 // or null when the line does not state one street address in Texas (a list, a placeholder). Land often has
 // no house number ("CR 466, COUPLAND, TX  78615"): with numberless set, such a street is returned with a
 // null street number (the lexicon allows that for a LandParcel only).
 function parseSitus(text, { numberless = false } = {}) {
-  if (typeof text !== 'string' || /[()&;/]/.test(text.replace(/\b\d\/\d\b/g, ''))) return null;
-  const parts = text.toUpperCase().replace(/[.]/g, '').replace(/\s+/g, ' ').trim().split(',').map((p) => p.trim());
+  if (typeof text !== 'string') return null;
+  text = spellInitials(duplex(text.trim().toUpperCase().replace(/ \(\d[A-Z]{2} FL\)/, '')));
+  if (/[()&;/]/.test(text.replace(/\b\d\/\d\b/g, ''))) return null;
+  const parts = text.replace(/[.]/g, '').replace(/\s+/g, ' ').trim().split(',').map((p) => p.trim());
   if (parts.length < 2 || parts.length > 4 || parts.some((p) => !p)) return null;
   const tail = /^TX(?: (7\d{4})(?:-?(\d{4}))?)?$/.exec(parts[parts.length - 1]);
   const city = parts.length >= 3 ? parts[parts.length - 2] : null;
@@ -67,7 +81,7 @@ function parseSitus(text, { numberless = false } = {}) {
       PLACEHOLDER.test(parts[0])) return null;
   let unit = null;
   if (parts.length === 4) {
-    const segment = /^(?:([A-Z]+) )?#? ?([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(parts[1]);
+    const segment = /^(?:([A-Z]+) )?#{0,2} ?([A-Z0-9]+(?:-[A-Z0-9]+)*(?: UNIT [A-Z0-9]+)?)$/.exec(parts[1]);
     if (!segment || (segment[1] && !UNIT_DESIGNATOR.test(segment[1]))) return null;
     unit = unitText(segment[1], segment[2]);
   }
@@ -89,8 +103,12 @@ function parseSitus(text, { numberless = false } = {}) {
     tokens = tokens.slice(0, i);
     break;
   }
-  if (!tokens.length) return null;
+  // "EXAMPLE AIRPORT, HNGR #D-10" has no street.
+  if (!tokens.length || (number == null && /^HNGR/.test(unit))) return null;
   const isSuffix = (i) => SUFFIX.has(tokens[i]);
+  // "MAPLE PARK CI": the suffix is cut to two or three letters.
+  const end = tokens.length - 1;
+  if (end >= 2 && isSuffix(end - 1) && CUT_SUFFIX[tokens[end]]) tokens[end] = CUT_SUFFIX[tokens[end]];
   let pre = null;
   const first = DIRECTION_WORDS[tokens[0]] ?? tokens[0];
   const directionIsName = tokens[0] in DIRECTION_WORDS && isSuffix(1) && !tokens.slice(2).some((_, j) => isSuffix(j + 2));
@@ -117,8 +135,9 @@ function parseSitus(text, { numberless = false } = {}) {
   }
   const name = nameTokens.join(' ');
   if (!name || !/[A-Z]/.test(name) || (unit != null && !UNIT_VALUE.test(unit))) return null;
-  // The lexicon rejects a street name that still carries a stand-alone direction ("RONALD W REAGAN").
-  if (/\b(E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
+  // Initials are part of a name ("JOHN S SAMPLE"). Any other lone direction leaves the name unclear
+  // ("100 FM N SAMPLE"), and the lexicon rejects one at an end.
+  if (!/^[A-Z]{3,} [NSEW] [A-Z]{3,}$/.test(name) && /\b(?:E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
   return {
     street_number: number,
     street_pre_directional_text: pre,
@@ -242,8 +261,6 @@ function day(value) {
   return found.slice(1).join('-');
 }
 
-const capture = (input, name, url, key) => pageOf(input, name, url, key);
-
 // The request behind a capture is the page of the whole table that the row came from.
 function pageOf(input, name, url, key) {
   const found = (input.captures?.captures ?? []).filter((each) => each.name === name);
@@ -256,18 +273,36 @@ function pageOf(input, name, url, key) {
   return { request, id };
 }
 
+// The parcel layer has no row for some rural accounts, mostly homes on somebody else's land. The certified roll
+// states the same facts for them, without a boundary, a use code or an acreage.
+async function parcelRow(input, readCapture) {
+  const layered = (input.captures?.captures ?? []).some((each) => each.name === 'parcel');
+  const name = layered ? 'parcel' : 'certified';
+  const { request, id } = layered ? pageOf(input, name, 'https://data.wcad.org/resource/an3x-cnmw.json', 'parcelid')
+    : pageOf(input, name, 'https://data.wcad.org/resource/ai3c-c9pf.json', 'quickrefid');
+  const document = input.capture_documents?.[name];
+  if (!document) throw new Refused('Need the embedded WCAD ' + name + ' capture');
+  const rows = JSON.parse(await readCapture(name));
+  let row = rows?.[0];
+  if (!layered && row) {
+    if (row.propertytypekey !== 'RP' || row.propertystatuscode !== 'A') throw new Refused('WCAD account is not active real property');
+    row = { parcelid: row.quickrefid, propertyid: row.propertyid, siteaddress: row.situsaddress,
+      cnvyname: row.propertylegaltype === 'S' ? row.legallocationdesc : null };
+  }
+  if (!Array.isArray(rows) || rows.length !== 1 || row?.parcelid !== id ||
+      (input.captures.request_identifier != null && input.captures.request_identifier !== row.parcelid))
+    throw new Refused('Missing, ambiguous or mismatched WCAD ' + name);
+  return { request, document, row, parts: layered ? polygons(row.geometry) : null };
+}
+
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
-  // The download is shared with property and tax; capture() takes the two this needs and refuses without them.
-  const parcel = capture(input, 'parcel', 'https://data.wcad.org/resource/an3x-cnmw.json', 'parcelid');
-  const sales = capture(input, 'sales', 'https://data.wcad.org/resource/pvyy-mm8r.json', 'quickrefid');
+  // Most accounts without a sale have no transfer entry at all.
+  if (!(input.captures?.captures ?? []).some((each) => each.name === 'sales')) throw new NoSale();
+  const sales = pageOf(input, 'sales', 'https://data.wcad.org/resource/pvyy-mm8r.json', 'quickrefid');
   const documents = input.capture_documents ?? {};
-  if (!documents.parcel || !documents.sales) throw new Refused('Need the embedded WCAD captures');
-  const rows = JSON.parse(await readCapture('parcel'));
-  const row = rows?.[0];
-  if (!Array.isArray(rows) || rows.length !== 1 || row?.parcelid !== parcel.id || sales.id !== parcel.id ||
-      (input.captures.request_identifier != null && input.captures.request_identifier !== row.parcelid) ||
-      (input.parcel && input.parcel.parcel_identifier !== row.parcelid))
-    throw new Refused('Missing, ambiguous or mismatched WCAD parcel');
+  if (!documents.sales) throw new Refused('Need the embedded WCAD captures');
+  const parcel = await parcelRow(input, readCapture);
+  const row = parcel.row;
   const entries = JSON.parse(await readCapture('sales'));
   if (!Array.isArray(entries) || !entries.length ||
       entries.some((entry) => entry?.quickrefid !== row.parcelid))
@@ -283,25 +318,26 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const deedDate = day(entry.deeddate), saleDate = day(entry.saledate);
     const kind = DEEDS[clean(entry.instrumenttype) ?? ''];
     const date = deedDate ?? saleDate;
-    if (!kind || !date) continue;
+    // The district notes on a deed that it was cancelled. Such a deed transferred nothing.
+    if (!kind || !date || /DELET|VOID|CANCEL|RESCI/i.test(entry.otherref)) continue;
     const reference = clean(entry.instrumentnumber) ? 'instrument ' + clean(entry.instrumentnumber)
       : clean(entry.book) && clean(entry.page) ? 'book ' + clean(entry.book) + ' page ' + clean(entry.page) : null;
     const label = [kind, reference].filter(Boolean).join(', ');
     if (!byDay.has(date)) byDay.set(date, new Set());
     byDay.get(date).add(label);
   }
-  if (!byDay.size) throw new Refused('WCAD lists no dated conveyance deed for this parcel');
+  if (!byDay.size) throw new NoSale();
 
   // The property's own address and a location, both from the parcel row. The property is a LandParcel, so a
   // situs without a house number ("CR 466", "CHANDLER RD") is written with a null street number.
   const address = parseSitus(row.siteaddress, { numberless: true });
   if (!address) throw new Refused('WCAD parcel states no single site address');
-  const point = interiorPoint(polygons(row.geometry));
+  const point = parcel.parts && interiorPoint(parcel.parts);
 
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   const sources = { parcel: 'source_http_request_parcel', sales: 'source_http_request_sales' };
   await writeJson(sources.parcel, parcel.request);
-  await link('source_http_request_has_source_document', sources.parcel, documents.parcel);
+  await link('source_http_request_has_source_document', sources.parcel, parcel.document);
   await writeJson(sources.sales, sales.request);
   await link('source_http_request_has_source_document', sources.sales, documents.sales);
   const cite = (kind, name, source) => link(kind + '_has_source_http_request', name, sources[source]);
@@ -346,6 +382,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
 // A record the source itself makes unusable is refused, not retried: only what the checks above say.
 class Refused extends Error {}
+// The district lists no dated conveyance deed. The record is fine, there is no sale to publish.
+class NoSale extends Error {}
 
 export async function handler(context) {
   const archive = context.input?.captures;
@@ -363,6 +401,7 @@ export async function handler(context) {
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]); },
     });
   } catch (error) {
+    if (error instanceof NoSale) return context.skip('NO_QUALIFYING_SALE');
     if (error instanceof Refused) return context.reject('INVALID_SOURCE_EVIDENCE');
     throw error;
   }

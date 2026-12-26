@@ -4,6 +4,8 @@
 //   'parcel'    - its one row in "Parcels", when the table has exactly one
 //   'sales'     - its rows in the transfer table, in the order asked for (newest sale first)
 //   'certified' - its one row on the certified roll, when the roll has exactly one
+// The roll repeats a manufactured home for each section's label. Those rows are the same in every column asked
+// for, the account's total value included, so equal rows are one row.
 // A table that says nothing, or two things, about an account leaves that part out; the transform that
 // needs it then refuses the record, and the others still work. Nothing is matched by anything but the
 // exact id, and nothing is made up.
@@ -65,8 +67,9 @@ export async function assemble({ sources, params, tools, emit }) {
     const captures = []
     let skip = false
     for (const { set, read } of tables) {
-      const found = read.take(key)
+      let found = read.take(key)
       if (!found.length) continue
+      if (set.single && found.every((f) => JSON.stringify(f.row) === JSON.stringify(found[0].row))) found = found.slice(0, 1)
       if (set.single && found.length > 1) {
         if (set.name === 'parcels') { stats.two_parcel_rows++; skip = true } else stats.two_certified_rows++
         continue
