@@ -158,4 +158,8 @@ test('two different values leave only that value out', async () => {
     assert.equal((await facts(transform, 'Improvements: $0.00', { 'Use Code': '500' }))[1], undefined)
     assert.deepEqual(await facts(transform, 'Improvements: $1.00', { 'Use Code': '500', 'Year Built': '' }), ['LandParcel', undefined])
   }
+  for (const transform of ['county_maps', 'tax_maps']) {
+    const { tax_1 } = (await run(transform, { text: [...legal, ...deed, 'Improvements: $0.00', 'Type'] })).files
+    assert.deepEqual([tax_1.property_building_amount, tax_1.property_land_amount, tax_1.yearly_tax_amount], [null, 10000, 600])
+  }
 })

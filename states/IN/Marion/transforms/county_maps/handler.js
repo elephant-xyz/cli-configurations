@@ -494,6 +494,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   }
   const now = Object.fromEntries(details.map(s=>s.split(': ')));
   tax(now.Year,now);
+  if (!certain && years.length) years[0].property_building_amount=null;
   for (const page of history.slice(1)) {
     for (let i=0;i<page.length;i++) {
       if (page[i] !== 'Tax Year:') continue;
