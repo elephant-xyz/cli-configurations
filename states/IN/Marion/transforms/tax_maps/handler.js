@@ -219,10 +219,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const built=!land && year>=1700 && year<=Number(field('Year')) ? year : null;
   const property={parcel_identifier:id,property_type:land?'LandParcel':'Building',property_legal_description_text:legal||null,
     property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land?{}:{build_status:'Improved'})};
-  if (!land && ['510','511'].includes(use)) {
-    property.number_of_units=1;
-    property.property_usage_type='Residential';
-  }
+  if (!land && ['510','511'].includes(use)) property.property_usage_type='Residential';
 
   await add('property',property);
   await link('property_has_address','property','normalized_address');

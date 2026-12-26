@@ -155,6 +155,32 @@ function address(street,city,state,zip) {
   };
 }
 
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|LIFE|ETAL|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|TWP|INDPLS|INDIANAPOLIS|INDIANA|BALTIMORE|CEMET[AE]RY|WARDENS|AMENDED|RESTATED|HUSBAND|WIFE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|CO|LLC|LLP|LP|INC|LTD|INCORPORATED|BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX)\b/i;
+
+// Decide what the whole owner is before splitting it at "&": the parts of
+// "Dept of Parks & Recreation" look like the names of two people.
+function owners(text) {
+  const owner=text.replace(/\s*(?:%|\bATTN\b).*$/,'').replace(/[, ]+$/,'');
+  if (/\b(LLC|INC|CORPORATION|LTD|DEPARTMENT)\b|^SECRETARY OF /i.test(owner) &&
+      !/\b(?:LLC|INC|CORPORATION|LTD|INT)\b.*&|^[A-Z'-]+, [A-Z'-]+(?: [A-Z]+)? &/i.test(owner)) return {company:owner,people:[]}; // one company only
+  const parts = owner.split(/\s*&\s*,?\s*/), last = parts[0].split(',')[0], people = [];
+  if (notPerson.test(owner) || !parts[0].includes(',')) return {people};
+  const title = s => s.replace(/['-]+$/,'').toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase());
+  for (const [index,s] of parts.entries()) {
+    const name = /^([A-Z'-]+), ([A-Z'-]+)(?: ([A-Z]+))?$/.exec(s) ||
+      (index && /^([A-Z'-]+), ([A-Z'-]+)(?: ([A-Z]))?$/.exec(last+', '+s));
+    const separate = index && /^([A-Z'-]+) ([A-Z]+) (?!(?:JR|SR|I+|IV)$)([A-Z'-]+)$/.exec(s);
+    if (!name && !separate) continue;
+    const [,surname,first,last2] = name || ['',separate[3],separate[1],separate[2]];
+    const suffix = {JR:'Jr.',SR:'Sr.',II:'II',III:'III',IV:'IV'}[last2] || null, middle = suffix ? null : last2;
+    people.push({birth_date:null,first_name:title(first),last_name:title(surname),middle_name:middle?title(middle):null,
+      prefix_name:null,suffix_name:suffix,us_citizenship_status:null,veteran_status:null});
+  }
+  return {people};
+}
+
 async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
   const sources = {};
   const link = (type,from,to) => writeRelationship({ type, from, to, name:'relationship_'+from+'_'+to });
@@ -248,13 +274,14 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     return {use:col(249,300),year:+c.value,effective:+col(381,405),units:+col(560,576),size:dims ? +dims[1]*+dims[2] : numeric(size),
       material:col(313,343),complete:col(660,686)==='100'};
   });
-  // Describe one dwelling: the one the parcel's year belongs to. Commercial
-  // cards have a different layout and keep the parcel, tax and transfer facts.
-  const homes = residential.map(page=>({page,houses:improvements(page).filter(r=>r.use==='Dwelling')}))
-    .filter(h=>h.houses.length===1 && h.houses[0].year && h.houses[0].size);
-  const b = land ? undefined : homes.find(h=>!built || h.houses[0].year===built)?.page;
-  if (homes.length && !b) property.property_structure_built_year=null;
-  if (residential.length>1) delete property.number_of_units;
+  // Describe the dwelling that the parcel's year belongs to, if it is the only
+  // one of that year. Commercial cards have a different layout and keep the
+  // parcel, tax and transfer facts.
+  const dwellings = residential.flatMap(page=>improvements(page).filter(r=>r.use==='Dwelling').map(house=>({page,house})));
+  const same = dwellings.filter(d=>d.house.year && (!built || d.house.year===built));
+  const b = !land && same.length===1 && same[0].house.size && dwellings.filter(d=>d.page===same[0].page).length===1 ? same[0].page : undefined;
+  if (dwellings.length && !same.length) property.property_structure_built_year=null;
+  if (residential.length>1 || dwellings.length>1) delete property.number_of_units;
   const features = [];
   const groups = {};
   function space(space_type,size_square_feet=null,extra={}) {
@@ -554,27 +581,14 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const ownerName=clean(info.slice(ownerAt,info.findIndex((s,i)=>i>ownerAt && /^Property Address:/.test(s))).join(' ').slice('Owner Name:'.length));
   // The card has room for five lines of names.
   if (!canon(cardOwner)!==!canon(ownerName) || !canon(ownerName).startsWith(canon(cardOwner))) throw Error('Conflicting ownership records');
-  const owner=ownerName.replace(/\s*(?:%|\bATTN\b).*$/,'').replace(/[, ]+$/,'');
-  const title = s => s.toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase());
-  if (/\b(LLC|INC|CORPORATION|LTD|DEPARTMENT)\b|^SECRETARY OF /i.test(owner) &&
-      !/\b(?:LLC|INC|CORPORATION|LTD|INT)\b.*&|^[A-Z'-]+, [A-Z'-]+(?: [A-Z]+)? &/i.test(owner)) { // one company only
-    await add('company',{name:owner,sunbiz_document_number:null});
+  const {company,people} = owners(ownerName);
+  if (company) {
+    await add('company',{name:company,sunbiz_document_number:null});
     await ownerLink('company','company');
-  } else {
-    const parts = owner.split(/\s*&\s*,?\s*/);
-    const last = parts[0].split(',')[0];
-    for (const [index,s] of parts.entries()) {
-      const name = /^([A-Z'-]+), ([A-Z'-]+)(?: ([A-Z]+))?$/.exec(s) ||
-        (index && /^([A-Z'-]+), ([A-Z'-]+)(?: ([A-Z]))?$/.exec(last+', '+s));
-      const separate = index && /^([A-Z'-]+) ([A-Z]+) ([A-Z'-]+)$/.exec(s);
-      if (!name && !separate) continue;
-      const [,surname,first,last2] = name || ['',separate[3],separate[1],separate[2]];
-      if (/^(?:TRUST|TRUSTEES?|TRS?|ESTATE|CLUB|CHURCH|FBO|LIFE)$/.test(last2)) continue;
-      const suffix = {JR:'Jr.',SR:'Sr.',II:'II',III:'III',IV:'IV'}[last2] || null, middle = suffix ? null : last2;
-      const person = await add('person',{...blank('birth_date first_name last_name middle_name prefix_name suffix_name us_citizenship_status veteran_status'),first_name:title(first),last_name:title(surname),
-        middle_name:middle?title(middle):null,suffix_name:suffix},'history','person_'+(index+1));
-      await ownerLink('person',person);
-    }
+  }
+  for (const [index,data] of people.entries()) {
+    const person = await add('person',data,'history','person_'+(index+1));
+    await ownerLink('person',person);
   }
 }
 
