@@ -36,6 +36,12 @@ test('an unusual or missing address keeps the parcel', () => {
     ['100 1/2 Maple ST, Rosenberg, TX 77471', '100 1/2|-|MAPLE|St|-|-|ROSENBERG|77471'],
     ['100 7/8 Maple ST, Rosenberg, TX 77471', '100 7/8|-|MAPLE|St|-|-|ROSENBERG|77471'],
     ['100-B 9th ST, Rosenberg, TX 77471', '100-B|-|9TH|St|-|-|ROSENBERG|77471'],
+    ['100 B Maple ST, REAR, Rosenberg, TX 77471', '100B|-|MAPLE|St|-|REAR|ROSENBERG|77471'],
+    ['100 A S 9th ST, Rosenberg, TX 77471', '100A|S|9TH|St|-|-|ROSENBERG|77471'],
+    ['100 C Maple ST, Rosenberg, TX 77471', '100C|-|MAPLE|St|-|-|ROSENBERG|77471'],
+    ['100 J Maple RD, REAR, Rosenberg, TX 77471', '100|-|J MAPLE|Rd|-|REAR|ROSENBERG|77471'],
+    ['100 B J Maple RD, Rosenberg, TX 77471', '100|-|B J MAPLE|Rd|-|-|ROSENBERG|77471'],
+    ['100 B ST, Rosenberg, TX 77471', '100|-|B|St|-|-|ROSENBERG|77471'],
     ['100 Maple ST, Rosenberg 77471', '100|-|MAPLE|St|-|-|ROSENBERG|77471'],
   ].entries()) {
     const group = ['county', 'tax', 'sales_history'][i % 3]
@@ -87,4 +93,15 @@ test('one impossible transfer date leaves the other transfers', () => {
 
 test('the page of another parcel is refused', () => {
   for (const group of ['county', 'tax', 'sales_history']) assert.equal(run(group, { PropertyID: 'R8' }).kind, 'reject')
+})
+
+test('a part of a block names no block, and a repeated cell or an empty title keeps the parcel', () => {
+  for (const group of ['county', 'tax', 'sales_history']) {
+    const blocks = { 'BLOCK S 1/2 9': null, 'BLOCK N 1/2 OF 9': null, 'BLOCK E': 'E', 'BLOCK No 9': null, 'BLOCK 9': '9' }
+    for (const [text, block] of Object.entries(blocks)) assert.equal(run(group, { GILegalDescription: 'EXAMPLE OAKS, ' + text }).files.location.block, block, text)
+    const repeated = (...cells) => ({ GILegalDescription: cells.join('</td></tr><tr><td id="q_View_tdGILegalDescription">'), EETitle: '' })
+    assert.equal(run(group, repeated('EXAMPLE OAKS, BLOCK 1', 'EXAMPLE OAKS, BLOCK 1')).files.property.property_legal_description_text, 'EXAMPLE OAKS, BLOCK 1')
+    assert.equal(run(group, repeated('EXAMPLE OAKS, BLOCK 1', 'EXAMPLE OAKS, BLOCK 2')).files.property.property_legal_description_text, null)
+    assert.equal(run(group, { PropertyID: 'R7</td></tr><tr><td id="q_View_tdPropertyID">R8' }).kind, 'reject')
+  }
 })

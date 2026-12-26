@@ -9,13 +9,16 @@ const numeric = s => {
 const suffixes = 'DR BLVD LN ST RD CT WAY CIR TRL PKWY PL AVE TER PASS LOOP PARK CV XING RUN SQ BND PT PATH GROVE VW GLN TRCE HWY WALK COVE BAY FALLS RIDGE CRK ' +
   'ALY BRK CRES CRST CTR ESTS EXPY FLD FWY GDNS GRN GRV HL HLS HOLW HTS KNL LNDG MDW MDWS MNR OVAL PLZ RDG ROW SPG SPGS SPUR VIS VLG VLY'
 
+// In "100 A S 9TH ST" and "100 B MAPLE ST" the letter belongs to the number. In "100 J MAPLE ST" it is an initial of the name.
+const numberLetter = new RegExp('^(\\d+) (?:([A-Z]) (?=[NSEW] \\d)|([A-D]) (?=[A-Z]{2})(?!(?:' + suffixes.replaceAll(' ', '|') + ')\\b))')
+
 function addressOf(raw) {
   const [, place, town, zip, plus] = /^(.*?)(?:, (?!TX\b)([A-Z][A-Z '-]*?))?(?:, TX)?(?: (\d{5})(?:-(\d{4}))?)?$/.exec(tidy(raw).toUpperCase())
   // CAD prints the unit after a comma: "MAPLE ST, REAR" and "100 MAPLE ST, UNIT #5".
   const [line, after] = place.split(/, (?=(?:REAR|APT|UNIT|STE|SUITE|SPC|BLDG)\b[ #A-Z0-9-]*$)/)
-  // In "100 A S 9th ST" the A belongs to the number. "100-104", "100 & 102", "100-B" and "100 1/2" are numbers as printed.
+  // "100-104", "100 & 102", "100-B" and "100 1/2" are numbers as printed.
   const match = new RegExp("^(?:(\\d+[A-Z]?(?:(?: ?[-&] ?|[./])(?:\\d+[A-Z]?|[A-Z])\\b)*(?: \\d+/\\d+)?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
-    "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?$").exec(line.replace(/^(\d+) ([A-Z]) (?=[NSEW] \d)/, '$1$2 ')) || []
+    "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?$").exec(line.replace(numberLetter, '$1$2$3 ')) || []
   const digits = match[1]
   const unit = after ? after.replace(/^(?:APT|UNIT|STE|SUITE|SPC) /, '').replace('#', '') : match[6]
   const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|UNDISCLOSED|UNDETERMINED|INVALID|NONE|NULL|TBD|PENDING|VACANT|CONFIDENTIAL|REDACTED|PRIVATE ADDRESS|TIMBER LOT|NO (?:SITUS|ADDRESS)|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE))\b|^X+$/
@@ -44,7 +47,9 @@ function onlyOne(legal, word) {
   const [[, plural, name, rest]] = named
   const range = /^(\d+)-(\d+)$/.exec(name)
   if (plural || new RegExp('\\b' + word + 'S?\\b', 'i').test(rest) || (range && Number(range[1]) < Number(range[2])) ||
-      !/^(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/i.test(name) || /^PT$/i.test(name) ||
+      !/^(?:[A-Z]{1,2}|(?=[A-Z-]*\d)[A-Z0-9-]+)$/i.test(name) || /^(?:PT|NO)$/i.test(name) ||
+      // "BLOCK S 1/2 9" is the south half of a block.
+      (/^[NSEW]{1,2}$/i.test(name) && /^\s*\d+\/\d/.test(rest)) ||
       /^\s*(?:\([^)]*\)\s*)?(?:,|&|-|\b(?:AND|THRU|TO)\b)\s*(?:\([^)]*\)\s*)?\d{1,3}[A-Z]?(?![\w.'-]| X\b)/i.test(rest)) return null
   return name
 }
@@ -53,9 +58,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const html = await readCapture('appraisal')
   const $ = cheerio.load(html)
   const field = key => {
-    const cell = $('[id$="_View_td' + key + '"]')
-    if (cell.length > 1) throw Error('Ambiguous CAD field ' + key)
-    return tidy(cell.text())
+    // A page can repeat a cell. Different values leave the field unknown.
+    const values = new Set($('[id$="_View_td' + key + '"]').toArray().map(td => tidy($(td).text())))
+    return values.size === 1 ? [...values][0] : ''
   }
   const cells = row => $(row).children('td').toArray().map(td => tidy($(td).text()))
   const rows = key => $('[id$="_View_' + key + '"] tr').toArray().map(cells).filter(r => r.length)
@@ -131,7 +136,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_file', 'property', 'file')
   // Roll values are assessments. There are no levy or payment amounts here.
   const year = Number(field('VITitle').slice(0, 4))
-  if (!year || ['GITitle', 'EETitle'].some(key => field(key).slice(0, 4) !== String(year)))
+  if (!year || ['GITitle', 'EETitle'].some(key => field(key) && field(key).slice(0, 4) !== String(year)))
     throw invalidSourceRecord;
   // CAD opens the next roll year before it has values: the header and every value cell read "N/A".
   // Such a year is not an assessment. Publish the earlier years from the history table only.
