@@ -102,6 +102,7 @@ function situs(readings) {
   if (!same(found.map((f) => JSON.stringify(f.site)))) return null
   // The Clerk also records deeds of land that lies elsewhere. OCR also reads "DERALB".
   const counties = matches(readings, /\b(?:in (?:the )?County of |(?:located|situated) in (?=[A-Z]{4,} County\b))([A-Z]{4,})/gi)
+    .concat(matches(readings, /\b(?:in|IN) (?!SAID|THIS|SUCH|EACH|THAT|WHICH)([A-Z][a-z]{3,}|[A-Z]{4,}) (?:County|COUNTY)\b/g))
   if (counties.some((c) => !oneDigitOff(upper(c), 'DEKALB'))) delete found[0].site.county_name
   // A clause that cannot be read in full must still name the same house and ZIP code.
   const { street_number, postal_code } = found[0].site
@@ -128,7 +129,7 @@ const money = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'
 const OWED = new RegExp(
   '(?:\\bthe Note to pay Lender|\\bThe Note states that Borrower owes Lender|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of)' +
     '((?:(?!\\b(?:up to|not to exceed|not exceeding|not in excess of|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
-    '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by (?:Borrower.s note|that certain|a Promissory Note))',
+    '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by (?:Borrower.s note|that certain|a Promissory Note))(?!.{0,160}?\\b(?:maximum|advanced?|drawn?)\\b)',
   'gi',
 )
 const COVER = new RegExp('\\b(maximum )?(?:loan|mortgage) amount(?: \\(or [^)$]{0,120}\\))?\\s?:[\\s$]*' + DIGITS, 'gi')
@@ -151,7 +152,7 @@ function spelled(raw) {
   return amount + part + (/\d/.test(cents) ? +cents / 100 : 0)
 }
 // A limit is not an amount lent.
-const CREDIT_LINE = /\b(?:lines? of credit|credit agreement|open.end|revolving)\b/i
+const CREDIT_LINE = /\b(?:lines? of credit|credit (?:line|limit|agreement)|maximum principal|open.end|revolving)\b/i
 // The figure needs a second statement: its own words, or the loan amount on the cover. None may differ.
 function principal(readings) {
   if (readings.some((t) => CREDIT_LINE.test(t))) return null
@@ -177,12 +178,12 @@ function minNumber(readings) {
 const LENDER = [
   /\bLender\W{1,3}is ([^"]{2,110}?)[.,]? Lender is an? /gi,
   /(?:MERS|\d{4})\.? ([^."]{2,80}?),? \(\W?Lender\W{0,2}\) is organized/gi,
-  /\bSecurity Instrument is given to (?:the )?((?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is(?![^"]{0,150}?\b(?:trustee|nominee|beneficiary)\b)/gi,
+  /\bSecurity Instrument is given to (?:the )?((?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is (?:(?!\b(?:trustee|nominee|beneficiary)\b)[^(]){5,150}\(\W{0,2}(?:Lender|HUD)/gi,
   /\bnominee for ((?!Lender\b)[^"]{2,80}?),? (?:hereinafter|\(?herein) called Grantee/gi,
   /\bGRANTEE\/LENDER(?: NAME AND)? MAILING ADDRESS: (?:MORTGAGE ELECTRONIC [^:"]{0,80}? nominee for )?([A-Z][^:"]{2,80}?(?:LLC|INC|N\.A|BANK|UNION|CORPORATION|COMPANY|LTD)\b(?:, (?:N\.A|LLC|INC|LTD)\b)?\.?)(?=,| \d)/gi,
 ]
 function lender(readings) {
-  const read = LENDER.flatMap((re) => matches(readings, re)).map(upper).filter((v) => !/^MERS\b|MORTGAGE ELECTRONIC/.test(v)) // only a nominee
+  const read = LENDER.flatMap((re) => matches(readings, re)).map(upper).filter((v) => !/^M\.? ?E\.? ?R\.? ?S\b|MORTGAGE ELECTRONIC/.test(v)) // only a nominee
   if (read.every((v) => /\bLIC\b/.test(v))) return null
   // OCR reads LLC as LIC. Another reading says LLC.
   const names = read.map((v) => v.replace(/\bLIC\b/, 'LLC').replace(/\. COM\b/, '.COM').replace(/,? (?:(?:HIS\/HER|ITS) SUCCESSORS AND(?:\/OR)? ASSIGNS|ISAOA.*)$/, ''))
@@ -199,25 +200,36 @@ const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)
 // a loan, as the Clerk listed it. "Security Deed Recording/Recorded" labels a line or a cover sheet.
 const DEED = '(?:SECURITY DEED|DEED TO SECURE DEBT)'
 const CHANGE = '(?:RENEWAL|EXTENSION|MODIFICATION)(?:(?:,? (?:AND|&)|,) (?:RENEWAL|EXTENSION|MODIFICATION))*'
-const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION)'
+const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION|SUPPLEMENT)'
 const TITLE = new RegExp(
-  '\\b(?:(' + EARLIER + ' (?:(?:OF|TO) (?:THE )?(?:NOTE (?:AND|&) (?:THE )?)?' + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
+  '\\b(?:((?<!\\bFOR )' + EARLIER + " (?:(?:OF|TO) (?:(?!RENTS|LEASES)[A-Z&'’]+ ){0,6}?" + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
     '|SUBORDINATION) AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)' +
     '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! RECORD(?:ING|ED)\\b))\\b',
   'i',
 )
-function title(pages, engine) {
-  const [found, change, other] = pages.slice(0, 2).map((p) => TITLE.exec(text(p[engine]))).find(Boolean) ?? []
-  return found && (change ? 'change' : other ? 'other' : 'loan')
+const ENGINES = ['vision', 'livetext', 'tesseract']
+function title(pages) {
+  const found = ENGINES.map((engine) => pages.slice(0, 2).map((p, i) => {
+    const m = TITLE.exec(text(p[engine]))
+    return m && { at: i * 1e6 + m.index, kind: m[1] ? 'change' : m[2] ? 'other' : 'loan' }
+  }).find(Boolean)).filter(Boolean)
+  // One engine may miss the title and find a later phrase. What stands first in the other one decides.
+  const loans = found.filter((t) => t.kind === 'loan')
+  const kinds = found.filter((t) => t.kind !== 'loan' && !loans.some((l) => l.at + 60 < t.at)).map((t) => t.kind)
+  return ['change', 'other'].find((kind) => kinds.includes(kind))
 }
 
 const STAMP = /\b(\d{8,}) DEED BOOK (\d+) (?:PG|PAGE) (\d+)\b/gi
-// It opens the page. The same words further down only refer to another deed, unless the page has a stamp of its own.
+// It opens the page, or follows the filing time. The same words further down, or after a number that cannot be read,
+// only refer to another deed, unless the page has a stamp of its own.
 const stamped = (t) => {
   const found = [...t.matchAll(STAMP)]
-  return found[0]?.index < 40 ? found.map((m) => [m[1], +m[2], +m[3]].join('/')) : []
+  const lead = t.slice(0, found[0]?.index).replace(/Filed and Recorded:?|\d\d?\/\d\d?\/\d{4}|\d\d?:\d\d(?::\d\d)?(?: [AP]M)?/gi, '')
+  return found.length && lead.length < 40 && !/\d{4}|DEED BOOK/i.test(lead) ? found.map((m) => [m[1], +m[2], +m[3]].join('/')) : []
 }
 const oneDigitOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length < 2
+
+const RENEWS = /\b(?:in (?:\w+ )?|(?:is|are|being|given|made) (?:\w+ ){0,4}?)(?:renewal|extension|modification|consolidation)s?\b(?! of credit)|\b(?:renews|extends|modifies|amends|rearranges|consolidates)\b/i
 
 export async function handler(ctx) {
   const { input, readCaptureBytes, ocr, writeJson, writeRelationship, reject, skip } = ctx
@@ -256,18 +268,17 @@ export async function handler(ctx) {
     return reject('RECORDING_STAMP_MISMATCH')
 
   const latin = { А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P', С: 'C', Т: 'T', Х: 'X', У: 'Y' } // Cyrillic lookalikes from LiveText and Vision
-  const readings = ['vision', 'livetext', 'tesseract']
+  const readings = ENGINES
     .filter((engine) => pages.some((p) => text(p[engine])))
     // A page without a stamp may belong to another deed.
     .map((engine) => text(pages.map((p, i) => (stamps[i].length ? text(p[engine]).replace(STAMP, '') : '')).join(' '))
       .replace(/[“”]/g, '"').replace(/[А-Х]/g, (c) => latin[c] ?? c).replace(/[_\s]+/g, ' '))
   // The Clerk files changes of earlier deeds under the same kind.
-  const kinds = ['vision', 'livetext', 'tesseract'].map((engine) => title(pages.filter((_, i) => stamps[i].length), engine)).filter(Boolean)
-  if (kinds.includes('change')) return skip('NOT_A_NEW_LOAN')
-  if (kinds.includes('other')) return reject('NOT_A_MORTGAGE')
+  const kind = title(pages.filter((_, i) => stamps[i].length))
+  if (kind) return kind === 'change' ? skip('NOT_A_NEW_LOAN') : reject('NOT_A_MORTGAGE')
 
-  // "This Note is given in renewal and extension of Borrower's note dated ..." goes on with the earlier note.
-  const owing = readings.map((t) => t.replace(/\bin (?:\w+ )?(?:renewal|extension)\b.{0,600}/gi, ' '))
+  // "This Note is given in renewal and extension of Borrower's note dated ..." states the earlier note's terms.
+  const owing = readings.some((t) => RENEWS.test(t)) ? [] : readings
   const amount = principal(owing)
   // The same date must stand once more: read by the other engine, or on the cover or the deed itself.
   const twice = (value) => (value && dates(owing, '').filter((d) => d === value).length > 1 ? value : null)
