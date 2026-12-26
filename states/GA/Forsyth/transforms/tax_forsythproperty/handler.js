@@ -24,7 +24,9 @@ const streetKey = (v) =>
 
 function address(line) {
   const parts = streetKey(line).split(' ')
-  const number = parts.shift()
+  // Vacant land and common areas have a street but no number.
+  const numbered = /^\d/.test(parts[0])
+  const number = numbered ? parts.shift() : null
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const post = direction.test(parts.at(-1)) ? parts.pop() : null
   const pre = direction.test(parts[0]) ? parts.shift() : null
@@ -34,7 +36,9 @@ function address(line) {
       .find((v) => upper(v) === parts.at(-1))
   if (suffix) parts.pop()
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    (numbered
+      ? !/^[1-9]\d*[A-Z]?$/.test(number)
+      : !suffix && !/ (?:AV|CR|HW|HL|OV|PS|PW|RU|TE|TL|TR|WA|XI)$| HWY? \d+$/.test(' ' + parts.join(' '))) ||
     !parts.length ||
     /\b(UNIT|STE|APT|SUITE)\b|#/.test(upper(line)) ||
     !/^[A-Z0-9 '-]*[A-Z][A-Z0-9 '-]*$/.test(parts.join(' ')) ||
@@ -112,11 +116,9 @@ async function assessment(ctx, c) {
         r.ParcelNumber !== c.id ||
         r.PropertyType !== 'Real' ||
         r.ParcelID !== current.ParcelID ||
-        !Number.isInteger(r.tyYEAR) ||
-        // The older grid sometimes prints the parcel number itself instead
-        // of a situs. Require both stable identifiers and a verified current situs.
-        (r.PhysAddress !== c.id && /^\d+ /.test(text(r.PhysAddress)) &&
-          streetKey(r.PhysAddress) !== streetKey(current.PhysAddress)),
+        // Older years can print another street for the same parcel. The two
+        // parcel identifiers tie the years together, not the address.
+        !Number.isInteger(r.tyYEAR),
     ) ||
     text(c.id) !== facts.PARCEL ||
     settled.Account !== facts['ACCOUNT NUMBER'] ||
@@ -125,7 +127,9 @@ async function assessment(ctx, c) {
     streetKey(facts['PROPERTY ADDRESS']) !== streetKey(current.PhysAddress)
   )
     throw invalidSourceRecord;
-  const hasBill = settled === current
+  // The bill page is optional: the source can leave it out to save a request.
+  const hasBill = ctx.input.captures.captures.some((x) => x.name === 'taxbill')
+  if (hasBill && settled !== current) throw invalidSourceRecord;
   const sources = hasBill ? ['summary', 'taxbill'] : ['summary']
   if (ctx.input.captures.captures.length !== sources.length + 1) throw invalidSourceRecord;
   for (const name of sources) {
@@ -221,6 +225,9 @@ function money(cell) {
   if (!/^-?\d+(?:\.\d+)?$/.test(v)) throw Error('Invalid monetary field')
   return Number(v)
 }
+// The history prints a bare dollar sign for a missing value, such as the
+// assessment of an exempt parcel, and a negative one on some old bills.
+const value = (cell) => (/\d/.test(cell ?? '') && money(cell) >= 0 ? money(cell) : null)
 async function taxes(c, b) {
   const current = b.records[0]
   if (
@@ -257,7 +264,7 @@ async function taxes(c, b) {
     )
       throw Error('Conflicting bill or payment amount')
     for (const row of entities) {
-      if (money(row[1]) !== amounts.property_market_value_amount || money(row[2]) !== money(assessment))
+      if (money(row[1]) !== amounts.property_market_value_amount || money(row[2]) !== (value(assessment) ?? 0))
         throw invalidSourceRecord;
       if (fields[row[0]]) amounts[fields[row[0]]] = money(row[4])
       if (row[3] && money(row[3]) !== 0) exemptions.push(row)
@@ -287,6 +294,7 @@ async function taxes(c, b) {
     const row = b.history.find((r) => r[0] === String(year))
     if (!row || row.length !== 6 || !Number.isFinite(record.TotalTax) || record.tyYEAR_BILLING !== year)
       throw invalidSourceRecord;
+    const appraised = value(row[4]), assessed = value(row[5])
     // Appraised and market values can differ. Use the explicit fair market
     // value on a statement, keeping the assessment as a separate field.
     const name = record === current ? 'tax' : 'tax_' + year
@@ -301,8 +309,8 @@ async function taxes(c, b) {
         monthly_tax_amount: null,
         period_start_date: null,
         period_end_date: null,
-        ...(row[4] && { property_market_value_amount: money(row[4]) }),
-        ...(row[5] && { property_assessed_value_amount: money(row[5]) }),
+        ...(appraised !== null && { property_market_value_amount: appraised }),
+        ...(assessed !== null && { property_assessed_value_amount: assessed }),
         ...(record === current && amounts),
       },
       'history',

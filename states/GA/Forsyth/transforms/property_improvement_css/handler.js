@@ -25,6 +25,9 @@ function localDay(value) {
 function address(r) {
   const a = r.MainAddressInfo
   const norm = (s) => upper(s).replace(/,/g, '').replace(/\s+/g, ' ')
+  // The printed address labels the unit. The address fields do not.
+  const labelled = / UNIT\/SUITE: /.test(upper(r.MainAddress))
+  const printed = norm(upper(r.MainAddress).replace(/ UNIT\/SUITE: /, ' '))
   if (
     !a ||
     a.AddressProtected ||
@@ -37,7 +40,7 @@ function address(r) {
     !clean(a.City) ||
     /\b(?:UNK|NULL|NONE|UNKNOWN|TBD|UNINCORPORATED|UNASSIGNED)\b/.test(upper(a.City)) ||
     upper(a.State) !== 'GA' ||
-    !/^(?!00000)\d{5}(?:-\d{4})?$/.test(a.PostalCode) ||
+    !/^(?:(?!00000)\d{5}(?:-\d{4})?)?$/.test(clean(a.PostalCode)) ||
     /\b(UNKNOWN|VACANT|UNASSIGNED|NONE|NULL|N\/A|UNNAMED|TBD|NO ADDRESS|NOT ASSIGNED|UNAVAILABLE)\b/.test(
       upper(r.MainAddress),
     )
@@ -54,9 +57,12 @@ function address(r) {
     a.State,
     a.PostalCode,
   ].join(' ')
-  if (norm(r.MainAddress) !== norm(line)) throw Error('Conflicting street, unit or locality')
-  // Newer records place the suffix inside AddressLine2.
+  if (printed !== norm(line)) throw Error('Conflicting street, unit or locality')
+  // Newer records place the suffix and the directions inside AddressLine2.
   const words = upper(a.AddressLine2).split(' ')
+  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const post = upper(a.PostDirection) || (words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null)
+  const pre = upper(a.PreDirection) || (words.length > 1 && direction.test(words[0]) ? words.shift() : null)
   let suffix = title(clean(a.StreetType)) || null
   if (
     !suffix &&
@@ -67,18 +73,20 @@ function address(r) {
   )
     suffix = title(words.pop())
   if (/\b(?:APT|STE|SUITE|UNIT)\b|#/.test(words.join(' '))) throw invalidSourceRecord;
-  const [postal_code, plus] = a.PostalCode.split('-')
+  const [postal_code, plus] = clean(a.PostalCode).split('-')
+  const unit = upper(a.UnitOrSuite)
   return {
     street_number: upper(a.AddressLine1),
     street_name: words.join(' '),
     street_suffix_type: suffix,
-    street_pre_directional_text: upper(a.PreDirection) || null,
-    street_post_directional_text: upper(a.PostDirection) || null,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
     city_name: upper(a.City),
     state_code: upper(a.State),
-    postal_code,
+    postal_code: postal_code || null,
     plus_four_postal_code: plus || null,
-    unit_identifier: upper(a.UnitOrSuite) || null,
+    // Without the label the unit keeps the form these records always had.
+    unit_identifier: (labelled ? unit.replace(/^(?:SUITE|STE|UNIT|APT)\b[ .:#-]*(?=\S)/, '') : unit) || null,
     route_number: null,
     county_name: 'Forsyth',
     country_code: 'US',
@@ -102,8 +110,9 @@ function classification(r) {
               ? 'CommercialConstruction'
               : /BUILDING \(RESIDENTIAL\)/.test(type)
                 ? 'ResidentialConstruction'
-                : null
-  if (!improvement_type) throw Error('Unsupported work type')
+                : /^GRADING\b/.test(type)
+                  ? 'SiteDevelopment'
+                  : null // Such as a sign permit. The lexicon has no value for it.
   const improvement_action = /\b(?:REPLACE|REPLACEMENT|CHANGE OUT)\b/.test(desc)
     ? 'Replacement'
     : /RENOVATION|ALTERATION/.test(work) || /\bUPGRADE\b/.test(desc)
@@ -178,6 +187,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   if (input.captures.captures.length !== 2) throw invalidSourceRecord;
+  if (upper(r.PermitType) === 'FILM PERMIT') throw notAnImprovement
   const site = address(r)
   const pin = r.MainParcelNumber?.trim()
   if (
@@ -249,6 +259,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
+const notAnImprovement = Symbol('notAnImprovement')
 
 
 export async function handler(context) {
@@ -271,6 +282,7 @@ export async function handler(context) {
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
+    if (error === notAnImprovement) return context.skip('NOT_AN_IMPROVEMENT')
     throw error
   }
   for (const [method, args] of pending) await context[method](...args)
