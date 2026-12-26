@@ -147,7 +147,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     if (
       !$('div[id^="datalet_div"]').length &&
       !(
-        ['oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
+        ['residential', 'oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
         /-- No Data --/.test($('.holder').text())
       )
     )
@@ -237,11 +237,69 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     )
     await link('property_has_location', 'property', 'location')
   }
-  return { rows, fields, year: +year, property, id, site, profiles, emit, link, req, readCapture }
+  const hasBuilding = Boolean(tables.RESIDENTIAL)
+  return { hasBuilding, rows, fields, year: +year, property, id, site, profiles, emit, link, req, readCapture }
+}
+// The page belongs to this parcel, so its permits do too. The permit's own
+// address is often blank or spelled differently (LANE for LN, a city appended).
+// Only the first permit has details. The others state number, date and status.
+async function improvements({ rows, fields, emit }) {
+  const permit = fields('PERMITS')
+  const permits = rows('PERMITS_SUMMARY')
+  if (Boolean(permits.length) !== Boolean(permit['Permit #'])) throw invalidSourceRecord;
+  const names = []
+  for (const [i, [num, , when, status]] of permits.entries()) {
+    if (
+      !num ||
+      (i === 0 &&
+        (num !== permit['Permit #'] || when !== permit['Permit Date'] || status !== permit.Status))
+    )
+      throw invalidSourceRecord;
+    const type = i === 0 ? upper(permit['Permit Type']) : ''
+    const name = 'property_improvement' + (i ? '_' + (i + 1) : '')
+    await emit(
+      'property_improvement',
+      name,
+      {
+        permit_number: num,
+        permit_issue_date: date(when),
+        permit_close_date: i === 0 ? date(permit['Closed Date']) : null,
+        improvement_status: /^C - Closed Permit$/i.test(status)
+          ? 'Completed'
+          : /Cancel/i.test(status)
+            ? 'Cancelled'
+            : null,
+        improvement_type:
+          type === 'SINGLE FAMILY DETACHED'
+            ? 'ResidentialConstruction'
+            : /ROOF/.test(type)
+              ? 'Roofing'
+              : /POOL/.test(type)
+                ? 'PoolSpaInstallation'
+                : null,
+        contractor_type: null,
+        completion_date: null,
+      },
+      'permits_summary',
+    )
+    names.push(name)
+  }
+  return names
 }
 async function buildings(c) {
-  const { id, site, emit, link, fields, rows } = c
+  const { id, emit, link, fields, rows } = c
   const home = fields('RESIDENTIAL')
+  const land = fields('LAND_MAIN')
+  if (number(land.Year) !== c.year || !rows('LAND_SUMMARY').length) throw invalidSourceRecord;
+  const permits = await improvements(c)
+  if (!c.hasBuilding) {
+    // No residential card: vacant land or a commercial parcel. State no building facts.
+    await c.property({ zoning: land.Zoning || null }, 'land')
+    await emit('parcel', 'parcel', { parcel_identifier: id }, 'land')
+    await link('property_has_parcel', 'property', 'parcel')
+    for (const name of permits) await link('property_has_property_improvement', 'property', name)
+    return
+  }
   const year = number(home['Year Built']),
     area = number(home['Living Area'])
   if (
@@ -257,57 +315,11 @@ async function buildings(c) {
     if (count != null && (!Number.isInteger(count) || count < 0 || count > 100))
       throw Error('Ambiguous room count')
   }
-  const land = fields('LAND_MAIN')
-  if (number(land.Year) !== c.year || rows('LAND_SUMMARY').length !== 1)
-    throw invalidSourceRecord;
   const permit = fields('PERMITS')
-  const permits = rows('PERMITS_SUMMARY')
-  if (permits.length > 1 || Boolean(permits.length) !== Boolean(permit['Permit #']))
-    throw invalidSourceRecord;
-  let detached = false
-  if (permits.length) {
-    const [num, , when, status] = permits[0]
-    if (
-      !num ||
-      num !== permit['Permit #'] ||
-      when !== permit['Permit Date'] ||
-      status !== permit.Status ||
-      upper(permit.Address) !== site
-    )
-      throw invalidSourceRecord;
-    const closed = date(permit['Closed Date'])
-    detached =
-      permit['Permit Type'] === 'SINGLE FAMILY DETACHED' &&
-      /^C - Closed Permit$/i.test(status) &&
-      Number(closed?.slice(0, 4)) === year
-    const type = upper(permit['Permit Type'])
-    const improvement_type =
-      type === 'SINGLE FAMILY DETACHED'
-        ? 'ResidentialConstruction'
-        : /ROOF/.test(type)
-          ? 'Roofing'
-          : /POOL/.test(type)
-            ? 'PoolSpaInstallation'
-            : null
-    await emit(
-      'property_improvement',
-      'property_improvement',
-      {
-        permit_number: num,
-        permit_issue_date: date(when),
-        permit_close_date: closed,
-        improvement_status: /^C - Closed Permit$/i.test(status)
-          ? 'Completed'
-          : /Cancel/i.test(status)
-            ? 'Cancelled'
-            : null,
-        improvement_type,
-        contractor_type: null,
-        completion_date: null,
-      },
-      'permits_summary',
-    )
-  }
+  const detached =
+    permit['Permit Type'] === 'SINGLE FAMILY DETACHED' &&
+    /^C - Closed Permit$/i.test(permit.Status) &&
+    Number(date(permit['Closed Date'])?.slice(0, 4)) === year
   const sources = ['residential', ...(detached ? ['permits_summary'] : [])]
   await c.property(
     {
@@ -320,7 +332,7 @@ async function buildings(c) {
     ...sources,
     'land',
   )
-  if (permits.length) await link('property_has_property_improvement', 'property', 'property_improvement')
+  for (const name of permits) await link('property_has_property_improvement', 'property', name)
   await emit('parcel', 'parcel', { parcel_identifier: id }, 'residential')
   await link('property_has_parcel', 'property', 'parcel')
   // The outbuilding card does not distinguish an attached from a detached garage.
@@ -671,17 +683,14 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
     })
     .sort((a, b) => (a.day === b.day ? b.key.localeCompare(a.key) : b.day.localeCompare(a.day)))
   const latest = fields('APPEAL_SALE_INFO')
-  // The portal may leave the summary blank even with dated CSV instruments.
-  // Keep ties ambiguous unless the supplied summary selects one instrument.
-  if (!Object.prototype.hasOwnProperty.call(latest, 'Latest Sale Date')) throw invalidSourceRecord
+  // The summary can be blank, and a parcel without a building card has none.
+  // It backs one instrument only when it selects exactly one of the newest.
   const day = date(latest['Latest Sale Date'])
   const price = number(latest['Sale Price'])
   const newest = sales[0].day
   if (day && day !== newest) throw invalidSourceRecord
   const matches = sales.filter((s) => s.day === newest && (price === null || s.price === price))
-  if (matches.length !== 1) throw invalidSourceRecord
-  const latestIndex = sales.indexOf(matches[0])
-  if (latestIndex > 0) sales.unshift(...sales.splice(latestIndex, 1))
+  const summarized = day && matches.length === 1 ? matches[0] : null
   await emit(
     'file',
     'file',
@@ -708,7 +717,7 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
       name,
       facts,
       'transfers',
-      ...(i === 0 && day ? ['residential'] : []),
+      ...(s === summarized ? ['residential'] : []),
     )
 
     await link('property_has_sales_history', 'property', name)
@@ -754,9 +763,10 @@ async function mapPreparedRecord(ctx) {
   const current = c.fields('RESIDENTIAL_ASMT')
   if (
     !appraisal ||
-    ['Land FMV', 'Improvement - FMV', 'Total - FMV'].some(
-      (key, i) => number(current[key]) !== number(appraisal[[1, 2, 4][i]]),
-    )
+    (c.hasBuilding &&
+      ['Land FMV', 'Improvement - FMV', 'Total - FMV'].some(
+        (key, i) => number(current[key]) !== number(appraisal[[1, 2, 4][i]]),
+      ))
   )
     throw Error('Conflicting residential appraisal')
   await assessments(c)

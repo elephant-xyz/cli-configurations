@@ -137,7 +137,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     if (
       !$('div[id^="datalet_div"]').length &&
       !(
-        ['oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
+        ['residential', 'oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
         /-- No Data --/.test($('.holder').text())
       )
     )
@@ -247,9 +247,9 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
     })
     .sort((a, b) => (a.day === b.day ? b.key.localeCompare(a.key) : b.day.localeCompare(a.day)))
   const latest = fields('APPEAL_SALE_INFO')
-  // The portal may leave the summary blank even with dated CSV instruments.
+  // The portal may leave the summary blank even with dated CSV instruments,
+  // and a parcel without a building card has no summary.
   // Keep ties ambiguous unless the supplied summary selects one instrument.
-  if (!Object.prototype.hasOwnProperty.call(latest, 'Latest Sale Date')) throw invalidSourceRecord
   const day = date(latest['Latest Sale Date'])
   const price = number(latest['Sale Price'])
   const newest = sales[0].day
@@ -294,10 +294,12 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
 async function mapPreparedRecord(ctx) {
   const c = await cards(ctx)
   const home = c.fields('RESIDENTIAL')
-  if (number(home.Year) !== c.year) throw invalidSourceRecord;
+  const hasBuilding = Object.keys(home).length > 0
+  if (hasBuilding && number(home.Year) !== c.year) throw invalidSourceRecord;
   const built = number(home['Year Built'])
   await c.property({
-    property_usage_type: 'Residential',
+    // Without a residential card the parcel is vacant or commercial.
+    ...(hasBuilding ? { property_usage_type: 'Residential' } : {}),
     ...(built > 0 && built <= c.year ? { property_structure_built_year: built } : {}),
     ...(home['% Complete'] === '100%' ? { build_status: 'Improved' } : {}),
   })

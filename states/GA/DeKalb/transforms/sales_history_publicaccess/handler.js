@@ -5,7 +5,7 @@ const clean = (v) =>
     .trim()
     .replace(/\s+/g, ' ')
 const suffixes =
-  'Rd St Ct Ave Cir Dr Blvd Ln Trl Way Pl Ter Pkwy Hwy Cv Pt Bnd Trce Pass Walk Path Run Xing Sq Loop Gln Plz Ests Rdg'.split(
+  'Rd St Ct Ave Cir Dr Blvd Ln Trl Way Pl Ter Pkwy Hwy Cv Pt Bnd Trce Pass Walk Path Run Xing Sq Loop Gln Plz Ests Rdg Vw Hl Crk Grv Mnr Mdw Vly Park Hts Lndg Spgs Lk'.split(
     ' ',
   )
 function street(line, city, state, postal, unit) {
@@ -25,10 +25,12 @@ function street(line, city, state, postal, unit) {
   const tokens = match[2].split(' ')
   const dir = (x) => /^(?:N|E|S|W|NE|NW|SE|SW)$/.test(x)
   const post = dir(tokens.at(-1)) ? tokens.pop() : null
-  const suffix = suffixes.find((s) => s.toUpperCase() === tokens.at(-1))
-  if (!suffix) throw Error('Unsupported street suffix or unit')
-  tokens.pop()
-  const pre = dir(tokens[0]) ? tokens.shift() : null
+  const suffix =
+    tokens.length > 1 ? suffixes.find((s) => s.toUpperCase() === tokens.at(-1)) : undefined
+  if (suffix) tokens.pop()
+  // A whole word such as ENTRY or CLOSE belongs to the name, as in county_roll.
+  else if (!/^[A-Z]{3,}$/.test(tokens.at(-1) ?? '')) throw Error('Unsupported street suffix or unit')
+  const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
   if (
     !/[A-Z]/.test(name) ||
@@ -40,7 +42,7 @@ function street(line, city, state, postal, unit) {
   return {
     street_number: match[1],
     street_name: name,
-    street_suffix_type: suffix,
+    street_suffix_type: suffix ?? null,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     unit_identifier: unit || null,
