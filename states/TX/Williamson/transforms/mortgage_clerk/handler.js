@@ -187,17 +187,20 @@ function date(raw) {
 const dates = (readings, lead, tail = '') => matches(readings, new RegExp(lead + DATE + tail, 'gi')).map(date)
 
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
-const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
+const DIGITS = '(?<whole>\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(?<cents>\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
 // The sentence that states what this deed's own note owes, in the two forms that the deeds use.
 const LEAD = '(?:\\bN[oa]te\\W{0,2}to[ -]pay Lender|\\bThe Note \\w{5,6} that Borrower owes Lender|\\bBorrower owes Lender ?the principal sum of)'
 const OWED = new RegExp(
   LEAD +
-    '([^$:;]{0,300}?)(?:\\(?U\\.?L?S[.:]?|\\()[\\s$*_]*' + DIGITS + '[^\\w;]{0,5}(?:I )?(?:plus interest|This debt is |Lender is the Beneficiary)',
+    '(?<words>[^$:;]{0,300}?)(?:\\(?U\\.?L?S[.:]?|\\()[\\s$*_]*' + DIGITS + '[^\\w;]{0,5}(?:I )?(?:plus interest|This debt is |Lender is the Beneficiary)',
   'gi',
 )
+// The second lien form states it once, in figures. Two engines must read it alike.
+const ALONE = new RegExp('\\band renewals thereof\\W{1,4}(?:herein |the )?\\W{0,3}Note\\W{1,4}in the principal sum of U\\.?S\\.?[\\s$]*' + DIGITS + ',? with interest thereon,? providing for', 'gi')
+const SECOND = (owed, alone) => alone.length > 1
 // A limit is not an amount lent. It counts when either reading speaks of one, anywhere or around the figure.
-const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
-const LIMIT_WORD = '\\b(?:up\\W{0,3}to|(?:not?|never)\\W{0,3}(?:to\\W{0,3})?(?:exceed(?:ing)?|in\\W{0,3}excess|more\\W{0,3}than)|maximum|limited\\W{0,3}to)\\b'
+const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|equity\W{0,3}line|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
+const LIMIT_WORD = '\\b(?:up\\W{0,3}to|(?:not?|never)\\W{0,3}(?:to\\W{0,3})?(?:exceed(?:ing)?|in\\W{0,3}excess|(?:more|greater|higher)\\W{0,3}than)|maximum|limited\\W{0,3}to)\\b'
 // "Late charges not to exceed 5%" and "the maximum lawful rate" are no limits of the principal.
 const NO_CHARGE = '(?:(?!\\b(?:rates?|interest|charges?|fees?|percent|payments?)\\b|[%;]).)'
 const LIMIT_AFTER = new RegExp(
@@ -206,59 +209,83 @@ const LIMIT_AFTER = new RegExp(
     '\\b(?:maximum|up\\W{0,3}to)\\W+(?:(?:the|an?|of|aggregate|total|available|full|original|amount|sum)\\W+){0,4}(?:principal|credit|indebtedness|advances?)\\b',
   'i',
 )
-// The second lien form states it once, in figures. Two engines must read it alike.
-const LIEN = new RegExp('\\band renewals thereof\\W{1,4}(?:herein |the )?\\W{0,3}Note\\W{1,4}in the principal sum of U\\.?S\\.?[\\s$]*' + DIGITS + ',? with interest thereon,? providing for', 'gi')
 const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
 const TENS = 'ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split(' ')
-const WORDS = [...new Set([...UNITS, ...TENS, 'HUNDRED', 'THOUSAND', 'MILLION', 'AND'])].sort((a, b) => b.length - a.length)
-const SPELLED = new RegExp('^(?:' + WORDS.join('|') + ')+$')
-// OCR joins words, "SIXTHOUSAND", and reads specks as marks between them.
-function spelled(raw) {
-  const letters = upper(raw).replace(/[^A-Z]/g, '')
-  if (!SPELLED.test(letters)) return null
+const TO_99 = '(?:(?:' + TENS.slice(2).join('|') + ')(?:' + UNITS.slice(1, 10).join('|') + ')?|' + UNITS.slice(1).join('|') + ')'
+const TO_999 = '(?:' + TO_99 + 'HUNDRED(?:AND)?)?' + TO_99 + '?'
+const SPELLED = new RegExp('^(?=[A-Z])(?!AND$)(?:(?!MILLION)' + TO_999 + 'MILLION(?:AND)?)?(?:(?!THOUSAND)' + TO_999 + 'THOUSAND(?:AND)?)?' + TO_999 + '(?:AND)?$')
+const WORDS = [...new Set([...UNITS, ...TENS, 'HUNDRED', 'THOUSAND', 'MILLION'])].sort((a, b) => b.length - a.length).join('|')
+function count(letters) {
   let amount = 0, part = 0
-  for (const word of letters.match(new RegExp(WORDS.join('|'), 'g'))) {
+  for (const word of letters.match(new RegExp(WORDS, 'g')) ?? []) {
     if (UNITS.includes(word)) part += UNITS.indexOf(word)
     else if (TENS.includes(word)) part += TENS.indexOf(word) * 10
     else if (word === 'HUNDRED') part *= 100
-    else if (word !== 'AND') {
+    else {
       amount += part * (word === 'THOUSAND' ? 1000 : 1000000)
       part = 0
     }
   }
   return amount + part
 }
-const spell = (n) => {
-  if (n < 20) return n ? UNITS[n] : ''
-  if (n < 100) return TENS[Math.floor(n / 10)] + spell(n % 10)
-  const [scale, word] = n >= 1000000 ? [1000000, 'MILLION'] : n >= 1000 ? [1000, 'THOUSAND'] : [100, 'HUNDRED']
-  return spell(Math.floor(n / scale)) + word + spell(n % scale)
+// The numbers that written words may mean. OCR joins words, "SIXTHOUSAND". Words that are no number may have one letter
+// misread, missing or added: "THIKTY" is only THIRTY, but "EIGHTI" is EIGHT or EIGHTY. A digit among them means nothing.
+function spelled(raw) {
+  const letters = upper(raw).replace(/[^A-Z]/g, '')
+  if (/\d/.test(raw)) return []
+  if (SPELLED.test(letters)) return [count(letters)]
+  const found = new Set()
+  for (let i = 0; i <= letters.length; i++)
+    for (const letter of ['', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'])
+      for (const rest of [letters.slice(i), letters.slice(i + 1)])
+        if (SPELLED.test(letters.slice(0, i) + letter + rest)) found.add(count(letters.slice(0, i) + letter + rest))
+  return [...found]
 }
-// One misread letter, "THIKTY", does not turn a written number into another one.
-const near = (raw, amount) => oneOff(upper(raw).replace(/\bAND\b/g, '').replace(/[^A-Z]/g, ''), spell(amount))
-function principal(readings) {
+// Every pattern below reads the text in one form: no break behind a hyphen, no letters O, I, l or Q for digits, "50/100".
+const digits = (v) => v.replace(/[OQ]/gi, '0').replace(/[Il]/g, '1')
+const normal = (t) =>
+  text(t).replace(/(?<=\w)- (?=\w)/g, '-').replace(/(?<![A-Z\d])\d[\dOQIl]*(?:[.,][\dOQIl]+|[.,] [\dOQ]{2,3})*(?![A-Z])/gi, digits)
+    .replace(/(?<![A-Z\d])(N[O0]|[\dOQIl]{1,2}|[A-Z]{3,}) ?\/ ?([1Il] ?[0OQ] ?[0OQ])(?![\d/])(?: ?THS?\b)?/gi, (_, c) => (/^N[O0]$/i.test(c) ? 'NO' : /[A-Z]{3}/i.test(c) ? c : digits(c)) + '/100')
+    .replace(/(?<=\d)(?=CENTS\b)/gi, ' ')
+const CENTS = '(NO|\\d{1,2})(?:/100| CENTS)|((?:(?:' + WORDS + ')\\W?)+)(?:/100|CENTS)'
+const centsOf = (v) => (/^(?:NO|\d+)$/i.test(v) ? Number(v.replace(/NO/i, '0')) : count(upper(v).replace(/[^A-Z]/g, '')))
+// What the words of a note clause say. A fraction that is not of 100, "49/10", leaves them unread, but its cents still speak.
+function wording(raw) {
+  const said = raw.replace(/\W*(?:DOLLARS|\bLawful money.*)\W*$/i, '')
+  const [tail, ...cents] = new RegExp('\\W*(?:(?<!\\d)(NO|\\d{1,2}) ?/ ?\\d{0,3}|(?:' + CENTS + '))\\W*$', 'i').exec(said) ?? ['']
+  const value = cents.filter(Boolean).map(centsOf)
+  const whole = said.slice(0, said.length - tail.length).replace(/\W*DOLLARS(?:\W*AND)?\W*$/i, '')
+  return { cents: value, numbers: /\//.test(tail) && !/\/100\b/.test(tail) ? [] : spelled(whole) }
+}
+// The figure needs a second statement, and none may differ. The same goes for cents that are not zero.
+function principal(raw) {
+  const readings = raw.map(normal)
   if (readings.some((t) => CREDIT_LINE.test(t))) return null
   const owed = readings.flatMap((t) => [...t.matchAll(OWED)])
-  const lien = readings.flatMap((t) => [...t.matchAll(LIEN)])
-  const figure = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'))
-  const amount = same([...owed.map((m) => figure(m, 2)), ...lien.map((m) => figure(m, 1))])
-  // The written words must confirm the figure, and so must the cents where they can be read.
-  const whole = Math.floor(amount)
-  const said = owed.map((m) => m[1].replace(/\W*DOLLARS\W*$/i, ''))
-  const CENTS = /\W*(?:AND|&)?\W*(NO|[\dO]\d?)(?: ?\/ ?[\dOQ]+(?:THS)?| CENTS)\W*$/i
-  const words = said.map((v) => v.replace(CENTS, ''))
-    .map((raw) => (near(raw, whole) ? whole : spelled(raw))).filter(Boolean)
-  // What stands around the figure or after the clause's first words speaks against it, also where a reading misses the rest.
-  const figure_ = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
-  const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure_ + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
+  const alone = readings.flatMap((t) => [...t.matchAll(ALONE)])
+  const figureOf = ({ groups: g }) => Number(g.whole.replace(/\D/g, '') + '.' + (g.cents ?? '00'))
+  const amount = same([...owed, ...alone].map(figureOf))
+  if (!amount || alone.some((m) => m.groups.limit)) return null
+  const whole = Math.floor(amount), rest = Math.round((amount - whole) * 100)
+  const said = owed.map((m) => wording(m.groups.words))
+  // Against it speaks what any reading says in this note's clause, up to its figure, also if it misreads the rest or breaks off.
+  const clause = LEAD + '(?<words>(?:(?!\\b(?:Note|lien)\\b)[^$:;(]){0,300}?(?:/100(?!\\d)|\\bCENTS|DOLLARS(?!\\W*AND\\b)|(?=[$(])))(?:[^\\w$(]{0,20}(?:DOLLARS\\W{0,3})?(?:U\\.?S\\.?\\W{0,3})?[($][\\s(USL.:$*_•]*' + DIGITS + ')?'
+  const heard = readings.flatMap((t) => [...t.matchAll(new RegExp(clause, 'gi'))])
+  const stated = [...said, ...heard.map((m) => wording(m.groups.words))]
+  // So does a limit around the figure.
+  const figure = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
+  const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
   const around = readings.flatMap((t) => [
-    ...[...t.matchAll(new RegExp(figure_, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
     ...[...t.matchAll(new RegExp(LEAD + '.{0,400}', 'gi'))].map((m) => m[0]),
+    ...[...t.matchAll(new RegExp(figure, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
   ])
-  const cents = [...said.map((v) => CENTS.exec(v)?.[1]).filter(Boolean), ...matches(around, /(?<![\dO])(NO|[\dO]{2})(?: ?\/ ?[1IL][0OQ]{2}| CENTS)/gi)]
-    .map((v) => Number(upper(v).replace('NO', '0').replace(/O/g, '0')))
-  if (around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || cents.some((c) => c !== Math.round((amount - whole) * 100))) return null
-  return amount && words.every((w) => w === whole) && (words.length || lien.length > 1) ? amount : null
+  if (
+    around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || heard.some((m) => m.groups.whole && figureOf(m) !== amount) ||
+    stated.some((v) => v.cents.some((c) => c !== rest) || (v.numbers.length && !v.numbers.includes(whole)))
+  )
+    return null
+  const confirmed = said.some((v) => v.numbers.length === 1)
+  return (confirmed || SECOND(owed, alone)) && (!rest || said.some((v) => v.cents.length) || alone.length || !confirmed) ? amount : null
 }
 
 function minNumber(readings) {
