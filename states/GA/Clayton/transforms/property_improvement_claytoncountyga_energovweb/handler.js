@@ -34,22 +34,25 @@ const directions = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', 'NORTH EAST':
 // Their other fields are empty or repeat a part of that line.
 function separate(a) {
   const line = upper(a.AddressLine1)
-  const parts = /^([1-9]\d*[A-Z]?) (.+)$/.exec(line)
+  const parts = /^(0|[1-9]\d*[A-Z]?) (.+)$/.exec(line)
   if (!parts || !['', line].includes(upper(a.AddressLine2))) return a
   let street = parts[2].replace(/\b([A-Z]+) OR \1S\b/, '$1')
   let unit = upper(a.UnitOrSuite)
-  const named = / (APT|STE|SUITE|UNIT|BLDG|LOT|SHELTER|UTIL) (\S+)$/.exec(street)
+  const named = / (?:(APT|STE|SUITE|UNIT|BLDG|LOT|SHELTER|UTIL)\.? (?:# ?)?|# ?)([^ #]+)$/.exec(street)
   if (named) {
-    if (unit && unit !== named[2]) throw invalidSourceRecord
+    if (unit && unit.replace(/^# ?/, '') !== named[2]) throw invalidSourceRecord
     street = street.slice(0, named.index)
-    unit = named[1] + ' ' + named[2]
+    unit = [named[1], named[2]].filter(Boolean).join(' ')
   }
+  if (street.includes('#')) throw invalidSourceRecord
+  const building = /^BLDG \S+$/.exec(upper(a.AddressLine3))?.[0]
   if (clean(a.StreetType) && upper(a.StreetType) !== named?.[1]) throw invalidSourceRecord
   const pre = upper(a.PreDirection)
   let post = upper(a.PostDirection)
   if ((pre && !street.startsWith(pre + ' ')) || (post && !street.endsWith(' ' + post))) throw invalidSourceRecord
   const words = street.slice(pre && pre.length + 1, post ? -post.length - 1 : undefined).split(' ')
-  if (!post && /^[NS]?[EW]$|^[NS]$/.test(words.at(-1)) && (streetTypeOf(words.at(-2)) || /^\d+$/.test(words.at(-2))))
+  if (words.length === 1 && /^[NS]?[EW]?$/.test(words[0])) throw invalidSourceRecord
+  if (!post && words.length > 2 && /^[NS]?[EW]$|^[NS]$/.test(words.at(-1)) && (streetTypeOf(words.at(-2)) || /^\d+$/.test(words.at(-2))))
     post = words.pop()
   return {
     ...a,
@@ -58,7 +61,8 @@ function separate(a) {
     StreetType: words.length > 1 && streetTypeOf(words.at(-1)) ? words.pop() : '',
     AddressLine2: words.join(' '),
     PostDirection: directions[post] ?? post,
-    UnitOrSuite: unit,
+    UnitOrSuite: building ? building + (unit && ' UNIT ' + unit) : unit,
+    AddressLine3: building ? '' : a.AddressLine3,
   }
 }
 function address(r) {
@@ -93,6 +97,7 @@ function address(r) {
     printed.StreetType,
     printed.PostDirection,
     printed.UnitOrSuite,
+    printed.AddressLine3,
     printed.City,
     printed.State,
     printed.PostalCode,

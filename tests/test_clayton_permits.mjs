@@ -61,6 +61,13 @@ test('older permits have the whole street in the first field', async () => {
     ['12 MAPLE TRL LOT 3', {}, '12 MAPLE TRL LOT 3', '12|-|MAPLE|Trl|-|LOT 3'],
     ['12 MAPLE HILL RD SW APT H2', { StreetType: 'APT', UnitOrSuite: 'H2' }, '12 MAPLE HILL RD SW APT H2 APT Unit/Suite: H2', '12|-|MAPLE HILL|Rd|SW|H2'],
     ['12 HIGHWAY 999 SW', {}, '12 HIGHWAY 999 SW', '12|-|HIGHWAY 999|-|SW|-'],
+    ['12 MAPLE RD #4', {}, '12 MAPLE RD #4', '12|-|MAPLE|Rd|-|4'],
+    ['12 MAPLE RD # 4', { UnitOrSuite: '4' }, '12 MAPLE RD # 4 Unit/Suite: 4', '12|-|MAPLE|Rd|-|4'],
+    ['12 MAPLE RD APT. 4', {}, '12 MAPLE RD APT. 4', '12|-|MAPLE|Rd|-|4'],
+    ['12 MAPLE RD LOT #4', { UnitOrSuite: '#4' }, '12 MAPLE RD LOT #4 Unit/Suite: #4', '12|-|MAPLE|Rd|-|LOT 4'],
+    // Work on a road without a site.
+    ['0 W MAPLE HILL RD', {}, '0 W MAPLE HILL RD', '-|W|MAPLE HILL|Rd|-|-'],
+    ['12 MAPLE PLACE', { UnitOrSuite: '800', AddressLine3: 'BLDG 300' }, '12 MAPLE PLACE Unit/Suite: 800 BLDG 300', '12|-|MAPLE|Pl|-|BLDG 300 UNIT 800'],
   ])
     assert.equal(await read({ AddressLine1: line, ...more }, printed), expected, line)
 })
@@ -76,6 +83,11 @@ test('a line that contradicts the other fields is not used', async () => {
     ['12 DRIVE', { StreetType: 'APT' }, '12 DRIVE APT'],
     ['MAPLE DRIVE', {}, 'MAPLE DRIVE'],
     ['12 999', {}, '12 999'],
+    ['12 N', {}, '12 N'],
+    ['0 MAPLE', {}, '0 MAPLE'],
+    ['12 MAPLE RD #4', { UnitOrSuite: '5' }, '12 MAPLE RD #4 Unit/Suite: 5'],
+    ['12 MAPLE RD #4 REAR', {}, '12 MAPLE RD #4 REAR'],
+    ['12 MAPLE PLACE', { UnitOrSuite: '800', AddressLine3: 'REAR' }, '12 MAPLE PLACE Unit/Suite: 800 REAR'],
   ])
     assert.equal(await read({ AddressLine1: line, ...more }, printed), 'INVALID_SOURCE_EVIDENCE', line)
 })
