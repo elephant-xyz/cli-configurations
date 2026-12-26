@@ -66,22 +66,34 @@ function address(line) {
   }
 }
 
+// The Summary's own year selector lists every bill with its ids. The opened bill must be its newest one,
+// and the tax history must show the same years.
+function isNewestBill(html, bill, years) {
+  const [, opened, list] = /"value":"([^"]*)","dataSource":(\[\{.*?\}\])/.exec(html) ?? []
+  const bills = JSON.parse(list ?? '[]').sort((a, b) => b.TaxYear - a.TaxYear)
+  return (
+    opened === bill && bills[0]?.YearData === bill && bills.every((b) => b.TaxYearBilling === b.TaxYear) &&
+    bills.map((b) => b.TaxYear).join() === years.join()
+  )
+}
+
 // A parcel found by a wide search has no search page. Its Summary shows the newest bill, which must be paid.
-function newestBill($, request) {
+function newestBill(html, $, { pcliID, pan }) {
   const facts = $('#collapseParcelInfo tr').toArray()
   const fact = (name) =>
     facts.filter((row) => text($(row).children('th').text()) === name).map((row) => $(row).children('td').text().trim())[0]
   const bills = $('#collapseTaxInfo tbody tr').toArray().map((row) => $(row).children('td').toArray().map((td) => text($(td).text())))
+  const years = $('#collapseTaxHistory tr').toArray().map((row) => text($(row).children().first().text())).filter((y) => /^\d{4}$/.test(y))
   const [number, year, type, , , , , due] = bills[0] ?? []
   if (
     bills.length !== 1 || number !== fact('BILL NUMBER') || type !== 'REAL' || !/^\$ ?0\.00$/.test(due) ||
-    !/^\d{4}$/.test(year) || year !== text($('#collapseTaxHistory td').first().text())
+    year !== years[0] || !isNewestBill(html, pcliID + ',' + pan, years)
   )
     return []
   const id = fact('PARCEL')
   return [{
     ParcelNumber: id, ParcelID: id, PropertyType: 'Real', PhysAddress: fact('PROPERTY ADDRESS'), tyYEAR: Number(year),
-    BalanceDue: 0, BillNum: number, Account: fact('ACCOUNT NUMBER'), ParcelInfoID: Number(request.multiValueQueryString?.pcliID?.[0]),
+    BalanceDue: 0, BillNum: number, Account: fact('ACCOUNT NUMBER'), ParcelInfoID: Number(pcliID),
   }]
 }
 
@@ -102,10 +114,11 @@ export async function handler(ctx) {
   )
     return ctx.reject('INVALID_CAPTURE_METADATA')
 
-  const $ = load(await ctx.readCapture('summary'))
+  const html = await ctx.readCapture('summary')
+  const $ = load(html)
   const raw = history && /"data":\{"Data":(\[.*?\]),"Total":(\d+)/.exec(await ctx.readCapture('history'))
   if (history && !raw) return ctx.reject('MISSING_TAX_HISTORY')
-  const rows = (raw ? JSON.parse(raw[1]) : newestBill($, summary)).sort((a, b) => b.tyYEAR - a.tyYEAR)
+  const rows = (raw ? JSON.parse(raw[1]) : newestBill(html, $, summary.multiValueQueryString ?? {})).sort((a, b) => b.tyYEAR - a.tyYEAR)
   const current = rows[0]
   const settled = rows.find((row) => row.BalanceDue === 0)
   const id = current?.ParcelNumber

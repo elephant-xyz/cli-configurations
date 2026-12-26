@@ -12,7 +12,7 @@ async function searchParcels(tools, year, criteria) {
       'PropertySearchYear=' + year + '&PropertySearchType=parcel&SearchCriteria.Criteria1=' +
       encodeURIComponent(criteria),
   })
-  const raw = /"data":\{"Data":(\[.*?\]),"Total":(\d+)/.exec(search.body.toString())
+  const raw = /"data":\{"Data":(\[.*?\]),"Total":(\d+)\}/.exec(search.body.toString())
   if (search.status !== 200 || !raw) throw Error('Missing public tax history')
   const rows = JSON.parse(raw[1])
   if (rows.length !== Number(raw[2])) throw Error('Incomplete parcel search')
@@ -23,7 +23,7 @@ async function searchParcels(tools, year, criteria) {
 // This lists the paid bills of the tax year of `from`, by the first two characters of the
 // parcel number, as rows for fetch. A parcel that is not listed needs a search of its own.
 // The node reads direct sources from a file and never calls this. To write that file:
-// elephant-cli prepare list --prepare-zip <this handler.js as a ZIP> --from 2026-01-01 --to 2026-12-31 --timeout-ms 1200000
+// elephant-cli prepare list --prepare-zip <this handler.js as a ZIP> --from 2026-01-01 --to 2026-12-31 --output-jsonl rows.jsonl --timeout-ms 1200000
 export async function list({ from, to, params = {}, tools }) {
   const { prefixes = ['0', '1', '2', '3', 'C'].flatMap((a) => [...'0123456789'].map((b) => a + b)), ...other } = params
   if (
@@ -59,8 +59,19 @@ async function page(tools, name, { parcel_info_id, account }) {
   return result
 }
 
-// The bill was found by a wide search. The Summary itself must show that it is the newest
-// bill of this parcel, since no search page is stored with it.
+// The Summary's own year selector lists every bill with its ids. The opened bill must be its newest one,
+// and the tax history must show the same years.
+function isNewestBill(html, bill, years) {
+  const [, opened, list] = /"value":"([^"]*)","dataSource":(\[\{.*?\}\])/.exec(html) ?? []
+  const bills = JSON.parse(list ?? '[]').sort((a, b) => b.TaxYear - a.TaxYear)
+  return (
+    opened === bill && bills[0]?.YearData === bill && bills.every((b) => b.TaxYearBilling === b.TaxYear) &&
+    bills.map((b) => b.TaxYear).join() === years.join()
+  )
+}
+
+// The bill was found by a wide search. No search page is stored with it, so the pages themselves
+// must show that they are the newest bill of this parcel.
 async function acquireListed({ input, params = {}, tools }) {
   if (!PARCEL.test(input.parcel_id) || !/^[1-9]\d*$/.test(input.parcel_info_id) || !/^[A-Z0-9]+$/.test(input.account))
     throw Error('Expected parcel_id, parcel_info_id and account of one bill')
@@ -69,16 +80,28 @@ async function acquireListed({ input, params = {}, tools }) {
   const $ = tools.cheerio.load(summary.text())
   const fact = (name) =>
     $('#collapseParcelInfo tr').filter((_, tr) => $(tr).children('th').text().trim() === name).children('td').text().trim()
-  const year = (selector) => $(selector).first().text().trim()
+  const bill = input.parcel_info_id + ',' + input.account
+  const years = $('#collapseTaxHistory tr').toArray().map((tr) => $(tr).children().first().text().trim()).filter((y) => /^\d{4}$/.test(y))
   if (
     fact('PARCEL') !== input.parcel_id ||
     fact('ACCOUNT NUMBER') !== input.account ||
-    !/^\d{4}$/.test(year('#collapseTaxHistory td')) ||
-    year('#collapseTaxHistory td') !== year('#collapseTaxInfo tbody td:nth-child(2)')
+    !isNewestBill(summary.text(), bill, years) ||
+    years[0] !== $('#collapseTaxInfo tbody td:nth-child(2)').first().text().trim()
   )
     throw Error('Not the newest bill of this parcel')
+  const taxbill = params.skip_tax_bill ? null : await page(tools, 'TaxBill', input)
+  if (taxbill) {
+    const html = taxbill.text()
+    const numbers = [...html.matchAll(/>\s*(?:Bill No:)?\s*(\d{4}-\d+)\s*</g)].map((m) => m[1])
+    const ids = [...html.matchAll(/TaxHistory\?pcliID=(\d+)&(?:amp;)?pan=(\w+)/g)].map((m) => m[1] + ',' + m[2])
+    if (
+      !numbers.length || numbers.some((n) => n !== years[0] + '-' + fact('BILL NUMBER')) ||
+      !ids.length || ids.some((i) => i !== bill)
+    )
+      throw Error('Not the tax bill of this parcel')
+  }
   await tools.capture.save('summary', summary)
-  if (!params.skip_tax_bill) await tools.capture.save('taxbill', await page(tools, 'TaxBill', input))
+  if (taxbill) await tools.capture.save('taxbill', taxbill)
 }
 
 async function acquireParcel({ input, params = {}, tools }) {
