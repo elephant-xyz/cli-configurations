@@ -3,6 +3,14 @@ const tidy = (s) =>
     .replace(/\s+/g, ' ')
     .trim()
 const upper = (s) => tidy(s).toUpperCase()
+const isSuffix = (s) =>
+  /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(s)
+// "UNIT 3", "PHASE 2 UNIT 1 & 2", "PH II-A", "BLOCK E": names and numbers of plat sections only.
+const isPlatSection = (unit) => {
+  const words = unit.split(/[ &-]+/)
+  const word = /^(?:UNIT|PHASE|PH|SECTION|SEC|BLOCK|LOT|PARCEL|TRACT|TR)?(\d+[A-Z]?|[IVX]+[A-Z]?|[A-Z]\d*|ONE)?$/
+  return /^(?:UNIT|PH|SEC|BLOCK|LOT|PARCEL|TR)/.test(unit) && words.every((w) => word.test(w)) && words.some((w) => word.exec(w)[1])
+}
 function street(line) {
   const tokens = upper(line).replace(/\./g, '').split(' ')
   // Vacant land has a street but no number, or the number 0.
@@ -37,11 +45,7 @@ function street(line) {
   }
   const last = tokens[tokens.length - 1]
   const suffix = suffixes[last] || last
-  const hasSuffix =
-    tokens.length > 1 &&
-    /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(
-      suffix,
-    )
+  const hasSuffix = tokens.length > 1 && isSuffix(suffix)
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
   if (!tokens.length || tokens.some(dir)) throw invalidSourceRecord
@@ -89,16 +93,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   const city = upper(p.SITECITY)
   const zip = tidy(p.SITEZIP5)
-  // UNIT is paired with LOT in the assessor's subdivision data. It names the
-  // plat section, not a suite. Only a condominium's UNIT can be a real one.
-  const ambiguousUnit = /CONDO/.test(upper(p.LANDUSED)) && upper(p.UNIT)
+  // UNIT is paired with LOT in the assessor's subdivision data. It usually names the plat
+  // section, not a suite. Anything else, or a condominium's UNIT, can be a real unit.
+  const unit = upper(p.UNIT)
+  const realUnit = unit && (/CONDO/.test(upper(p.LANDUSED)) || !isPlatSection(unit))
   const full = upper(p.SITEADDRES)
   const streetName = upper(p.STREETNAME)
   const number = upper(p.STREETNO)
-  // STREETNAME holds 20 characters. The full address goes on.
+  // STREETNAME holds 20 characters. The full address may only finish the cut word and add the street type.
   const printed = tidy(number + ' ' + streetName)
-  if (!streetName || ambiguousUnit ||
-      !(full === printed || (streetName.length >= 19 && full.startsWith(printed))) ||
+  const [, wordEnd, type] = /^([A-Z]*)(?: ([A-Z]+))?$/.exec(full.slice(printed.length)) ?? []
+  const wasCut = p.STREETNAME?.length === 20 && full.startsWith(printed) && (type ? isSuffix(type) : wordEnd) &&
+    (wordEnd || !isSuffix(streetName.split(' ').at(-1)))
+  if (!streetName || realUnit || !(full === printed || wasCut) ||
       (zip && !/^3\d{4}$/.test(zip)) ||
       (city && (!/^[A-Z][A-Z '-]+$/.test(city) || /^(UNKNOWN|NONE|NULL|TBD|VACANT|NA)$/.test(city))))
     throw invalidSourceRecord

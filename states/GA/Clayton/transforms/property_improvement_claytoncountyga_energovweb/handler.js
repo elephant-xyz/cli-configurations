@@ -66,16 +66,17 @@ function address(r) {
   // The printed address labels the unit. The address fields do not.
   if (norm(upper(r.MainAddress).replace(/ UNIT\/SUITE: /, ' ')) !== norm(line)) throw invalidSourceRecord
   const [postal_code, plus] = clean(a.PostalCode).split('-')
-  const type = longForms[upper(a.StreetType)] ?? title(clean(a.StreetType))
+  const streetType = upper(a.StreetType).replace(/\./g, '')
+  const type = longForms[streetType] ?? title(streetType)
   const words = upper(a.AddressLine2).split(' ')
-  const pre = upper(a.PreDirection) || (words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null)
+  const pre = upper(a.PreDirection).replace(/\./g, '') || (words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)\.?$/.test(words[0]) ? words.shift().replace('.', '') : null)
   if (type && !suffixes.has(type)) words.push(upper(type))
   return {
     street_number: upper(a.AddressLine1).replace(/^0$/, '') || null,
     street_name: words.join(' '),
     street_suffix_type: suffixes.has(type) ? type : null,
     street_pre_directional_text: pre,
-    street_post_directional_text: upper(a.PostDirection) || null,
+    street_post_directional_text: upper(a.PostDirection).replace(/\./g, '') || null,
     city_name: upper(a.City),
     state_code: upper(a.State),
     postal_code: postal_code || null,
@@ -229,7 +230,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }[upper(r.PermitStatus)] || null
   await emit(improvement, improvement, {
     permit_number: r.PermitNumber,
-    ...(cents[0] && { fee: cents[0] / 100 }),
+    fee: cents[0] / 100,
     permit_issue_date: issued,
     ...(applied && applied <= issued ? { application_received_date: applied } : {}),
     ...(closed && closed >= issued ? { permit_close_date: closed } : {}),
