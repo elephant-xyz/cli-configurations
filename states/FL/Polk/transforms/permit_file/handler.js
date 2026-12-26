@@ -33,8 +33,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (row?.PARCEL_ID + '-' + row?.ID !== key || !['permit', 'permit-' + key].includes(capture.name) ||
       !/^(?!0+$)\d{18}$/.test(row.PARCEL_ID) || !row.PERMIT_NUM || !isFile(siteRequest, 'site'))
     return reject('INVALID_PERMIT_RECORD')
-  const place = site?.STR ? siteAddress(site, unit) : ownAddress(row, unit)
-  if (!place) return reject('NO_PERMIT_ADDRESS')
+  const own = site?.STR ? null : ownAddress(row, unit)
+  const fromSite = site && !own?.street_name
+  const place = fromSite ? siteAddress(site, unit) : own
+  if (!place?.street_name && !place?.city_name && !place?.postal_code) return reject('NO_LOCAL_ADDRESS')
   const type = row.PERMIT_TYPE.toUpperCase()
   const text = row.DSCR.toUpperCase().replace(/^(?:(?:NEW|RES|INSTALL|TOTAL|FULL|INT(?:ERIOR)?|IN-?GROUND) )+/, '')
   const said = work.find(([words]) => / NEW$/.test(type) ? text.search(words) === 0 : words.test(text))
@@ -64,11 +66,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('parcel_has_source_http_request', 'parcel', 'permit_request')
   const document = input.capture_documents[capture.name]
   await link('source_http_request_has_source_document', 'permit_request', document)
-  if (site?.STR) {
+  if (fromSite) {
     await writeJson('site_request', siteRequest)
     await link('source_http_request_has_source_document', 'site_request', document)
   }
-  await link('normalized_address_has_source_http_request', 'normalized_address', site?.STR ? 'site_request' : 'permit_request')
+  await link('normalized_address_has_source_http_request', 'normalized_address', fromSite ? 'site_request' : 'permit_request')
 }
 
 const suffixes = {
@@ -86,20 +88,21 @@ const unitOf = text => text.toUpperCase().replace(/^(?:#|APT|UNIT|STE\.?|LOT)\s*
 
 function siteAddress({ STR_NUM, STR_NUM_SFX, STR_PFX, STR, STR_SFX, STR_SFX_DIR, STR_UNIT, CITY, ZIP }, unit) {
   return address(Number(STR_NUM) ? [STR_NUM, STR_NUM_SFX].filter(Boolean).join(' ') : null,
-    [STR_PFX, STR, STR_SFX, STR_SFX_DIR], unitOf(STR_UNIT) || unit, CITY, ZIP)
+    STR ? [STR_PFX, STR, STR_SFX, STR_SFX_DIR] : [], unitOf(STR_UNIT) || unit, CITY, ZIP)
 }
 
 function ownAddress({ SITE_NUM, SITE_PFX, SITE_STR, SITE_TP, SITE_APT }, unit) {
   const own = /^[1-9]\d{0,5}(?:[ -]?[A-Z])?(?:[- ]\d+(?:\/\d+)?)?$/i.exec(SITE_NUM)?.[0]
   const line = /^([1-9]\d*) (.+)$/.exec(SITE_STR)
   const number = own ?? line?.[1]
-  const street = (own ? SITE_STR : line?.[2])?.replace(inlineUnit, '')
+  const street = (own ? SITE_STR : line?.[2] ?? SITE_STR).replace(inlineUnit, '')
   const end = [SITE_TP, SITE_APT.toUpperCase()].map(word => shorter[word] ?? word)
   if (!suffixes[end[1]] && !isDirection(end[1])) end.pop()
-  return number ? address(number, [SITE_PFX, street, ...end], unit) : null
+  return number || /[A-Z]/i.test(street) && !/^(?:LOT|UNIT|APT|SUITE|STE|BLDG)\b|\b(?:ADDRESS|NO STREET|NOT ASSIGNED|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NULL)\b/i.test(street) ? address(number ?? null, [SITE_PFX, street, ...end], unit) : null
 }
 
 // Same parts as the County group, so that a shared address gets one CID.
+// What cannot be read stays null. Only `validate` decides whether the rest is enough.
 function address(number, street, unit, city, zip) {
   const line = street.join(' ').toUpperCase().replace(/[.,']/g, '').replace(/\s+/g, ' ').trim()
   const inline = inlineUnit.exec(line)
@@ -108,13 +111,16 @@ function address(number, street, unit, city, zip) {
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
   const pre = parts.length > 1 && isDirection(parts[0]) ? parts.shift() : null
   const name = parts.join(' ')
-  // The lexicon has no form for a street named after a direction, such as Avenue E.
-  if (!/[A-Z\d]/.test(name) || /\b(?:NE|NW|SE|SW)\b|^[NESW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[NESW]$/.test(name) || /\b(?:UNKNOWN|NONE|UNASSIGNED|TBD|UNNAMED|CONFIDENTIAL)\b/.test(name)) return null
-  return {
+  const local = {
     county_name: 'Polk', state_code: 'FL', country_code: 'US',
     city_name: city?.toUpperCase() || null, postal_code: /^\d{5}/.exec(zip)?.[0] ?? null, plus_four_postal_code: /^\d{5}-(\d{4})$/.exec(zip)?.[1] ?? null,
-    street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_number: null, street_pre_directional_text: null, street_post_directional_text: null,
+    street_name: null, street_suffix_type: null, unit_identifier: null, route_number: null,
+  }
+  if (!/[A-Z\d]/.test(name) || !(suffix ? /^[NSEW]$/ : /^AVE(?:NUE)? [NSEW]$/).test(name) && /\b(?:NE|NW|SE|SW)\b|^[NESW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[NESW]$/.test(name) || /\b(?:UNKNOWN|NONE|UNASSIGNED|TBD|UNNAMED|CONFIDENTIAL)\b/.test(name)) return local
+  return {
+    ...local, street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
     street_name: name, street_suffix_type: suffix,
-    unit_identifier: unit ?? inline?.[1] ?? null, route_number: null,
+    unit_identifier: unit ?? inline?.[1] ?? null,
   }
 }

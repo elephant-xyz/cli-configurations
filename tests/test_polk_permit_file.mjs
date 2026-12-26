@@ -103,10 +103,15 @@ test('the address comes from the permit when its number is not on the parcel, an
   assert.deepEqual(await place({ ...none, SITE_STR: '9 N PINE AVE' }), ['9', 'PINE', 'Ave', null])
   assert.deepEqual(await place({ ...none, SITE_NUM: '342', SITE_STR: 'C', SITE_TP: 'ST' }), ['342', 'C', 'St', null])
   assert.deepEqual(await place({ ...none, SITE_NUM: '5', SITE_STR: "ANGELA'S", SITE_TP: 'AVE' }), ['5', 'ANGELAS', 'Ave', null])
-  assert.equal(await place({ ...none, SITE_NUM: '5', SITE_STR: 'AVENUE E' }), 'NO_PERMIT_ADDRESS')
+  assert.deepEqual(await place({ ...none, SITE_NUM: '5', SITE_STR: 'AVENUE E' }), ['5', 'AVENUE E', null, null])
+  assert.deepEqual(await place({ ...none, SITE_STR: 'SAMPLE OAK', SITE_TP: 'DR' }, []), [null, 'SAMPLE OAK', 'Dr', null])
+  // The site has the city, not the street.
+  for (const SITE_STR of ['LOT 5', 'NO ADDRESS', 'NO STREET', 'NOT ASSIGNED', 'VACANT', 'REDACTED'])
+    assert.deepEqual(await place({ ...none, SITE_STR }, [site({ STR: '', STR_NUM: '' })]), [null, null, null, 'KATHLEEN'], SITE_STR)
+  assert.deepEqual(await place(none, [site({ STR: '', STR_NUM: '' })]), [null, null, null, 'KATHLEEN'])
   assert.deepEqual(await place(none), ['100', 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
   assert.deepEqual(await place(none, [site(), site({ STR_NUM: '102' })]), [null, 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
-  assert.equal(await place(none, [site(), site({ STR: 'OTHER' })]), 'NO_PERMIT_ADDRESS')
+  assert.deepEqual(await place(none, [site(), site({ STR: 'OTHER' })]), [null, null, null, 'KATHLEEN'])
   assert.deepEqual(await place({ SITE_NUM: '100A' }, [site(), site({ STR_NUM_SFX: 'A', CITY: 'BARTOW' })]), ['100 A', 'SAMPLE OAK', 'Dr', 'BARTOW'])
   assert.deepEqual(await place({ SITE_NUM: '100A' }), ['100A', 'SAMPLE OAK', 'Dr', null])
   assert.deepEqual(await place({ SITE_NUM: '100-A' }), ['100-A', 'SAMPLE OAK', 'Dr', null])
@@ -114,7 +119,7 @@ test('the address comes from the permit when its number is not on the parcel, an
   assert.deepEqual(await place({ SITE_NUM: '100/102' }, [site(), site({ STR_NUM: '102' })]), [null, 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
   // The first digits of the parcel number stand in the column of the house number.
   assert.deepEqual(await place({ SITE_NUM: '990000000', SITE_STR: '100', SITE_TP: '' }), ['100', 'SAMPLE OAK', 'Dr', 'KATHLEEN'])
-  assert.equal(await place({ SITE_NUM: '990000000', SITE_STR: '100', SITE_TP: '' }, []), 'NO_PERMIT_ADDRESS')
+  assert.equal(await place({ SITE_NUM: '990000000', SITE_STR: '100', SITE_TP: '' }, []), 'NO_LOCAL_ADDRESS')
   assert.deepEqual(await place({ SITE_PFX: 'N' }, [site({ STR_PFX: 'S' })]), ['100', 'SAMPLE OAK', 'Dr', null])
 })
 
