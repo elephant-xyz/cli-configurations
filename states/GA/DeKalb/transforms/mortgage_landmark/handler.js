@@ -129,7 +129,7 @@ const dates = (readings, lead) => matches(readings, new RegExp(lead + DATE, 'gi'
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
 const DIGITS = '(?<whole>\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(?<cents>\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
 // The sentence that states what this deed's own note owes, in the three forms that the deeds use.
-const LEAD = '(?:\\bthe Note to pay Lender|\\bThe Note states that Borrower owes Lender|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of)'
+const LEAD = '(?:\\bthe Note to pay Lender|\\bThe Note states that Borrower owes Lender(?: ?the principal sum of)?|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of)'
 const OWED = new RegExp(
   LEAD +
     '(?<words>[^$:;]{0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
@@ -145,7 +145,7 @@ const LIMIT_WORD = '\\b(?:up\\W{0,3}to|(?:not?|never)\\W{0,3}(?:to\\W{0,3})?(?:e
 // "Late charges not to exceed 5%" and "the maximum lawful rate" are no limits of the principal.
 const NO_CHARGE = '(?:(?!\\b(?:rates?|interest|charges?|fees?|percent|payments?)\\b|[%;]).)'
 const LIMIT_AFTER = new RegExp(
-  '\\bmaximum\\W+(?:\\w+\\W+){0,3}?(?:principal|amount|sum|balance|credit|loan|indebtedness)\\b(?:\\W+\\w+){0,8}?\\W+(?:advanced|drawn|borrowed|outstanding)\\b|' +
+  '\\bmaximum\\W+(?:\\w+\\W+){0,3}?(?:principal|amount|sum|balance|credit|loan|indebtedness)\\b(?:\\W+\\w+){0,8}?\\W+(?:advanced|drawn|borrow(?:ed)?|outstanding)\\b|' +
     '\\b(?:may|can)\\b(?:\\W+\\w+){0,6}?\\W+(?:advanced|drawn|borrowed)\\b|' +
     '\\b(?:maximum|up\\W{0,3}to)\\W+(?:(?:the|an?|of|aggregate|total|available|full|original|amount|sum)\\W+){0,4}(?:principal|credit|indebtedness|advances?)\\b',
   'i',
