@@ -9,7 +9,7 @@ function addressFor(number, name, type, unit = null, pre = null, post = null) {
   // The schema reads the S of GINGER'S as a direction.
   name = name.replace(/, JR\b/, ' JR').replace(/'S$/, 'S')
   // Land without a number needs a street type or a highway number to be a street.
-  if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !suffix && !/^HIGHWAY \d+(?:\/\d+)?$/.test(name)) ||
+  if ((number ? !/^[1-9]\d*[A-Z]?$/.test(number) : !/^[A-Z]/.test(name) || (!suffix && !/^HIGHWAY \d+(?:\/\d+)?$/.test(name))) ||
       !/^[A-Z0-9][A-Z0-9 '.\/-]*$/.test(name) ||
       /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
       !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) ||
