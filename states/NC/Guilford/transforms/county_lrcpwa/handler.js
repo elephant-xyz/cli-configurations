@@ -112,7 +112,8 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
   // NCPTS prints a bare designator last on the property line but immediately
   // after the house number on both location lines. Require all three to agree.
   // It is a unit, or a code such as ZZ or R1 that tells a lot without a house
-  // number of its own from the parcel next to it. Keep either as printed.
+  // number of its own from the parcel next to it. Keep either as printed. A word
+  // such as OPEN (space) or NEAR is neither.
   const bare = /^[A-Z0-9-]+$/.test(misc || '')
   const baseStreet = clean(number + ' ' + road)
   const street = clean([baseStreet, misc].filter(Boolean).join(' '))
@@ -133,7 +134,7 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     street_post_directional_text: p.physicalAddressDirectionSuffix || null,
     street_suffix_type: title(p.physicalAddressStreetType),
     route_number: null,
-    unit_identifier: p.physicalAddressStreetMisc?.replace(/^(UNIT |APT |#)/, '') || null,
+    unit_identifier: (!/^[A-Z]{4,}$/.test(misc || '') && misc?.replace(/^(UNIT |APT |#)/, '')) || null,
     city_name: clean(p.physicalAddressCity) || null,
     county_name: 'Guilford',
     state_code: 'NC',
@@ -316,10 +317,16 @@ function transfers(p) {
   )
 }
 
-async function ownership({ p, entity, link }) {
+// Words that no person's name has here. A missing person is better than a false one.
+const notPerson =
+  /\b(?:AND|OR|AS|OF|FOR|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|HEIRS|LIFE|ETAL|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|EXECUT(?:OR|RIX)|ADMINISTRAT(?:OR|RIX)|GUARDIAN|CUSTODIAN|SURVIVORSHIP|DIOCESE|EMPLOYEES|COUNTY|CITY|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CO|LLP|LP|BANK|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL)\b|, \S.* IRA$/
+
+async function ownership({ p, address, entity, link }) {
   const parties = new Map()
   async function party(raw, owner) {
-    const key = clean(raw)
+    const key = clean(raw).replace(/&AMP;/g, '&')
+    // The register puts ENTPAKA in the middle of some names and cuts them there.
+    if (/\bENTPAKA\b/.test(key)) return
     if (parties.has(key)) return parties.get(key)
     let type, value
     if (owner?.businessName || /\b(?:LLC|INC|COMPANY|CORP|TRUST|LTD|BANK)\b/.test(key)) {
@@ -328,15 +335,20 @@ async function ownership({ p, entity, link }) {
     } else {
       const m = /^([A-Z '-]+), *([A-Z'-]+)(?: ([A-Z '.-]+))?$/.exec(key)
       if (!owner && !m) return
+      if (notPerson.test(key)) return
       const first = owner ? owner.firstName : m[2]
       const last = owner ? owner.lastName : m[1]
-      if (!first || !last) return
+      // Many names carry the suffix after the middle name. More than two middle
+      // names are a second person.
+      const [, middle, suffix = owner?.nameSuffix] =
+        /^(.*?)(?:(?:^| )(JR|SR|II|III|IV))?$/.exec(clean(owner ? owner.middleName : m[3]))
+      if (!first || !last || middle.split(' ').length > 2) return
       type = 'person'
       value = {
         first_name: title(first),
         last_name: title(last),
-        middle_name: title(owner ? owner.middleName : m[3]),
-        suffix_name: { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[owner?.nameSuffix] || null,
+        middle_name: title(middle),
+        suffix_name: { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[suffix] || null,
         birth_date: null,
         prefix_name: null,
         us_citizenship_status: null,
@@ -348,11 +360,29 @@ async function ownership({ p, entity, link }) {
     return { type, name }
   }
 
+  const current = []
+  for (const owner of p.owners) {
+    const who = await party(owner.completeName, owner)
+    if (who) current.push(who)
+  }
   let mail
-  const m = /^(\d+[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) (?![A-Z]\b))?(.+?)(?: (AVE|ST|DR|CT|RD|LN|CIR|PL|WAY|BLVD))?(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |UNIT |STE |#)([A-Z0-9-]+))?$/.exec(clean(p.mailingAddress1))
+  const m = /^(\d+[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) (?![A-Z]\b))?(.+?)(?: (AVE|ST|DR|CT|RD|LN|CIR|PL|WAY|BLVD))?(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |UNIT |STE |#)([A-Z0-9-]+))?$/.exec(clean(p.mailingAddress1).replace(/ ([NS]) ([EW]) (?=\S+ \S)/, ' $1$2 '))
+  // The mail of many owners goes to the property. Then the street is known.
+  const { street_number, street_name, street_suffix_type, street_pre_directional_text,
+    street_post_directional_text, unit_identifier } = address
+  const street = clean(p.mailingAddress1) === clean(p.propertyAddress1)
+    ? { street_number, street_name, street_suffix_type, street_pre_directional_text, street_post_directional_text, unit_identifier }
+    : m && !/^[NSEW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[NS][EW]\b|\b[NSEW]$/.test(m[3]) && {
+        street_number: m[1],
+        street_name: m[3],
+        street_suffix_type: title(m[4]),
+        street_pre_directional_text: m[2] || null,
+        street_post_directional_text: m[5] || null,
+        unit_identifier: m[6] || null,
+      }
   if (
-    m &&
-    !/^[NSEW]\b(?! [A-Z]\b)|\b[NS][EW]\b|\b[NSEW]$/.test(m[3]) &&
+    current.length &&
+    street &&
     !p.mailingAddress2 &&
     !p.mailingAddress3 &&
     p.mailingAddressCity &&
@@ -366,12 +396,7 @@ async function ownership({ p, entity, link }) {
     mail = await entity(
       'normalized_address',
       {
-        street_number: m[1],
-        street_name: m[3],
-        street_suffix_type: title(m[4]),
-        street_pre_directional_text: m[2] || null,
-        street_post_directional_text: m[5] || null,
-        unit_identifier: m[6] || null,
+        ...street,
         route_number: null,
         city_name: clean(p.mailingAddressCity),
         ...(same ? { county_name: 'Guilford' } : {}),
@@ -383,11 +408,9 @@ async function ownership({ p, entity, link }) {
       'normalized_address_mail',
     )
   }
-  for (const owner of p.owners) {
-    const current = await party(owner.completeName, owner)
-    if (!current) throw Error('Unresolved current owner')
-    await link(current.type + '_has_property', current.name, 'property')
-    if (mail) await link(current.type + '_has_mailing_address', current.name, mail)
+  for (const who of current) {
+    await link(who.type + '_has_property', who.name, 'property')
+    if (mail) await link(who.type + '_has_mailing_address', who.name, mail)
   }
 
   for (const [i, t] of transfers(p).entries()) {

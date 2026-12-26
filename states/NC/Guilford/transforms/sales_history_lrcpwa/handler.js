@@ -112,7 +112,8 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
   // NCPTS prints a bare designator last on the property line but immediately
   // after the house number on both location lines. Require all three to agree.
   // It is a unit, or a code such as ZZ or R1 that tells a lot without a house
-  // number of its own from the parcel next to it. Keep either as printed.
+  // number of its own from the parcel next to it. Keep either as printed. A word
+  // such as OPEN (space) or NEAR is neither.
   const bare = /^[A-Z0-9-]+$/.test(misc || '')
   const baseStreet = clean(number + ' ' + road)
   const street = clean([baseStreet, misc].filter(Boolean).join(' '))
@@ -133,7 +134,7 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     street_post_directional_text: p.physicalAddressDirectionSuffix || null,
     street_suffix_type: title(p.physicalAddressStreetType),
     route_number: null,
-    unit_identifier: p.physicalAddressStreetMisc?.replace(/^(UNIT |APT |#)/, '') || null,
+    unit_identifier: (!/^[A-Z]{4,}$/.test(misc || '') && misc?.replace(/^(UNIT |APT |#)/, '')) || null,
     city_name: clean(p.physicalAddressCity) || null,
     county_name: 'Guilford',
     state_code: 'NC',

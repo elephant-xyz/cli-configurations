@@ -4,23 +4,25 @@ const endpoint =
 function situs(p) {
   const clean = (value) => typeof value === 'string'
     ? value.toUpperCase().trim().replace(/\s+/g, ' ').replace(/ +,/g, ',') : ''
-  // Numbered highways and a few streets have no type. The register prints the
-  // unit or lot after a comma, or after the house number and a dash.
+  // Numbered highways and a few streets have no type. A highway can have its
+  // direction attached, such as US HWY 29N. The register prints the unit or lot
+  // after a comma, or after the house number and a dash.
   const street =
-    /^([1-9]\d*[A-Z]?)(?:-([A-Z]))? (?:(N|S|E|W|NE|NW|SE|SW) )?(?:((?:NC|US) HIGHWAY \d+)|([A-Z0-9' -]+?)(?: (DR|RD|AVE|LN|CT|ST|WAY|PL|CIR|TRL|BLVD|PKWY|TER|LOOP|HWY|XING|RUN|GRV|PT|CV|RDG|PLZ|SQ|TRCE|WALK|PASS|ALY|PARK|PIKE|PATH|EXT|GLN|VW|BND|HOLW|MDWS|COR))?)(?: (N|S|E|W|NE|NW|SE|SW))?(?:,? (?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+)|, (?:LOT )?([A-Z0-9]+))?$/.exec(
-      clean(p.PERMITADDRESS1).replace(/ TRACE$/, ' TRCE').replace(/ CIRCLE$/, ' CIR').replace(/\.$/, ''),
+    /^([1-9]\d*[A-Z]?)(?:-([A-Z]))? (?:(N|S|E|W|NE|NW|SE|SW) )?(?:((?:NC|US) (?:HIGHWAY|HWY) \d+)|([A-Z0-9' -]+?)(?: (DR|RD|AVE|LN|CT|ST|WAY|PL|CIR|TRL|BLVD|PKWY|TER|LOOP|HWY|XING|RUN|GRV|PT|CV|RDG|PLZ|SQ|TRCE|WALK|PASS|ALY|PARK|PIKE|PATH|EXT|GLN|VW|BND|HOLW|MDWS|COR))?)(?: (N|S|E|W|NE|NW|SE|SW))?(?:,? (?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+)|, (?:LOT )?([A-Z0-9]+))?$/.exec(
+      clean(p.PERMITADDRESS1).replace(/ TRACE$/, ' TRCE').replace(/ CIRCLE$/, ' CIR').replace(/\.$/, '')
+        .replace(/\b((?:NC|US) (?:HIGHWAY|HWY) \d+) ?([NSEW])(?:ORTH|OUTH|AST|EST)?(?=,|$)/, '$1 $2'),
     )
   // The city, the state and the end of the ZIP are sometimes missing.
-  const locality = /^([A-Z][A-Z .'-]*?)??,?(?: ?\bNC)?(?: (\d{1,5})(?:-(\d{4}))?)?$/.exec(clean(p.PERMITADDRESS2))
+  const locality = /^([A-Z][A-Z .'-]*?)??,?(?: ?\bNC)?(?: (\d{1,5})(?:-(\d{1,4}))?)?$/.exec(clean(p.PERMITADDRESS2))
   const name = street && (street[4] || street[5])
-  const postal = /^(?!00000|99999)\d{5}$/.test(locality?.[2]) ? locality[2] : null
+  const postal = /^(?!00000|99999)\d{5}(?:-\d{4})?$/.test([locality?.[2], locality?.[3]].filter(Boolean).join('-')) ? locality[2] : null
   if (
     !street ||
     !locality ||
     (!street[4] && !street[6] && !/^(?!.* (?:DR|RD|AVE|LN|CT|ST|PL|CIR|BLVD|HWY|HIGHWAY|LOT)\b)[A-Z][A-Z' -]+$/.test(name)) ||
     [name, locality[1]].some(
       (v) =>
-        /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|NULL|NONE|TBD|NA|UNASSIGNED|UNAVAILABLE|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/.test(
+        /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|NULL|NONE|TBD|NA|UNASSIGNED|UNAVAILABLE|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD(?: COUNTY)?)$/.test(
           v,
         ) || /\b(?:UNIT|APT|SUITE|STE)\b/.test(v),
     )
