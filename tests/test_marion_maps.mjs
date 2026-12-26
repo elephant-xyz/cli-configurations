@@ -8,10 +8,12 @@ const local = '1000001', id = '49-01-01-100-001.000-101'
 const endpoint = 'https://maps.indy.gov/AssessorPropertyCards/handler/proxy.ashx'
 const service = 'https://maps.indy.gov/AssessorPropertyCards.Reports.Service/Service.svc/'
 // A text PDF as the assessor makes it: one compressed stream of placed texts per page.
-const pdf = pages => new Uint8Array(Buffer.concat(pages.flatMap(cells => {
-  const text = deflateSync(Buffer.from(cells.map(([x, y, s]) => `${x} ${y} Td (${s.replace(/([()\\])/g, '\\$1')}) Tj`).join('\n'), 'latin1'))
+// A checked box is a small picture that the script knows by its hash. These seven letters have the same hash.
+const picture = Buffer.from('7 0 obj << /Subtype /Image /Width 59 /Height 59 /Length 7 >> stream\nVXCVUDP\nendstream\n')
+const pdf = (pages, ticks = []) => new Uint8Array(Buffer.concat([picture, ...pages.flatMap((cells, i) => {
+  const text = deflateSync(Buffer.from((i === 1 ? ticks.map(([x, y]) => `${x} ${y} cm /Im7 Do\n`).join('') : '') + cells.map(([x, y, s]) => `${x} ${y} Td (${s.replace(/([()\\])/g, '\\$1')}) Tj`).join('\n'), 'latin1'))
   return [Buffer.from(`<< /Type /Page >>\n<< /Length ${text.length} /Filter /FlateDecode >> stream\n`), text, Buffer.from('\nendstream\n')]
-})))
+})]))
 const facts = {
   'Parcel #': local, 'State Parcel #': id, 'Use Code': '510', 'Property Address': '12 N MAPLE ST', City: 'INDIANAPOLIS', State: 'IN', Zip: '46201',
   'Year Built': '1950', Year: '2026', 'Land Assessment': '$10,000.00', Improvements: '$20,000.00', 'Gross Assessment': '$30,000.00',
@@ -20,19 +22,19 @@ const facts = {
 }
 const deed = ['Deed Type: WARRANTY DEED', 'Deed Date: 1/2/2020 12:00:00 AM', 'File Date: 1/3/2020 12:00:00 AM']
 const legal = ['Legal Description: MAPLE ADD L1', 'Section: 01', 'Township: 15', 'Range: 03']
-function run(transform, { history = {}, text = [...legal, ...deed, 'Type'], card = {}, dwelling = {}, more = [], tail, past } = {}) {
+function run(transform, { history = {}, text = [...legal, ...deed, 'Type'], card = {}, dwelling = {}, floors = [], ticks = [], more = [], tail, past } = {}) {
   const f = { ...facts, ...history }, c = { city: 'INDIANAPOLIS, IN 46201', street: f['Property Address'], ...card }, d = { finished: '900', air: '1,000', ...dwelling }
   const pages = [[
     [11, 587, local], [74, 577.5, 'Marion, IN'], [74, 523.5, id], [74, 514.5, f['Use Code']], [74, 505.5, '101'],
     [11, 477, 'Property Address'], [11, 467.2, c.street], [11, 458.2, c.city], ...more,
   ], [
     [11, 560, local], [10, 400, 'Residential'], [250, 250, 'Dwelling'], [364, 250, '1950'], [386, 250, '1950'], [518, 250, '1000'],
-    [104, 523, '1,000'], [143, 523, '1.00'], [185, 523, d.finished], [110, 296, d.air], [131, 296, 'Air Conditioning'],
+    [104, 523, '1,000'], [143, 523, '1.00'], [185, 523, d.finished], [110, 296, d.air], [131, 296, 'Air Conditioning'], ...floors,
   ], ...(tail ? [tail] : [])]
   const capture = (kind, body) => ({ request: { method: 'GET', url: endpoint, multiValueQueryString: { [`${service}${kind}/${local}`]: [''] } }, body })
   return runHandler('IN/Marion/transforms/' + transform, {
     history: capture('TaxHistoryReport', pdf([[...Object.entries(f).map(([k, v]) => [1, 1, v ? `${k}: ${v}` : `${k}:`]), ...text.map(s => [1, 1, s])], ...(past ? [past.map(s => [1, 1, s])] : [])])),
-    report: capture('PropertyCard', pdf(pages.map((p, i) => [...p, [400, 10, `Page ${i + 1} of ${pages.length}`]]))),
+    report: capture('PropertyCard', pdf(pages.map((p, i) => [...p, [400, 10, `Page ${i + 1} of ${pages.length}`]]), ticks)),
   })
 }
 const all = ['county_maps', 'sales_history_maps', 'tax_maps']
@@ -133,4 +135,27 @@ test('an unreadable day or tax year is left out', async () => {
   const text = [...legal, deed[0], 'Deed Date: 2/30/2020 12:00:00 AM', deed[2], 'Type']
   assert.equal((await run('county_maps', { text })).files.sales_history_1, undefined)
   assert.equal((await run('tax_maps', { history: { Year: '' } })).files.tax_1, undefined)
+})
+
+test('the floor material belongs to its own floor', async () => {
+  const floors = [[104, 514, '528'], [143, 514, '2.00'], [185, 514, '528']], ticks = [[62, 349]]
+  const materials = async dwelling => Object.values((await run('county_maps', { dwelling, floors, ticks })).files)
+    .filter(v => v.space_type === 'Floor').map(v => [v.size_square_feet, v.flooring_material_type])
+  assert.deepEqual(await materials({}), [[1000, 'Wood'], [528, null]])
+  // The first floor has an impossible area and is left out. Its material does not move to the second.
+  assert.deepEqual(await materials({ finished: '1,001' }), [[528, null]])
+})
+
+test('two different values leave only that value out', async () => {
+  const facts = async (transform, more, history) => {
+    const { files, reason } = await run(transform, { history, text: [...legal, ...deed, more, 'Type'] })
+    assert.ok(files, transform + ' ' + more + ': ' + reason)
+    return [files.property.property_type, files.property.build_status]
+  }
+  for (const transform of all) {
+    assert.deepEqual(await facts(transform, 'Year Built: 1951'), ['Building', 'Improved'])
+    // It is not known whether the land has a building.
+    assert.equal((await facts(transform, 'Improvements: $0.00', { 'Use Code': '500' }))[1], undefined)
+    assert.deepEqual(await facts(transform, 'Improvements: $1.00', { 'Use Code': '500', 'Year Built': '' }), ['LandParcel', undefined])
+  }
 })

@@ -239,12 +239,14 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const end=info.findIndex((s,i)=>i>start && (s==='Type' || /^(?:Section:|(?:Penalty - )?(?:\d\d\/\d\d )?(?:Spring|Fall) (?:Tax|SA Base:))/.test(s)));
   const legal=start<0 || end<=start || end-start>12 ? '' : clean(info.slice(start,end).join(' ').slice('Legal Description: '.length));
   // Vacant land has no year built, or keeps the year of a building that is gone.
-  const use=field('Use Code'), year=Number(field('Year Built')), improved=numeric(field('Improvements'))>0;
-  const vacant=!improved && /^(?:100|300|400|50\d)$/.test(use);
+  const use=field('Use Code'), year=Number(field('Year Built',true)), improved=numeric(field('Improvements',true))>0;
+  // Two different values of the improvements prove neither a building nor vacant land.
+  const certain=new Set(history.flat().filter(s=>s.startsWith('Improvements: '))).size<2;
+  const vacant=certain && !improved && /^(?:100|300|400|50\d)$/.test(use);
   const land=vacant || (!improved && !year);
   const built=!land && year>=1700 && year<=Number(field('Year')) ? year : null;
   const property={parcel_identifier:id,property_type:land?'LandParcel':'Building',property_legal_description_text:legal||null,
-    property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land?{}:{build_status:'Improved'})};
+    property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land || !certain?{}:{build_status:'Improved'})};
   if (!land && ['510','511'].includes(use)) {
     property.number_of_units=1;
     property.property_usage_type='Residential';
@@ -313,16 +315,20 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     if (house.material==='Brick') structure.exterior_wall_material_primary='Brick';
     if (house.material==='Concr' && b.some(c=>c.value==='Blk' && c.x>310 && c.y>241)) structure.exterior_wall_material_primary='Concrete Block';
     const floorRows = b.filter(c=>c.x>=125 && c.x<160 && c.y>450 && c.y<529 && /^(?:\d\.\d{2}|Basement|Attic)$/.test(c.value));
-    let living = 0, unclear = false;
+    let living = 0, unclear = false, ground;
     for (const c of floorRows) {
       const size = numeric(at(b,c.y,94,125)), printed = numeric(at(b,c.y,169,210));
+      const type = c.value==='Basement' || c.value==='Attic' ? c.value : 'Floor';
+      // The first floor of the list is column 1 of the floor materials.
+      const first = type==='Floor' && ground===undefined;
+      if (first) ground = null;
       if (!size) continue;
       // More finished area than the floor has: neither number is proven. The schema has no "not known" for a
       // finished space, so this floor stays out, and the sums with it.
       if (printed > size) { unclear = true; continue; }
       const finished = printed;
-      const type = c.value==='Basement' || c.value==='Attic' ? c.value : 'Floor';
       space(type,size,finished ? {livable_area_sq_ft:finished,is_finished:finished===size} : {});
+      if (first) ground = features.at(-1);
       if (finished && type!=='Basement') living+=finished;
       if (finished && c.value==='1.00') structure.finished_base_area=finished;
       if (finished && +c.value>1) structure.finished_upper_story_area=(structure.finished_upper_story_area||0)+finished;
@@ -379,7 +385,6 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     if (tick(b,85,95)) utility.cooling_system_type='CentralAir';
     if (tick(front,54,396)) utility.water_source_type='Public';
     if (tick(front,54,387)) utility.sewer_type='Public';
-    const ground = features.find(l=>l.space_type==='Floor');
     if (ground && tick(b,62,322)) {
       ground.flooring_material_type='Carpet';
       if (stories===1) structure.flooring_material_primary='Carpet';
@@ -573,9 +578,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     await link(type+'_has_property',key,'property');
     if (!line || !region) return;
     if (!mailing) {
-      let data;
-      try { data=address(line,region[1],region[2],region[3]+(region[4]?'-'+region[4]:'')); }
-      catch { return; } // A non-street mailing address cannot be normalized.
+      const data=address(line,region[1],region[2],region[3]+(region[4]?'-'+region[4]:''));
       if (!data.street_number || !data.street_suffix_type || !data.city_name) return;
       mailing=await add('normalized_address',data,'report','normalized_address_mailing');
     }

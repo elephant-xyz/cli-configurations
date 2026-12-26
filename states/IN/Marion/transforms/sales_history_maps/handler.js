@@ -212,12 +212,14 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const end=info.findIndex((s,i)=>i>start && (s==='Type' || /^(?:Section:|(?:Penalty - )?(?:\d\d\/\d\d )?(?:Spring|Fall) (?:Tax|SA Base:))/.test(s)));
   const legal=start<0 || end<=start || end-start>12 ? '' : clean(info.slice(start,end).join(' ').slice('Legal Description: '.length));
   // Vacant land has no year built, or keeps the year of a building that is gone.
-  const use=field('Use Code'), year=Number(field('Year Built')), improved=numeric(field('Improvements'))>0;
-  const vacant=!improved && /^(?:100|300|400|50\d)$/.test(use);
+  const use=field('Use Code'), year=Number(field('Year Built',true)), improved=numeric(field('Improvements',true))>0;
+  // Two different values of the improvements prove neither a building nor vacant land.
+  const certain=new Set(history.flat().filter(s=>s.startsWith('Improvements: '))).size<2;
+  const vacant=certain && !improved && /^(?:100|300|400|50\d)$/.test(use);
   const land=vacant || (!improved && !year);
   const built=!land && year>=1700 && year<=Number(field('Year')) ? year : null;
   const property={parcel_identifier:id,property_type:land?'LandParcel':'Building',property_legal_description_text:legal||null,
-    property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land?{}:{build_status:'Improved'})};
+    property_structure_built_year:built,...(vacant?{build_status:'VacantLand'}:land || !certain?{}:{build_status:'Improved'})};
   if (!land && ['510','511'].includes(use)) property.property_usage_type='Residential';
 
   const card = report('report','PropertyCard');
