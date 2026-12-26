@@ -76,11 +76,14 @@ async function context(ctx) {
   }
   async function put(type, key, value, ...sources) {
     await writeJson(key, value)
-    for (const src of sources) await link(type + '_has_source_http_request', key, requests[src])
+    for (const src of sources) if (requests[src]) await link(type + '_has_source_http_request', key, requests[src])
   }
 
-  const request = (name) => input.captures.captures.find((c) => c.name === name).request
-  const id = decodeURIComponent(request('history').body.split('SearchCriteria.Criteria1=')[1])
+  const request = (name) => input.captures.captures.find((c) => c.name === name)?.request
+  // A parcel found by a wide search has no search page. Its Summary names the parcel.
+  const id = request('history')
+    ? decodeURIComponent(request('history').body.split('SearchCriteria.Criteria1=')[1])
+    : /<th[^>]*>\s*PARCEL\s*<\/th>\s*<td[^>]*>\s*([^<]*?)\s*<\/td>/.exec(await readCapture('summary'))?.[1]
   if (!/^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/.test(id)) throw invalidSourceRecord;
   return { put, link, id, request }
 }
@@ -98,19 +101,61 @@ function table($, selector) {
   return result
 }
 
-async function assessment(ctx, c) {
-  const summary = load(await ctx.readCapture('summary'))
-  const facts = Object.fromEntries(table(summary, '#collapseParcelInfo tr'))
+// The Summary's own year selector lists every bill with its ids. The opened bill must be its newest one,
+// and the tax history must show the same years.
+function isNewestBill(html, bill, years) {
+  const [, opened, list] = /"value":"([^"]*)","dataSource":(\[\{.*?\}\])/.exec(html) ?? []
+  const bills = JSON.parse(list ?? '[]').sort((a, b) => b.TaxYear - a.TaxYear)
+  return (
+    opened === bill && bills[0]?.YearData === bill && bills.every((b) => b.TaxYearBilling === b.TaxYear) &&
+    bills.map((b) => b.TaxYear).join() === years.join()
+  )
+}
 
-  const m = /"data":\{"Data":(\[.*?\]),"Total":(\d+)/.exec(await ctx.readCapture('history'))
-  if (!m) throw Error('Missing tax records')
-  const records = JSON.parse(m[1]).sort((a, b) => b.tyYEAR - a.tyYEAR)
+// What a tax bill says about itself: the number that its text shows, and the parameters of the link to its
+// payment history, sorted and as printed.
+function billIdentity(html, $) {
+  const numbers = [...$('body').text().matchAll(/Bill No:\s*(\S+)/g)].map((m) => m[1])
+  const links = [...html.replaceAll('&amp;', '&').matchAll(/(["'])[^"']*TaxHistory\?(.*?)\1/gs)]
+  return [...new Set([...numbers, ...links.map((m) => m[2].split('&').sort().join('&'))])].join(' ')
+}
+
+// The annual bills of a parcel whose newest bill is paid. The history adds late charges to the
+// tax of older years, so their tax amount stays empty.
+function summaryRecords(html, summary, history, facts, c) {
+  const bills = table(summary, '#collapseTaxInfo tbody tr')
+  const [number, year, type, base, , , , due] = bills[0] ?? []
+  const { pcliID, pan } = c.request('summary').multiValueQueryString ?? {}
+  if (
+    bills.length !== 1 || number !== facts['BILL NUMBER'] || type !== 'REAL' || !due || money(due) !== 0 ||
+    year !== history[0]?.[0] || !isNewestBill(html, pcliID + ',' + pan, history.map((r) => r[0]))
+  )
+    throw invalidSourceRecord;
+  return history.map(([y], i) => ({
+    ParcelNumber: c.id, ParcelID: c.id, PropertyType: 'Real', PhysAddress: facts['PROPERTY ADDRESS'],
+    tyYEAR: Number(y), tyYEAR_BILLING: Number(y), TotalTax: null,
+    ...(i === 0 && {
+      TotalTax: money(base), BalanceDue: 0, BillNum: number, Account: facts['ACCOUNT NUMBER'], ParcelInfoID: Number(pcliID),
+    }),
+  }))
+}
+
+async function assessment(ctx, c) {
+  const html = await ctx.readCapture('summary')
+  const summary = load(html)
+  const facts = Object.fromEntries(table(summary, '#collapseParcelInfo tr'))
+  const history = table(summary, '#collapseTaxHistory tr').filter((r) => /^\d{4}$/.test(r[0]))
+
+  const searched = !!c.request('history')
+  const m = searched && /"data":\{"Data":(\[.*?\]),"Total":(\d+)/.exec(await ctx.readCapture('history'))
+  if (searched && !m) throw Error('Missing tax records')
+  const records = (m ? JSON.parse(m[1]) : summaryRecords(html, summary, history, facts, c)).sort((a, b) => b.tyYEAR - a.tyYEAR)
   const current = records[0],
     settled = records.find((r) => r.BalanceDue === 0)
   if (
     !settled ||
     !current.ParcelID || current.PhysAddress === c.id ||
-    records.length !== Number(m[2]) ||
+    (m && records.length !== Number(m[2])) ||
     records.some(
       (r) =>
         r.ParcelNumber !== c.id ||
@@ -131,7 +176,7 @@ async function assessment(ctx, c) {
   const hasBill = ctx.input.captures.captures.some((x) => x.name === 'taxbill')
   if (hasBill && settled !== current) throw invalidSourceRecord;
   const sources = hasBill ? ['summary', 'taxbill'] : ['summary']
-  if (ctx.input.captures.captures.length !== sources.length + 1) throw invalidSourceRecord;
+  if (ctx.input.captures.captures.length !== sources.length + (searched ? 1 : 0)) throw invalidSourceRecord;
   for (const name of sources) {
     const q = c.request(name).multiValueQueryString
     if (q.pan?.[0] !== settled.Account || q.pcliID?.[0] !== String(settled.ParcelInfoID))
@@ -142,7 +187,8 @@ async function assessment(ctx, c) {
   let rows = [],
     credit = 0
   if (hasBill) {
-    const tax = load(await ctx.readCapture('taxbill'))
+    const page = await ctx.readCapture('taxbill')
+    const tax = load(page)
     const body = text(tax('body').text())
     rows = table(tax, 'tr')
     const credits = [...body.matchAll(/HTRG Credit (-?\$[0-9,.]+)/gi)]
@@ -156,7 +202,10 @@ async function assessment(ctx, c) {
           x[1] !== text(c.id) ||
           !body.slice(x.index + x[0].length).startsWith(facts['PROPERTY ADDRESS'] + ' '),
       ) ||
-      !body.includes(current.tyYEAR + '-' + current.BillNum) ||
+      (searched
+        ? !body.includes(current.tyYEAR + '-' + current.BillNum)
+        : billIdentity(page, tax) !==
+          current.tyYEAR + '-' + current.BillNum + ' pan=' + current.Account + '&pcliID=' + current.ParcelInfoID) ||
       !rows.some((r) => r.length === 1 && r[0] === legal)
     )
       throw invalidSourceRecord;
@@ -168,8 +217,9 @@ async function assessment(ctx, c) {
     sources,
     rows,
     hasBill,
+    searched,
     credit,
-    history: table(summary, '#collapseTaxHistory tr').filter((r) => /^\d{4}$/.test(r[0])),
+    history,
   }
 }
 async function mapPreparedRecord(ctx) {
@@ -292,7 +342,7 @@ async function taxes(c, b) {
   for (const record of b.records) {
     const year = record.tyYEAR
     const row = b.history.find((r) => r[0] === String(year))
-    if (!row || row.length !== 6 || !Number.isFinite(record.TotalTax) || record.tyYEAR_BILLING !== year)
+    if (!row || row.length !== 6 || ((b.searched || record === current) && !Number.isFinite(record.TotalTax)) || record.tyYEAR_BILLING !== year)
       throw invalidSourceRecord;
     const appraised = value(row[4]), assessed = value(row[5])
     // Appraised and market values can differ. Use the explicit fair market
