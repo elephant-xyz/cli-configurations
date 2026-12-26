@@ -41,7 +41,7 @@ function address(street,city,state,zip) {
 
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
-  /\b(?:AND|OR|AS|OF|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|LIFE|ETAL|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|TWP|INDPLS|INDIANAPOLIS|INDIANA|BALTIMORE|CEMET[AE]RY|WARDENS|AMENDED|RESTATED|HUSBAND|WIFE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|CO|LLC|LLP|LP|INC|LTD|INCORPORATED|BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX|PC|DBA|REVOC|LIV|CT|JT|DC|MRS|NKA)\b|, JR$|^NO, NA$|& SONS?$/i;
+  /\b(?:AND|OR|AS|OF|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|LIFE|ETAL|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|TWP|INDPLS|INDIANAPOLIS|INDIANA|BALTIMORE|CEMET[AE]RY|WARDENS|AMENDED|RESTATED|HUSBAND|WIFE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|CO|LLC|LLP|LP|INC|LTD|INCORPORATED|BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX|PC|DBA|REVOC|LIV|CT|JT|DC|MRS|NKA|JOINT|JTRS|JTWR?O?S|TENT?ANTS?|TRTS|NOT|THEIR|SUCCESSORS|PERCENT|PRESERVATION|KEYSTONE|KIWANIS|BUDDHIST)\b|, JR$|^NO, NA$|& SONS?$/i;
 
 // The complete name of one company ends with its legal form. "ACME LLC FBO", "ACME LLC S", "ACME LLC AND BOLT LLC"
 // and "CHURCH, NEW ACME INC" are cut, joined or turned around.
@@ -51,15 +51,16 @@ const oneCompany = new RegExp(`^(?!${form} |OF )(?!.*\\b(?:TRUSTEE|CUSTODIAN|C?F
 // Decide what the whole owner is before splitting it at "&": the parts of
 // "Dept of Parks & Recreation" look like the names of two people.
 function owners(text) {
-  const owner=text.replace(/\s*(?:%|\bATTN\b).*$/,'').replace(/[, ]+$/,'');
+  const owner=text.replace(/\s*(?:%|\bATTN\b).*$/,'').replace(/[, ]+(?:H ?& ?W|W ?& ?H)$|[, ]+$/,''); // husband and wife
   if (oneCompany.test(owner)) return {company:owner,people:[]};
   const parts = owner.split(/\s*&\s*,?\s*/), last = parts[0].split(',')[0], people = [];
   if (notPerson.test(owner) || !parts[0].includes(',')) return {people};
   const title = s => s.replace(/['-]+$/,'').toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase());
   for (const [index,s] of parts.entries()) {
+    if (/-(?: |,|$)/.test(s)) continue; // cut inside a name
     const name = /^([A-Z'-]+), ([A-Z'-]+)(?: ([A-Z]+))?$/.exec(s) ||
       (index && /^([A-Z'-]+), ([A-Z'-]+)(?: ([A-Z]))?$/.exec(last+', '+s));
-    const separate = index && /^([A-Z'-]+) ([A-Z]+) (?!(?:JR|SR|I+|IV)$)([A-Z'-]+)$/.exec(s);
+    const separate = index && /^([A-Z'-]+) ([A-Z]+) (?!(?:JR|SR|I+|IV)$)([A-Z'-]{2,})$/.exec(s);
     if (!name && !separate) continue;
     const [,surname,first,last2] = name || ['',separate[3],separate[1],separate[2]];
     const suffix = {JR:'Jr.',SR:'Sr.',II:'II',III:'III',IV:'IV'}[last2] || null, middle = suffix ? null : last2;
@@ -104,7 +105,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_address','property','normalized_address');
   await add('parcel',{parcel_identifier:id});
   await link('property_has_parcel','property','parcel');
-  await add('file',{name:'Marion County real property file, assessment year 2025',original_url:url});
+  await add('file',{name:'Marion County real property file of August 14, 2025, assessment year 2025',original_url:url});
   await link('property_has_file','property','file');
   const lotNumber = /\bL(?:OT)?\s*(\d+[A-Z]?)$/i.exec(legal) || /\bLOTS\s+([0-9 ,&]+)$/i.exec(legal);
   await add('location',{township:null,range:null,section:null,block:null,lot:lotNumber?.[1]||null});
@@ -123,15 +124,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await add('sales_history',{ownership_transfer_date:day});
     await link('property_has_sales_history','property','sales_history');
   }
-  // The values of the year, unless they changed after the county certified them. This file has no bill.
-  const values = [row.land,row.improvements,row.total];
-  if (values.every(v=>/^\d{12}$/.test(v)) && +row.land + +row.improvements===+row.total &&
-      values.join()===[row.current_land,row.current_improvements,row.current_total].join()) {
-    await add('tax',{tax_year:2025,property_land_amount:+row.land,property_building_amount:+row.improvements,
-      property_assessed_value_amount:+row.total,yearly_tax_amount:null,monthly_tax_amount:null,period_start_date:null,period_end_date:null});
-    await link('property_has_tax','property','tax');
-  }
-
   // The file has only the first line of the owner. The lines behind "&" can say that these people are trustees.
   const owner = clean(row.owner).toUpperCase(), cut = /&(?: [A-Z])?$|\b(?:OF|AND|THE|FOR)$/.test(owner);
   const {company,people} = cut ? {people:[]} : owners(owner);
