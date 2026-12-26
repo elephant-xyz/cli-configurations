@@ -47,7 +47,7 @@ const CITY_END = new RegExp('^(.*?)[\\s,.]+(' + CITIES.join('|').replace(/ /g, '
 const ADDRESS = '[\\s:;,.]*(\\d[^:;$]{5,150}?)\\bG(?:eorgia|\\.?A)(?![A-Za-z])[\\s,._]*(3[01]\\d{3})(?:(?:\\s?-\\s?)(\\d{4}))?(?!\\d)'
 const NAMED = new RegExp(
   '\\b(?:which )?(?:cur\\w{3,5}ly )?has the address of' + ADDRESS +
-    '(?=([^\\w.;]{0,4}\\(\\W{0,2}(?:herein |the )?\\W{0,2}Prop\\w{2,4}(?:\\W{1,3}Addres| Rocket Mortgage, LLC)|[^.\\d]{0,45}?\\bTO HAVE AND TO HOLD\\b)?)',
+    '(?=([^\\w.;]{0,4}\\(\\W{0,2}(?:herein |the )?\\W{0,2}Prop\\w{2,4}(?:\\W{1,3}Addres| Rocket Mortgage, LLC)|(?!(?:(?!T[O0] HAVE)[^.\\d]){0,45}?\\bProp\\w{2,4}\\W{1,3}(?!Addr|T[O0]\\b)\\w)[^.\\d]{0,45}?\\bT[O0] HAVE AND TO HOLD\\b)?)',
   'gi',
 )
 const FIXED = new RegExp('\\b(?:Property Address\\s?:|The property is located in Forsyth County at|following described Property located at|Real Property or its address is commonly known as)' + ADDRESS, 'gi')
@@ -121,8 +121,10 @@ function situs(readings) {
   const ours = readings.map((t) => t.replace(/ ?\[[^\]:]{0,50}\]/g, '').replace(/\bFOR ?[A-Z]{1,2} ?TH\b/gi, 'Forsyth')) // "[Type of Recording Jurisdiction]", "For sy th"
   const counties = [
     /\b(?:in|of|at) (?:the )?([A-Z]{3,}?) ?County\b(?!\W{0,3}of\b)/gi,
-    /\b([A-Z]{3,}?) ?County\b,? (?:State of )?Georgia\b/gi,
-    /\bCounty of\W{1,3}([A-Z]{3,})/gi,
+    /\b(?:in|of|at)([A-Z][A-Za-z]{2,}) ?C(?:ounty|OUNTY)\b/g,
+    /\b([A-Z]{3,}?) ?(?:County|Co\.)\W{0,3}(?:State of )?(?:Georgia|G\.?A\b)/gi,
+    /\bCounty ?of\W{1,3}([A-Z]{3,})/gi,
+    /\bCOUNTY ?OF(?!FI)([A-Z]{3,})/g,
   ].flatMap((re) => matches(ours, re)).map(upper).filter((v) => !/^(?:THE|ANY|AND|ALL|OUR|ITS|ONE|SAID|THIS|SUCH|EACH|THAT|WHICH|OTHER|EVERY|ANOTHER|SAME|DEED|GEORGIA)$/.test(v))
   if (counties.some((v) => !oneOff(v, 'FORSYTH'))) delete own.county_name
   return { site: own, written: found[0].written + (plus.size === 1 ? '-' + [...plus][0] : '') }
@@ -141,20 +143,23 @@ function date(raw) {
 const dates = (readings, lead) => matches(readings, new RegExp(lead + DATE, 'gi')).map(date)
 
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
-const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
+const DIGITS = '(?<whole>\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(?<cents>\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
 // The sentence that states what this deed's own note owes, in the forms that the deeds use.
 const LEAD = '(?:\\bNote to pay Lender|\\bstates that Borrower owes Lender|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of|\\bUNDER THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF|' +
-  '\\bevidenced by a certain promissory note in the principal sum of|\\bcommercial loan transaction \\(\\W{0,2}the \\W{0,2}Loan\\W{0,3}\\) in the principal sum of)'
+  '\\bSpecific Debt secured hereby being evidenced by a certain promissory note in the principal sum of|\\bindebted to the Grantee by virtue of a commercial loan transaction \\(\\W{0,2}the \\W{0,2}Loan\\W{0,3}\\) in the principal sum of)'
 const OWED = new RegExp(
   LEAD +
-    '([^$:;]{0,300}?)(?:\\(?U\\.?S\\.{0,2}|\\(|(?<=AMOUNT OF ))[\\s$S*_•]*' + DIGITS +
+    '(?<words>[^$:;]{0,300}?)(?:\\(?U\\.?S\\.{0,2}|\\(|(?<=AMOUNT OF ))[\\s$S*_•]*' + DIGITS +
     '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by Borrower.s note|WHICH HAS THE MATURITY DATE OF|executed by Borrower|together with interest thereon)',
   'gi',
 )
-const COVER = new RegExp('\\b(maximum )?(?:loan|mortgage) amount(?: \\(or [^)$]{0,120}\\))?\\s?:[\\s$_]*' + DIGITS, 'gi')
+// The cover may repeat it.
+const ALONE = new RegExp('\\b(?<limit>maximum )?(?:loan|mortgage) amount(?: \\(or [^)$]{0,120}\\))?\\s?:[\\s$_]*' + DIGITS, 'gi')
+// Some of these forms have no words. The other engine is their second statement.
+const SECOND = (owed, alone) => owed.length && (alone.length || (owed.length > 1 && owed.every((m) => !/[A-Z]/i.test(m.groups.words))))
 // A limit is not an amount lent. It counts when either reading speaks of one, anywhere or around the figure.
-const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
-const LIMIT_WORD = '\\b(?:up\\W{0,3}to|(?:not?|never)\\W{0,3}(?:to\\W{0,3})?(?:exceed(?:ing)?|in\\W{0,3}excess|more\\W{0,3}than)|maximum|limited\\W{0,3}to)\\b'
+const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|equity\W{0,3}line|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
+const LIMIT_WORD = '\\b(?:up\\W{0,3}to|(?:not?|never)\\W{0,3}(?:to\\W{0,3})?(?:exceed(?:ing)?|in\\W{0,3}excess|(?:more|greater|higher)\\W{0,3}than)|maximum|limited\\W{0,3}to)\\b'
 // "Late charges not to exceed 5%" and "the maximum lawful rate" are no limits of the principal.
 const NO_CHARGE = '(?:(?!\\b(?:rates?|interest|charges?|fees?|percent|payments?)\\b|[%;]).)'
 const LIMIT_AFTER = new RegExp(
@@ -165,55 +170,81 @@ const LIMIT_AFTER = new RegExp(
 )
 const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
 const TENS = 'ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split(' ')
-const WORDS = [...new Set([...UNITS, ...TENS, 'HUNDRED', 'THOUSAND', 'MILLION', 'AND'])].sort((a, b) => b.length - a.length)
-const SPELLED = new RegExp('^(?:' + WORDS.join('|') + ')+$')
-// OCR joins words, "SIXTHOUSAND", and reads specks as marks between them.
-function spelled(raw) {
-  const letters = upper(raw).replace(/[^A-Z]/g, '')
-  if (!SPELLED.test(letters)) return null
+const TO_99 = '(?:(?:' + TENS.slice(2).join('|') + ')(?:' + UNITS.slice(1, 10).join('|') + ')?|' + UNITS.slice(1).join('|') + ')'
+const TO_999 = '(?:' + TO_99 + 'HUNDRED(?:AND)?)?' + TO_99 + '?'
+const SPELLED = new RegExp('^(?=[A-Z])(?!AND$)(?:(?!MILLION)' + TO_999 + 'MILLION(?:AND)?)?(?:(?!THOUSAND)' + TO_999 + 'THOUSAND(?:AND)?)?' + TO_999 + '(?:AND)?$')
+const WORDS = [...new Set([...UNITS, ...TENS, 'HUNDRED', 'THOUSAND', 'MILLION'])].sort((a, b) => b.length - a.length).join('|')
+function count(letters) {
   let amount = 0, part = 0
-  for (const word of letters.match(new RegExp(WORDS.join('|'), 'g'))) {
+  for (const word of letters.match(new RegExp(WORDS, 'g')) ?? []) {
     if (UNITS.includes(word)) part += UNITS.indexOf(word)
     else if (TENS.includes(word)) part += TENS.indexOf(word) * 10
     else if (word === 'HUNDRED') part *= 100
-    else if (word !== 'AND') {
+    else {
       amount += part * (word === 'THOUSAND' ? 1000 : 1000000)
       part = 0
     }
   }
   return amount + part
 }
-const spell = (n) => {
-  if (n < 20) return n ? UNITS[n] : ''
-  if (n < 100) return TENS[Math.floor(n / 10)] + spell(n % 10)
-  const [scale, word] = n >= 1000000 ? [1000000, 'MILLION'] : n >= 1000 ? [1000, 'THOUSAND'] : [100, 'HUNDRED']
-  return spell(Math.floor(n / scale)) + word + spell(n % scale)
+// The numbers that written words may mean. OCR joins words, "SIXTHOUSAND". Words that are no number may have one letter
+// misread, missing or added: "THIKTY" is only THIRTY, but "EIGHTI" is EIGHT or EIGHTY. A digit among them means nothing.
+function spelled(raw) {
+  const letters = upper(raw).replace(/[^A-Z]/g, '')
+  if (/\d/.test(raw)) return []
+  if (SPELLED.test(letters)) return [count(letters)]
+  const found = new Set()
+  for (let i = 0; i <= letters.length; i++)
+    for (const letter of ['', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'])
+      for (const rest of [letters.slice(i), letters.slice(i + 1)])
+        if (SPELLED.test(letters.slice(0, i) + letter + rest)) found.add(count(letters.slice(0, i) + letter + rest))
+  return [...found]
 }
-// One misread letter, "THIKTY", does not turn a written number into another one.
-const near = (raw, amount) => oneOff(upper(raw).replace(/\bAND\b/g, '').replace(/[^A-Z]/g, ''), spell(amount))
-// The figure needs a second statement: its own words, the loan amount on the cover, or the other engine. None may differ.
-function principal(readings) {
+// Every pattern below reads the text in one form: no break behind a hyphen, no letters O, I, l or Q for digits, "50/100".
+const digits = (v) => v.replace(/[OQ]/gi, '0').replace(/[Il]/g, '1')
+const normal = (t) =>
+  text(t).replace(/(?<=\w)- (?=\w)/g, '-').replace(/(?<![A-Z\d])\d[\dOQIl]*(?:[.,][\dOQIl]+|[.,] [\dOQ]{2,3})*(?![A-Z])/gi, digits)
+    .replace(/(?<![A-Z\d])(N[O0]|[\dOQIl]{1,2}|[A-Z]{3,}) ?\/ ?([1Il] ?[0OQ] ?[0OQ])(?![\d/])(?: ?THS?\b)?/gi, (_, c) => (/^N[O0]$/i.test(c) ? 'NO' : /[A-Z]{3}/i.test(c) ? c : digits(c)) + '/100')
+    .replace(/(?<=\d)(?=CENTS\b)/gi, ' ')
+const CENTS = '(NO|\\d{1,2})(?:/100| CENTS)|((?:(?:' + WORDS + ')\\W?)+)(?:/100|CENTS)'
+const centsOf = (v) => (/^(?:NO|\d+)$/i.test(v) ? Number(v.replace(/NO/i, '0')) : count(upper(v).replace(/[^A-Z]/g, '')))
+// What the words of a note clause say. A fraction that is not of 100, "49/10", leaves them unread, but its cents still speak.
+function wording(raw) {
+  const said = raw.replace(/\W*(?:DOLLARS|\bLawful money.*)\W*$/i, '')
+  const [tail, ...cents] = new RegExp('\\W*(?:(?<!\\d)(NO|\\d{1,2}) ?/ ?\\d{0,3}|(?:' + CENTS + '))\\W*$', 'i').exec(said) ?? ['']
+  const value = cents.filter(Boolean).map(centsOf)
+  const whole = said.slice(0, said.length - tail.length).replace(/\W*DOLLARS(?:\W*AND)?\W*$/i, '')
+  return { cents: value, numbers: /\//.test(tail) && !/\/100\b/.test(tail) ? [] : spelled(whole) }
+}
+// The figure needs a second statement, and none may differ. The same goes for cents that are not zero.
+function principal(raw) {
+  const readings = raw.map(normal)
   if (readings.some((t) => CREDIT_LINE.test(t))) return null
-  const figure = (m) => Number(m[2].replace(/\D/g, '') + '.' + (m[3] ?? '00'))
   const owed = readings.flatMap((t) => [...t.matchAll(OWED)])
-  const cover = readings.flatMap((t) => [...t.matchAll(COVER)])
-  const amount = same([...owed, ...cover].map(figure))
-  if (!owed.length || !amount || owed.length + cover.length < 2 && !owed[0][1].trim() || cover.some((m) => m[1])) return null
-  const whole = Math.floor(amount)
-  const said = owed.map((m) => m[1].replace(/\W*(?:DOLLARS|\bLawful money.*)\W*$/i, ''))
-  const CENTS = /\W*(?:AND|&)?\W*(NO|[\dO]\d?)(?: ?\/ ?[\dOQ]+(?:THS?)?| CENTS)\W*$/i
-  const words = said.map((v) => v.replace(CENTS, '').replace(/\W*DOLLARS$/i, '')).map((raw) => (near(raw, whole) ? whole : spelled(raw))).filter(Boolean)
-  // What stands around the figure or after the clause's first words speaks against it, also where a reading misses the rest.
-  const figure_ = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
-  const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure_ + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
+  const alone = readings.flatMap((t) => [...t.matchAll(ALONE)])
+  const figureOf = ({ groups: g }) => Number(g.whole.replace(/\D/g, '') + '.' + (g.cents ?? '00'))
+  const amount = same([...owed, ...alone].map(figureOf))
+  if (!amount || alone.some((m) => m.groups.limit)) return null
+  const whole = Math.floor(amount), rest = Math.round((amount - whole) * 100)
+  const said = owed.map((m) => wording(m.groups.words))
+  // Against it speaks what any reading says in this note's clause, up to its figure, also if it misreads the rest or breaks off.
+  const clause = LEAD + '(?<words>(?:(?!\\b(?:Note|lien)\\b)[^$:;(]){0,300}?(?:/100(?!\\d)|\\bCENTS|DOLLARS(?!\\W*AND\\b)|(?=[$(])))(?:[^\\w$(]{0,20}(?:DOLLARS\\W{0,3})?(?:U\\.?S\\.?\\W{0,3})?[($][\\s(USL.:$*_•]*' + DIGITS + ')?'
+  const heard = readings.flatMap((t) => [...t.matchAll(new RegExp(clause, 'gi'))])
+  const stated = [...said, ...heard.map((m) => wording(m.groups.words))]
+  // So does a limit around the figure.
+  const figure = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
+  const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
   const around = readings.flatMap((t) => [
-    ...[...t.matchAll(new RegExp(figure_, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
     ...[...t.matchAll(new RegExp(LEAD + '.{0,400}', 'gi'))].map((m) => m[0]),
+    ...[...t.matchAll(new RegExp(figure, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
   ])
-  const cents = [...said.map((v) => CENTS.exec(v)?.[1]).filter(Boolean), ...matches(around, /(?<![\dO])(NO|[\dO]{2})(?: ?\/ ?[1IL][0OQ]{2}| CENTS)/gi)]
-    .map((v) => Number(upper(v).replace('NO', '0').replace(/O/g, '0')))
-  if (around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || cents.some((c) => c !== Math.round((amount - whole) * 100))) return null
-  return words.every((w) => w === whole) && (words.length || owed.length + cover.length > 1) ? amount : null
+  if (
+    around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || heard.some((m) => m.groups.whole && figureOf(m) !== amount) ||
+    stated.some((v) => v.cents.some((c) => c !== rest) || (v.numbers.length && !v.numbers.includes(whole)))
+  )
+    return null
+  const confirmed = said.some((v) => v.numbers.length === 1)
+  return (confirmed || SECOND(owed, alone)) && (!rest || said.some((v) => v.cents.length) || alone.length || !confirmed) ? amount : null
 }
 
 // One borrower, "FIRST M LAST", that the deed itself calls a man, a woman or an
@@ -259,37 +290,52 @@ function lender(readings) {
   const longest = names.reduce((a, b) => (key(b).length > key(a).length ? b : a), '')
   return names.length > 1 && names.every((v) => key(longest).startsWith(key(v))) ? longest : null
 }
-// The number directly after its own label, unless a second one follows. "177-000-407" is the Clerk's "177   407".
-const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBER| NO| INFORMATION(?: \(IF APPLICABLE\))?)?(?:\(S\))?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN|\btax identification number is)[\s.:#_]*([A-Z]\d\d|\d{3})[ -]*(?:000[ -]*)?(\d{3})(?![\d-]|\s?(?:[;,&/]|and)\s?[A-Z]?\d{2,3}[ -]*\d{3}\b)/gi
-const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)].map((m) => upper(m[1]) + '   ' + m[2])))
+// The number directly after its own label, unless a second one follows. "177-000-407" is the County's "177   407".
+// Few parcels end in a letter, "194   032A". A letter that stands apart leaves the number unclear.
+const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBER| NO| INFORMATION(?: \(IF APPLICABLE\))?)?(?:\(S\))?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN|\btax identification number is)[\s.:#_]*([A-Z]\d\d|\d{3})[ -]*(?:000[ -]*)?(\d{3}[A-Z]?)(?![\w-]|\s[A-Z]\b|\s?(?:[;,&/]|and)\s?[A-Z]?\d{2,3}[ -]*\d{3}[A-Z]?\b|\s[A-Z]?\d{2,3}[ -]+(?:000[ -]+)?\d{3}[A-Z]?\b)/gi
+const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)].map((m) => upper(m[1] + '   ').padEnd(6) + upper(m[2]))))
 
-// The earliest title phrase decides, on page one or else, after a cover sheet, on page two. Without any it is
-// a loan, as the Clerk listed it. "Security Deed Recording/Recorded" labels a line or a cover sheet.
+// A title is a line, or two, of its own, in any case, or what the deed calls itself: "This Modification of Security Deed".
+// The same words in running text, such as the tax clause of a cover sheet, are none. Without any it is a loan, as listed.
 const DEED = '(?:SECURITY DEED|DEED TO SECURE DEBT|SECURITY INSTRUMENT)'
 const CHANGE = '(?:RENEWAL|EXTENSION|MODIFICATION)(?:(?:,? (?:AND|&)|,) (?:RENEWAL|EXTENSION|MODIFICATION))*'
 const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION|SUPPLEMENT)'
-const TITLE = new RegExp(
-  '\\b(?:((?<!\\bFOR )' + EARLIER + " (?:(?:OF|TO) (?:(?!RENTS|LEASES)[A-Z&'’]+ ){0,6}?" + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" + DEED + ' (?:MODIFICATION|AMENDMENT)|(?:' + CHANGE +
-    '|SUBORDINATION) AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)' +
-    '|((?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED)|' + DEED + '(?! REC[O0]RD(?:ING|ED)\\b))\\b',
-  'i',
-)
-function title(pages, engine) {
-  const [found, change, other] = pages.slice(0, 2).map((p) => TITLE.exec(text(p[engine]))).find(Boolean) ?? []
-  return found && (change ? 'change' : other ? 'other' : 'loan')
+const LINK = '(?:to|of|a|an|the|by|in|is|on|any|such|or|and|pursuant|for|from|this|that|with|under)'
+const CHANGED = '(?:(?!' + LINK + '\\b)[A-Z][\\w&\'’-]* ){0,3}?(?:' + EARLIER + " (?:(?:OF|TO) (?:(?!RENTS|LEASES|RIGHTS|THIS)[A-Z&'’]+ ){0,6}?" + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" +
+  DEED + ' (?:MODIFICATION|AMENDMENT)(?: AGREEMENT)?|(?:' + CHANGE + '|SUBORDINATION|AMENDMENT) ?AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)'
+const CHANGE_LINE = new RegExp('^\\W*' + CHANGED + '(?:\\W*$| ?(?:[(,#–-]|AND\\b|NO\\b).{0,60}$)', 'i')
+const CHANGE_SELF = new RegExp('\\bTHIS ' + CHANGED + '\\b', 'i')
+const OTHER_LINE = /^\W*(?:[A-Z]+ ){0,2}?(?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED\W*$/i
+const LOAN_LINE = new RegExp('^\\W*(?:[A-Z]+ ){0,4}?' + DEED + '\\b', 'i')
+// The line before must not lead into it, "pursuant to a".
+const titled = (page, re) => {
+  const lines = plain(page).split('\n').map(text).filter(Boolean)
+  return lines.some((line, i) => [line, line + ' ' + (lines[i + 1] ?? '')].some((v) => re.test(v)) && !new RegExp('(?:,|\\b' + LINK + ')$', 'i').test(lines[i - 1] ?? ''))
 }
 
-// After a cover sheet that says "Security Deed", a printed title of a change still counts, not the running text of a deed.
-const CHANGE_TITLE =
-  /\b(?:(?:LOAN )?MODIFICATION AGREEMENT|(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION) (?:OF|TO) (?:THE |A )?(?:SECURITY DEED|DEED TO SECURE DEBT|SECURITY INSTRUMENT))\b|^.{0,300}\b(?:ASSIGNMENT\b(?! OF (?:THE )?(?:RENTS|LEASES))|(?:Loan )?Modification Agreement|(?:Modification|Amendment|Assignment|Cancellation|Satisfaction|Release|Subordination|Extension) (?:of|to) (?:the |a )?(?:Security Deed|Deed to Secure Debt|Security Instrument))\b/
 const RENEWS = /\b(?:in (?:\w+ )?|(?:is|are|being|given|made) (?:\w+ ){0,4}?)(?:renewal|extension|modification|consolidation)s?\b(?! of credit)|\b(?:renews|extends|modifies|amends|rearranges|consolidates|to (?:renew|rearrange|consolidate)|(?:given|made|executed) to (?:\w+ ){0,3}?(?:extend|modify|amend))\b/i
 
-// The first book and page on page one is the Clerk's stamp, unless words that lead to another deed stand before it.
-const STAMP = /\b(?:BK\s*)?(\d{5})\s*P[GA]\s*(\d+)\s*-\s*(\d+)/i
-const REFERENCE = /\b(?:refi\w*|refer\w*|cross|see|re|book|deed|debt|instrument|modif\w*|amend\w*|assign\w*|correct\w*|releas\w*|cancel\w*|recorded|re-?record\w*)(?:\W+(?:of|in|at|to|by|the|from|reference))*\W*$/i
+// The Clerk's recording block: date and time, the Clerk's name, book and pages. The return address may stand in between.
+// "Recorded 10/22/2021 BK 10444 PG 394-406" is a reference to another deed, and so is a book after words that lead to one.
+const RECORDED = /\bRecorded\W{0,3}:(?=.{0,40}?\b(\d\d?\/\d\d?\/\d{4})\b)(?=.{0,60}?\d\d?:\d\d)/gi
+const BOOK = /\b(?:BK\s*)?(\d{5})\s*P[GA]\s*(\d+)\s*-\s*(\d+)/gi
+const REFERENCE = /\b(?:refi\w*|refer\w*|cross|see|re|book|deed|debt|instrument|modif\w*|amend\w*|assign\w*|correct\w*|releas\w*|cancel\w*|recorded|re-?record\w*)(?:\W+(?:of|in|at|to|by|the|from|on|as|reference|\d[\d/]*))*\W*$/i
+function recordings(page) {
+  // Two blocks side by side are read line by line in turn. The dates and the books keep their order.
+  const books = [...page.matchAll(BOOK)].filter((m) => /\bsuperior\b.{0,250}$/i.test(page.slice(0, m.index)) && !REFERENCE.test(page.slice(0, m.index)))
+  return [...page.matchAll(RECORDED)].map((m, i) => ({ day: date(m[1]), at: books[i]?.slice(1, 4).map(Number) ?? null }))
+}
 const oneDigitOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length < 2
-// One engine may misread a digit, the other may not.
-const confirmed = (read, listed) => read.includes(listed) && read.every((v) => oneDigitOff(v, listed))
+// Page one must carry the listed recording. A deed recorded again also shows its first one, so any other must be older.
+function recordedAs(pages, listed) {
+  const key = (v) => v.at.join('/')
+  const own = (v) => v.at && oneDigitOff(key(v), key(listed)) && oneDigitOff(String(v.day), listed.day)
+  const older = (v) => v.day < listed.day
+  const read = pages.map((p) => Object.values(p).map((t) => recordings(text(t))).filter((v) => v.length))
+  return read[0].flat().some((v) => v.at && key(v) === key(listed) && v.day === listed.day) &&
+    // One engine may lose the book of the only recording that the page has.
+    read.flat().every((found) => found.every((v) => own(v) || (v.day && older(v)) || (!v.at && found.length === 1 && oneDigitOff(String(v.day), listed.day))))
+}
 
 export async function handler(ctx) {
   const { input, readCaptureBytes, ocr, writeJson, writeRelationship, reject, skip } = ctx
@@ -317,21 +363,12 @@ export async function handler(ctx) {
   if (readings.some((t) => /INFORMATION RESTRICTED IN COMPLIANCE/i.test(t))) return reject('RESTRICTED_BY_CLERK')
 
   // The Clerk's stamp ties the scan to the listed book, page, length and day.
-  const fronts = Object.values(pages[0]).map(text).filter(Boolean)
-  const stamps = fronts.map((t) => STAMP.exec(t)).filter(Boolean)
-  const days = fronts.map((t) => /\bRecorded:\s*(?:\$[0-9.,]+ )?(\d{1,2}\/\d{1,2}\/\d{4})\b/i.exec(t)?.[1]).filter(Boolean).map(date)
-  if (
-    !confirmed(stamps.map((m) => m.slice(1, 4).map(Number).join('/')), [+book, +page, +page + +count - 1].join('/')) ||
-    stamps.some((m) => REFERENCE.test(m.input.slice(0, m.index))) ||
-    (days.length && !confirmed(days.map(String), recording_date))
-  )
-    return reject('RECORDING_STAMP_MISMATCH')
+  if (!recordedAs(pages, { day: recording_date, at: [+book, +page, +page + +count - 1] })) return reject('RECORDING_STAMP_MISMATCH')
 
   // The Clerk files changes of earlier deeds under the same kind.
-  const kinds = ['vision', 'livetext', 'tesseract'].map((engine) => title(pages, engine)).filter(Boolean)
-  if (kinds.includes('change') || pages.some((p) => Object.values(p).some((t) => CHANGE_TITLE.test(text(t)))))
-    return skip('NOT_A_NEW_LOAN')
-  if (kinds.includes('other')) return reject('NOT_A_MORTGAGE')
+  const has = (most, re) => pages.slice(0, most).some((p) => Object.values(p).some((t) => titled(t, re)))
+  if (has(4, CHANGE_LINE) || readings.some((t) => CHANGE_SELF.test(t))) return skip('NOT_A_NEW_LOAN')
+  if (has(2, OTHER_LINE) && !has(2, LOAN_LINE)) return reject('NOT_A_MORTGAGE')
   const property = situs(readings)
   // "This Note is given in renewal and extension of Borrower's note dated ..." states the earlier note's terms.
   const owing = readings.some((t) => RENEWS.test(t)) ? [] : readings
@@ -339,12 +376,15 @@ export async function handler(ctx) {
   // The same date must stand once more: read by the other engine, or on the cover or the deed itself.
   const twice = (value) => (value && dates(owing, '').filter((d) => d === value).length > 1 ? value : null)
   const noted = twice(same([
-    ...dates(owing, '\\bpromissory note (?:signed by (?:each )?Borrower (?:and )?)?dated\\.? '),
-    ...dates(owing, '\\bBorrower.s note dated '),
+    ...dates(owing, '\\bNote\\W{0,3}means the (?:promissory )?note (?:signed by (?:each )?Borrower (?:and )?)?dated\\.? '),
+    ...dates(owing, '\\bBorrower is indebted to Lender in [^;]{0,120}?evidenced by Borrower.s note dated '),
+    ...dates(owing, OWED.source + ' dated '),
   ]))
   const due = twice(same([
-    ...dates(owing, '\\bin full (?:not|no) later than '),
-    ...dates(owing, '\\bmaturity date(?: for such debt)?\\s?:? ?(?:OF )?'),
+    ...dates(owing, '\\b(?:pay the debt in full (?:not|no) later than|if not (?:sooner paid|paid earlier),? due and payable on) (?:the Maturity Date, which is )?'),
+    ...dates(owing, OWED.source + ' '),
+    ...dates(owing, '\\bfinal maturity date of '),
+    ...dates(owing, '(?<!extended )\\bmaturity date(?: (?:for|of) such debt| of loan)?(?:\\(s\\))?\\s?: ?'),
   ]))
   const parcel_identifier = parcel(readings)
   const borrower = person(readings)

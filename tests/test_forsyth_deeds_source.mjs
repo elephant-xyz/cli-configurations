@@ -43,6 +43,12 @@ test('a deed without a page count or an image does not stop the deeds of its day
   assert.deepEqual(await list({ ...day, tools: t }), { rows: [row('1', 20), row('2', null), row('3', null), row('4', null)], portal_total: 4, listed_count: 4, truncated: false, gaps: [] })
   for (const wrong of [deed('900', '20'), { cells: deed('900 / 2', '20').cells.with(3, { text: '02/08/2026' }) }])
     await assert.rejects(list({ ...day, tools: tools([deed('900 / 1', '20'), wrong]) }), /Inconsistent recording date or reference/)
+  // Neither may a row vanish whose class is missing or another one.
+  const classed = (cell, text) => list({ ...day, tools: tools([deed('900 / 1', '20'), { cells: deed('900 / 2', '20').cells.with(cell, { text }) }]) })
+  for (const cell of [2, 5]) {
+    assert.deepEqual((await classed(cell, '')).rows, [row('1', 20), row('2', 20)])
+    await assert.rejects(classed(cell, 'WD'), /Unexpected row 2/)
+  }
 })
 
 test('the viewer gives the page count that the list lacks', async () => {
@@ -51,7 +57,7 @@ test('the viewer gives the page count that the list lacks', async () => {
   assert.deepEqual(await get(row('2', null), deed('900 / 2', '')), ['sd-900-2-3-20260209'])
   assert.deepEqual(await get(row('2', null), deed('900 / 2', '3')), ['sd-900-2-3-20260209'])
   await assert.rejects(get(row('2', null), deed('900 / 2', '4')), /complete public PDF/)
-  await assert.rejects(get(row('2', null), deed('900 / 2', ''), ''), /complete public PDF/)
+  for (const viewer of ['', '5;5;7']) await assert.rejects(get(row('2', null), deed('900 / 2', ''), viewer), /complete public PDF/)
   await assert.rejects(get(row('1', 4), deed('900 / 1', '3')), /conflicting/)
   await assert.rejects(get(row('4', null), deed('900 / 4', '', false)), /no image/)
 })

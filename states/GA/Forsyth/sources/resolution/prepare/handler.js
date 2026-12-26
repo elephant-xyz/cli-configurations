@@ -77,7 +77,8 @@ function clerk(tools) {
       if (cells.length < 14 || cells.eq(2).text().trim() === 'Index') return
       total++
       const cell = (n) => cells.eq(n).text().trim()
-      if (cell(2) !== 'GLR' || cell(5) !== 'SD') return
+      // The search asks for security deeds only, so a row without its class is one too. Another class must not vanish silently.
+      if (!['GLR', ''].includes(cell(2)) || !['SD', ''].includes(cell(5))) throw Error('Unexpected row ' + total + ' in the security deeds')
       const ref = cell(10).replace(/\s/g, '')
       const pos = /Image\$(\d+)/.exec(cells.eq(13).find('a').attr('href') || '')
       if (!cell(3).startsWith(date) || !/^\d+\/\d+$/.test(ref)) throw Error('Inconsistent recording date or reference')
@@ -150,7 +151,8 @@ export async function fetch({ input, params = {}, tools }) {
     !/^[a-f\d-]{36}$/i.test(key) ||
     !pages ||
     (record.pages && pages.length !== record.pages) ||
-    !pages.every((x) => /^\d+$/.test(x))
+    !pages.every((x) => /^\d+$/.test(x)) ||
+    new Set(pages).size !== pages.length
   )
     throw Error('Deed viewer does not expose a complete public PDF')
   // The guest Print All Pages preview generates a PDF in the session.

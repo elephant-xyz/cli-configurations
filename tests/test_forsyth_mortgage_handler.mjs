@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { handler } from '../states/GA/Forsyth/transforms/mortgage_resolution/handler.js'
 
 const CLERK = 'Type: STATE LAND RECORDS Recorded: 12/23/2026 1:25:00 PM Fee Amt: $25.00 Page 1 of 20 Intangible Tax: $0.00 Forsyth County, GA Greg G. Allen Clerk Superior Ct '
-const STAMP = CLERK + 'BK 12015 PG 101 - 120 '
+const STAMP = CLERK + 'BK 12015 PG 101 - 120\n'
 const COVER = 'SECURITY DEED PIN: 105-000-638 ORIGINAL LOAN AMOUNT: $374,155.00 MATURITY DATE FOR SUCH DEBT: January 1, 2057 MIN: 100000000000000008 '
 const NOTE = '(B) "Lender" is Sample Lending, LLC. Lender is a Limited Liability Company. "Note" means the promissory note dated December 14, 2026, and signed by each Borrower ' +
   'who signed the Note to pay Lender THREE HUNDRED SEVENTY FOUR THOUSAND ONE HUNDRED FIFTY FIVE AND NO/100***** Dollars (U.S. $374,155.00 ) plus interest. ' +
@@ -87,6 +87,7 @@ test('an unclear address is left out and the rest is published', async () => {
     'solely as nominee for Lender, which has the address of 9 Other Street, Cumming, GA 30040.',
     'Borrower resides at a house which has the address of 9 Other Street, Cumming, GA 30040. Property Address: See below',
     'which has the address of 9 Other Street, Cumming, GA 30040 ("Property Manager")',
+    'which has the address of 9 Other Street, Cumming, GA 30040 ("Property Manager") TO HAVE AND TO HOLD',
     'which has the address of Tract 2 Sample Road, Cumming, Georgia 30041 ("Property Address")',
     'which has the address of 5975 A PARKWAY NORTH BLVD, UNIT 300, CUMMING, GA 30040 ("Property Address")',
     'which has the address of 100 FLAT5HOALS RD, CUMMING, GA 30040 ("Property Address")',
@@ -103,9 +104,9 @@ test('an unclear address is left out and the rest is published', async () => {
 
 test('names no county when the deed names another one', async () => {
   const county = async (land) => (await deed({ note: [].concat(land).map((l) => NOTE + l + ' ') })).normalized_address
-  for (const land of ['STATE OF GEORGIA COUNTY OF GWINNETT', 'located in Dawson County, Georgia', 'lying in hall county', ['located in Forsyth County', 'located in Hall County']])
+  for (const land of ['STATE OF GEORGIA COUNTY OF GWINNETT', 'located in Dawson County, Georgia', 'lying in hall county', 'Land Lot 12, 1st District, 1st Section, HALL COUNTY, GA', 'Section 1, HALLCOUNTY, GEORGIA', 'Hall Co., Ga.', 'lying inHALL COUNTY', 'COUNTY OFHALL', 'Hall County, State of Georgia', ['located in Forsyth County', 'located in Hall County']])
     assert.ok(!('county_name' in await county(land)), String(land))
-  for (const land of ['located in the COUNTY of For sy th: SEE EXHIBIT A', 'located in the COUNTY of FoR rTH, State', 'in the county and state where the Property is', 'in said county', 'the COUNTY of [Type of Recording Jurisdiction] Forsyth', 'ATTENTION COUNTY CLERK:'])
+  for (const land of ['located in the COUNTY of For sy th: SEE EXHIBIT A', 'located in the COUNTY of FoR rTH, State', 'in the county and state where the Property is', 'in said county', 'the COUNTY of [Type of Recording Jurisdiction] Forsyth', 'ATTENTION COUNTY CLERK:', 'Section 1, FORSYTHCOUNTY, GA', 'Forsyth Co., Ga.', 'at any county office'])
     assert.equal((await county(land)).county_name, 'Forsyth', land)
 })
 
@@ -119,10 +120,59 @@ test('reads the principal from the clause of this note', async () => {
   assert.equal(await amount("Borrower owes Lender the principal sum of EIGHTEEN THOUSAND ONE HUNDRED SIXTY DOLLARS AND 49 CENTS (U.S. $81,160.49). This debt is evidenced by Borrower's note"), null)
   assert.equal(await amount('UNDER THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF SEVENTY THOUSAND & 00/100 DOLLARS ($70,000.00) WHICH HAS THE MATURITY DATE OF SEPTEMBER 30, 2031, THE RELATED DOCUMENTS'), 70000)
   assert.equal(await amount('UNDER THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF $1,155,000.00 WHICH HAS THE MATURITY DATE OF'), 1155000)
-  assert.equal(await amount('evidenced by a certain promissory note in the principal sum of one hundred fifty-three thousand eight hundred and 00/100, Dollars (S153,800.00) executed by Borrower'), 153800)
-  assert.equal(await amount('by virtue of a commercial loan transaction (the "Loan") in the principal sum of Two Hundred Fourteen Thousand Five Hundred and 00/100 Dollars ($214,500.00) together with interest thereon'), 214500)
+  assert.equal(await amount('the Specific Debt secured hereby being evidenced by a certain promissory note in the principal sum of one hundred fifty-three thousand eight hundred and 00/100, Dollars (S153,800.00) executed by Borrower'), 153800)
+  assert.equal(await amount('Grantor is indebted to the Grantee by virtue of a commercial loan transaction (the "Loan") in the principal sum of Two Hundred Fourteen Thousand Five Hundred and 00/100 Dollars ($214,500.00) together with interest thereon'), 214500)
   assert.equal(await amount('the Note to pay Lender TWO HUNDRED THIRTY SEVEN THOUSAND FIVE HUNDREDANDNO/100**** Dollars (U.S..$237, 500. 00) plus interest',
     'loan amount (or amount of any outstanding principal and additional advance pursuant to a loan modification): $ 237,500.00'), 237500)
+})
+
+test('the written words and cents must confirm the figure', async () => {
+  const owes = (words, figure) => NOTE.replace(/(?<=to pay Lender ).*?\(U\.S\. \$ ?[\d,.]+ ?\)/, `${words} Dollars (U.S. $${figure})`)
+  const amount = async (a, b = a, more) => (await deed({ cover: 'SECURITY DEED ', note: [a, b], ...more })).loan.loan_amount
+  const each = [
+    ['EIGHTY THOUSAND AND NO/100', '80,000.00', 80000], ['EIGHT Y THOUSAND AND N0/100', '80,000.00', 80000], ['ONEHUNDRED EIGHTYTHOUSAND AND 0O/1OO', '180,000.00', 180000],
+    ['ONE HUNDRED/ EIGHTY THOUSAND AND 00/100', '180,000.00', 180000], ['THIKTY THOUSAND AND 00/100', '30,000.00', 30000], ['FOURTY-FIVE THOUSAND', '45,000.00', 45000], ['ONE MILLION TWO HUNDRED THOUSAND', '1,200,000.00', 1200000],
+    ['EIGHTY THOUSAND AND 49/100', '80,000.49', 80000.49], ['EIGHTY THOUSAND DOLLARS AND 49 CENTS', '80,000.49', 80000.49], ['EIGHTY THOUSAND DOLLARS AND 49CENTS', '80,000.49', 80000.49],
+    ['EIGHTY THOUSAND DOLLARS AND FORTY-NINE CENTS', '80,000.49', 80000.49], ['EIGHTY THOUSAND AND 5O/100', '80,000.50', 80000.5], ['EIGHTY THOUSAND AND NO/100', '8O, OOO.OO', 80000],
+    // Line breaks, also behind a hyphen.
+    ['EIGHTY THOUSAND DOLLARS AND FORTY-\nNINE CENTS', '80,000.49', 80000.49], ['EIGHTY THOU-\nSAND AND NO/100\nTHS', '80,000.00', 80000], ['EIGHTY\nTHOUSAND AND 00/100\nTHS', '80,000.00', 80000], ['EIGHTY THOUSAND AND 49/\n100THS', '80,000.49', 80000.49],
+    // Another number, also one that is a single letter away.
+    ['EIGHT THOUSAND AND NO/100', '80,000.00', null], ['EIGHTY THOUSAND AND NO/100', '8,000.00', null], ['ONE HUNDRED EIGHT THOUSAND AND NO/100', '180,000.00', null],
+    ['SIX THOUSAND', '60,000.00', null], ['EIGHTI THOUSAND AND NO/100', '80,000.00', null], ['EIGHTI THOUSAND AND NO/100', '8,000.00', null], ['HUNDRED EIGHTY THOUSAND', '180,000.00', null],
+    // Cents that only the figure has, or that differ from it.
+    ['EIGHTY THOUSAND', '80,000.49', null], ['EIGHTY THOUSAND AND NO/100', '80,000.49', null],
+    // A fraction or a digit that cannot be read.
+    ...['AND 49/10', 'AND 49/1000', 'AND 00/10', 'AND 4', '1 AND NO/100'].map((end) => ['EIGHTY THOUSAND ' + end, '80,000.00', null]),
+    ...['AND 49/100', 'DOLLARS AND 49 CENTS', 'DOLLARS AND 49CENTS', 'AND 49/1OO', 'AND 5O/100', 'AND O5/100', 'AND 5O/1OO', 'DOLLARS AND FORTY-NINE CENTS', 'DOLLARS AND FORTY-\nNINE CENTS', 'AND 49/100\nTHS'].map((cents) => ['EIGHTY THOUSAND ' + cents, '80,000.00', null]),
+  ]
+  for (const [words, figure, expected] of each) assert.equal(await amount(owes(words, figure)), expected, words + ' ' + figure)
+  // One engine that reads another number, figure or cents is enough, whichever it is, also where it misreads the end of the sentence or breaks it off.
+  const good = owes('EIGHTY THOUSAND AND NO/100', '80,000.00')
+  const others = ['EIGHT THOUSAND AND NO/100', 'EIGHTY THOUSAND AND 49/100', 'EIGHTY THOUSAND AND 49/10', 'EIGHTY THOUSAND DOLLARS AND 49CENTS', 'EIGHTY THOUSAND DOLLARS AND FORTY-\nNINE CENTS', 'EIGHTY THOUSAND AND FORTY-NINE CENTS', 'EIGHTY THOUSAND AND FORTY-NINE/100'].map((words) => owes(words, '80,000.00'))
+  others.push(owes('EIGHTY THOUSAND AND NO/100', '8,000.00'), owes('EIGHTY THOUSAND AND NO/100', '80,000.49'))
+  const damages = [(note) => note, (note) => note.replace('plus interest', 'pius interst'), (note) => note.replace(/(?<=\(U\.S\. \$[\d,.]+)\).*/s, '')]
+  for (const damage of damages) for (const [a, b] of [[good, damage(good)], [damage(good), good]]) assert.equal(await amount(a, b), 80000, b)
+  for (const bad of others.flatMap((note) => damages.map((damage) => damage(note))))
+    for (const [a, b] of [[good, bad], [bad, good]]) assert.equal(await amount(a, b), null, bad)
+  for (const words of ['EIGHT THOUSAND', 'EIGHT THOUSAND AND NO/100', 'EIGHTY THOUSAND AND 49/100']) for (const end of ['Dollars', 'Dollars plus interest and to pay the debt in full. A fee may be due'])
+    for (const [a, b] of [[good, 'the Note to pay Lender ' + words + ' ' + end], ['the Note to pay Lender ' + words + ' ' + end, good]]) assert.equal(await amount(a, b), null, b)
+  // What the deed says about another note does not.
+  for (const other of ['This lien is subordinate to a prior lien securing a note in the original principal sum of TWO HUNDRED THOUSAND Dollars ($200,000.00).', 'Second Note in the principal sum of TEN THOUSAND AND 50/100 Dollars ($10,000.50).'])
+    for (const note of [good, 'the Note to pay Lender EIGHTY THOUSAND AND NO/100 Dollars plus interest.', 'the Note to pay Lender']) for (const [a, b] of [[good + ' ' + other, note + ' ' + other], [note + ' ' + other, good], [good, note + ' ' + other]])
+      assert.equal(await amount(a, b), 80000, a + b)
+  assert.equal(await amount(good, owes('EIGHTY THQUSXND', '80,000.00')), 80000)
+  for (const limit of ['an amount no greater than', 'a sum not greater than']) {
+    const limited = good.replace('to pay Lender', 'to pay Lender ' + limit)
+    for (const [a, b] of [[good, limited], [limited, good]]) assert.equal(await amount(a, b), null, limit)
+  }
+  for (const title of ['HOME EQUITY LINE SECURITY DEED', 'HOME EQUITY-LINE SECURITY DEED']) assert.equal(await amount(good, good, { cover: title }), null, title)
+  assert.equal(await amount(good, good, { cover: 'HOME EQUITY SECURITY DEED' }), 80000)
+  // The cover is a second statement, also of cents. It must not differ either.
+  const cover = (figure) => ({ cover: 'SECURITY DEED Original Loan Amount: $' + figure + ' ' })
+  assert.equal(await amount(owes('EIGHTI THOUSAND', '80,000.00'), undefined, cover('80,000.00')), 80000)
+  assert.equal(await amount(owes('EIGHTY THOUSAND', '80,000.49'), undefined, cover('80,000.49')), 80000.49)
+  for (const [words, figure, other] of [['EIGHT THOUSAND', '80,000.00', '80,000.00'], ['EIGHTY THOUSAND AND NO/100', '80,000.49', '80,000.49'], ['EIGHTY THOUSAND', '80,000.00', '8,000.00']])
+    assert.equal(await amount(owes(words, figure), undefined, cover(other)), null, words + ' ' + other)
 })
 
 test('an amount that is contradictory, stated once or not of this note is left out, not the deed', async () => {
@@ -134,7 +184,7 @@ test('an amount that is contradictory, stated once or not of this note is left o
     assert.deepEqual([f.loan.loan_amount, f.loan.note_amount], [null, null], JSON.stringify(change))
     assert.ok(f.normalized_address)
   }
-  for (const note of ['The amount refinances a prior loan in the original principal amount of EIGHTY THOUSAND AND NO/100 Dollars ($80,000.00), recorded in Book 1',
+  for (const note of ['This refinances a debt evidenced by a certain promissory note in the principal sum of EIGHTY THOUSAND AND NO/100 Dollars ($80,000.00) executed by Borrower', 'The amount refinances a prior loan in the original principal amount of EIGHTY THOUSAND AND NO/100 Dollars ($80,000.00), recorded in Book 1',
     'Borrower promises to pay Lender FIVE THOUSAND Dollars ($5,000.00) as a prepayment penalty.']) assert.equal((await deed({ cover: 'SECURITY DEED', note })).loan.loan_amount, null)
   // Ordinary sentences behind the clause are no limits of the principal.
   for (const more of ['and for the payment of interest at the maximum lawful rate', 'and late charges not to exceed 5% of the overdue payment', 'and all other sums advanced to protect the security', 'and all renewals, extensions and modifications of the Note'])
@@ -157,20 +207,38 @@ test('lender, dates and parcel need two readings that agree', async () => {
   assert.equal(await min(COVER.replace('100000000000000008', '100000000000000009')), null)
 })
 
+test('dates come from the note of this deed, not from an earlier one', async () => {
+  const { loan } = await deed({ cover: 'SECURITY DEED ', note: 'This loan refinances a prior promissory note dated June 1, 2020 with a maturity date of June 1, 2050. ' })
+  assert.deepEqual([loan.note_date, loan.end_date], [null, null])
+  const both = (await deed({ note: NOTE + 'This loan refinances a prior promissory note dated June 1, 2020 with a maturity date of June 1, 2050. ' })).loan
+  assert.deepEqual([both.note_date, both.end_date], ['2026-12-14', '2057-01-01'])
+  const ends = async (cover) => (await deed({ cover: 'SECURITY DEED ' + cover, note: 'x' })).loan.end_date
+  assert.equal(await ends('Initial Maturity Date(s): September 17, 2027 '), '2027-09-17')
+  assert.equal(await ends('Extended Maturity Date: September 17, 2027 '), null)
+  assert.equal(await ends('Initial Maturity Date: July 9, 2028 ... with final maturity date of July 9, 2031 '), null)
+})
+
 test('writes a parcel number as the County group does', async () => {
   const parcel = async (cover) => (await deed({ cover: 'SECURITY DEED ' + cover })).parcel?.parcel_identifier
   for (const [label, expected] of [['PIN: 177-000-407 2026', '177   407'], ['PIN: 177-000 - 211 Loan', '177   211'], ['APN #: C39-000-310 ORIGINAL', 'C39   310'], ['Tax Parcel ID: C13 146', 'C13   146'], ['Tax/Parcel #: 057074 Loan', '057   074'],
     ['Map and Parcel Identification Information (if applicable): 251 137 Original', '251   137'], ['Parcel ID Number(s): 107 164 which', '107   164'], ['Map and Parcel ID No(s).: 063 271 5. Original', '063   271'],
     ['Real Property tax identification number is 106 759. ', '106   759'],
+    ['Parcel ID: 194 032A Loan', '194   032A'], ['PIN: 194-000-032a Loan', '194   032A'], ['PIN: 105 638\nORIGINAL', '105   638'],
+    ['Parcel ID: 194 032 A Loan', undefined], ['Parcel ID: 194 032AB', undefined], ['Parcel ID: 243 170\n205 115', undefined], ['Parcel ID: 243 170\n205-000-115', undefined], ['Parcel ID: 194 032A, 194 033', undefined],
     ['APN #: 25-431 ORIGINAL', undefined], ['Parcel ID: 243 170, 205 115', undefined], ['Parcel ID Number(s): 190 022 & 190 021', undefined], ['Parcel Identification: C18-026 & 173-011', undefined], ['Parcel ID: 105 1090', undefined], ['PIN: 105 638 APN: 105 639', undefined]])
     assert.equal(await parcel(label), expected, label)
 })
 
+const FIRST = CLERK.replace('12/23/2026', '8/24/2026') + 'BK 11942 PG 207 - 226 '
 test('refuses a scan of another recording', async () => {
   const other = 'reject RECORDING_STAMP_MISMATCH'
   for (const stamp of ['no stamp ', STAMP.replace('BK 12015', 'BK 11942'), STAMP.replace('101 - 120', '101 - 119'), STAMP.replace('12/23/2026', '8/24/2026'),
     // The deed was recorded twice and the scan shows the first recording only.
-    STAMP.replace('12015 PG 101 - 120', '11942 PG 207 - 226') + 'RE-RECORDED as BK 12015 PG 101 - 120 ',
+    FIRST + 'RE-RECORDED as BK 12015 PG 101 - 120 ', FIRST + 'RECORDED 12/23/2026 BK 12015 PG 101 - 120 ', FIRST,
+    // The listed one is the first recording, the scan shows a later one too.
+    STAMP + STAMP.replace('12/23/2026', '12/24/2026').replace('BK 12015 PG 101 - 120', 'BK 12016 PG 5 - 24'),
+    // The date and the book must belong together.
+    CLERK + 'BK 11942 PG 207 - 226 ' + CLERK.replace('12/23/2026', '8/24/2026') + 'BK 12015 PG 101 - 120 ',
     CLERK + 'Correction of deed BK 12015 PG 101 - 120 ', CLERK + 'Cross Reference: BK 12015 PG 101 - 120 ', [STAMP, STAMP.replace('12015', '11942')]])
     assert.equal(await deed({ stamp }), other, String(stamp))
   assert.equal(await run([STAMP + COVER, NOTE], { count: 21 }), other)
@@ -181,9 +249,12 @@ test('accepts the stamp as the Clerk and the engines print it', async () => {
     'Doc ID: 021183010013 Type: GLR Recorded: 12/23/2026 at 10:27:35 AM Fee Amt: $532.00 Page 1 of 20 After Recording Return To: Forsyth County,. Intangible Tax: $507.00 GA Greg G. Allen Clerk Superior Ct BK 12015 Pa 101-120 ',
     [STAMP, STAMP.replace('120', '126')], [STAMP, 'unreadable '], STAMP.replace('BK 12015', '12015'), STAMP.replace('Forsyth County', 'Forsyth Çounty'),
     // A re-recorded deed also shows its first stamp, and a cover sheet names the loan that is refinanced.
-    STAMP + 'Type: STATE LAND RECORDS Recorded: 12/16/2025 10:30:00 AM Greg G. Allen Clerk Superior Ct BK 11791 PG 509 - 533 ', STAMP + 'REFI BK 11576 PG 183-200 ',
+    STAMP + 'Type: STATE LAND RECORDS Recorded: 12/16/2025 10:30:00 AM Greg G. Allen Clerk Superior Ct BK 11791 PG 509 - 533 ', STAMP + 'REFI BK 11576 PG 183-200 ', FIRST + STAMP,
+    STAMP + 'Refinance of deed RECORDED 10/22/2021 BK 10444 PG 394-406 ', 'RECORDED 10/22/2021 BK 10444 PG 394-406 ' + STAMP,
+    // Two stamps side by side are read line by line in turn.
+    'Recorded: 12/23/2026 1:25:00 PM Recorded: 8/24/2026 1:20:00 PM Greg G. Allen Clerk Superior Ct Greg G. Allen Clerk Superior Ct BK 12015 PG 101 - 120 BK 11942 PG 207 - 226 ',
   ]) assert.equal((await deed({ stamp })).loan?.loan_identifier, '13117:12015/101', String(stamp))
-  assert.ok((await run([STAMP + COVER, STAMP.replace('BK 12015', 'BK 11830') + NOTE])).loan)
+  assert.ok((await run([STAMP + COVER, FIRST + NOTE])).loan)
 })
 
 test('a deed that the Clerk hides by law gives no record', async () => {
@@ -193,9 +264,11 @@ test('a deed that the Clerk hides by law gives no record', async () => {
 
 test('the title decides what the document is', async () => {
   const kind = async (...pages) => { const r = await run([[].concat(pages[0]).map((t) => STAMP + t), ...pages.slice(1)]); return typeof r === 'string' ? r : 'loan' }
-  for (const title of ['SECURITY DEED AND ASSIGNMENT OF RENTS', 'Corrective Deed to Secure Debt', 'GEORGIA DEED OF TRUST', 'SECURITY DEED\nThe amount includes any additional advance pursuant to a loan modification'])
+  for (const title of ['SECURITY DEED AND ASSIGNMENT OF RENTS', 'Corrective Deed to Secure Debt', 'GEORGIA DEED OF TRUST', 'SECURITY DEED\nThe amount includes any additional advance pursuant to a loan modification',
+    'SECURITY DEED\nINTANGIBLE TAX PAID PURSUANT TO A SECURITY DEED MODIFICATION AGREEMENT', 'SECURITY DEED\nINTANGIBLE TAX PAID PURSUANT TO A\nSECURITY DEED MODIFICATION AGREEMENT',
+    'SECURITY DEED\nTRANSFER OF RIGHTS IN THE PROPERTY\nThis Security Instrument secures', 'SECURITY DEED\nWARRANTY DEED'])
     assert.equal(await kind(title, NOTE), 'loan', title)
-  for (const title of ['LOAN MODIFICATION AGREEMENT', 'ASSIGNMENT OF SECURITY DEED', 'Modification of Security Deed', ['LOAN MODIFICATION AGREEMENT', 'L0AN M0DIFICATION AGREEMENT']]) assert.equal(await kind(title, NOTE), 'skip NOT_A_NEW_LOAN', String(title))
-  assert.equal(await kind("SECURITY DEED COVER PAGE pursuant to O.C.G.A. 44-14-63", 'x', 'LOAN MODIFICATION AGREEMENT'), 'skip NOT_A_NEW_LOAN')
+  for (const title of ['LOAN MODIFICATION AGREEMENT', 'ASSIGNMENT OF SECURITY DEED', 'Modification of Security Deed', 'Loan Modification Agreement', 'SECURITY DEED COVER PAGE\nmodification of security deed', 'SECURITY DEED COVER PAGE\nTRANSFER OF SECURITY DEED', 'MODIFICATION OF\nSECURITY DEED', 'This Modification of Security Deed is made', ['LOAN MODIFICATION AGREEMENT', 'L0AN M0DIFICATION AGREEMENT']]) assert.equal(await kind(title, NOTE), 'skip NOT_A_NEW_LOAN', String(title))
+  assert.equal(await kind("SECURITY DEED COVER PAGE pursuant to O.C.G.A. 44-14-63", 'x', 'Loan Modification Agreement'), 'skip NOT_A_NEW_LOAN')
   assert.equal(await kind('WARRANTY DEED', NOTE), 'reject NOT_A_MORTGAGE')
 })
