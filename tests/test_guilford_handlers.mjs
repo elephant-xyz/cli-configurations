@@ -19,7 +19,8 @@ const listed = (p) => ({ results: [{ ...Object.fromEntries(['id', 'reid', 'forma
   'propertyAddress1', 'propertyAddress2', 'isPending'].map((k) => [k, p[k]])), hasNonMappedParcels: false }], totalCount: 1 })
 const groups = ['county', 'tax', 'sales_history']
 const run = (group, more, row) => {
-  const p = { ...card, ...more }
+  const line = more.propertyAddress1 ?? card.propertyAddress1
+  const p = { ...card, locationAddress: line, formattedPhysicalAddress: line, ...more }
   const id = p.pin + '-' + p.pinExt
   return runHandler('NC/Guilford/transforms/' + group + '_lrcpwa', {
     search: { request: { method: 'GET', url: land + 'SimpleParcelSearch', multiValueQueryString: { query: [id] } }, body: row ?? listed(p) },
@@ -46,6 +47,8 @@ test('an unusual part of an address costs only that part', async () => {
       physicalAddressCity: null, physicalAddressState: null, physicalAddressZip: null }, [null, null, null, null, null, null, null]],
     // The parts and the printed line contradict each other.
     [{ propertyAddress1: '200 OAK ST' }, [null, null, null, null, null, 'GREENSBORO', '27401']],
+    [{ locationAddress: '100 OAK ST' }, [null, null, null, null, null, 'GREENSBORO', '27401']],
+    [{ formattedPhysicalAddress: '100 OAK ST' }, [null, null, null, null, null, 'GREENSBORO', '27401']],
     [{ propertyAddress2: 'HIGH POINT NC 27262' }, ['100', null, 'MAPLE', 'St', null, null, null]],
   ]
   for (const group of groups)
@@ -81,6 +84,11 @@ test('an owner listed twice is one owner', async () => {
 test('a parcel without a sale has no Sales History record', async () => {
   assert.deepEqual(await run('sales_history', { deeds: [] }), { kind: 'skip', reason: 'NO_QUALIFYING_SALE' })
   assert.equal((await run('county', { deeds: [] })).kind, 'completed')
+})
+
+test('an amount that cannot be read costs only that value', async () => {
+  const { files: { tax } } = await run('tax', { totalPropertyValue: null })
+  assert.deepEqual([tax.property_assessed_value_amount, tax.property_land_amount, tax.property_building_amount], [undefined, 100, 200])
 })
 
 test('another parcel is still refused', async () => {

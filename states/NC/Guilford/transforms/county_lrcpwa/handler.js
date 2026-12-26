@@ -89,17 +89,20 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
   // of its own from the parcel next to it. Keep either as printed. A word such
   // as OPEN (space) or NEAR is neither.
   const misc = p.physicalAddressStreetMisc
-  const baseStreet = clean([
-    number,
+  const road = [
     p.physicalAddressDirectionPrefix,
     name,
     p.physicalAddressStreetType,
     p.physicalAddressDirectionSuffix,
-  ].filter(Boolean).join(' '))
-  const street = clean([baseStreet, misc].filter(Boolean).join(' '))
+  ]
+  const joined = (...parts) => clean(parts.flat().filter(Boolean).join(' '))
+  const baseStreet = joined(number, road)
+  const street = joined(number, road, misc)
   const unknown =
     /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/
-  const printed = street === clean(p.propertyAddress1)
+  // NCPTS prints the unit last on the property line, but after the house number on the two location lines.
+  const printed = street === clean(p.propertyAddress1) &&
+    [p.locationAddress, p.formattedPhysicalAddress].every((v) => ['', street, joined(number, misc, road)].includes(clean(v)))
   // GUILFORD alone is the county, GUILFORD AVE is a street.
   const known = printed && /[A-Z]/.test(name) && !unknown.test(clean([name, p.physicalAddressStreetType].filter(Boolean).join(' ')))
   const city = clean(p.physicalAddressCity)
