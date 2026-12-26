@@ -15,6 +15,7 @@ export async function runHandler(path, captures, input = {}) {
       const { body } = captures[name]
       return typeof body === 'string' ? body : JSON.stringify(body)
     },
+    readCaptureBytes: name => captures[name].body,
     writeJson: async (name, data) => { files[name] = data },
     writeRelationship: async ({ from, to }) => { links.push(from + ' > ' + to) },
     skip: outcome('skip'), reject: outcome('reject'), block: outcome('block'),

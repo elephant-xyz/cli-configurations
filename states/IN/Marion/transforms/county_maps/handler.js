@@ -133,6 +133,7 @@ const streetPattern = new RegExp("^(?:([1-9]\\d*[A-Z]?(?: 1/2)?) )?(?:(N|S|E|W|N
 
 // City and ZIP may be blank on the reports. A street without a known suffix
 // keeps its printed name, but then it needs a house number and a real word.
+// Land without a street keeps an empty one.
 function address(street,city,state,zip) {
   // The county marks some streets with a bare *, ?, +, ~ or #, and writes
   // "North Dr" as ND or NDR and "East Ln" as ELN.
@@ -141,17 +142,16 @@ function address(street,city,state,zip) {
   const m = streetPattern.exec(line);
   const z = /^(?!00000)(\d{5})(?:-(?!0000)(\d{4}))?/.exec(zip);
   const unknown = /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL|NA|VACANT|REDACTED|EXEMPT|UNAVAILABLE|NO ADDRESS|COMMON (?:AREA|PROPERTY)|UNIT|APT|STE(?! MARIE)|SUITE)\b|^OF\b|^0+$/i;
-  if (!m || !/^[A-Z]{2}$/.test(state) || (!m[4] && (!m[1] || !/[A-Z]{2}/.test(m[3]))) ||
-      [m[3],city,m[6]].some(v=>v && unknown.test(v))) throw Error('Missing or ambiguous address');
   // "FALL CREEK PKWY N DR": the direction belongs after the name.
-  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m[3]) || [,m[3]];
-  if (turn && m[5]) throw Error('Missing or ambiguous address');
+  const [,name,turn] = /^(.+) ([NSEW])$/.exec(m?.[3]) || [,m?.[3]];
+  const land = m && unknown.test(m[3]);
+  const named = m && !land && (m[4] || (m[1] && /[A-Z]{2}/.test(m[3]))) && !(turn && m[5]);
   const town = clean(city).toUpperCase();
   return {
-    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
-    street_number:m[1]||null,street_pre_directional_text:m[2]||null,street_name:name,
-    street_suffix_type:suffixes[m[4]]||null,street_post_directional_text:m[5]||turn||null,
-    unit_identifier:m[6]||null,route_number:null
+    country_code:'US',state_code:state,city_name:/^[A-Z .'-]+$/.test(town) && !unknown.test(town)?town:null,postal_code:z?z[1]:null,plus_four_postal_code:z&&z[2]||null,
+    street_number:(named || land) && m[1] || null,street_pre_directional_text:named && m[2] || null,street_name:named ? name : null,
+    street_suffix_type:named && suffixes[m[4]] || null,street_post_directional_text:named && (m[5] || turn) || null,
+    unit_identifier:named && m[6] && !unknown.test(m[6]) ? m[6] : null,route_number:null
   };
 }
 
@@ -220,24 +220,23 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
           page.slice(start+1,start+1+width).some(v=>v!==local)) throw Error('Foreign or incomplete tax history');
     }
   }
-  function field(key) {
+  function field(key,optional) {
     const cells=history.flat(), filled=cells.filter(s=>s.startsWith(key+': '));
     const values=filled.length ? filled : cells.filter(s=>s===key+':');
+    if (values.length!==1 && optional) return '';
     if (values.length!==1) throw Error('Missing or conflicting '+key);
     return clean(values[0].slice(key.length+2));
   }
   const id=field('State Parcel #'), street=field('Property Address'), city=field('City'), zip=field('Zip');
   if (!/^49-\d{2}-\d{2}-\d{3}-\d{3}\.\d{3}-\d{3}$/.test(id) || field('Parcel #')!==local ||
-      field('State')!=='IN' || !/^(?:(?:4[67]\d{3}|00000)?(?:-\d{4})?)$/.test(zip) ||
       canon(field('Location'))!==canon(street) || field('Tax District')!==id.slice(-3)) throw invalidSourceRecord;
-  const site = address(street,city,'IN',zip);
+  const site = address(street,city,'IN',/^4[67]/.test(zip)?zip:'');
   await add('normalized_address',{...site,county_name:'Marion'});
   const info=history.flat();
   const start=info.findIndex(s=>s.startsWith('Legal Description: '));
   // A long list of charges can stand between the legal description and the section.
-  const end=info.findIndex((s,i)=>i>start && (s==='Type' || /^Section:/.test(s)));
-  if (start<0 || end<=start || end-start>12) throw Error('Unrecognized legal description');
-  const legal=clean(info.slice(start,end).join(' ').slice('Legal Description: '.length));
+  const end=info.findIndex((s,i)=>i>start && (s==='Type' || /^(?:Section:|(?:Penalty - )?(?:\d\d\/\d\d )?(?:Spring|Fall) (?:Tax|SA Base:))/.test(s)));
+  const legal=start<0 || end<=start || end-start>12 ? '' : clean(info.slice(start,end).join(' ').slice('Legal Description: '.length));
   // Vacant land has no year built, or keeps the year of a building that is gone.
   const use=field('Use Code'), year=Number(field('Year Built')), improved=numeric(field('Improvements'))>0;
   const vacant=!improved && /^(?:100|300|400|50\d)$/.test(use);
@@ -259,8 +258,10 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   if (front.filter(c=>c.value==='Property Address' && c.x<100).length!==1 ||
       at(front,505,70,189)!==field('Tax District') || at(front,578,70,189)!=='Marion, IN' || at(front,515,70,189)!==field('Use Code') ||
       at(front,587,0,110)!==local || at(front,524,70,189)!==id ||
-      canon(at(front,label.y-9.8,0,189))!==canon(street) || canon(at(front,label.y-18.8,0,189))!==canon(city+' IN '+zip) ||
-      card.slice(1).some(p=>!p.some(c=>c.value===local) ||
+      // A long unit stands on the line below the street.
+      ![at(front,label.y-9.8,0,189),at(front,label.y-9.8,0,189)+at(front,label.y-18.8,0,189)].some(s=>canon(s)===canon(street)) ||
+      // A page with only the rest of a drawing has no parcel number.
+      card.slice(1).some(p=>(p.some(c=>c.value==='Parcel Number') && !p.some(c=>c.value===local)) ||
         (p.some(c=>c.value==='Property Address') && !p.some(c=>canon(c.value)===canon(street))))) throw invalidSourceRecord;
 
   const blank = keys => Object.fromEntries(keys.split(' ').map(k=>[k,null]));
@@ -307,11 +308,12 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     if (house.material==='Brick') structure.exterior_wall_material_primary='Brick';
     if (house.material==='Concr' && b.some(c=>c.value==='Blk' && c.x>310 && c.y>241)) structure.exterior_wall_material_primary='Concrete Block';
     const floorRows = b.filter(c=>c.x>=125 && c.x<160 && c.y>450 && c.y<529 && /^(?:\d\.\d{2}|Basement|Attic)$/.test(c.value));
-    let living = 0;
+    let living = 0, unclear = false;
     for (const c of floorRows) {
-      const size = numeric(at(b,c.y,94,125)), finished = numeric(at(b,c.y,169,210));
+      const size = numeric(at(b,c.y,94,125)), printed = numeric(at(b,c.y,169,210));
       if (!size) continue;
-      if (finished > size) throw Error('Invalid finished area');
+      if (printed > size) unclear = true; // more than the floor has: this part and the sums stay out
+      const finished = printed > size ? 0 : printed;
       const type = c.value==='Basement' || c.value==='Attic' ? c.value : 'Floor';
       space(type,size,finished ? {livable_area_sq_ft:finished,is_finished:finished===size} : {});
       if (finished && type!=='Basement') living+=finished;
@@ -319,18 +321,18 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       if (finished && +c.value>1) structure.finished_upper_story_area=(structure.finished_upper_story_area||0)+finished;
       if (finished && type==='Basement') structure.finished_basement_area=finished;
     }
+    if (unclear) delete structure.finished_upper_story_area;
     dwelling='layout_'+(features.length+1);
     const conditioned=b.find(c=>c.x>=130 && c.x<160 && c.value.startsWith('Air Conditioning'));
-    const air=conditioned && numeric(at(b,conditioned.y,105,130,0.3));
-    if (air>house.size) throw Error('Air-conditioned area exceeds dwelling area');
-    space('Building',house.size,{built_year:house.year,is_finished:living>0,
-      ...(living?{livable_area_sq_ft:living}:{}),...(air>0?{area_under_air_sq_ft:air}:{})});
+    const cooled=conditioned && numeric(at(b,conditioned.y,105,130,0.3));
+    const air=cooled<=house.size ? cooled : 0;
+    space('Building',house.size,{built_year:house.year,is_finished:living>0 || unclear,
+      ...(living && !unclear?{livable_area_sq_ft:living}:{}),...(air>0?{area_under_air_sq_ft:air}:{})});
 
     for (const row of rows) {
       const type = row.use==='Swimming Pool' ? 'Pool Area' :
         /^T3 /.test(row.use) ? 'Building' : {'Main Garage':'Detached Garage','Utility Shed':'Shed','Patio-Pine-':'Patio','Lean-to':'Building','Garage':'Detached Garage'}[row.use];
-      if (type && row.size) {
-        if (row.units>100) throw invalidSourceRecord;
+      if (type && row.size && !(row.units>100)) {
         for (let i=0;i<(row.units||1);i++) space(type,row.size,{built_year:row.year,is_exterior:type==='Pool Area' || type==='Patio'});
       }
 
@@ -380,7 +382,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   await link('property_has_source_http_request','property','source_http_request_report');
   await link('property_has_address','property','normalized_address');
   const lotNumber = /\bL(?:OT)?\s*(\d+[A-Z]?)$/i.exec(legal) || /\bLOTS\s+([0-9 ,&]+)$/i.exec(legal);
-  await add('location',{township:field('Township')||null,range:field('Range')||null,section:field('Section')||null,
+  await add('location',{township:field('Township',true)||null,range:field('Range',true)||null,section:field('Section',true)||null,
     block:null,lot:lotNumber?.[1]||null});
   await link('property_has_location','property','location');
 
@@ -400,17 +402,13 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     const month = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ').indexOf(s.slice(0,3))+1;
     const [m,d,y] = v ? v.slice(1) : [month,s.slice(4,6),s.slice(-4)];
     const iso = [y,String(m).padStart(2,'0'),String(d).padStart(2,'0')].join('-');
-    if (new Date(iso).toISOString().slice(0,10)!==iso) throw invalidSourceRecord;
-    return iso;
+    return Number.isNaN(Date.parse(iso)) || new Date(iso).toISOString().slice(0,10)!==iso ? null : iso;
   }
   const transfers = [];
   const transferCells = (left,right) => front.filter(c=>c.y>475 && c.y<585 && c.x>=left && c.x<right);
   const types = transferCells(740,790);
-  const dates = transferCells(396,451);
-  const prices = transferCells(677,740);
   // Some older sales have a blank Date column. Use only an explicit date
   // printed on that same transfer, never the date from an adjacent row.
-  if ([...dates,...prices].some(d=>!types.some(c=>Math.abs(c.y-d.y)<1.3))) throw invalidSourceRecord;
   // A long grantor pushes the printed year to the next line. A day in 1900
   // is a placeholder. A row without a date or with an unreadable price is left out.
   for (const c of types) {
@@ -427,10 +425,10 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     if (numeric(price)>0) data.purchase_price_amount = numeric(price);
     transfers.push({data,execution,source:'report'});
   }
-  const deed = field('Deed Type');
-  const filed = field('File Date'), executed = field('Deed Date');
-  if (deed && executed && !/^0\/|\/1900\b/.test(executed)) {
-    const dt = date(executed);
+  const deed = field('Deed Type',true);
+  const filed = field('File Date',true), executed = field('Deed Date',true);
+  const dt = deed && executed && !/^0\/|\/1900\b/.test(executed) && date(executed);
+  if (dt) {
     const candidates = transfers.filter(t=>t.data.ownership_transfer_date===dt || (filed && t.data.ownership_transfer_date===date(filed)));
     if (!candidates.length) transfers.push({source:'history',data:{ownership_transfer_date:dt},deed});
     else {
@@ -460,7 +458,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const years = [];
   function tax(year,row) {
     const value = label => numeric(row[label]);
-    if (!/^\d{4}$/.test(year)) throw invalidSourceRecord;
+    if (!/^\d{4}$/.test(year)) return;
     // One incomplete year does not make the other years wrong.
     if (['Land Assessment','Improvements','Gross Assessment','Deductions/Exemptions','Net Assessment','Net Annual Tax']
       .some(label=>!/^-?\$?[\d,]+(?:\.\d{2})?$/.test(row[label]))) return;
