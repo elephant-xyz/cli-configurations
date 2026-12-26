@@ -159,7 +159,7 @@ test('one engine that misreads a line does not cost the fact', async () => {
 test('finds the lender in the other forms', async () => {
   for (const [note, expected] of [
     ['tel. (888) 679-MERS. Sample Mortgage, LLC, ("Lender") is organized and existing under the laws', 'SAMPLE MORTGAGE, LLC'],
-    ['This Security Instrument is given to the Secretary of Housing and Urban Development, whose address is 451 Seventh Street ("Lender")', 'SECRETARY OF HOUSING AND URBAN DEVELOPMENT'],
+    ['This Security Instrument is given to the Secretary of Housing and Urban Development, whose address is 451 Seventh Street SW, Washington, DC 20410 ("Lender")', 'SECRETARY OF HOUSING AND URBAN DEVELOPMENT'],
     ['solely as nominee for SAMPLE BANK hereinafter called Grantee', 'SAMPLE BANK'],
     ['GRANTEE/LENDER NAME AND MAILING ADDRESS: Sample Bank, N.A., 1111 Sample Pkwy, Columbus, OH', 'SAMPLE BANK, N.A.'],
   ]) assert.equal((await run(deed({ note }))).loan.lender_name, expected, note)
@@ -176,13 +176,14 @@ test('MERS is a nominee, never the lender', async () => {
 test('a trustee, a nominee or an earlier note gives no fact', async () => {
   const OWES = '. Borrower owes Lender the principal sum of NINETY THOUSAND AND NO/100 Dollars (U.S. $90,000.00) plus interest.'
   const given = async (to) => (await run(deed({ note: 'This Security Instrument is given to ' + to + OWES }))).loan.lender_name
-  assert.equal(await given('Sample Bank, whose address is 1 Main St ("Lender")'), 'SAMPLE BANK')
+  assert.equal(await given('Sample Bank, whose address is 1 Main St, Decatur, GA 30030 ("Lender")'), 'SAMPLE BANK')
   for (const to of ['Example Title Company, Trustee, whose address is 1 Main St', 'Example Registry, solely as nominee for Lender, whose address is 1 Main St',
-    'Example Registry, whose address is 1 Main St, solely as nominee for Lender', 'Example Title, whose address is 1 Main St ("Trustee"), with power of sale', 'Example Title, whose address is 1 Main St, with power of sale',
-    'M.E.R.S., whose address is 1 Main St ("Lender")']) assert.equal(await given(to), null, to)
+    'Example Registry, whose address is 1 Main St, solely as nominee for Lender', 'Example Title, whose address is 1 Main St, Decatur, GA 30030 ("Trustee"), with power of sale', 'Example Title, whose address is 1 Main St, with power of sale',
+    'Example Title, whose address is 1 Main St, Decatur, GA 30030, for the benefit of Sample Bank ("Lender")',
+    'M.E.R.S., whose address is 1 Main St, Decatur, GA 30030 ("Lender")']) assert.equal(await given(to), null, to)
   const { loan } = await run(deed({ cover: 'SECURITY DEED\nThis Note is given in renewal and extension of the note of December 14, 2020', note: NOTE }))
   assert.deepEqual([loan.loan_amount, loan.note_date, loan.end_date], [null, null, null])
-  for (const more of ["This Note is a renewal and extension of Borrower's note dated June 1, 2020.", 'This Note renews and extends the note dated June 1, 2020.']) {
+  for (const more of ["This Note is a renewal and extension of Borrower's note dated June 1, 2020.", 'This Note renews and extends the note dated June 1, 2020.', 'This Note is given to renew and extend an earlier note.']) {
     const f = await run(deed({ note: NOTE + ' ' + more }))
     assert.deepEqual([f.loan.loan_amount, f.loan.note_date, f.loan.end_date], [null, null, null], more)
   }
@@ -193,10 +194,32 @@ test('a trustee, a nominee or an earlier note gives no fact', async () => {
   assert.equal((await run(deed({ cover: 'SECURITY DEED\nLoan Amount: $1' + ',000'.repeat(103), note: endless }))).loan.loan_amount, null)
 })
 
+test('what speaks against a value counts from either reading', async () => {
+  const amount = async (a, b, cover = COVER) => (await run([cover, [a + PLACE, b + PLACE]])).loan.loan_amount
+  assert.equal(await amount(NOTE, NOTE), 374155)
+  for (const limited of [NOTE.replace('owes Lender', 'owes Lender up to'),
+    ...['This is the maximum amount that may be advanced.', 'under the credit-line', 'MAXIMUM  PRINCIPAL'].map((more) => NOTE.replace('plus interest.', 'plus interest. ' + more))]) {
+    assert.equal(await amount(NOTE, limited), null, limited)
+    assert.equal(await amount(limited, NOTE), null, limited)
+  }
+  // The cover repeats the figure. The written cents differ from both.
+  const cents = (words) => NOTE.replace('AND NO/100*****', words).replace('374,155.00', '374,155.25')
+  const cover = COVER.replace('374,155.00', '374,155.25')
+  assert.equal(await amount(cents('AND 25/100'), cents('AND25/100'), cover), 374155.25)
+  for (const words of ['AND00/100', 'AND 50/100', 'AND NO/100', 'XAND 50/100']) assert.equal(await amount(cents('AND 25/100'), cents(words), cover), null, words)
+})
+
 test('names no county when the land lies in another one', async () => {
-  const county = async (land) => (await run(deed({ place: land + ' ' + PLACE }))).normalized_address
-  for (const land of ['SITUATED IN THE COUNTY OF FULTON, STATE OF GEORGIA', 'property is located in Gwinnett County, Georgia', 'LOT 1, all that land lying in Fulton County, Georgia']) assert.ok(!('county_name' in await county(land)), land)
-  for (const land of ['located in the County of DERALB', 'located in the County of [Type of Recording Jurisdiction]', 'situated in DeKalb County']) assert.equal((await county(land)).county_name, 'DeKalb', land)
+  const county = async (land) => (await run([COVER, [].concat(land).map((l) => NOTE + ' ' + l + ' ' + PLACE)])).normalized_address
+  for (const land of ['SITUATED IN THE COUNTY OF FULTON, STATE OF GEORGIA', 'property is located in Gwinnett County, Georgia', 'LOT 1, all that land lying in Fulton County, Georgia', 'Situated In Gwinnett County',
+    'lying in gwinnett county', 'LOT 1, Gwinnett County, Georgia', ['located in DeKalb County', 'located in Fulton County']]) assert.ok(!('county_name' in await county(land)), land)
+  for (const land of ['located in the County of DERALB', 'located in the County of [Type of Recording Jurisdiction]', 'situated in DeKalb County', 'in said county', 'De Kalb County, Georgia', 'STATE OF GEORGIA\nCOUNTY OF\nDEED TO SECURE DEBT']) assert.equal((await county(land)).county_name, 'DeKalb', land)
+})
+
+test('an address needs its definition in brackets', async () => {
+  const at = async (label) => street((await run(deed({ place: 'Lender, which has the address of 9 Sample Road, Decatur, GA 30030' + label }))).normalized_address)
+  for (const label of [' ("Property Address")', ' (herein "Property Address")', ' (the "Property Address")', ' ("Property")']) assert.equal(await at(label), '9 SAMPLE Rd DECATUR 30030', label)
+  for (const label of ['', ' ("Property Manager")', ' (the "Property Manager")', '\nProperty Address: I00 Sample Oak Dr, Decatur, GA 30030']) assert.equal(await at(label), undefined, label)
 })
 
 test('an unreadable date is left out', async () => {
@@ -237,6 +260,10 @@ test('refuses a scan of another recording', async () => {
   // An unreadable stamp and a reference to the listed deed behind it, and a filing time before the stamp.
   assert.equal(await run(deed(), { stamp: (n) => `2026O00002 DEED BOOK 32937 PG ${317 + n} 2026000001 DEED BOOK 32937 PG ${317 + n}` }), 'reject RECORDING_STAMP_MISMATCH')
   assert.equal((await run(deed(), { stamp: (n) => `Filed and Recorded: 12/23/2026 10:01:00 AM 2026000001 DEED BOOK 32937 PG ${317 + n}` })).loan?.loan_amount, 374155)
+  for (const lead of ['Correction of ', 'Instrument No. ', 'No.: ', 'See deed ', '2026 000099 DEED BOOK 32937 PG 317 Correction of ', '2026-000099 '])
+    assert.equal(await run(deed(), { stamp: (n) => (n ? '' : lead) + `2026000001 DEED BOOK 32937 PG ${317 + n}` }), 'reject RECORDING_STAMP_MISMATCH', lead)
+  assert.equal(await run(deed(), { stamp: (n) => ['2026000001', '2026 000099'].map((v) => `${v} DEED BOOK 32937 PG ${317 + n}`) }), 'reject RECORDING_STAMP_MISMATCH')
+  assert.ok((await run(deed(), { stamp: (n) => `• 2026 000001 DEED BOOK 32937 PG ${317 + n}` })).loan)
   // A reference to the listed deed in the text is not the stamp of the page.
   assert.equal(await run(deed({ cover: 'SECURITY DEED '.repeat(5) + 'Subject to deed 2026000001 DEED BOOK 32937 PG 317' }), { stamp: (n) => (n ? '2026000001 DEED BOOK 32937 PG 318' : 'no stamp') }), 'reject RECORDING_STAMP_MISMATCH')
   // Nothing ties a page without a stamp to the deed. It gives no facts.
