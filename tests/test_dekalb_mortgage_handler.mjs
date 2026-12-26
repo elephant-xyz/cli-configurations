@@ -173,6 +173,24 @@ test('MERS is a nominee, never the lender', async () => {
   assert.equal((await run(deed({ note: label + ', 1 Sample Pkwy' }))).loan.lender_name, null)
 })
 
+test('a trustee, a nominee or an earlier note gives no fact', async () => {
+  const OWES = '. Borrower owes Lender the principal sum of NINETY THOUSAND AND NO/100 Dollars (U.S. $90,000.00) plus interest.'
+  const given = async (to) => (await run(deed({ note: 'This Security Instrument is given to ' + to + OWES }))).loan.lender_name
+  assert.equal(await given('Sample Bank, whose address is 1 Main St'), 'SAMPLE BANK')
+  for (const to of ['Example Title Company, Trustee, whose address is 1 Main St', 'Example Registry, solely as nominee for Lender, whose address is 1 Main St',
+    'Example Registry, whose address is 1 Main St, solely as nominee for Lender']) assert.equal(await given(to), null, to)
+  const { loan } = await run(deed({ cover: 'SECURITY DEED\nThis Note is given in renewal and extension of the note of December 14, 2020', note: NOTE }))
+  assert.deepEqual([loan.loan_amount, loan.note_date, loan.end_date], [null, null, null])
+  const endless = `The Note states that Borrower owes Lender Dollars (U.S. $1${',000'.repeat(103)}) plus interest`
+  assert.equal((await run(deed({ cover: 'SECURITY DEED\nLoan Amount: $1' + ',000'.repeat(103), note: endless }))).loan.loan_amount, null)
+})
+
+test('names no county when the land lies in another one', async () => {
+  const county = async (land) => (await run(deed({ place: land + ' ' + PLACE }))).normalized_address
+  for (const land of ['SITUATED IN THE COUNTY OF FULTON, STATE OF GEORGIA', 'property is located in Gwinnett County, Georgia']) assert.ok(!('county_name' in await county(land)), land)
+  for (const land of ['located in the County of DERALB', 'located in the County of [Type of Recording Jurisdiction]', 'situated in DeKalb County']) assert.equal((await county(land)).county_name, 'DeKalb', land)
+})
+
 test('an unreadable date is left out', async () => {
   const f = await run(deed({ note: NOTE.replace('dated December 14, 2026', 'dated December 142026') }))
   assert.deepEqual([f.loan.note_date, f.loan.loan_amount], [null, 374155])
@@ -208,6 +226,8 @@ test('refuses a scan of another recording', async () => {
     { stamp: (n) => `2026000001 DEED BOOK 32937 PG ${317 + n}` + (n ? ' 2026000002 DEED BOOK 32937 PG 318' : '') },
     { stamp: (n) => [`2026000001 DEED BOOK 32937 PG ${317 + n}`, n ? '2026000099 DEED BOOK 34000 PG 15' : ''] }])
     assert.equal(await run(deed(), options), 'reject RECORDING_STAMP_MISMATCH')
+  // A reference to the listed deed in the text is not the stamp of the page.
+  assert.equal(await run(deed({ cover: 'SECURITY DEED '.repeat(5) + 'Subject to deed 2026000001 DEED BOOK 32937 PG 317' }), { stamp: (n) => (n ? '2026000001 DEED BOOK 32937 PG 318' : 'no stamp') }), 'reject RECORDING_STAMP_MISMATCH')
   // Nothing ties a page without a stamp to the deed. It gives no facts.
   const bare = await run(deed(), { stamp: (n) => (n ? 'no stamp' : '2026000001 DEED BOOK 32937 PG 317') })
   assert.equal(bare.normalized_address, undefined)
@@ -229,6 +249,7 @@ test('the earliest title phrase decides what the document is', async () => {
     'skip NOT_A_NEW_LOAN': [
       'STATE OF GEORGIA\nDEED TO SECURE DEBT MODIFICATION AGREEMENT', 'THIS LOAN MODIFICATION AGREEMENT amends the Security Deed recorded in Deed Book 1',
       'ASSIGNMENT OF\nSECURITY DEED', 'LOAN MODIFICATION\nAGREEMENT', 'Title(s) of Document: Assignment of Security Deed', 'Modification of Security Deed',
+      'SUBSTITUTION OF\nTRUSTEE', 'RELEASE OF LIEN\nNote and Security Deed dated June 1, 2020', 'ASSIGNMENT OF NOTE &\nSECURITY DEED', 'TRANSFER OF SECURITY DEED', 'SUBORDINATION AGREEMENT', 'EXTENSION AGREEMENT',
       'ASSIGNMENT OF NOTE AND SECURITY DEED', 'MODIFICATION AND EXTENSION OF SECURITY DEED', 'LOAN MODIFICATION AND EXTENSION AGREEMENT',
       'Original Security Deed Recorded: 10/14/2022\nLOAN MODIFICATION AGREEMENT',
       'SPREADER AND MODIFICATION AGREEMENT REGARDING DEED TO SECURE DEBT', 'Original Security Instrument recorded on 11/22/2024\nLOAN MODIFICATION AGREEMENT',
