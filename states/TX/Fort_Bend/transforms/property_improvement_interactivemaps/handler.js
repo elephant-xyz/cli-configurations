@@ -7,27 +7,38 @@ function date(ms) {
 }
 
 function address(row) {
-  const number = text(row.ADDRESSLINE1)
-  const street = text(row.ADDRESSLINE2)
+  // Some rows have the number and the street in one field.
+  const lines = text(row.ADDRESSLINE1 + ' ' + (row.ADDRESSLINE2 ?? '')).split(' ')
+  const number = lines.shift()
+  // Some rows repeat the direction in the street.
+  const lead = /^[NS][EW]?$|^[EW]$/.test(lines[0]) && lines.length > 1 ? lines.shift() : ''
+  // The schema takes the S of "Annie's" for a direction. Postal spelling has no apostrophe.
+  const street = lines.join(' ').replace(/'S\b/g, 'S')
   const city = text(row.CITY)
   const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(text(row.POSTALCODE))
-  const unit = text(row.UNITORSUITE)
-  const pre = text(row.PREDIRECTION)
-  const post = text(row.POSTDIRECTION)
+  // "Level 2" and "GEN" (a generator) name no unit.
+  const unit = /^(?:(?:BLDG \w+ )?(?:STE|SUITE|UNIT|APT) |# ?)?([A-Z0-9][A-Z0-9-]*|BLDG \w+)$/.exec(text(row.UNITORSUITE))?.[1].replace(/^GEN$/, '') || ''
+  const pre = text(row.PREDIRECTION) || lead
+  // A few rows have the street suffix in the direction field.
+  const last = text(row.POSTDIRECTION)
+  const suffix = { TRL: 'Trl', BLVD: 'Blvd', DR: 'Dr', LN: 'Ln', RD: 'Rd', ST: 'St', CT: 'Ct', WAY: 'Way', PKWY: 'Pkwy', AVE: 'Ave' }[last]
+  const post = suffix || (lead && last === lead) ? '' : last
   const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNNAMED|UNAVAILABLE|INVALID|NONE|NULL|TBD|VACANT|PENDING|REDACTED|NO (?:SITUS|ADDRESS)|NOT (?:ASSIGNED|AVAILABLE))\b|^X+$/
   if (!/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) || !/[A-Z]/.test(street) ||
-      /\b(?:UNIT|APT|SUITE|STE|[NS][EW]?|[EW])\b/.test(street) || text(row.ADDRESSLINE3) ||
-      placeholder.test(street) || placeholder.test(unit) || (unit && !/^[A-Z0-9][A-Z0-9-]*$/.test(unit)) ||
+      /\b(?:UNIT|APT|SUITE|STE|LEVEL|[NS][EW]?|[EW])\b/.test(street) || (lead && pre !== lead) ||
+      placeholder.test(street) || placeholder.test(unit) ||
       [pre, post].some(d => d && !/^(?:[NS][EW]?|[EW])$/.test(d)) ||
-      city !== 'SUGAR LAND' || text(row.STATE) !== 'TX' || !zip || /^(00000|99999)$/.test(zip[1]))
+      city !== 'SUGAR LAND' || text(row.STATE) !== 'TX' ||
+      (!zip && text(row.POSTALCODE)) || /^(00000|99999)$/.test(zip?.[1]))
     throw invalidSourceRecord;
   // The map gives the base street name, directions and suite separately.
   // It does not publish a street suffix. Preserve the city and ZIP as given.
+  // ADDRESSLINE3 is the subdivision.
   return {
     country_code: 'US', county_name: 'Fort Bend', state_code: text(row.STATE), city_name: city,
-    street_number: number, street_name: street, street_suffix_type: null,
+    street_number: number, street_name: street, street_suffix_type: suffix || null,
     street_pre_directional_text: pre || null, street_post_directional_text: post || null,
-    postal_code: zip[1], plus_four_postal_code: zip[2] || null, unit_identifier: unit || null, route_number: null,
+    postal_code: zip?.[1] || null, plus_four_postal_code: zip?.[2] || null, unit_identifier: unit || null, route_number: null,
   }
 }
 
@@ -39,7 +50,7 @@ function improvement(row) {
     'BUILDING - BUILDING RESIDENTIAL': 'ResidentialConstruction',
     'BUILDING - BUILDING COMMERCIAL': 'CommercialConstruction',
     'BUILDING - ELECTRICAL': 'Electrical', 'BUILDING - PLUMBING': 'Plumbing',
-    'BUILDING - MECHANICAL': 'MechanicalHVAC', 'BUILDING - FENCE': 'Fencing',
+    'BUILDING - MECHANICAL': 'MechanicalHVAC', 'BUILDING - FENCE': 'Fencing', 'LAND DISTURBANCE': 'SiteDevelopment',
   }
   const specific = { 'ADDITION': 'BuildingAddition', 'POOL': 'PoolSpaInstallation',
     'DEMOLITION': 'Demolition', 'ROOF': 'Roofing', 'SOLAR': 'Solar' }
@@ -47,20 +58,18 @@ function improvement(row) {
     'BUILDOUT': 'Alteration', 'DEMOLITION': 'Remove', 'REPLACEMENT': 'Replacement', 'FOUNDATION REPAIR': 'Repair' }
   const states = { COMPLETE: 'Completed', ISSUED: 'Permitted', CANCELLED: 'Cancelled', 'ON HOLD': 'OnHold',
     'PERMIT ISSUED-READY TO SCHEDULE INSPECTION': 'Permitted' }
-  // A tenant change establishes occupancy only. It does not evidence construction.
-  const tenantChange = kind === 'CHANGE OF OCCUPANCY' && work === 'TENANT CHANGE'
-  const type = tenantChange ? null : specific[work] || types[kind]
-  if (!tenantChange && !type) throw Error('Unrecognized Sugar Land permit type')
+  // Occupancy, banner and other permits have no matching type. They do not evidence construction.
+  const type = specific[work] || types[kind] || null
   const applied = date(row.APPLYDATE)
   const issued = date(row.ISSUEDATE)
   const closed = date(row.FINALIZEDATE)
-  if (!issued || (applied && applied > issued) || (closed && closed < issued))
-    throw Error('Missing or conflicting permit timeline')
+  if (!issued) throw invalidSourceRecord;
   return {
     permit_number: row.PERMITNUMBER, improvement_type: type, improvement_action: action[work] || null,
-    improvement_status: states[status] || null, application_received_date: applied, permit_issue_date: issued,
+    improvement_status: states[status] || null, application_received_date: applied > issued ? null : applied, permit_issue_date: issued,
     // Finalization is the permit close date. No completion or inspection day is given.
-    permit_close_date: closed, completion_date: null, contractor_type: null,
+    // A date on the wrong side of the issue date is left out.
+    permit_close_date: closed < issued ? null : closed, completion_date: null, contractor_type: null,
   }
 }
 

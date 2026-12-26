@@ -6,21 +6,32 @@ const numeric = s => {
   return /^-?\d+(?:\.\d+)?$/.test(value) ? Number(value) : null
 }
 
+const suffixes = 'DR BLVD LN ST RD CT WAY CIR TRL PKWY PL AVE TER PASS LOOP PARK CV XING RUN SQ BND PT PATH GROVE VW GLN TRCE HWY WALK COVE BAY FALLS RIDGE CRK ' +
+  'ALY BRK CRES CRST CTR ESTS EXPY FLD FWY GDNS GRN GRV HL HLS HOLW HTS KNL LNDG MDW MDWS MNR OVAL PLZ RDG ROW SPG SPGS SPUR VIS VLG VLY'
+
 function addressOf(raw) {
   const line = tidy(raw).toUpperCase()
-  const match = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?) (DR|BLVD|LN|ST|RD|CT|WAY|CIR|TRL|PKWY|PL|AVE|TER|PASS|LOOP|PARK|CV|XING|RUN|SQ|BND|PT|PATH|GROVE|VW|GLN|TRCE|HWY|WALK|COVE|BAY|FALLS|RIDGE|CRK)(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX (\d{5})(?:-(\d{4}))?$/.exec(line)
+  const match = new RegExp("^(?:(\\d+[A-Z]?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
+    "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX(?: (\\d{5})(?:-(\\d{4}))?)?$").exec(line)
   if (!match || /\b(?:APT|UNIT|STE|SUITE)\b|#/.test(match[3])) throw invalidSourceRecord;
-  const [, number, pre, street, suffix, post, unit, city, zip, plus] = match
+  const [, digits, pre, street, suffix, post, unit, city, zip, plus] = match
+  const number = parseInt(digits, 10) ? digits : null
   const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|UNDISCLOSED|UNDETERMINED|INVALID|NONE|NULL|TBD|PENDING|VACANT|CONFIDENTIAL|REDACTED|PRIVATE ADDRESS|NO (?:SITUS|ADDRESS)|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE))\b|^X+$/
-  if (!parseInt(number, 10) || !/[A-Z]/.test(street) || !/^[A-Z]/.test(city) ||
+  if (!/[A-Z]/.test(street) || !/^[A-Z]/.test(city) ||
       [street, city, unit || ''].some(value => placeholder.test(value)) || /^(00000|99999)$/.test(zip))
+    throw invalidSourceRecord;
+  // "Avenue D" and "Highway 36" have no suffix. In "Avenue E" the letter is the
+  // name, not a direction, and the schema has no way to write such a name.
+  const numbered = /^(?:AVENUE [A-Z]|(?:(?:US |STATE |OLD )?(?:HIGHWAY|HWY)|FM|SH|SPUR|(?:COUNTY|CO) (?:ROAD|RD)) \d+[A-Z]?)$/.test(street)
+  if (!suffix && (suffixes.split(' ').includes(street) || (!number && !numbered) || (post && !/\d/.test(street))))
     throw invalidSourceRecord;
   const abbr = ({ GROVE: 'GRV', COVE: 'CV', FALLS: 'FLS', RIDGE: 'RDG' })[suffix] || suffix
   return {
     country_code: 'US', state_code: 'TX', county_name: 'Fort Bend', city_name: city,
-    street_number: number, street_name: street, street_pre_directional_text: pre || null,
-    street_post_directional_text: post || null, street_suffix_type: abbr[0] + abbr.slice(1).toLowerCase(),
-    postal_code: zip, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
+    // The schema takes the S of "King's" for a direction. Postal spelling has no apostrophe.
+    street_number: number, street_name: street.replace(/'S\b/g, 'S'), street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null, street_suffix_type: abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null,
+    postal_code: zip || null, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
   }
 }
 
@@ -79,21 +90,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       building: 1 + Number($(td).closest('[id^=tblSegments]').attr('id').slice(11)) })
   })
   const mains = segments.filter(s => s.type === 'Main Area')
-  if (mains.length > 1 || $('.improvementTable').length > 1)
-    throw Error('Multiple CAD buildings need individual assessment')
-  const main = mains[0]
-  const state = tidy($('.improvementTable').first().text())
+  // Two buildings have two years. Facts of one building stay out of such a parcel.
+  const main = mains.length === 1 ? mains[0] : null
+  const codes = $('.improvementTable').toArray().map(table => /Market Value - ([A-Z]\d?[A-Z]?) - /.exec(tidy($(table).text()))?.[1])
   const town = /Townhome/i.test(main?.info.Class || '')
-  const single = /A1\s*-\s*Residential Single Family Houses/i.test(state)
-  if (!main && !single && !town && !/vacant|land only/i.test(field('GIPropertyType')))
-    throw Error('Insufficient evidence for CAD property type')
+  const single = mains.length < 2 && codes.includes('A1')
+  // CAD calls it land, or lists no improvement and no value for one.
+  const land = !mains.length && !single && (/vacant|land/i.test(field('GIPropertyType')) ||
+    (!codes.length && !numeric(field('VITotalImprovementMV'))))
+  if (!land && !situs.street_number) throw invalidSourceRecord;
   const prop = {
     parcel_identifier: id, property_legal_description_text: legal,
-    property_type: town ? 'Townhouse' : single ? 'SingleFamily' : main ? 'Building' : 'LandParcel',
+    property_type: town ? 'Townhouse' : single ? 'SingleFamily' : land ? 'LandParcel'
+      : codes.length === 1 && codes[0] === 'A2' ? 'ManufacturedHome'
+      : codes.includes('A3') && situs.unit_identifier ? 'Unit' : 'Building',
     property_structure_built_year: main?.year || null,
     subdivision: /,\s*BLOCK\b/i.test(legal) ? legal.split(/,\s*BLOCK\b/i)[0] : null,
   }
-  if (main) prop.build_status = 'Improved'
+  if (mains.length) prop.build_status = 'Improved'
   if (single || town || /Residential/.test(field('GIPropertyType'))) prop.property_usage_type = 'Residential'
   if (town) prop.structure_form = 'TownhouseRowhouse'
   await entity('property', prop)
@@ -105,20 +119,22 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_file', 'property', 'file')
   // The instrument column also contains plat slides. Do not create sales from
   // those or from rows lacking a transfer date and any reported sale price.
-  const transfers = []
-  const instruments = new Set()
-  for (const [date, seller, buyer, instrument, volumePage] of rows('tblSalesHistoryData')) {
+  const found = []
+  const dates = new Map()
+  for (const [date, , , instrument] of rows('tblSalesHistoryData')) {
     if (!date || date === '-' || /^slide\b/i.test(instrument)) continue
     const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date)
     if (!parts) throw Error('Unexpected CAD deed date')
     const iso = parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0')
     if (new Date(iso).toISOString().slice(0, 10) !== iso) throw invalidSourceRecord;
-    if (instrument && instrument !== '-') {
-      if (instruments.has(instrument)) throw invalidSourceRecord;
-      instruments.add(instrument)
-    }
-    transfers.push({ iso, seller, buyer, instrument, volumePage })
+    // CAD repeats a deed for each further party. "Unknown" and "Death Index" are not deed numbers.
+    const number = /\d/.test(instrument) ? instrument : null
+    if (number) dates.set(number, (dates.get(number) || new Set()).add(iso))
+    if (!number || !found.some(t => t.number === number && t.iso === iso)) found.push({ iso, number })
   }
+  // One deed cannot have two dates. CAD does not say which one is right.
+  const transfers = found.filter(t => !(dates.get(t.number)?.size > 1))
+  if (found.length && !transfers.length) throw invalidSourceRecord;
   transfers.sort((a, b) => b.iso.localeCompare(a.iso))
   if (!transfers.length) throw noPublishedTransfer;
   for (const [i, { iso }] of transfers.entries()) {

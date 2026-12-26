@@ -7,21 +7,32 @@ const numeric = s => {
 }
 const blanks = names => Object.fromEntries(names.split(' ').map(k => [k, null]))
 
+const suffixes = 'DR BLVD LN ST RD CT WAY CIR TRL PKWY PL AVE TER PASS LOOP PARK CV XING RUN SQ BND PT PATH GROVE VW GLN TRCE HWY WALK COVE BAY FALLS RIDGE CRK ' +
+  'ALY BRK CRES CRST CTR ESTS EXPY FLD FWY GDNS GRN GRV HL HLS HOLW HTS KNL LNDG MDW MDWS MNR OVAL PLZ RDG ROW SPG SPGS SPUR VIS VLG VLY'
+
 function addressOf(raw) {
   const line = tidy(raw).toUpperCase()
-  const match = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?) (DR|BLVD|LN|ST|RD|CT|WAY|CIR|TRL|PKWY|PL|AVE|TER|PASS|LOOP|PARK|CV|XING|RUN|SQ|BND|PT|PATH|GROVE|VW|GLN|TRCE|HWY|WALK|COVE|BAY|FALLS|RIDGE|CRK)(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX (\d{5})(?:-(\d{4}))?$/.exec(line)
+  const match = new RegExp("^(?:(\\d+[A-Z]?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
+    "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX(?: (\\d{5})(?:-(\\d{4}))?)?$").exec(line)
   if (!match || /\b(?:APT|UNIT|STE|SUITE)\b|#/.test(match[3])) throw invalidSourceRecord;
-  const [, number, pre, street, suffix, post, unit, city, zip, plus] = match
+  const [, digits, pre, street, suffix, post, unit, city, zip, plus] = match
+  const number = parseInt(digits, 10) ? digits : null
   const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|UNDISCLOSED|UNDETERMINED|INVALID|NONE|NULL|TBD|PENDING|VACANT|CONFIDENTIAL|REDACTED|PRIVATE ADDRESS|NO (?:SITUS|ADDRESS)|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE))\b|^X+$/
-  if (!parseInt(number, 10) || !/[A-Z]/.test(street) || !/^[A-Z]/.test(city) ||
+  if (!/[A-Z]/.test(street) || !/^[A-Z]/.test(city) ||
       [street, city, unit || ''].some(value => placeholder.test(value)) || /^(00000|99999)$/.test(zip))
+    throw invalidSourceRecord;
+  // "Avenue D" and "Highway 36" have no suffix. In "Avenue E" the letter is the
+  // name, not a direction, and the schema has no way to write such a name.
+  const numbered = /^(?:AVENUE [A-Z]|(?:(?:US |STATE |OLD )?(?:HIGHWAY|HWY)|FM|SH|SPUR|(?:COUNTY|CO) (?:ROAD|RD)) \d+[A-Z]?)$/.test(street)
+  if (!suffix && (suffixes.split(' ').includes(street) || (!number && !numbered) || (post && !/\d/.test(street))))
     throw invalidSourceRecord;
   const abbr = ({ GROVE: 'GRV', COVE: 'CV', FALLS: 'FLS', RIDGE: 'RDG' })[suffix] || suffix
   return {
     country_code: 'US', state_code: 'TX', county_name: 'Fort Bend', city_name: city,
-    street_number: number, street_name: street, street_pre_directional_text: pre || null,
-    street_post_directional_text: post || null, street_suffix_type: abbr[0] + abbr.slice(1).toLowerCase(),
-    postal_code: zip, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
+    // The schema takes the S of "King's" for a direction. Postal spelling has no apostrophe.
+    street_number: number, street_name: street.replace(/'S\b/g, 'S'), street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null, street_suffix_type: abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null,
+    postal_code: zip || null, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
   }
 }
 
@@ -80,21 +91,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       building: 1 + Number($(td).closest('[id^=tblSegments]').attr('id').slice(11)) })
   })
   const mains = segments.filter(s => s.type === 'Main Area')
-  if (mains.length > 1 || $('.improvementTable').length > 1)
-    throw Error('Multiple CAD buildings need individual assessment')
-  const main = mains[0]
-  const state = tidy($('.improvementTable').first().text())
+  // Two buildings have two years. Facts of one building stay out of such a parcel.
+  const main = mains.length === 1 ? mains[0] : null
+  const codes = $('.improvementTable').toArray().map(table => /Market Value - ([A-Z]\d?[A-Z]?) - /.exec(tidy($(table).text()))?.[1])
   const town = /Townhome/i.test(main?.info.Class || '')
-  const single = /A1\s*-\s*Residential Single Family Houses/i.test(state)
-  if (!main && !single && !town && !/vacant|land only/i.test(field('GIPropertyType')))
-    throw Error('Insufficient evidence for CAD property type')
+  const single = mains.length < 2 && codes.includes('A1')
+  // CAD calls it land, or lists no improvement and no value for one.
+  const land = !mains.length && !single && (/vacant|land/i.test(field('GIPropertyType')) ||
+    (!codes.length && !numeric(field('VITotalImprovementMV'))))
+  if (!land && !situs.street_number) throw invalidSourceRecord;
   const prop = {
     parcel_identifier: id, property_legal_description_text: legal,
-    property_type: town ? 'Townhouse' : single ? 'SingleFamily' : main ? 'Building' : 'LandParcel',
+    property_type: town ? 'Townhouse' : single ? 'SingleFamily' : land ? 'LandParcel'
+      : codes.length === 1 && codes[0] === 'A2' ? 'ManufacturedHome'
+      : codes.includes('A3') && situs.unit_identifier ? 'Unit' : 'Building',
     property_structure_built_year: main?.year || null,
     subdivision: /,\s*BLOCK\b/i.test(legal) ? legal.split(/,\s*BLOCK\b/i)[0] : null,
   }
-  if (main) prop.build_status = 'Improved'
+  if (mains.length) prop.build_status = 'Improved'
   if (single || town || /Residential/.test(field('GIPropertyType'))) prop.property_usage_type = 'Residential'
   if (town) prop.structure_form = 'TownhouseRowhouse'
   await entity('property', prop)
@@ -106,20 +120,23 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('property_has_file', 'property', 'file')
   // The instrument column also contains plat slides. Do not create sales from
   // those or from rows lacking a transfer date and any reported sale price.
-  const transfers = []
-  const instruments = new Set()
+  const found = []
+  const dates = new Map()
   for (const [date, seller, buyer, instrument, volumePage] of rows('tblSalesHistoryData')) {
     if (!date || date === '-' || /^slide\b/i.test(instrument)) continue
     const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date)
     if (!parts) throw Error('Unexpected CAD deed date')
     const iso = parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0')
     if (new Date(iso).toISOString().slice(0, 10) !== iso) throw invalidSourceRecord;
-    if (instrument && instrument !== '-') {
-      if (instruments.has(instrument)) throw invalidSourceRecord;
-      instruments.add(instrument)
-    }
-    transfers.push({ iso, seller, buyer, instrument, volumePage })
+    // CAD repeats a deed for each further party. "Unknown" and "Death Index" are not deed numbers.
+    const number = /\d/.test(instrument) ? instrument : null
+    if (number) dates.set(number, (dates.get(number) || new Set()).add(iso))
+    const same = number && found.find(t => t.number === number && t.iso === iso)
+    if (same) same.parties.push(buyer, seller)
+    else found.push({ iso, number, volumePage, parties: [buyer, seller] })
   }
+  // One deed cannot have two dates. CAD does not say which one is right.
+  const transfers = found.filter(t => !(dates.get(t.number)?.size > 1))
   transfers.sort((a, b) => b.iso.localeCompare(a.iso))
   const parties = new Map()
   const title = word => word.toLowerCase().replace(/(^|[ '-])[a-z]/g, s => s.toUpperCase())
@@ -154,7 +171,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const sale = await entity('sales_history', { ownership_transfer_date: row.iso }, 'sales_history_' + (i + 1))
     await link('property_has_sales_history', 'property', sale)
     const deed = {}
-    if (row.instrument && row.instrument !== '-') deed.instrument_number = row.instrument
+    if (row.number) deed.instrument_number = row.number
     if (/^\d+\/\d+$/.test(row.volumePage)) [deed.volume, deed.page] = row.volumePage.split('/')
     if (Object.keys(deed).length) {
       const key = await entity('deed', deed, 'deed_' + (i + 1))
@@ -162,7 +179,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       await link('deed_has_file', key, 'file')
     }
     // Lexicon relationships do not encode grantor vs grantee.
-    for (const party of new Set([...await identify(row.buyer), ...await identify(row.seller)]))
+    const ids = []
+    for (const party of row.parties) ids.push(...await identify(party))
+    for (const party of new Set(ids))
       await link('sales_history_has_' + party.split('_')[0], sale, party)
   }
   // Roll values are assessments. There are no levy or payment amounts here.
@@ -234,8 +253,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       await link('tax_jurisdiction_has_tax_exemption', jurisdiction, relief)
     }
   }
-  if (!main?.area || !main.year || !single) throw invalidSourceRecord;
   await entity('parcel', { parcel_identifier: id })
+  await link('property_has_parcel', 'property', 'parcel')
 
   // CAD records construction segments. "No Value Opening" represents a
   // void, not a floor. Never include garage/porch area in the main area.
@@ -249,6 +268,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     layouts.push(await entity('layout', data, 'layout_' + n))
   }
   const types = {
+    'Main Area, 1 1/2 Story': 'Living Area', 'Main Area, 2 1/2 Story': 'Living Area',
     'Main Area': 'First Floor', 'Main Area 2nd Story': 'Second Floor', 'Additional MA': 'Living Area',
     'Main Area 3rd Story': 'Third Floor', 'Open Porch': 'Open Porch',
     'Patio concrete slab': 'Patio', 'Carport': 'Carport', 'Attached Carport RMS': 'Attached Carport',
@@ -257,54 +277,55 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const header = cells($('.improvementTable').first().find('tr').last()[0])
   const total = numeric(header[4]?.split(' ')[0])
   const mainParts = segments.filter(s => /^(?:Main Area|Additional MA)/.test(s.type))
-  if (!total || mainParts.some(s => !s.area) || mainParts.reduce((sum, s) => sum + s.area, 0) !== total)
-    throw invalidSourceRecord;
-  await layout('Building', main.building, total, main.year, true, false)
-  for (const s of segments) {
-    const type = types[s.type]
-    if (s.type === 'No Value Opening') continue
-    // Layout requires a boolean finish status. A garage, storage room or
-    // enclosed porch can be finished or unfinished. CAD gives no such flag.
-    if (['Attached Garage', 'Detached Garage', 'Residential Storage', 'Enclosed Porch'].includes(s.type)) continue
-    if (!type || !s.year || !s.area) {
-      // Living area must be complete. Other segments (pools, spas, storage, generators, wells...) are
-      // omitted when CAD doesn't say enough: a spa's "area" is a count, a pool may be indoors, and
-      // some have no year or size. The living area was reconciled with CAD's own total above.
-      if (mainParts.includes(s)) throw invalidSourceRecord;
-      continue
+  // Rooms and floors are published for one house that adds up to CAD's own total. Otherwise leave them out.
+  const detailed = codes.length === 1 && ['A1', 'A2'].includes(codes[0]) && main?.year && total &&
+    mainParts.every(s => s.area && s.year && types[s.type]) && mainParts.reduce((sum, s) => sum + s.area, 0) === total
+  if (detailed) {
+    await layout('Building', main.building, total, main.year, true, false)
+    for (const s of segments) {
+      const type = types[s.type]
+      if (s.type === 'No Value Opening') continue
+      // Layout requires a boolean finish status. A garage, storage room or
+      // enclosed porch can be finished or unfinished. CAD gives no such flag.
+      if (['Attached Garage', 'Detached Garage', 'Residential Storage', 'Enclosed Porch'].includes(s.type)) continue
+      if (!type || !s.year || !s.area) {
+        // Living area must be complete. Other segments (pools, spas, storage, generators, wells...) are
+        // omitted when CAD doesn't say enough: a spa's "area" is a count, a pool may be indoors, and
+        // some have no year or size. The living area was reconciled with CAD's own total above.
+        continue
+      }
+      const exterior = /Porch|Patio|Carport|Deck/.test(type)
+      await layout(type, s.building, s.area, s.year, !exterior, exterior)
+      const baths = (s.info.Baths || '').split(',').map(x => numeric(x.trim()))
+      const rooms = ['Bedroom', 'Full Bathroom', 'Half Bathroom / Powder Room', 'Three-Quarter Bathroom']
+      for (const [index, count] of [numeric(s.info.Bedrooms), ...baths].entries()) {
+        if (!Number.isInteger(count) || count < 1 || count > 100) continue
+        for (let n = 0; n < count; n++) await layout(rooms[index], s.building, null, null, true, false)
+      }
     }
-    const exterior = /Porch|Patio|Carport|Deck/.test(type)
-    await layout(type, s.building, s.area, s.year, !exterior, exterior)
-    const baths = (s.info.Baths || '').split(',').map(x => numeric(x.trim()))
-    const rooms = ['Bedroom', 'Full Bathroom', 'Half Bathroom / Powder Room', 'Three-Quarter Bathroom']
-    for (const [index, count] of [numeric(s.info.Bedrooms), ...baths].entries()) {
-      if (!Number.isInteger(count) || count < 1 || count > 100) continue
-      for (let n = 0; n < count; n++) await layout(rooms[index], s.building, null, null, true, false)
+    const structure = { ...blanks('architectural_style_type attachment_type exterior_wall_material_primary exterior_wall_material_secondary exterior_wall_condition exterior_wall_insulation_type flooring_material_primary flooring_material_secondary subfloor_material flooring_condition interior_wall_structure_material interior_wall_surface_material_primary interior_wall_surface_material_secondary interior_wall_finish_primary interior_wall_finish_secondary interior_wall_condition roof_covering_material roof_underlayment_type roof_structure_material roof_design_type roof_condition roof_age_years gutters_material gutters_condition roof_material_type foundation_type foundation_material foundation_waterproofing foundation_condition ceiling_structure_material ceiling_surface_material ceiling_insulation_type ceiling_height_average ceiling_condition exterior_door_material interior_door_material window_frame_material window_glazing_type window_operation_type window_screen_material primary_framing_material secondary_framing_material structural_damage_indicators'), finished_base_area: main.area }
+    const stories = main.info.Class?.match(/(\d+(?:\.\d+)?) Story/i)?.[1]
+    if (stories) structure.number_of_stories = Number(stories)
+    if (main.info.Foundation === 'CS (Concrete Slab)') structure.foundation_type = 'Slab on Grade'
+    if (main.info['Ext. Finish'] === 'BV') structure.exterior_wall_material_primary = 'Brick'
+    const upper = segments.filter(s => s.building === main.building && /^Main Area(?: [23]|,)/.test(s.type))
+    if (upper.length && upper.every(s => s.area)) structure.finished_upper_story_area = upper.reduce((n, s) => n + s.area, 0)
+    await entity('structure', structure)
+    const central = main.info['Heat and AC'] === 'CHA'
+    if (central) await entity('utility', {
+      ...blanks('cooling_system_type heating_system_type public_utility_type sewer_type water_source_type plumbing_system_type plumbing_system_type_other_description electrical_panel_capacity electrical_wiring_type hvac_condensing_unit_present electrical_wiring_type_other_description solar_panel_type solar_panel_type_other_description smart_home_features smart_home_features_other_description hvac_unit_condition hvac_unit_issues'), heating_system_type: 'Central', cooling_system_type: 'CentralAir',
+    })
+    await link('property_has_structure', 'property', 'structure')
+    if (central) await link('property_has_utility', 'property', 'utility')
+    for (const name of layouts) {
+      await link('property_has_layout', 'property', name)
+      if (name !== layouts[0]) await link('layout_has_layout', layouts[0], name)
     }
+    await link('layout_has_structure', layouts[0], 'structure')
+    if (central) await link('layout_has_utility', layouts[0], 'utility')
   }
-  const structure = { ...blanks('architectural_style_type attachment_type exterior_wall_material_primary exterior_wall_material_secondary exterior_wall_condition exterior_wall_insulation_type flooring_material_primary flooring_material_secondary subfloor_material flooring_condition interior_wall_structure_material interior_wall_surface_material_primary interior_wall_surface_material_secondary interior_wall_finish_primary interior_wall_finish_secondary interior_wall_condition roof_covering_material roof_underlayment_type roof_structure_material roof_design_type roof_condition roof_age_years gutters_material gutters_condition roof_material_type foundation_type foundation_material foundation_waterproofing foundation_condition ceiling_structure_material ceiling_surface_material ceiling_insulation_type ceiling_height_average ceiling_condition exterior_door_material interior_door_material window_frame_material window_glazing_type window_operation_type window_screen_material primary_framing_material secondary_framing_material structural_damage_indicators'), finished_base_area: main.area }
-  const stories = main.info.Class?.match(/(\d+(?:\.\d+)?) Story/i)?.[1]
-  if (stories) structure.number_of_stories = Number(stories)
-  if (main.info.Foundation === 'CS (Concrete Slab)') structure.foundation_type = 'Slab on Grade'
-  if (main.info['Ext. Finish'] === 'BV') structure.exterior_wall_material_primary = 'Brick'
-  const upper = segments.filter(s => s.building === main.building && /^Main Area [23]/.test(s.type))
-  if (upper.length && upper.every(s => s.area)) structure.finished_upper_story_area = upper.reduce((n, s) => n + s.area, 0)
-  await entity('structure', structure)
-  const central = main.info['Heat and AC'] === 'CHA'
-  if (central) await entity('utility', {
-    ...blanks('cooling_system_type heating_system_type public_utility_type sewer_type water_source_type plumbing_system_type plumbing_system_type_other_description electrical_panel_capacity electrical_wiring_type hvac_condensing_unit_present electrical_wiring_type_other_description solar_panel_type solar_panel_type_other_description smart_home_features smart_home_features_other_description hvac_unit_condition hvac_unit_issues'), heating_system_type: 'Central', cooling_system_type: 'CentralAir',
-  })
-  await link('property_has_parcel', 'property', 'parcel')
-  await link('property_has_structure', 'property', 'structure')
-  if (central) await link('property_has_utility', 'property', 'utility')
-  for (const name of layouts) {
-    await link('property_has_layout', 'property', name)
-    if (name !== layouts[0]) await link('layout_has_layout', layouts[0], name)
-  }
-  await link('layout_has_structure', layouts[0], 'structure')
-  if (central) await link('layout_has_utility', layouts[0], 'utility')
-  const land = rows('tblLandSegmentsData').find(r => r[0] === 'TOTALS')?.[6]
-  const size = land?.match(/^([\d,]+) Sq\. ft \/ ([\d.]+) acres$/i)
+  const landTotal = rows('tblLandSegmentsData').find(r => r[0] === 'TOTALS')?.[6]
+  const size = landTotal?.match(/^([\d,]+) Sq\. ft \/ ([\d.]+) acres$/i)
   if (size) {
     const acres = numeric(size[2])
     await entity('lot', {
