@@ -14,7 +14,9 @@ async function acquireParcel({ input, tools }) {
     // Both desktop reports use a classic cross-reference table. Check its
     // byte offset before capturing the response or requesting another report.
     if (pdf.status !== 200 || pdf.type !== 'application/pdf') {
-      throw Error(kind + ' download unavailable, HTTP ' + pdf.status);
+      // Say what came instead: a refusal for pace and a missing card look alike.
+      const said = pdf.text().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
+      throw Error(kind + ' download unavailable, HTTP ' + pdf.status + ' ' + pdf.type + ': ' + said);
     }
     const body = pdf.body;
     const trailer = typeof body?.subarray === 'function' &&
