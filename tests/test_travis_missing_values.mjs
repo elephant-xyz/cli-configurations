@@ -60,6 +60,18 @@ for (const transform of ['county_roll', 'tax_roll']) {
     assert.deepEqual(await written({}), [10000, 20000, 30000, 30000])
     assert.deepEqual(await written({ market_value: '00000000029999' }), [null, 20000, 29999, 30000])
     assert.deepEqual(await written({ appraised_val: '', imprv_hstd_val: '' }), [null, null, 30000, null])
+    // Without one part of the land the sum is not known, and the market value alone does not prove it.
+    assert.deepEqual(await written({ land_non_hstd_val: '' }), [null, 20000, 30000, 30000])
+    // Every column has a fixed width. A shorter value is cut off.
+    assert.deepEqual(await written({ imprv_hstd_val: '20000', market_value: '30000' }), [null, null, null, 30000])
+  })
+  if (transform === 'county_roll') test('the acreage has four implied decimals, or is not known', async () => {
+    assert.equal((await roll(transform, {})).files.lot.lot_size_acre, 0.25)
+    for (const legal_acreage of ['1.2500', '2500', '']) {
+      const { files } = await roll(transform, { legal_acreage })
+      assert.ok(files.property)
+      assert.equal(files.lot, undefined)
+    }
   })
   test(transform + ': an at sign in a legal description is no email address', async () => {
     const legal = 'LOT 71 BLK F MAPLES PHS 1 @ OAK FALLS II THE'
@@ -102,6 +114,8 @@ test('permits: the address column counts, not the location typed by hand', async
     ['12 MAPLE RD BLDG FINE_ARTS', undefined, '12|-|MAPLE|Rd|-|BLDG FINE_ARTS'],
     ['12 MAPLE HWY NB UNIT 0', undefined, '12|-|MAPLE HWY NB|-|-|-'],
     ['MAPLE RD', undefined, '-|-|MAPLE|Rd|-|-'],
+    ['100 1/2 MAPLE DR', undefined, '100 1/2|-|MAPLE|Dr|-|-'],
+    ['100 7/8 MAPLE DR UNIT 2', '100 7/8 MAPLE DRIVE UNIT 2', '100 7/8|-|MAPLE|Dr|-|2'],
   ]) {
     const { files, reason } = await permit(address, location)
     assert.ok(files, address + ': ' + reason)

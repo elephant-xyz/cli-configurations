@@ -168,7 +168,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const line = clean(p.original_address1)
   const none = (value) => (/^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/.test(value ?? '') ? undefined : value)
   const [, number = null, name = line, ...parts] =
-    /^(\d+[A-Z]?(?: 1\/2)?) (.+?)(?: BLDG (.+?)(?: UNIT (.+))?|\s+(?:APT |UNIT |STE |SUITE |#\s*)(.+))?$/.exec(line) ?? []
+    /^(\d+[A-Z]?(?: \d+\/\d+)?) (.+?)(?: BLDG (.+?)(?: UNIT (.+))?|\s+(?:APT |UNIT |STE |SUITE |#\s*)(.+))?$/.exec(line) ?? []
   const [bldg, bldgUnit, plain] = parts.map(none)
   // permit_location is typed by hand, sometimes behind a note, and can be misspelled or name a neighbour. The address
   // column counts. When the location names another unit, the unit is unclear and is left out.

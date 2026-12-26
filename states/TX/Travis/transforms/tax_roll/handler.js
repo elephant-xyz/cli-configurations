@@ -136,13 +136,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   else if (row.situs_unit.length === 5 && (number == null || ![units.join(), units + '-' + buildings].map(plain).includes(plain(unit)))) unit = whole?.startsWith(unit) ? whole : null
   const situs = address(number, line, row.situs_city || null, row.situs_zip || null, 'Travis', unit)
   if (situs.street_name) situs.street_post_directional_text = turn
-  const amount = (value) => (/^\d+$/.test(value) ? Number(value) : null)
+  // Every column has a fixed width. Another width is a value that cannot be read.
+  const amount = (value, width = 15) => (value.length === width && /^\d+$/.test(value) ? Number(value) : null)
   const sum = (one, other) => (one == null || other == null ? null : one + other)
   const building = sum(amount(row.imprv_hstd_val), amount(row.imprv_non_hstd_val))
-  const market = amount(row.market_value)
+  const market = amount(row.market_value, 14)
   // Land under a farm or timber valuation is in the market value only, not in the two land columns.
   const listed = sum(amount(row.land_hstd_val), amount(row.land_non_hstd_val))
-  const land = market != null && building != null && market - building >= listed ? market - building : null
+  const land = market != null && building != null && listed != null && market - building >= listed ? market - building : null
   const { subdivision, ...position } = legalLot(legal, row.tract_or_lot, row.block)
   const property = {
     parcel_identifier: id,
