@@ -3,6 +3,9 @@ sources:
   forsythproperty:
     mode: direct
     host: forsythproperty.assurancegov.com
+  forsythsearch:
+    mode: direct
+    host: forsythproperty.assurancegov.com
   resolution:
     mode: list
     host: resolution.forsythco.com
@@ -13,6 +16,10 @@ datasets:
   forsythproperty:
     sources:
     - forsythproperty
+  forsythsearch:
+    sources:
+    - forsythsearch
+    assemble: forsythsearch
   resolution:
     sources:
     - resolution
@@ -24,6 +31,10 @@ transforms:
     dataset: forsythproperty
   tax_forsythproperty:
     dataset: forsythproperty
+  county_forsythsearch:
+    dataset: forsythsearch
+  tax_forsythsearch:
+    dataset: forsythsearch
   mortgage_resolution:
     dataset: resolution
   property_improvement_css:
@@ -31,8 +42,10 @@ transforms:
 publications:
   County:
   - county_forsythproperty
+  - county_forsythsearch
   Tax:
   - tax_forsythproperty
+  - tax_forsythsearch
   Mortgage:
   - mortgage_resolution
   Property Improvement:
@@ -44,3 +57,11 @@ publication_identities:
   - parcel_identifier
   Mortgage:
   - loan_identifier
+publication_priority:
+  # The Summary page of a parcel has the legal text, the values and every tax year.
+  County:
+  - {transform: county_forsythproperty, hosts: [forsythproperty.assurancegov.com], path: /Property/Summary}
+  - {transform: county_forsythsearch, hosts: [forsythproperty.assurancegov.com], path: /Property/Search}
+  Tax:
+  - {transform: tax_forsythproperty, hosts: [forsythproperty.assurancegov.com], path: /Property/Summary}
+  - {transform: tax_forsythsearch, hosts: [forsythproperty.assurancegov.com], path: /Property/Search}

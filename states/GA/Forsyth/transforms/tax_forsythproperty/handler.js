@@ -404,6 +404,9 @@ export async function handler(context) {
       new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
     return context.reject('INVALID_CAPTURE_METADATA')
   }
+  // The publication priority knows this source by its Summary page alone. One record with another request
+  // would stop the publication of the whole group.
+  if (archive.captures.some((c) => c.name !== 'summary')) return context.reject('UNRANKED_REQUEST')
   const input = context.input
 
   // Validate the complete record before any host writes. Host failures propagate.

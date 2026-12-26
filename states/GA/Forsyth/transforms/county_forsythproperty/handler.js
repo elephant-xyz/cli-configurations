@@ -102,6 +102,9 @@ function newestBill(html, $, { pcliID, pan }) {
 export async function handler(ctx) {
   const captures = ctx.input?.captures?.captures
   if (!Array.isArray(captures)) return ctx.block('UNSUPPORTED_CAPTURE_FORMAT')
+  // The publication priority knows this source by its Summary page alone. One record with another request
+  // would stop the publication of the whole group.
+  if (captures.some((c) => c.name !== 'summary')) return ctx.reject('UNRANKED_REQUEST')
   const requests = new Map(captures.map((c) => [c.name, c.request]))
   const history = requests.get('history')
   const summary = requests.get('summary')
