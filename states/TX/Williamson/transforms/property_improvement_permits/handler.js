@@ -7,12 +7,14 @@ function parseStreet(line, city, zip, plus = null) {
   if (!/^[A-Z][A-Z '-]*$/.test(upper(city)) || !/^(?!00000|99999)\d{5}$/.test(zip) ||
       /\b(?:UNKNOWN|NONE|UNASSIGNED|NO ADDRESS|NO SITUS|NOT ASSIGNED|UNAVAILABLE|TBD|NULL|VACANT|UNNAMED|REDACTED|NOT AVAILABLE|UNDETERMINED|UNDEVELOPED|PLACEHOLDER|P\.?O\.? BOX|N\/A)\b/i.test(line + ' ' + city))
     throw Error('Missing or placeholder address')
-  // The lexicon reads a lone W, and the S of "Haley's", as a direction. It refuses such names as printed.
+  // The lexicon reads the S of "Haley's" as a direction. The bulk transforms print no apostrophe either.
+  // The district prints two streets in two ways: "RONALD W REAGAN" and "RONALD REAGAN", "A W GRIMES" and "AW GRIMES". The
+  // records published first have the short form, so the short form is the street's one name.
   // A duplex has two numbers ("1605/1607") or two units ("#A&B"): the numbers are a range, neither unit is its unit.
   const tokens = upper(line).replace(/'S\b/g, 'S')
     .replace(/^(\d+)\/(\d+) /, (all, a, b) => (Math.abs(a - b) < 100 ? Math.min(a, b) + '-' + Math.max(a, b) + ' ' : all))
     .replace(/ #[A-Z] ?[/&] ?[A-Z]$/, '')
-    .replace(/\bRONALD W REAGAN\b/, 'RONALD REAGAN').replace(/\bA W GRIMES\b/, 'AW GRIMES')
+    .replace(/\bU S\b/g, 'US').replace(/\bRONALD W REAGAN\b/, 'RONALD REAGAN').replace(/\bA W GRIMES\b/, 'AW GRIMES')
     .replace(/ #\s*(\w+)$/, ' UNIT $1').split(' ')
   const unit = /^(?:APT|UNIT|STE|#)$/.test(tokens[tokens.length - 2]) ? tokens.splice(-2)[1] : null
   // New subdivisions and land have a street but no number yet.
@@ -30,7 +32,9 @@ function parseStreet(line, city, zip, plus = null) {
   if (
     (number ? !/^[1-9]/.test(number) : !suffix && !street) ||
     (unit && !/^[A-Z0-9 -]+$/.test(unit)) || !tokens.length || !/[A-Z]/.test(name) ||
-    name !== 'ABOVE AND BEYOND' && tokens.some((t) => direction.test(t) || /^(?:APT|UNIT|STE|SUITE|BLDG|LOT|AND)$|[#;,/&]/.test(t))
+    // Initials are part of a name ("ROBERT E LEE"). Any other lone direction leaves the name unclear ("1713 A S MAYS ST").
+    !/^[A-Z]{3,} [NSEW] [A-Z]{3,}$/.test(name) && /\b(?:E|N|NE|NW|S|SE|SW|W)\b/.test(name) ||
+    name !== 'ABOVE AND BEYOND' && tokens.some((t) => /^(?:APT|UNIT|STE|SUITE|BLDG|LOT|AND)$|[#;,/&]/.test(t))
   )
     throw Error('Ambiguous street or unit')
   return {
@@ -75,6 +79,22 @@ function permitType(r) {
   return { improvement_type, improvement_action }
 }
 
+// The unit that a description states like an address: "UNIT/STE# 220 //", "FREEBIRDS - STE 115 - SIGN", "BLDG 3, STE 500".
+// A sentence ("SECONDARY OWNERS SUITE 2 BEDROOMS", "COMBINES SUITE 120 AND 130") and a part of a subdivision
+// ("QUAIL MEADOW UNIT 1") name no unit of the address. A building that is named goes with the unit, or neither is published.
+function describedUnit(description, units, building) {
+  const [unit] = units
+  const alone = building ? 'BLDG ' + building : null
+  const stated = new RegExp(String.raw`(?:^|[-/,.:()#\\]|\b(?:BLDG|BUILDING)[., ]*#?[A-Z0-9-]+,?) *(?:UNIT ?[-/] ?)?(?:UNIT|SUITE|STE|APT)\s*#?\s*${unit}(?! ?(?:&|AND\b|THRU\b|,? ?#?\d))`)
+  if (units.size !== 1 || !/^[A-Z]{0,2}-?\d{1,5}(?:-?[A-Z])?$/.test(unit) || !stated.test(description) ||
+      /\b(?:UNIT|SUITE|STE|APT)(?: ?# ?| )[A-Z]\b(?!-)/.test(description)) return alone
+  const buildings = new Set([...description.matchAll(/\b(?:BLDG|BUILDING)(?![A-Z])[., ]*#? ?([A-Z]|[A-Z]?-?\d{1,3}[A-Z]?)\b(?!,?\d| ?(?:SQ|SF|STORY|UNITS|X)\b)/g)].map(m => m[1]))
+  if (building) buildings.add(building)
+  // "UNIT 17 // ROWHOUSE BLDG 17" is a whole building.
+  if (buildings.size > 1 || buildings.has(unit)) return null
+  return [...[...buildings].map(b => 'BLDG ' + b), unit].join(' UNIT ')
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
@@ -109,9 +129,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (building && !building.includes('-')) address.unit_identifier = ['BLDG', building, inner && 'UNIT ' + inner].filter(Boolean).join(' ')
   // The address of a shopping centre or a rental community seldom has the unit. The description names it. When it
   // names several, or another one than the address, the unit is left out and the permit is kept.
-  const units = new Set([...upper(r.permitdesc).matchAll(/\b(?:UNIT|SUITE|STE|APT)\s*#?\s*((?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*)\b(?! ?(?:TON|BTU|SEER|KW|SQ|X)\b)/g)].map(m => m[1]))
+  const description = upper(r.permitdesc)
+  const units = new Set([...description.matchAll(/\b(?:UNIT|SUITE|STE|APT)\s*#?\s*((?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*)\b(?! ?(?:TON|BTU|SEER|KW|SQ|X|BED|BATH|ROOM|METER|STOR)(?:S|ROOMS?|IES|Y)?\b)/g)].map(m => m[1]))
   const own = inner || (building ? null : address.unit_identifier)
-  if (units.size === 1 && !own) address.unit_identifier = [address.unit_identifier, ...units].filter(Boolean).join(' UNIT ')
+  if (units.size && !own) address.unit_identifier = describedUnit(description, units, building?.includes('-') ? null : building)
   else if (units.size && (units.size > 1 || !units.has(own))) address.unit_identifier = null
   const link = (type, from, to) => writeRelationship({ type, name: from + '_has_' + to, from, to })
   const source = 'source_http_request_permit'

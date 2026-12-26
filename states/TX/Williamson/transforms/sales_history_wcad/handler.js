@@ -42,7 +42,7 @@ const SUFFIX_FORMS = {
 const SUFFIX = new Map();
 for (const [standard, forms] of Object.entries(SUFFIX_FORMS))
   for (const form of forms.split(' ')) SUFFIX.set(form, standard);
-const UNIT_DESIGNATOR = /^(APT|APARTMENT|UNIT|STE|SUITE|#|LOT|LT|TRLR|BLDG|RM|ROOM|SPC|SPACE|FL|FLOOR|PH|DEPT)$/;
+const UNIT_DESIGNATOR = /^(APT|APARTMENT|UNIT|STE|SUITE|#|LOT|LT|TRLR|BLDG|HNGR|RM|ROOM|SPC|SPACE|FL|FLOOR|PH|DEPT)$/;
 const UNIT_VALUE = /^[A-Z0-9]+(?:[- ][A-Z0-9]+)*$/;
 const TRAILING_UNIT = /^(?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*$|^[A-Z]$/;
 const HOUSE = /^(\d+[A-Z]?|\d+-\d+[A-Z]?|\d+-[A-Z]|[A-Z]?\d+)$/;
@@ -50,10 +50,11 @@ const PLACEHOLDER = /\b(?:UNKNOWN|UNASSIGNED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO A
 
 // A designator that names something other than a unit stays in front of its value ("BLDG 4").
 function unitText(designator, value) {
-  return /^(BLDG|LOT|LT|SPC|SPACE|TRLR|RM|ROOM|FL|FLOOR|DEPT)$/.test(designator ?? '') ? designator + ' ' + value : value;
+  return /^(BLDG|HNGR|LOT|LT|SPC|SPACE|TRLR|RM|ROOM|FL|FLOOR|DEPT)$/.test(designator ?? '') ? designator + ' ' + value : value;
 }
 
-// Two roads whose signs carry initials. The lexicon reads a lone W as a direction and refuses the name.
+// The district prints two streets in two ways: "RONALD W REAGAN" and "RONALD REAGAN", "A W GRIMES" and "AW GRIMES". The
+// records published first have the short form, so the short form is the street's one name.
 const spellInitials = (text) => text.replace(/\bRONALD W REAGAN\b/, 'RONALD REAGAN').replace(/\bA W GRIMES\b/, 'AW GRIMES');
 const CUT_SUFFIX = { CI: 'CIR', LA: 'LN', LP: 'LOOP', VIL: 'VLG' };
 
@@ -80,7 +81,7 @@ function parseSitus(text, { numberless = false } = {}) {
       PLACEHOLDER.test(parts[0])) return null;
   let unit = null;
   if (parts.length === 4) {
-    const segment = /^(?:([A-Z]+) )?#? ?([A-Z0-9]+(?:-[A-Z0-9]+)*(?: UNIT [A-Z0-9]+)?)$/.exec(parts[1]);
+    const segment = /^(?:([A-Z]+) )?#{0,2} ?([A-Z0-9]+(?:-[A-Z0-9]+)*(?: UNIT [A-Z0-9]+)?)$/.exec(parts[1]);
     if (!segment || (segment[1] && !UNIT_DESIGNATOR.test(segment[1]))) return null;
     unit = unitText(segment[1], segment[2]);
   }
@@ -102,7 +103,8 @@ function parseSitus(text, { numberless = false } = {}) {
     tokens = tokens.slice(0, i);
     break;
   }
-  if (!tokens.length) return null;
+  // "TAYLOR AIRPORT, HNGR #D-10" has no street.
+  if (!tokens.length || (number == null && /^HNGR/.test(unit))) return null;
   const isSuffix = (i) => SUFFIX.has(tokens[i]);
   // "WINDY PARK CI": the suffix is cut to two or three letters.
   const end = tokens.length - 1;
@@ -133,8 +135,9 @@ function parseSitus(text, { numberless = false } = {}) {
   }
   const name = nameTokens.join(' ');
   if (!name || !/[A-Z]/.test(name) || (unit != null && !UNIT_VALUE.test(unit))) return null;
-  // The lexicon rejects a street name that still carries a stand-alone direction ("RONALD W REAGAN").
-  if (/\b(E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
+  // Initials are part of a name ("ROBERT E LEE"). Any other lone direction leaves the name unclear
+  // ("243 FM N BURNET"), and the lexicon rejects one at an end.
+  if (!/^[A-Z]{3,} [NSEW] [A-Z]{3,}$/.test(name) && /\b(?:E|N|NE|NW|S|SE|SW|W)\b/.test(name)) return null;
   return {
     street_number: number,
     street_pre_directional_text: pre,
