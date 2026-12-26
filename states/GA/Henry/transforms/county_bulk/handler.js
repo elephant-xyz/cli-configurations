@@ -46,6 +46,9 @@ const severalOwners = /\b(?:LLC|INC|CORP|CORPORATION|LP|LLP|LLLP|LTD|TRUST)\b\.?
 async function parties(writeJson, link, cite, owner) {
   if (severalOwners.test(owner)) return
   const isOrg = /\b(LLC|INC|CORP|LP|LLP|LLLP|LTD|TRUST|BANK|COMPANY|CHURCH|AUTHORITY)\b/i
+  // A list that is cut off, or a person ("SMITH JOHN A") together with a company.
+  const [first] = owner.split('&')
+  if (isOrg.test(owner) && (/&\s*$/.test(owner) || (/^[A-Z]{2,} [A-Z]{2,} [A-Z] $/i.test(first) && !notPerson.test(first)))) return
   const names = isOrg.test(owner) || notPerson.test(owner) ? [owner] : owner.split(/\s*&(?:\s+|$)/)
   const surnames = names.map(n => clean(n).split(' ')[0].toUpperCase())
   for (let i = 0; i < names.length; i++) {
