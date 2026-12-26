@@ -273,6 +273,9 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       // tax class of the parcel: a farm or an exempt parcel can have a house with bedrooms.
       const area = Number(b.living_area?.replaceAll(',', ''));
       const home = (b.DIGCLASS === 'R' || Number(b.bedrooms) > 0) && Number.isSafeInteger(area) && area > 0;
+      // A layout must say that it is finished. The source says so for no building, so only a
+      // living area gets one. Every building stays in number_of_buildings.
+      if (!home) continue;
       function space(space_type, n) {
         return {
           flooring_material_type: null,
@@ -309,7 +312,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
           is_exterior: false,
         };
       }
-      const layout = { ...space('Building', i + 1), livable_area_sq_ft: home ? area : null };
+      const layout = { ...space('Building', i + 1), livable_area_sq_ft: area };
       if (/^(?:1[6789]|20)\d\d$/.test(b.year_built)) layout.built_year = Number(b.year_built);
       const building = await entity('layout', layout, '_building_' + i);
       await link('property_has_layout', 'property', building);
@@ -323,7 +326,6 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
             '_building_' + i,
           ),
         );
-      if (!home) continue;
       for (const [key, type] of [
         ['bedrooms', 'Bedroom'],
         ['baths', 'Full Bathroom'],
