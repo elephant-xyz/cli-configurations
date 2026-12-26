@@ -4,21 +4,23 @@ const tidy = (s) =>
     .replace(/\s+/g, ' ')
     .trim()
 const upper = (s) => tidy(s).toUpperCase()
+const isSuffix = (s) =>
+  /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(s)
+// A street that is not known is null.
 function street(line) {
-  const tokens = upper(line).replace(/\./g, '').split(' ')
-  const street_number = tokens.shift()
+  const tokens = upper(line).replace(/\./g, '').split(' ').filter(Boolean)
+  // Vacant land has a street but no number, or the number 0.
+  const printed = /^\d+(?:-?[A-Z]|-\d+)?$/.test(tokens[0]) ? tokens.shift() : null
+  const street_number = /^0*$/.test(printed ?? '') ? null : printed
+  const name = tokens.join(' ')
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(street_number) ||
-    !tokens.length ||
-    !/[A-Z]/.test(tokens.join('')) ||
-    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(
-      upper(line),
-    ) ||
-    /\b(APT|STE|UNIT|SUITE)\b|#/.test(upper(line))
+    !/[A-Z]/.test(name) ||
+    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(name) ||
+    /\b(APT|STE|UNIT|SUITE)\b|#/.test(name)
   )
-    throw invalidSourceRecord;
+    return { street_number, street_name: null, street_pre_directional_text: null, street_post_directional_text: null, street_suffix_type: null }
   const dir = (s) => /^(N|S|E|W|NE|NW|SE|SW)$/.test(s)
-  const post = dir(tokens[tokens.length - 1]) ? tokens.pop() : null
+  const post = tokens.length > 1 && dir(tokens[tokens.length - 1]) ? tokens.pop() : null
   const suffixes = {
     STREET: 'ST',
     ROAD: 'RD',
@@ -37,16 +39,9 @@ function street(line) {
   }
   const last = tokens[tokens.length - 1]
   const suffix = suffixes[last] || last
-  const hasSuffix =
-    tokens.length > 1 &&
-    /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(
-      suffix,
-    )
+  const hasSuffix = tokens.length > 1 && isSuffix(suffix)
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  // A single letter inside a name with a street type is an initial.
-  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
-  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw Error('Ambiguous street direction')
   return {
     street_number,
     street_name: tokens.join(' '),
@@ -63,17 +58,13 @@ function date(s) {
   const raw = numeric
     ? numeric[3] + '-' + numeric[1].padStart(2, '0') + '-' + numeric[2].padStart(2, '0')
     : v
-  if (!/^\d{4}-\d\d-\d\d$/.test(raw) || new Date(raw).toISOString().slice(0, 10) !== raw)
-    throw invalidSourceRecord;
-  return raw
+  const day = new Date(raw + 'T00:00:00Z')
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === raw ? raw : null
 }
 
 function number(value) {
   const text = tidy(value).replace(/[$,]/g, '')
-  if (!text) return null
-  if (!/^-?\d*(?:\.\d+)?$/.test(text) || !Number.isFinite(Number(text)))
-    throw Error('Invalid county number')
-  return Number(text)
+  return /^-?(?:\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : null
 }
 
 const root = 'https://publicaccess.claytoncountyga.gov'
@@ -121,9 +112,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       String(q.mode) !== mode ||
       $('#hdMode').attr('value') !== upper(mode) ||
       line.length !== 1 ||
-      !current ||
       (id && id !== pin) ||
-      (site && site !== current) ||
       !/^\d{4}$/.test(y) ||
       $('#hdTaxYear').attr('value') !== y ||
       (prior || year || y) !== y ||
@@ -134,16 +123,11 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       primary = key
       year = y
     }
+    // An address that differs between the pages is not known.
+    site = id && site !== current ? '' : current
     id = pin
-    site = current
-    if (
-      !$('div[id^="datalet_div"]').length &&
-      !(
-        ['residential', 'oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
-        /-- No Data --/.test($('.holder').text())
-      )
-    )
-      throw invalidSourceRecord;
+    const empty = !$('div[id^="datalet_div"]').length
+    if (empty && !/-- No Data --/.test($('.holder').text())) throw invalidSourceRecord;
     const sections = {}
     $('div[id^="datalet_div"]').each((_, div) => {
       const key = $(div).attr('name')
@@ -214,7 +198,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
 }
 
 // CSVSales includes separate instruments even when dates and consideration coincide.
-async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit, link }) {
+async function transfers({ readCapture, req, fields, year, id, emit, link }) {
   const report = req('report'),
     download = req('transfers')
   const q = report.multiValueQueryString
@@ -233,39 +217,41 @@ async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit
     throw invalidSourceRecord;
   const lines = (await readCapture('transfers')).trim().split(/\r?\n/)
   if (
-    lines.shift() !== '"parid","sale_date","sale_price","sale_key","book","page","grantor","grantee"' ||
-    !lines.length
+    lines.shift() !== '"parid","sale_date","sale_price","sale_key","book","page","grantor","grantee"'
   )
     throw Error('Missing Sales CSV')
-  const seen = new Set()
-  const sales = lines
-    .map((line) => {
-      const parts = line.match(/"(?:[^"]|"")*"/g)
-      if (parts?.length !== 8 || parts.join(',') !== line) throw Error('Unrecognized transfer row')
-      const [pin, when, amount, key, book, page, grantor, grantee] = parts.map((s) =>
-        tidy(s.slice(1, -1).replace(/""/g, '"')),
-      )
-      const day = date(when.replace(/ 12:00:00 AM$/, ''))
-      const price = number(amount)
-      if (pin !== id || !day || !/^\d+$/.test(key) || seen.has(key) || price < 0)
-        throw invalidSourceRecord;
-      seen.add(key)
-      return { day, price, key, book, page, grantor, grantee }
-    })
-    .sort((a, b) => (a.day === b.day ? b.key.localeCompare(a.key) : b.day.localeCompare(a.day)))
-  const latest = fields('APPEAL_SALE_INFO')
+  const stated = []
+  for (const line of new Set(lines)) {
+    // Some names have quotes that the county does not double.
+    const quoted = line.match(/"(?:[^"]|"")*"/g)
+    const parts = quoted?.length === 8 && quoted.join(',') === line
+      ? quoted.map((s) => s.slice(1, -1).replace(/""/g, '"'))
+      : line.slice(1, -1).split('","')
+    if (parts.length !== 8) continue
+    const [pin, when, amount, key, book, page, grantor, grantee] = parts.map(tidy)
+    if (pin !== id) throw invalidSourceRecord;
+    const day = date(when.replace(/ 12:00:00 AM$/, ''))
+    if (!day || !/^\d+$/.test(key)) continue
+    stated.push({ day, price: number(amount) < 0 ? null : number(amount), key, book, page, grantor, grantee })
+  }
+  // Two different rows with one key do not say which is the sale.
+  const sales = stated.filter((s) => stated.every((o) => o === s || o.key !== s.key))
+  if (!sales.length) throw noSale
   // The portal may leave the summary blank even with dated CSV instruments,
   // and a parcel without a residential card has none.
-  // Keep ties ambiguous unless the supplied summary selects one instrument.
-  if (hasBuilding && !Object.prototype.hasOwnProperty.call(latest, 'Latest Sale Date')) throw invalidSourceRecord
+  const latest = fields('APPEAL_SALE_INFO')
+  const newest = sales.map((s) => s.day).sort().pop()
   const day = date(latest['Latest Sale Date'])
   const price = number(latest['Sale Price'])
-  const newest = sales[0].day
-  if (day && day !== newest) throw invalidSourceRecord
   const matches = sales.filter((s) => s.day === newest && (price === null || s.price === price))
-  if (matches.length !== 1) throw invalidSourceRecord
-  const latestIndex = sales.indexOf(matches[0])
-  if (latestIndex > 0) sales.unshift(...sales.splice(latestIndex, 1))
+  const summarized = day === newest && matches.length === 1 ? matches[0] : null
+  // The parcel has one latest sale. Of several instruments of one day it is the one
+  // the summary states, then the one with the highest price: the others are often nominal.
+  const chosen = (s) => day === newest && price !== null && s.price === price
+  sales.sort(
+    (a, b) =>
+      b.day.localeCompare(a.day) || chosen(b) - chosen(a) || (b.price ?? -1) - (a.price ?? -1) || b.key.localeCompare(a.key),
+  )
   await emit(
     'file',
     'file',
@@ -292,7 +278,7 @@ async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit
       name,
       facts,
       'transfers',
-      ...(i === 0 && day ? ['residential'] : []),
+      ...(s === summarized ? ['residential'] : []),
     )
     if (i === 0) await link('property_has_sales_history', 'property', name)
     if (i === 0) await link('sales_history_has_file', name, 'file')
@@ -302,19 +288,20 @@ async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit
 async function mapPreparedRecord(ctx) {
   const c = await cards(ctx)
   const home = c.fields('RESIDENTIAL')
-  if (c.hasBuilding && number(home.Year) !== c.year) throw invalidSourceRecord;
   // Only the first building's card is captured. It does not speak for the others.
-  const built = c.moreBuildings ? null : number(home['Year Built'])
+  const known = !c.moreBuildings && number(home.Year) === c.year
+  const built = known ? number(home['Year Built']) : null
   await c.property({
     // Without a residential card the parcel can be vacant, commercial or public.
     ...(c.hasBuilding ? { property_usage_type: 'Residential' } : {}),
     ...(built > 0 && built <= c.year ? { property_structure_built_year: built } : {}),
-    ...(!c.moreBuildings && home['% Complete'] === '100%' ? { build_status: 'Improved' } : {}),
+    ...(known && home['% Complete'] === '100%' ? { build_status: 'Improved' } : {}),
   })
   await transfers(c)
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
+const noSale = Symbol("noSale")
 
 
 async function transformReport(context) {
@@ -340,6 +327,7 @@ async function transformReport(context) {
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
     })
   } catch (error) {
+    if (error === noSale) return context.skip('NO_QUALIFYING_SALE')
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
     throw error
   }

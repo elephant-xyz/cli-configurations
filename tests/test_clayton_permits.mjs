@@ -5,7 +5,7 @@ import { runHandler } from './run_handler.mjs'
 
 const id = '00000000-0000-4000-8000-000000000001'
 const root = 'https://claytoncountyga-energovweb.tylerhost.net/apps/selfservice/api/energov/'
-const permit = (address, printed) => {
+const permit = (address, printed, more = {}, fees = {}) => {
   const capture = (route, Result) => ({
     request: { method: 'POST', url: root + route, json: { EntityId: id, ModuleId: 1 } },
     body: { Success: true, StatusCode: 200, TotalFound: 0, Result },
@@ -19,8 +19,9 @@ const permit = (address, printed) => {
         AddressType: 'Property Location', AddressProtected: false, IsDeleted: false, GeneralDelivery: false,
         City: 'JONESBORO', State: 'GA', PostalCode: '30236', AddressLine3: '', ...address,
       },
+      ...more,
     }),
-    fees: capture('entity/fees/search/summary', { TotalFee: 10, TotalPaidFee: 10, TotalUnpaidFee: 0 }),
+    fees: capture('entity/fees/search/summary', { TotalFee: 10, TotalPaidFee: 10, TotalUnpaidFee: 0, ...fees }),
     contacts: capture('entity/contacts/search/search', []),
     inspections: capture('entity/inspections/search/search', []),
   })
@@ -75,26 +76,42 @@ test('older permits have the whole street in the first field', async () => {
     assert.equal(await read({ AddressLine1: line, ...more }, printed), expected, line)
 })
 
-test('a line that contradicts the other fields is not used', async () => {
-  for (const [line, more, printed] of [
-    ['12 MAPLE DRIVE', { AddressLine2: 'OAK' }, '12 MAPLE DRIVE OAK'],
-    ['12 MAPLE DRIVE EAST', { PostDirection: 'WEST' }, '12 MAPLE DRIVE EAST WEST'],
-    ['12 MAPLE DRIVE', { PreDirection: 'NORTH' }, '12 MAPLE DRIVE NORTH'],
-    ['12 MAPLE RD APT 4', { UnitOrSuite: '5' }, '12 MAPLE RD APT 4 Unit/Suite: 5'],
-    ['12 MAPLE', { StreetType: 'RD' }, '12 MAPLE RD'],
-    ['12 MAPLE DRIVE', {}, '14 MAPLE DRIVE'],
-    ['12 DRIVE', { StreetType: 'APT' }, '12 DRIVE APT'],
-    ['MAPLE DRIVE', {}, 'MAPLE DRIVE'],
-    ['12 999', {}, '12 999'],
-    ['12 N', {}, '12 N'],
-    ['0 MAPLE', {}, '0 MAPLE'],
-    ['12 MAPLE RD #4', { UnitOrSuite: '5' }, '12 MAPLE RD #4 Unit/Suite: 5'],
-    ['12 MAPLE RD #4 REAR', {}, '12 MAPLE RD #4 REAR'],
-    ['12 MAPLE RD BLDG 300 #800', {}, '12 MAPLE RD BLDG 300 #800'],
-    ['12 MAPLE RD BUILDING 300 #800', {}, '12 MAPLE RD BUILDING 300 #800'],
-    ['12 MAPLE RD BLDG 300', { AddressLine3: 'BLDG 400' }, '12 MAPLE RD BLDG 300 BLDG 400'],
-    ['12 MAPLE RD', { UnitOrSuite: 'UNIT 4', AddressLine3: 'BLDG 300' }, '12 MAPLE RD Unit/Suite: UNIT 4 BLDG 300'],
-    ['12 MAPLE PLACE', { UnitOrSuite: '800', AddressLine3: 'REAR' }, '12 MAPLE PLACE Unit/Suite: 800 REAR'],
+test('what contradicts the other fields is left out', async () => {
+  for (const [line, more, printed, expected] of [
+    ['12 MAPLE DRIVE', { AddressLine2: 'OAK' }, '12 MAPLE DRIVE OAK', '12|-|-|-|-|-'],
+    ['12 MAPLE DRIVE EAST', { PostDirection: 'WEST' }, '12 MAPLE DRIVE EAST WEST', '12|-|MAPLE|Dr|-|-'],
+    ['12 MAPLE DRIVE', { PreDirection: 'NORTH' }, '12 MAPLE DRIVE NORTH', '12|N|MAPLE|Dr|-|-'],
+    ['12 MAPLE RD APT 4', { UnitOrSuite: '5' }, '12 MAPLE RD APT 4 Unit/Suite: 5', '12|-|MAPLE|Rd|-|-'],
+    ['12 MAPLE', { StreetType: 'RD' }, '12 MAPLE RD', '12|-|MAPLE|Rd|-|-'],
+    ['12 MAPLE DRIVE', {}, '14 MAPLE DRIVE', '-|-|-|-|-|-'],
+    ['12 DRIVE', { StreetType: 'APT' }, '12 DRIVE APT', '12|-|DRIVE|-|-|-'],
+    ['MAPLE DRIVE', {}, 'MAPLE DRIVE', '-|-|MAPLE|Dr|-|-'],
+    ['12 999', {}, '12 999', '12|-|-|-|-|-'],
+    ['12 MAPLE PKWY 100', {}, '12 MAPLE PKWY 100', '12|-|MAPLE|Pkwy|-|-'],
+    ['12 HIGHWAY 100', {}, '12 HIGHWAY 100', '12|-|HIGHWAY 100|-|-|-'],
+    ['12 N', {}, '12 N', '12|-|N|-|-|-'],
+    ['0 MAPLE', {}, '0 MAPLE', '-|-|MAPLE|-|-|-'],
+    ['12 MAPLE RD #4', { UnitOrSuite: '5' }, '12 MAPLE RD #4 Unit/Suite: 5', '12|-|MAPLE|Rd|-|-'],
+    ['12 MAPLE RD #4 REAR', {}, '12 MAPLE RD #4 REAR', '12|-|MAPLE|Rd|-|4 REAR'],
+    ['12 MAPLE RD BLDG 300 #800', {}, '12 MAPLE RD BLDG 300 #800', '12|-|MAPLE|Rd|-|BLDG 300 #800'],
+    ['12 MAPLE RD BUILDING 300 #800', {}, '12 MAPLE RD BUILDING 300 #800', '12|-|MAPLE|Rd|-|BUILDING 300 #800'],
+    ['12 MAPLE RD BLDG 300', { AddressLine3: 'BLDG 400' }, '12 MAPLE RD BLDG 300 BLDG 400', '12|-|MAPLE|Rd|-|-'],
+    ['12 MAPLE RD', { UnitOrSuite: 'UNIT 4', AddressLine3: 'BLDG 300' }, '12 MAPLE RD Unit/Suite: UNIT 4 BLDG 300', '12|-|MAPLE|Rd|-|BLDG 300 UNIT 4'],
+    ['12 MAPLE PLACE', { UnitOrSuite: '800', AddressLine3: 'REAR' }, '12 MAPLE PLACE Unit/Suite: 800 REAR', '12|-|MAPLE|Pl|-|800'],
   ])
-    assert.equal(await read({ AddressLine1: line, ...more }, printed), 'INVALID_SOURCE_EVIDENCE', line)
+    assert.equal(await read({ AddressLine1: line, ...more }, printed), expected, line)
+})
+
+test('an unclear parcel number, fee or place does not cost the permit', async () => {
+  const site = [{ AddressLine1: '12', AddressLine2: 'MAPLE', StreetType: 'ST' }, '12 MAPLE ST']
+  const usual = (await permit(...site, { MainParcelNumber: '09999 001001' })).files
+  assert.equal(usual.property.parcel_identifier, '09999 001001')
+  assert.equal(usual.property_improvement.fee, 10)
+  const { files } = await permit(...site, { MainParcelNumber: '09999001001' }, { TotalPaidFee: 5 })
+  assert.equal('property' in files, false)
+  assert.equal(files.property_improvement.fee, null)
+  // No address here. `validate` refuses it.
+  assert.equal('normalized_address' in (await permit({ ...site[0], City: 'OUT OF COUNTY' }, site[1])).files, false)
+  // Only the county is known.
+  assert.equal(await read({ AddressLine1: 'PO BOX 12' }, 'PO BOX 12'), '-|-|-|-|-|-')
 })

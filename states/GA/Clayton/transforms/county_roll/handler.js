@@ -5,28 +5,23 @@ const tidy = (s) =>
 const upper = (s) => tidy(s).toUpperCase()
 const isSuffix = (s) =>
   /^(ST|RD|PL|DR|TRCE|CIR|AVE|CT|LN|BLVD|TRL|PKWY|HWY|TER|WAY|PT|CV|XING|PASS|RDG|PLZ|WALK|PATH|RUN|SQ|BND|GLN|LOOP|VW|HL|CRK|GRV|MNR|MDW|VLY|PARK|HTS|LNDG|SPGS|LK)$/.test(s)
-// "UNIT 3", "PHASE 2 UNIT 1 & 2", "PH II-A", "BLOCK E": names and numbers of plat sections only.
-const isPlatSection = (unit) => {
-  const words = unit.split(/[ &-]+/)
-  const word = /^(?:UNIT|PHASE|PH|SECTION|SEC|BLOCK|LOT|PARCEL|TRACT|TR)?(\d+[A-Z]?|[IVX]+[A-Z]?|[A-Z]\d*|ONE)?$/
-  return /^(?:UNIT|PH|SEC|BLOCK|LOT|PARCEL|TR)/.test(unit) && words.every((w) => word.test(w)) && words.some((w) => word.exec(w)[1])
-}
-function street(line) {
-  const tokens = upper(line).replace(/\./g, '').split(' ')
+// The number is the county's own column, or stands before the street. A street that is not known is null.
+function street(line, number) {
+  const text = upper(line)
+  const own = number && text.startsWith(number + ' ')
+  const tokens = (own ? text.slice(number.length + 1) : text).replace(/\./g, '').split(' ').filter(Boolean)
   // Vacant land has a street but no number, or the number 0.
-  const street_number = /^\d+[A-Z]?$/.test(tokens[0]) ? tokens.shift().replace(/^0$/, '') || null : null
+  const printed = own ? number : /^\d+(?:-?[A-Z]|-\d+)?$/.test(tokens[0]) ? tokens.shift() : null
+  const street_number = /^0*$/.test(printed ?? '') ? null : printed
+  const name = tokens.join(' ')
   if (
-    (street_number !== null && !/^[1-9]\d*[A-Z]?$/.test(street_number)) ||
-    !tokens.length ||
-    !/[A-Z]/.test(tokens.join('')) ||
-    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(
-      upper(line),
-    ) ||
-    /\b(APT|STE|UNIT|SUITE)\b|#/.test(upper(line))
+    !/[A-Z]/.test(name) ||
+    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(name) ||
+    /\b(APT|STE|UNIT|SUITE)\b|#/.test(name)
   )
-    throw invalidSourceRecord
+    return { street_number, street_name: null, street_pre_directional_text: null, street_post_directional_text: null, street_suffix_type: null }
   const dir = (s) => /^(N|S|E|W|NE|NW|SE|SW)$/.test(s)
-  const post = dir(tokens[tokens.length - 1]) ? tokens.pop() : null
+  const post = tokens.length > 1 && dir(tokens[tokens.length - 1]) ? tokens.pop() : null
   const suffixes = {
     STREET: 'ST',
     ROAD: 'RD',
@@ -48,12 +43,6 @@ function street(line) {
   const hasSuffix = tokens.length > 1 && isSuffix(suffix)
   if (hasSuffix) tokens.pop()
   const pre = tokens.length > 1 && dir(tokens[0]) ? tokens.shift() : null
-  // A single letter inside a name with a street type is an initial.
-  const initial = (s, i) => hasSuffix && s.length === 1 && i > 0 && i < tokens.length - 1
-  if (!tokens.length || tokens.some((s, i) => dir(s) && !initial(s, i))) throw invalidSourceRecord
-  // Without a number only a suffix or a highway number shows that this is a street.
-  if (!street_number && !hasSuffix && !/^(?:(?:STATE )?(?:HIGHWAY|HWY|ROUTE) \d+|I-\d+)$/.test(tokens.join(' ')))
-    throw invalidSourceRecord
   return {
     street_number,
     street_name: tokens.join(' '),
@@ -95,10 +84,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   const city = upper(p.SITECITY)
   const zip = tidy(p.SITEZIP5)
-  // UNIT is paired with LOT in the assessor's subdivision data. It usually names the plat
-  // section, not a suite. Anything else, or a condominium's UNIT, can be a real unit.
+  // UNIT is paired with LOT in the assessor's subdivision data. It names a section of the plat or an area of the
+  // homeowners. Only a condominium's own UNIT, or one inside a building, is a real unit.
   const unit = upper(p.UNIT)
-  const realUnit = unit && (/CONDO/.test(upper(p.LANDUSED)) || !isPlatSection(unit))
+  const realUnit = /CONDO/.test(upper(p.LANDUSED)) && !/COMMON/.test(upper(p.LANDUSED)) ? /^UNIT (.+)$/.exec(unit)?.[1] : /^BLDG \S+ UNIT .+$/.exec(unit.replace('UNTI', 'UNIT'))?.[0]
   const full = upper(p.SITEADDRES)
   const streetName = upper(p.STREETNAME)
   const number = upper(p.STREETNO)
@@ -107,22 +96,18 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const [, wordEnd, type] = /^([A-Z]*)(?: ([A-Z]+))?$/.exec(full.slice(printed.length)) ?? []
   const wasCut = p.STREETNAME?.length === 20 && full.startsWith(printed) && (type ? isSuffix(type) : wordEnd) &&
     (wordEnd || !isSuffix(streetName.split(' ').at(-1)))
-  if (!streetName || realUnit || !(full === printed || wasCut) ||
-      (zip && !/^3\d{4}$/.test(zip)) ||
-      (city && (!/^[A-Z][A-Z '-]+$/.test(city) || /^(UNKNOWN|NONE|NULL|TBD|VACANT|NA)$/.test(city))))
-    throw invalidSourceRecord
   const address = {
-    ...street(p.SITEADDRES),
-    city_name: city || null,
-    postal_code: zip || null,
+    // Two different spellings leave the street unknown.
+    ...street(full === printed || wasCut ? full : '', number),
+    city_name: /^[A-Z][A-Z '-]+$/.test(city) && !/^(UNKNOWN|NONE|NULL|TBD|VACANT|NA)$/.test(city) ? city : null,
+    postal_code: /^3\d{4}$/.test(zip) ? zip : null,
     plus_four_postal_code: null,
     state_code: 'GA',
     country_code: 'US',
     county_name: 'Clayton',
     route_number: null,
-    unit_identifier: null,
+    unit_identifier: realUnit ?? null,
   }
-  if ((address.street_number ?? '') !== number.replace(/^0$/, '')) throw invalidSourceRecord
   const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -175,16 +160,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   const rings = data.features[0].geometry?.rings
   // A single polygon can only represent a parcel with one complete exterior ring.
-  if (Array.isArray(rings) && rings.length === 1) {
-    if (!Array.isArray(rings[0]) || rings[0].some(point => !Array.isArray(point) || point.length !== 2))
-      throw invalidSourceRecord
+  if (Array.isArray(rings) && rings.length === 1 && Array.isArray(rings[0]) && rings[0].every(point => Array.isArray(point) && point.length === 2)) {
     const polygon = rings[0].map(([longitude, latitude]) => ({ longitude, latitude }))
-    if (polygon.length < 4 || JSON.stringify(polygon[0]) !== JSON.stringify(polygon.at(-1)) ||
-        polygon.some(({ longitude, latitude }) => !Number.isFinite(longitude) || !Number.isFinite(latitude) ||
-          Math.abs(longitude) > 180 || Math.abs(latitude) > 90))
-      throw invalidSourceRecord
-    await entity('geometry', { polygon })
-    await link('parcel_has_geometry', 'parcel', 'geometry')
+    if (polygon.length >= 4 && JSON.stringify(polygon[0]) === JSON.stringify(polygon.at(-1)) &&
+        polygon.every(({ longitude, latitude }) => Number.isFinite(longitude) && Number.isFinite(latitude) &&
+          Math.abs(longitude) <= 180 && Math.abs(latitude) <= 90)) {
+      await entity('geometry', { polygon })
+      await link('parcel_has_geometry', 'parcel', 'geometry')
+    }
   }
 }
 
