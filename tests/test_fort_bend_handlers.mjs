@@ -29,9 +29,10 @@ test('the market value includes farm and timber land', () => {
       VILandAgMV: '$1,500,000', VIAgUse: '$20,000', VILandTimMV: '$500', VITimUse: '$40', VITotalAppraisedValue: '$20,050', VIHomesteadCapLoss: '$0',
       VITotalAssessedValueRP: '$20,050' })
     assert.deepEqual(values(current.files.tax_2026), [1500510, 1500510, 20000, 20050])
-    // Without the proof in the appraised value it is not clear what the columns hold.
+    // Without the proof in the appraised value it is not clear what the two columns hold. They are left out.
     const [year, ...rest] = farm
-    assert.equal(run(group, { history: [[year, ...rest.slice(0, 7), '$99', ...rest.slice(8)]] }).kind, 'reject')
+    const unproven = run(group, { history: [[year, ...rest.slice(0, 7), '$99', ...rest.slice(8)]] })
+    assert.deepEqual(values(unproven.files.tax_2024), [undefined, undefined, 20000, 20050])
   }
 })
 

@@ -10,29 +10,29 @@ const suffixes = 'DR BLVD LN ST RD CT WAY CIR TRL PKWY PL AVE TER PASS LOOP PARK
   'ALY BRK CRES CRST CTR ESTS EXPY FLD FWY GDNS GRN GRV HL HLS HOLW HTS KNL LNDG MDW MDWS MNR OVAL PLZ RDG ROW SPG SPGS SPUR VIS VLG VLY'
 
 function addressOf(raw) {
-  // In "100 A S 9th ST" the A belongs to the number.
-  const line = tidy(raw).toUpperCase().replace(/^(\d+) ([A-Z]) (?=[NSEW] \d)/, '$1$2 ')
-  const match = new RegExp("^(?:(\\d+[A-Z]?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
-    "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX(?: (\\d{5})(?:-(\\d{4}))?)?$").exec(line)
-  if (!match || /\b(?:APT|UNIT|STE|SUITE)\b|#/.test(match[3])) throw invalidSourceRecord;
-  const [, digits, pre, street, suffix, post, unit, city, zip, plus] = match
-  const number = parseInt(digits, 10) ? digits : null
-  const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|UNDISCLOSED|UNDETERMINED|INVALID|NONE|NULL|TBD|PENDING|VACANT|CONFIDENTIAL|REDACTED|PRIVATE ADDRESS|NO (?:SITUS|ADDRESS)|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE))\b|^X+$/
-  if (!/[A-Z]/.test(street) || !/^[A-Z]/.test(city) ||
-      [street, city, unit || ''].some(value => placeholder.test(value)) || /^(00000|99999)$/.test(zip))
-    throw invalidSourceRecord;
-  // "Avenue D" and "Highway 36" have no suffix. In "Avenue E" the letter is the
-  // name, not a direction, and the schema has no way to write such a name.
-  const numbered = /^(?:AVENUE [A-Z]|(?:(?:US |STATE |OLD )?(?:HIGHWAY|HWY)|FM|SH|SPUR|(?:COUNTY|CO) (?:ROAD|RD)) \d+[A-Z]?)$/.test(street)
-  if (!suffix && (suffixes.split(' ').includes(street) || (!number && !numbered) || (post && !/\d/.test(street))))
-    throw invalidSourceRecord;
+  const [, place, town, zip, plus] = /^(.*?)(?:, (?!TX\b)([A-Z][A-Z '-]*?))?(?:, TX)?(?: (\d{5})(?:-(\d{4}))?)?$/.exec(tidy(raw).toUpperCase())
+  // CAD prints the unit after a comma: "MAPLE ST, REAR" and "100 MAPLE ST, UNIT #5".
+  const [line, after] = place.split(/, (?=(?:REAR|APT|UNIT|STE|SUITE|SPC|BLDG)\b[ #A-Z0-9-]*$)/)
+  // In "100 A S 9th ST" the A belongs to the number. "100-104", "100 & 102", "100-B" and "100 1/2" are numbers as printed.
+  const match = new RegExp("^(?:(\\d+[A-Z]?(?:(?: ?[-&] ?|[./])(?:\\d+[A-Z]?|[A-Z])\\b)*(?: \\d+/\\d+)?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
+    "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?$").exec(line.replace(/^(\d+) ([A-Z]) (?=[NSEW] \d)/, '$1$2 ')) || []
+  const digits = match[1]
+  const unit = after ? after.replace(/^(?:APT|UNIT|STE|SUITE|SPC) /, '').replace('#', '') : match[6]
+  const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|UNDISCLOSED|UNDETERMINED|INVALID|NONE|NULL|TBD|PENDING|VACANT|CONFIDENTIAL|REDACTED|PRIVATE ADDRESS|TIMBER LOT|NO (?:SITUS|ADDRESS)|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE))\b|^X+$/
+  // In "Avenue E" the letter is the name, not a direction. A suffix alone is no name.
+  const lettered = !match[4] && /^(?:AVENUE|AVE|ROAD)$/.test(match[3]) && match[5]
+  const name = lettered ? match[3] + ' ' + lettered : match[3] || ''
+  const named = /[A-Z]/.test(name) && !/\b(?:APT|UNIT|STE|SUITE)\b/.test(name) && !placeholder.test(name) &&
+    (match[4] || !suffixes.split(' ').includes(name))
+  const [, , pre, , suffix, post] = named ? match : []
   const abbr = ({ GROVE: 'GRV', COVE: 'CV', FALLS: 'FLS', RIDGE: 'RDG' })[suffix] || suffix
   return {
-    country_code: 'US', state_code: 'TX', county_name: 'Fort Bend', city_name: city,
+    country_code: 'US', state_code: 'TX', county_name: 'Fort Bend', city_name: town && !placeholder.test(town) ? town : null,
     // The schema takes the S of "Haley's" at the end for a direction. Postal spelling has no apostrophe.
-    street_number: number, street_name: street.replace(/'S$/, 'S'), street_pre_directional_text: pre || null,
-    street_post_directional_text: post || null, street_suffix_type: abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null,
-    postal_code: zip || null, plus_four_postal_code: plus || null, unit_identifier: unit || null, route_number: null,
+    street_number: parseInt(digits, 10) ? digits : null, street_name: named ? name.replace(/'S$/, 'S') : null, street_pre_directional_text: pre || null,
+    street_post_directional_text: (!lettered && post) || null, street_suffix_type: abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null,
+    postal_code: /^(00000|99999)$/.test(zip) ? null : zip || null, plus_four_postal_code: plus || null,
+    unit_identifier: unit && !placeholder.test(unit) ? unit : null, route_number: null,
   }
 }
 
@@ -89,7 +89,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const situs = addressOf(field('PropertyAddress'))
   await entity('normalized_address', situs)
   const legal = field('GILegalDescription')
-  if (!legal) throw Error('Missing CAD legal description')
   const lot = onlyOne(legal, 'LOT')
   const block = onlyOne(legal, 'BLOCK')
   const segments = []
@@ -112,9 +111,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // CAD calls it land, or lists no improvement and no value for one.
   const land = !mains.length && !single && (/vacant|land/i.test(field('GIPropertyType')) ||
     (!codes.length && !numeric(field('VITotalImprovementMV'))))
-  if (!land && !situs.street_number) throw invalidSourceRecord;
   const prop = {
-    parcel_identifier: id, property_legal_description_text: legal,
+    parcel_identifier: id, property_legal_description_text: legal || null,
     property_type: town ? 'Townhouse' : single ? 'SingleFamily' : land ? 'LandParcel'
       : codes.length === 1 && codes[0] === 'A2' ? 'ManufacturedHome'
       : codes.includes('A3') && situs.unit_identifier ? 'Unit' : 'Building',
@@ -138,9 +136,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   for (const [date, , , instrument] of rows('tblSalesHistoryData')) {
     if (!date || date === '-' || /^slide\b/i.test(instrument)) continue
     const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date)
-    if (!parts) throw Error('Unexpected CAD deed date')
-    const iso = parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0')
-    if (new Date(iso).toISOString().slice(0, 10) !== iso) throw invalidSourceRecord;
+    const iso = parts && parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0')
+    // A transfer without a possible date is left out. The parcel keeps its others.
+    if (!iso || !(Date.parse(iso) && new Date(iso).toISOString().startsWith(iso))) continue
     // CAD repeats a deed for each further party. "Unknown" and "Death Index" are not deed numbers.
     const number = /\d/.test(instrument) ? instrument : null
     if (number) dates.set(number, (dates.get(number) || new Set()).add(iso))
@@ -148,7 +146,6 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   // One deed cannot have two dates. CAD does not say which one is right.
   const transfers = found.filter(t => !(dates.get(t.number)?.size > 1))
-  if (found.length && !transfers.length) throw invalidSourceRecord;
   transfers.sort((a, b) => b.iso.localeCompare(a.iso))
   if (!transfers.length) throw noPublishedTransfer;
   for (const [i, { iso }] of transfers.entries()) {
