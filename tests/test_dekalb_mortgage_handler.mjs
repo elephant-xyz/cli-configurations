@@ -209,6 +209,84 @@ test('what speaks against a value counts from either reading', async () => {
   for (const words of ['AND00/100', 'AND 50/100', 'AND NO/100', 'XAND 50/100']) assert.equal(await amount(cents('AND 25/100'), cents(words), cover), null, words)
 })
 
+test('a limit empties the amount only where it speaks of the principal', async () => {
+  const amount = async (a, b = a, cover = COVER) => (await run([cover, [a + PLACE, b + PLACE]])).loan.loan_amount
+  const more = (words, clause = 'plus interest') => NOTE.replace('plus interest.', clause + ', ' + words + '.')
+  for (const words of ['at the maximum lawful rate', 'at a rate not to exceed the maximum rate permitted by law', 'and late charges not to exceed 5% of the overdue payment',
+    'and all other sums advanced hereunder to protect the security', 'and costs advanced by Lender', 'and fees up to $250.00', 'payable in payments drawn on a U.S. bank'])
+    for (const [a, b] of [[more(words)], [NOTE, more(words, 'pius interst')], [more(words, 'pius interst'), NOTE]]) assert.equal(await amount(a, b), 374155, words)
+  for (const words of ['the maximum amount that may be advanced', 'the maximum sum outstanding at any time', 'which may be advanced from time to time', 'up to the full principal'])
+    for (const [a, b] of [[more(words)], [NOTE, more(words, 'pius interst')], [more(words, 'pius interst'), NOTE]]) assert.equal(await amount(a, b), null, words)
+  // Before the figure a limit counts too, also where the reading misses the end of the clause.
+  for (const words of ['up to', 'not to exceed', 'not exceeding', 'no more than', 'never more than', 'a maximum of', 'limited to', 'an amount not in excess of']) {
+    const limited = NOTE.replace('owes Lender', 'owes Lender ' + words)
+    for (const [a, b] of [[limited], [NOTE, limited], [limited, NOTE], [NOTE, limited.replace('plus interest', 'pius interst')], [limited.replace('plus interest', 'pius interst'), NOTE]])
+      assert.equal(await amount(a, b), null, words)
+  }
+  const cover = COVER.replace('374,155.00', '374,155.25'), cents = (words) => NOTE.replace('AND NO/100*****', words).replace('374,155.00', '374,155.25')
+  assert.equal(await amount(cents('AND 25/100'), cents('AND 25/1OO').replace('plus interest', 'pius interst'), cover), 374155.25)
+  for (const words of ['AND 50/100', 'AND 50/1OO', 'AND OO/100', 'AND NO/100']) assert.equal(await amount(cents('AND 25/100'), cents(words).replace('plus interest', 'pius interst'), cover), null, words)
+})
+
+test('the written words and cents must confirm the figure', async () => {
+  const owes = (words, figure) => NOTE.replace(/(?<=owes Lender ).*?\(U\.S\. \$ ?[\d,.]+ ?\)/, `${words} Dollars (U.S. $${figure})`)
+  const amount = async (a, b = a, { cover = 'SECURITY DEED' } = {}) => (await run([cover, [a + PLACE, b + PLACE]])).loan.loan_amount
+  const each = [
+    ['EIGHTY THOUSAND AND NO/100', '80,000.00', 80000], ['EIGHT Y THOUSAND AND N0/100', '80,000.00', 80000], ['ONEHUNDRED EIGHTYTHOUSAND AND 0O/1OO', '180,000.00', 180000],
+    ['ONE HUNDRED/ EIGHTY THOUSAND AND 00/100', '180,000.00', 180000], ['THIKTY THOUSAND AND 00/100', '30,000.00', 30000], ['FOURTY-FIVE THOUSAND', '45,000.00', 45000], ['ONE MILLION TWO HUNDRED THOUSAND', '1,200,000.00', 1200000],
+    ['EIGHTY THOUSAND AND 49/100', '80,000.49', 80000.49], ['EIGHTY THOUSAND DOLLARS AND 49 CENTS', '80,000.49', 80000.49], ['EIGHTY THOUSAND DOLLARS AND 49CENTS', '80,000.49', 80000.49],
+    ['EIGHTY THOUSAND DOLLARS AND FORTY-NINE CENTS', '80,000.49', 80000.49], ['EIGHTY THOUSAND AND 5O/100', '80,000.50', 80000.5], ['EIGHTY THOUSAND AND NO/100', '8O, OOO.OO', 80000],
+    // Line breaks, also behind a hyphen.
+    ['EIGHTY THOUSAND DOLLARS AND FORTY-\nNINE CENTS', '80,000.49', 80000.49], ['EIGHTY THOU-\nSAND AND NO/100\nTHS', '80,000.00', 80000], ['EIGHTY\nTHOUSAND AND 00/100\nTHS', '80,000.00', 80000], ['EIGHTY THOUSAND AND 49/\n100THS', '80,000.49', 80000.49],
+    // Another number, also one that is a single letter away.
+    ['EIGHT THOUSAND AND NO/100', '80,000.00', null], ['EIGHTY THOUSAND AND NO/100', '8,000.00', null], ['ONE HUNDRED EIGHT THOUSAND AND NO/100', '180,000.00', null],
+    ['SIX THOUSAND', '60,000.00', null], ['EIGHTI THOUSAND AND NO/100', '80,000.00', null], ['EIGHTI THOUSAND AND NO/100', '8,000.00', null], ['HUNDRED EIGHTY THOUSAND', '180,000.00', null],
+    // Cents that only the figure has, or that differ from it.
+    ['EIGHTY THOUSAND', '80,000.49', null], ['EIGHTY THOUSAND AND NO/100', '80,000.49', null],
+    // A fraction or a digit that cannot be read.
+    ...['AND 49/10', 'AND 49/1000', 'AND 00/10', 'AND 4', '1 AND NO/100'].map((end) => ['EIGHTY THOUSAND ' + end, '80,000.00', null]),
+    ...['AND 49/100', 'DOLLARS AND 49 CENTS', 'DOLLARS AND 49CENTS', 'AND 49/1OO', 'AND 5O/100', 'AND O5/100', 'AND 5O/1OO', 'DOLLARS AND FORTY-NINE CENTS', 'DOLLARS AND FORTY-\nNINE CENTS', 'AND 49/100\nTHS'].map((cents) => ['EIGHTY THOUSAND ' + cents, '80,000.00', null]),
+  ]
+  for (const [words, figure, expected] of each) assert.equal(await amount(owes(words, figure)), expected, words + ' ' + figure)
+  // One engine that reads another number, figure or cents is enough, whichever it is, also where it misreads the end of the sentence or breaks it off.
+  const good = owes('EIGHTY THOUSAND AND NO/100', '80,000.00')
+  const others = ['EIGHT THOUSAND AND NO/100', 'EIGHTY THOUSAND AND 49/100', 'EIGHTY THOUSAND AND 49/10', 'EIGHTY THOUSAND DOLLARS AND 49CENTS', 'EIGHTY THOUSAND DOLLARS AND FORTY-\nNINE CENTS', 'EIGHTY THOUSAND AND FORTY-NINE CENTS', 'EIGHTY THOUSAND AND FORTY-NINE/100'].map((words) => owes(words, '80,000.00'))
+  others.push(owes('EIGHTY THOUSAND AND NO/100', '8,000.00'), owes('EIGHTY THOUSAND AND NO/100', '80,000.49'))
+  const damages = [(note) => note, (note) => note.replace('plus interest', 'pius interst'), (note) => note.replace(/(?<=\(U\.S\. \$[\d,.]+)\).*/s, '')]
+  for (const damage of damages) for (const [a, b] of [[good, damage(good)], [damage(good), good]]) assert.equal(await amount(a, b), 80000, b)
+  for (const bad of others.flatMap((note) => damages.map((damage) => damage(note))))
+    for (const [a, b] of [[good, bad], [bad, good]]) assert.equal(await amount(a, b), null, bad)
+  for (const words of ['EIGHT THOUSAND', 'EIGHT THOUSAND AND NO/100', 'EIGHTY THOUSAND AND 49/100']) for (const end of ['Dollars', 'Dollars plus interest and to pay the debt in full. A fee may be due'])
+    for (const [a, b] of [[good, 'The Note states that Borrower owes Lender ' + words + ' ' + end], ['The Note states that Borrower owes Lender ' + words + ' ' + end, good]]) assert.equal(await amount(a, b), null, b)
+  // What the deed says about another note does not.
+  for (const other of ['This lien is subordinate to a prior lien securing a note in the original principal sum of TWO HUNDRED THOUSAND Dollars ($200,000.00).', 'Second Note in the principal sum of TEN THOUSAND AND 50/100 Dollars ($10,000.50).'])
+    for (const note of [good, 'The Note states that Borrower owes Lender EIGHTY THOUSAND AND NO/100 Dollars plus interest.', 'The Note states that Borrower owes Lender']) for (const [a, b] of [[good + ' ' + other, note + ' ' + other], [note + ' ' + other, good], [good, note + ' ' + other]])
+      assert.equal(await amount(a, b), 80000, a + b)
+  // A limit may also stand behind the figure.
+  const borrow = good.replace('plus interest', 'plus interest. This is the maximum amount Borrower may borrow under the Note. The initial advance is $8,000.00.')
+  for (const [a, b] of [[borrow, borrow], [good, borrow], [borrow, good]]) assert.equal(await amount(a, b), null, 'may borrow')
+  assert.equal(await amount(good.replace('plus interest', 'plus interest. Payment of such further sums as the owner hereafter may borrow from Lender')), 80000)
+  // "The principal sum of" is no part of the written number.
+  const sum = (words) => 'The Note states that Borrower owes Lender the principal sum of ' + words + ' THOUSAND AND NO/100 Dollars (U.S. $80,000.00) plus interest. '
+  assert.equal(await amount(sum('EIGHTY')), 80000)
+  for (const [a, b] of [[good, sum('EIGHT')], [sum('EIGHT'), good]]) assert.equal(await amount(a, b), null, 'the principal sum of')
+  assert.equal(await amount(good, owes('EIGHTY THQUSXND', '80,000.00')), 80000)
+  for (const limit of ['an amount no greater than', 'a sum not greater than']) {
+    const limited = good.replace('owes Lender', 'owes Lender ' + limit)
+    for (const [a, b] of [[good, limited], [limited, good]]) assert.equal(await amount(a, b), null, limit)
+  }
+  for (const title of ['HOME EQUITY LINE SECURITY DEED', 'HOME EQUITY-LINE SECURITY DEED']) assert.equal(await amount(good, good, { cover: title }), null, title)
+  assert.equal(await amount(good, good, { cover: 'HOME EQUITY SECURITY DEED' }), 80000)
+  // The cover is a second statement, also of cents. It must not differ either.
+  const cover = (figure) => ({ cover: 'SECURITY DEED ORIGINAL LOAN AMOUNT: $' + figure })
+  assert.equal(await amount(sum('EIGHT'), undefined, cover('80,000.00')), null)
+  assert.equal(await amount(owes('EIGHTY THQUSXND', '80,000.00'), undefined, cover('80,000.00')), 80000)
+  assert.equal(await amount(owes('EIGHTI THOUSAND', '80,000.00'), undefined, cover('80,000.00')), 80000)
+  assert.equal(await amount(owes('EIGHTY THOUSAND', '80,000.49'), undefined, cover('80,000.49')), 80000.49)
+  for (const [words, figure, other] of [['EIGHT THOUSAND', '80,000.00', '80,000.00'], ['EIGHTY THOUSAND', '80,000.49', '80,000.00'], ['EIGHTY THOUSAND AND NO/100', '80,000.49', '80,000.49'], ['EIGHTY THOUSAND', '80,000.00', '8,000.00']])
+    assert.equal(await amount(owes(words, figure), undefined, cover(other)), null, words + ' ' + other)
+})
+
 test('names no county when the land lies in another one', async () => {
   const county = async (land) => (await run([COVER, [].concat(land).map((l) => NOTE + ' ' + l + ' ' + PLACE)])).normalized_address
   for (const land of ['SITUATED IN THE COUNTY OF FULTON, STATE OF GEORGIA', 'property is located in Gwinnett County, Georgia', 'LOT 1, all that land lying in Fulton County, Georgia', 'Situated In Gwinnett County',

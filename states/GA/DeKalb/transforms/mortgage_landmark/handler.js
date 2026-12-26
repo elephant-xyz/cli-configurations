@@ -10,7 +10,7 @@ const upper = (v) => text(v).toUpperCase()
 // differs. One engine alone also reads handwriting, and reads it wrong.
 const same = (values) => (new Set(values).size === 1 ? values[0] : null)
 const only = (values) => (values.length > 1 ? same(values) : null)
-const matches = (readings, re) => readings.flatMap((t) => [...t.matchAll(re)].map((m) => m.at(-1)))
+const matches = (readings, re) => readings.flatMap((t) => [...t.matchAll(re)].map((m) => text(m.slice(1).findLast(Boolean))))
 
 const DIRECTIONS = {
   N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
@@ -127,49 +127,106 @@ function date(raw) {
 const dates = (readings, lead) => matches(readings, new RegExp(lead + DATE, 'gi')).map(date)
 
 // OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
-const DIGITS = '(\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
-const money = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'))
+const DIGITS = '(?<whole>\\d{1,3}(?:\\s?[,.;]\\s?\\d{3}){1,3}|\\d{4,8})(?:\\s?[.:,]\\s?(?<cents>\\d\\d))?(?![\\d]|\\s?[,.]\\s?\\d|[ODQSIL]\\b)'
 // The sentence that states what this deed's own note owes, in the three forms that the deeds use.
+const LEAD = '(?:\\bthe Note to pay Lender|\\bThe Note states that Borrower owes Lender(?: ?the principal sum of)?|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of)'
 const OWED = new RegExp(
-  '(?:\\bthe Note to pay Lender|\\bThe Note states that Borrower owes Lender|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of)' +
-    '([^$:;]{0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
-    '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by (?:Borrower.s note|that certain|a Promissory Note))(?=(.{0,200}))',
+  LEAD +
+    '(?<words>[^$:;]{0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
+    '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by (?:Borrower.s note|that certain|a Promissory Note))',
   'gi',
 )
-const COVER = new RegExp('\\b(maximum )?(?:loan|mortgage) amount(?: \\(or [^)$]{0,120}\\))?\\s?:[\\s$]*' + DIGITS, 'gi')
+// The cover may repeat it.
+const ALONE = new RegExp('\\b(?<limit>maximum )?(?:loan|mortgage) amount(?: \\(or [^)$]{0,120}\\))?\\s?:[\\s$]*' + DIGITS, 'gi')
+const SECOND = (owed, alone) => owed.length && alone.length
+// A limit is not an amount lent. It counts when either reading speaks of one, anywhere or around the figure.
+const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|equity\W{0,3}line|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
+const LIMIT_WORD = '\\b(?:up\\W{0,3}to|(?:not?|never)\\W{0,3}(?:to\\W{0,3})?(?:exceed(?:ing)?|in\\W{0,3}excess|(?:more|greater|higher)\\W{0,3}than)|maximum|limited\\W{0,3}to)\\b'
+// "Late charges not to exceed 5%" and "the maximum lawful rate" are no limits of the principal.
+const NO_CHARGE = '(?:(?!\\b(?:rates?|interest|charges?|fees?|percent|payments?)\\b|[%;]).)'
+const LIMIT_AFTER = new RegExp(
+  '\\bmaximum\\W+(?:\\w+\\W+){0,3}?(?:principal|amount|sum|balance|credit|loan|indebtedness)\\b(?:\\W+\\w+){0,8}?\\W+(?:advanced|drawn|borrow(?:ed)?|outstanding)\\b|' +
+    '\\b(?:may|can)\\b(?:\\W+\\w+){0,6}?\\W+(?:advanced|drawn|borrowed)\\b|' +
+    '\\b(?:maximum|up\\W{0,3}to)\\W+(?:(?:the|an?|of|aggregate|total|available|full|original|amount|sum)\\W+){0,4}(?:principal|credit|indebtedness|advances?)\\b',
+  'i',
+)
 const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
 const TENS = 'ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split(' ')
-const WRITTEN = /^\W*([A-Z, -]+?)(?: DOLLARS)?(?: ?(?:AND|&) ?(NO|\d\d?)(?: ?\/ ?100(?:THS)?| CENTS))?\W*(?:DOLLARS)?\W*$/i
-function spelled(raw) {
-  const [, words, cents] = WRITTEN.exec(raw) ?? []
-  if (!words) return null
+const TO_99 = '(?:(?:' + TENS.slice(2).join('|') + ')(?:' + UNITS.slice(1, 10).join('|') + ')?|' + UNITS.slice(1).join('|') + ')'
+const TO_999 = '(?:' + TO_99 + 'HUNDRED(?:AND)?)?' + TO_99 + '?'
+const SPELLED = new RegExp('^(?=[A-Z])(?!AND$)(?:(?!MILLION)' + TO_999 + 'MILLION(?:AND)?)?(?:(?!THOUSAND)' + TO_999 + 'THOUSAND(?:AND)?)?' + TO_999 + '(?:AND)?$')
+const WORDS = [...new Set([...UNITS, ...TENS, 'HUNDRED', 'THOUSAND', 'MILLION'])].sort((a, b) => b.length - a.length).join('|')
+function count(letters) {
   let amount = 0, part = 0
-  for (const word of upper(words).split(/[-, ]+/).filter(Boolean)) {
+  for (const word of letters.match(new RegExp(WORDS, 'g')) ?? []) {
     if (UNITS.includes(word)) part += UNITS.indexOf(word)
     else if (TENS.includes(word)) part += TENS.indexOf(word) * 10
     else if (word === 'HUNDRED') part *= 100
-    else if (word === 'THOUSAND' || word === 'MILLION') {
+    else {
       amount += part * (word === 'THOUSAND' ? 1000 : 1000000)
       part = 0
-    } else if (word !== 'AND') return null
+    }
   }
-  return amount + part + (/\d/.test(cents) ? +cents / 100 : 0)
+  return amount + part
 }
-// A limit is not an amount lent. It counts when either reading speaks of one, anywhere or around the figure.
-const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
-const LIMIT = /\b(?:up\W{0,3}to|not\W{0,3}to\W{0,3}exceed|not\W{0,3}exceeding|not\W{0,3}in\W{0,3}excess|maximum|advanced?|drawn?)\b/i
-const CENTS = /(?:AND|&)?\W*(?<!\d)(NO|\d\d) ?(?:\/ ?100(?:THS?)?|CENTS)\W*(?:DOLLARS)?\W*$/i
-// The figure needs a second statement: its own words, or the loan amount on the cover. None may differ.
-function principal(readings) {
+// The numbers that written words may mean. OCR joins words, "SIXTHOUSAND". Words that are no number may have one letter
+// misread, missing or added: "THIKTY" is only THIRTY, but "EIGHTI" is EIGHT or EIGHTY. A digit among them means nothing.
+function spelled(raw) {
+  const letters = upper(raw).replace(/[^A-Z]/g, '')
+  if (/\d/.test(raw)) return []
+  if (SPELLED.test(letters)) return [count(letters)]
+  const found = new Set()
+  for (let i = 0; i <= letters.length; i++)
+    for (const letter of ['', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'])
+      for (const rest of [letters.slice(i), letters.slice(i + 1)])
+        if (SPELLED.test(letters.slice(0, i) + letter + rest)) found.add(count(letters.slice(0, i) + letter + rest))
+  return [...found]
+}
+// Every pattern below reads the text in one form: no break behind a hyphen, no letters O, I, l or Q for digits, "50/100".
+const digits = (v) => v.replace(/[OQ]/gi, '0').replace(/[Il]/g, '1')
+const normal = (t) =>
+  text(t).replace(/(?<=\w)- (?=\w)/g, '-').replace(/(?<![A-Z\d])\d[\dOQIl]*(?:[.,][\dOQIl]+|[.,] [\dOQ]{2,3})*(?![A-Z])/gi, digits)
+    .replace(/(?<![A-Z\d])(N[O0]|[\dOQIl]{1,2}|[A-Z]{3,}) ?\/ ?([1Il] ?[0OQ] ?[0OQ])(?![\d/])(?: ?THS?\b)?/gi, (_, c) => (/^N[O0]$/i.test(c) ? 'NO' : /[A-Z]{3}/i.test(c) ? c : digits(c)) + '/100')
+    .replace(/(?<=\d)(?=CENTS\b)/gi, ' ')
+const CENTS = '(NO|\\d{1,2})(?:/100| CENTS)|((?:(?:' + WORDS + ')\\W?)+)(?:/100|CENTS)'
+const centsOf = (v) => (/^(?:NO|\d+)$/i.test(v) ? Number(v.replace(/NO/i, '0')) : count(upper(v).replace(/[^A-Z]/g, '')))
+// What the words of a note clause say. A fraction that is not of 100, "49/10", leaves them unread, but its cents still speak.
+function wording(raw) {
+  const said = raw.replace(/\W*(?:DOLLARS|\bLawful money.*)\W*$/i, '')
+  const [tail, ...cents] = new RegExp('\\W*(?:(?<!\\d)(NO|\\d{1,2}) ?/ ?\\d{0,3}|(?:' + CENTS + '))\\W*$', 'i').exec(said) ?? ['']
+  const value = cents.filter(Boolean).map(centsOf)
+  const whole = said.slice(0, said.length - tail.length).replace(/\W*DOLLARS(?:\W*AND)?\W*$/i, '')
+  return { cents: value, numbers: /\//.test(tail) && !/\/100\b/.test(tail) ? [] : spelled(whole) }
+}
+// The figure needs a second statement, and none may differ. The same goes for cents that are not zero.
+function principal(raw) {
+  const readings = raw.map(normal)
   if (readings.some((t) => CREDIT_LINE.test(t))) return null
   const owed = readings.flatMap((t) => [...t.matchAll(OWED)])
-  const cover = readings.flatMap((t) => [...t.matchAll(COVER)])
-  if (owed.some((m) => LIMIT.test(m[1]) || LIMIT.test(m[4]))) return null
-  const amount = same(owed.map((m) => money(m, 2)))
-  const cents = owed.map((m) => CENTS.exec(m[1])?.[1]).filter(Boolean)
-  if (cents.some((c) => (Number(c) || 0) !== Math.round((amount % 1) * 100))) return null
-  const second = [...owed.map((m) => spelled(m[1])).filter(Boolean), ...cover.map((m) => money(m, 2))]
-  return second.length && !cover.some((m) => m[1]) && second.every((v) => v === amount) ? amount : null
+  const alone = readings.flatMap((t) => [...t.matchAll(ALONE)])
+  const figureOf = ({ groups: g }) => Number(g.whole.replace(/\D/g, '') + '.' + (g.cents ?? '00'))
+  const amount = same([...owed, ...alone].map(figureOf))
+  if (!amount || alone.some((m) => m.groups.limit)) return null
+  const whole = Math.floor(amount), rest = Math.round((amount - whole) * 100)
+  const said = owed.map((m) => wording(m.groups.words))
+  // Against it speaks what any reading says in this note's clause, up to its figure, also if it misreads the rest or breaks off.
+  const clause = LEAD + '(?<words>(?:(?!\\b(?:Note|lien)\\b)[^$:;(]){0,300}?(?:/100(?!\\d)|\\bCENTS|DOLLARS(?!\\W*AND\\b)|(?=[$(])))(?:[^\\w$(]{0,20}(?:DOLLARS\\W{0,3})?(?:U\\.?S\\.?\\W{0,3})?[($][\\s(USL.:$*_•]*' + DIGITS + ')?'
+  const heard = readings.flatMap((t) => [...t.matchAll(new RegExp(clause, 'gi'))])
+  const stated = [...said, ...heard.map((m) => wording(m.groups.words))]
+  // So does a limit around the figure.
+  const figure = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
+  const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
+  const around = readings.flatMap((t) => [
+    ...[...t.matchAll(new RegExp(LEAD + '.{0,400}', 'gi'))].map((m) => m[0]),
+    ...[...t.matchAll(new RegExp(figure, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
+  ])
+  if (
+    around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || heard.some((m) => m.groups.whole && figureOf(m) !== amount) ||
+    stated.some((v) => v.cents.some((c) => c !== rest) || (v.numbers.length && !v.numbers.includes(whole)))
+  )
+    return null
+  const confirmed = said.some((v) => v.numbers.length === 1)
+  return (confirmed || SECOND(owed, alone)) && (!rest || said.some((v) => v.cents.length) || alone.length || !confirmed) ? amount : null
 }
 
 function minNumber(readings) {
