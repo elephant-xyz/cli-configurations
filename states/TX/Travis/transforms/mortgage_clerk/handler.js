@@ -174,7 +174,15 @@ const OWED = new RegExp(
 )
 // A limit is not an amount lent. It counts when either reading speaks of one, anywhere or around the figure.
 const CREDIT_LINE = /\b(?:lines?\W{0,3}of\W{0,3}credit|credit\W{0,3}(?:line|limit|agreement)|maximum\W{0,3}principal|open.{0,3}end|revolving)\b/i
-const LIMIT = /\b(?:up\W{0,3}to|not\W{0,3}to\W{0,3}exceed|not\W{0,3}exceeding|not\W{0,3}in\W{0,3}excess|maximum|advanced?(?! in accordance)|drawn?)\b/i
+const LIMIT_WORD = '\\b(?:up\\W{0,3}to|(?:not?|never)\\W{0,3}(?:to\\W{0,3})?(?:exceed(?:ing)?|in\\W{0,3}excess|more\\W{0,3}than)|maximum|limited\\W{0,3}to)\\b'
+// "Late charges not to exceed 5%" and "the maximum lawful rate" are no limits of the principal.
+const NO_CHARGE = '(?:(?!\\b(?:rates?|interest|charges?|fees?|percent|payments?)\\b|[%;]).)'
+const LIMIT_AFTER = new RegExp(
+  '\\bmaximum\\W+(?:\\w+\\W+){0,3}?(?:principal|amount|sum|balance|credit|loan|indebtedness)\\b(?:\\W+\\w+){0,8}?\\W+(?:advanced|drawn|borrowed|outstanding)\\b|' +
+    '\\b(?:may|can)\\b(?:\\W+\\w+){0,6}?\\W+(?:advanced|drawn|borrowed)\\b|' +
+    '\\b(?:maximum|up\\W{0,3}to)\\W+(?:(?:the|an?|of|aggregate|total|available|full|original|amount|sum)\\W+){0,4}(?:principal|credit|indebtedness|advances?)\\b',
+  'i',
+)
 // The second lien form states it once, in figures. Two engines must read it alike.
 const LIEN = new RegExp('\\band renewals thereof\\W{1,4}(?:herein |the )?\\W{0,3}Note\\W{1,4}in the principal sum of U\\.?S\\.?[\\s$]*' + DIGITS + ',? with interest thereon,? providing for', 'gi')
 const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
@@ -218,13 +226,15 @@ function principal(readings) {
   const words = said.map((v) => v.replace(CENTS, ''))
     .map((raw) => (near(raw, whole) ? whole : spelled(raw))).filter(Boolean)
   // What stands around the figure or after the clause's first words speaks against it, also where a reading misses the rest.
-  const figures = new RegExp(String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}'), 'g')
+  const figure_ = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
+  const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure_ + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
   const around = readings.flatMap((t) => [
-    ...[...t.matchAll(figures)].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
+    ...[...t.matchAll(new RegExp(figure_, 'g'))].map((m) => t.slice(Math.max(0, m.index - 250), m.index + 250)),
     ...[...t.matchAll(new RegExp(LEAD + '.{0,400}', 'gi'))].map((m) => m[0]),
   ])
-  const cents = matches(around, /(?<!\d)(NO|\d\d)(?: ?\/ ?100| CENTS)/gi)
-  if (around.some((t) => LIMIT.test(t)) || cents.some((c) => (Number(c) || 0) !== Math.round((amount - whole) * 100))) return null
+  const cents = [...said.map((v) => CENTS.exec(v)?.[1]).filter(Boolean), ...matches(around, /(?<![\dO])(NO|[\dO]{2})(?: ?\/ ?[1IL][0OQ]{2}| CENTS)/gi)]
+    .map((v) => Number(upper(v).replace('NO', '0').replace(/O/g, '0')))
+  if (around.some((t) => LIMIT_AFTER.test(t) || limited.test(t)) || cents.some((c) => c !== Math.round((amount - whole) * 100))) return null
   return amount && words.every((w) => w === whole) && (words.length || lien.length > 1) ? amount : null
 }
 
