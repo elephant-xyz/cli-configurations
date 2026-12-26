@@ -165,6 +165,9 @@ const TOWN = /,? (AUSTIN|BARTLETT|BERTRAM|BURNET|CEDAR PARK|COUPLAND|ELGIN|FLORE
 // "195 HWY", "243 FM N", "286 CR SPUR": only a road, its number first. It is no house number.
 const ROAD_ONLY = /^(\d{1,4}) (HWY|CR|FM|IH|PR|RM|LP|SH|US)(?=,| [NSEW],| SPUR,)/;
 
+// "RM 620 RD RD": a suffix printed twice.
+const TWICE = / (RD|AVE|TRL|ST|DR|LN|CT|CV|BLVD) \1\b/i;
+
 // Rewrites the district's other ways to print a line into the usual one, without a new fact.
 function usualForm(text) {
   const [, line, zip] = /^(.*?)(?:,? TX(?: .*?)??)?(?: (7\d{4}(?:-?\d{4})?))?$/.exec(text.toUpperCase().replace(/\s+/g, ' ').trim().replace(/,+$/, ''));
@@ -176,18 +179,18 @@ function usualForm(text) {
     // "100 243 FM N", "100 17TH W ST": the parts of the street in another order.
     .replace(/^([\d/]+) (\d{1,4}) (HWY|CR|FM)\b(?! \d)/, '$1 $3 $2')
     .replace(/ (\d+(?:ST|ND|RD|TH)) ([NSEW]) (ST|AVE)(?=,|$)/, ' $1 $3 $2')
-    .replace(/ RD RD(?=,|$)/, ' RD')
     // "UNIT #233, DRIVE B": the drive inside the complex.
     .replace(/(, UNIT #\d+), (?:DRIVE [A-Z]|[A-Z] DR)(?=,)/, '$1') + ', TX' + (zip ? ' ' + zip : '');
 }
 
 // The address with every part that the line states. A part that cannot be read stays null.
 function situs(text) {
-  const line = usualForm(typeof text === 'string' ? text : '');
+  text = (typeof text === 'string' ? text : '').replace(TWICE, ' $1');
+  const line = usualForm(text);
   // "458/459 CR" are roads, not house numbers. "MAPLE RD WEST OF OAK RD" is no address.
   const roads = /^\d+(?:\/\d+)? (?:CR|FM|RM|HWY|IH|LP|SPUR)\b(?! \d)|\b(?:OF|BETWEEN)\b/.test(line);
   // "100 CR 437 TAYLOR, TX": without its comma the town would end up in the street.
-  const glued = typeof text === 'string' && /^[^,]+, *TX\b/i.test(text.trim()) && line.split(',').length > 2;
+  const glued = /^[^,]+, *TX\b/i.test(text.trim()) && line.split(',').length > 2;
   const address = (!roads && (glued || ROAD_ONLY.test(text)) ? parseSitus(line, { numberless: true }) : null) ?? parseSitus(text, { numberless: true }) ?? (roads ? null : parseSitus(line, { numberless: true }) ??
     parseSitus(line.replace(/, (?:APT|UNIT|STE|SUITE|BLDG)\b[^,]*(?=,[^,]+, TX)/, ''), { numberless: true }));
   if (address) return address;
@@ -366,12 +369,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (entries.some((entry) => entry.propertyid != null && row.propertyid != null && entry.propertyid !== row.propertyid))
     throw new Refused('WCAD transfer and parcel account numbers differ');
 
-  // The sale date is the deed's date when the district states one, otherwise the district's sale date.
+  // The sale date is the deed's date when the district states a readable one, otherwise the district's sale date.
   // The lexicon sale holds a date only, so deeds of one day are one sale; each keeps its own file.
   const byDay = new Map();
   for (const entry of entries) {
     const kind = DEEDS[clean(entry.instrumenttype) ?? ''];
-    const date = day(clean(entry.deeddate) ? entry.deeddate : entry.saledate);
+    const date = day(entry.deeddate) ?? day(entry.saledate);
     // The district notes on a deed that it was cancelled. Such a deed transferred nothing.
     if (!kind || !date || /DELET|VOID|CANCEL|RESCI/i.test(entry.otherref)) continue;
     const reference = clean(entry.instrumentnumber) ? 'instrument ' + clean(entry.instrumentnumber)

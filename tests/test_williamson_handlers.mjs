@@ -94,6 +94,10 @@ test('each group reads the part of an address that the line states', async () =>
     // Initials are no direction, and RM 620 is a road, not a room.
     '100 J E SAMPLE LN, JARRELL, TX  76537': ['100', null, 'J E SAMPLE', 'Ln', null, null, 'JARRELL', '76537'],
     '100 N RM 620 RD, AUSTIN, TX  78717': ['100', 'N', 'RM 620', 'Rd', null, null, 'AUSTIN', '78717'],
+    // A suffix printed twice is one suffix.
+    '100 N RM 620 RD RD, AUSTIN, TX  78717': ['100', 'N', 'RM 620', 'Rd', null, null, 'AUSTIN', '78717'],
+    '100 MAPLE AVE AVE, GEORGETOWN, TX  78633': ['100', null, 'MAPLE', 'Ave', null, null, 'GEORGETOWN', '78633'],
+    '100 MAPLE RD RD, UNIT #210, LIBERTY HILL, TX  78642': ['100', null, 'MAPLE', 'Rd', null, '210', 'LIBERTY HILL', '78642'],
     '100 MAPLE DR RM 620, AUSTIN, TX  78717': ['100', null, 'MAPLE', 'Dr', null, 'RM 620', 'AUSTIN', '78717'],
     // The city stands behind the street without a comma, or TX is left out.
     '100 MAPLE ST W ROUND ROCK, TX 78664': ['100', null, 'MAPLE', 'St', 'W', null, 'ROUND ROCK', '78664'],
@@ -159,12 +163,14 @@ test('an unusable boundary costs only the point', async () => {
   }
 })
 
-test('an unreadable deed date costs only that deed', async () => {
+test('the sale date stands in for an unreadable deed date', async () => {
   const dates = async (...entries) => {
     const result = await transform('sales_history_wcad', { parcel: layer({}), sales: deeds(...entries) })
     return result.files ? Object.values(result.files).map((x) => x.ownership_transfer_date).filter(Boolean) : result.reason
   }
-  const bad = { deeddate: '20-5-1', saledate: '2020-06-01T00:00:00.000' }, good = { deeddate: '2010-05-01T00:00:00.000' }
+  const dated = { deeddate: '20-5-1', saledate: '2020-06-01T00:00:00.000' }, bad = { deeddate: '20-5-1' }, good = { deeddate: '2010-05-01T00:00:00.000' }
+  assert.deepEqual(await dates(good, dated), ['2020-06-01', '2010-05-01'])
+  assert.deepEqual(await dates(dated), ['2020-06-01'])
   assert.deepEqual(await dates(bad, good), ['2010-05-01'])
   assert.deepEqual(await dates(good, bad), ['2010-05-01'])
   assert.equal(await dates(bad), 'NO_QUALIFYING_SALE')
@@ -228,6 +234,7 @@ test('a permit is written with the part of its address that can be read', async 
     '100 1/2 MAPLE DR, TAYLOR, TX  76574': ['100 1/2', 'MAPLE', 'Dr', null, null, 'TAYLOR', '76574'],
     '7TH/8TH ST E, TAYLOR, TX  76574': [null, null, null, null, null, 'TAYLOR', '76574'],
     '458/459 CR COUPLAND, TX 78615': [null, null, null, null, null, 'COUPLAND', '78615'],
+    '100 MAPLE AVE AVE, GEORGETOWN, TX  78633': ['100', 'MAPLE', 'Ave', null, null, 'GEORGETOWN', '78633'],
     '332 LP, LIBERTY HILL, TX  78642': [null, 'LP 332', null, null, null, 'LIBERTY HILL', '78642'],
     '243 FM N BURNET, TX 78611': [null, 'FM 243', null, 'N', null, 'BURNET', '78611'],
     'EXAMPLE MALL, TAYLOR, TX  76574': [null, null, null, null, null, 'TAYLOR', '76574'],

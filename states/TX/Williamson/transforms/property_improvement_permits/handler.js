@@ -65,6 +65,9 @@ const TOWN = /,? (AUSTIN|BARTLETT|BERTRAM|BURNET|CEDAR PARK|COUPLAND|ELGIN|FLORE
 // "195 HWY", "243 FM N", "286 CR SPUR": only a road, its number first. It is no house number.
 const ROAD_ONLY = /^(\d{1,4}) (HWY|CR|FM|IH|PR|RM|LP|SH|US)(?=,| [NSEW],| SPUR,)/
 
+// "RM 620 RD RD": a suffix printed twice.
+const TWICE = / (RD|AVE|TRL|ST|DR|LN|CT|CV|BLVD) \1\b/i
+
 // Rewrites the district's other ways to print a line into the usual one, without a new fact.
 function usualForm(text) {
   const [, line, zip] = /^(.*?)(?:,? TX(?: .*?)??)?(?: (7\d{4}(?:-?\d{4})?))?$/.exec(text.toUpperCase().replace(/\s+/g, ' ').trim().replace(/,+$/, ''))
@@ -76,13 +79,13 @@ function usualForm(text) {
     // "100 243 FM N", "100 17TH W ST": the parts of the street in another order.
     .replace(/^([\d/]+) (\d{1,4}) (HWY|CR|FM|PR)\b(?! \d)/, '$1 $3 $2')
     .replace(/ (\d+(?:ST|ND|RD|TH)) ([NSEW]) (ST|AVE)(?=,|$)/, ' $1 $3 $2')
-    .replace(/ RD RD(?=,|$)/, ' RD')
     // "UNIT #233, DRIVE B": the drive inside the complex.
     .replace(/(, UNIT #\d+), (?:DRIVE [A-Z]|[A-Z] DR)(?=,)/, '$1') + ', TX' + (zip ? ' ' + zip : '')
 }
 
 // The address with every part that the line states, and the building and unit in it.
 function readSite(text) {
+  text = text.replace(TWICE, ' $1')
   const parse = (line) => {
     const site = line.replace(/, (UNIT|APT|STE) #?([A-Z0-9-]+),/, ' $1 $2,')
       .match(/^([^,]+)(?:, BLDG #?([A-Z0-9-]+)(?: UNIT ([A-Z0-9-]+))?)?, ([A-Z '-]+), TX(?: (\d{5})(?:-(\d{4}))?)?$/)
