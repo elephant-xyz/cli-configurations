@@ -57,7 +57,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const applied = localDate(row.APPLIED)
   if (!issued || (row.APPLIED != null && (!applied || applied > issued))) return reject('INVALID_PERMIT_DATES')
   // An address in another state is not the property's.
-  const [line, city, zip] = ['SITE_ADDR', 'SITE_CITY', 'SITE_ZIP'].map(key => /^(?:FL)?$/i.test(row.SITE_STATE?.trim() ?? '') && row[key] || '')
+  const [line, city, zip] = ['SITE_ADDR', 'SITE_CITY', 'SITE_ZIP'].map(key => /^(?:FL)?$/i.test(row.SITE_STATE?.trim() ?? '') ? String(row[key] ?? '') : '')
   const site = address(line, city.trim().toUpperCase(), zip.trim())
   if (!site.street_name && !site.city_name && !site.postal_code) return reject('NO_LOCAL_ADDRESS')
   if (typeof row.PERMITORPROJECTTYPE !== 'string') return reject('INVALID_PERMIT_TYPE')
