@@ -1,6 +1,6 @@
 function address(street, city, zip) {
   if (typeof street !== 'string' || (city != null && typeof city !== 'string')) return null;
-  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '')
+  const parts = String(street || '').toUpperCase().replace(/\./g, '').replace(/,/g, ' ').trim()
     // The assessor writes 198th Street East as 198TH STE.
     .replace(/^(\d+ \d*(?:1ST|2ND|3RD|\dTH)) STE$/, '$1 ST E').split(/\s+/);
   const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
@@ -70,7 +70,7 @@ function assessor(input, parcel) {
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' };
   // Some cards print the unit after a comma with no unit marker.
   const street = typeof parcel.SitusStreet === 'string'
-    ? parcel.SitusStreet.replace(/^([^,#]+),\s*(?:NO\s+)?([A-DF-MO-RT-VX-Z]|(?!\d{5}\s*$)\d[A-Z0-9-]*)\s*$/i, '$1 UNIT $2') : null;
+    ? parcel.SitusStreet.replace(/^([^,#]+),\s*(?:NO\s+)?([A-DF-MO-RT-VX-Z]|(?!\d{5}(?:-\d{4})?\s*$)\d[A-Z0-9-]*)\s*$/i, '$1 UNIT $2') : null;
   // LAS VEGAS NV is the owner's city.
   const city = typeof parcel.SitusCity === 'string' && !/\s(?!CA$)[A-Z]{2}$/i.test(parcel.SitusCity.replace(/[.,]/g, '').trim()) ? parcel.SitusCity : null;
   const situs = address(street, city, parcel.SitusZipCode);

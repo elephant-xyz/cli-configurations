@@ -79,7 +79,9 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     assert.deepEqual(await address({ SitusCity: 'LAS VEGAS NV' }), ['100', null, 'SAMPLE', 'Ave', null, null, null, '93534'])
     assert.deepEqual(await address({ SitusStreet: 'VAC/AVE R/VIC 22ND STW', SitusCity: 'LAS VEGAS NV' }), [null, null, 'AVENUE R', null, null, null, null, '93534'])
     assert.equal((await address({ SitusCity: 'LAS VEGAS, NV.' }))[6], null)
-    assert.equal((await address({ SitusStreet: '100 SAMPLE AVE, 93534' }))[5], null) // a ZIP code
+    for (const zip of ['93534', '93534-1234'])
+      assert.equal((await address({ SitusStreet: '100 SAMPLE AVE, ' + zip }))[5], null)
+    assert.deepEqual((await address({ SitusStreet: '100 SAMPLE AVE,APT 5' })).slice(0, 6), ['100', null, 'SAMPLE', 'Ave', null, '5'])
     for (const line of ['100 E AVE N', '100 E AVENUE N'])
       assert.deepEqual(await address({ SitusStreet: line }), ['100', 'E', 'AVENUE N', null, null, null, 'LANCASTER', '93534'])
     for (const unit of [' APT UNKNOWN', ', APT UNKNOWN', ' APT', ' #'])
