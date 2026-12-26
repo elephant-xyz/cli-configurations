@@ -116,6 +116,7 @@ test('reads the principal from the clause of this note', async () => {
   assert.equal(await amount(LIEN), 125000) // both engines
   assert.equal(await amount([LIEN, 'x']), null) // figures only, read once
   assert.equal(await amount("Borrower owes Lender the principal sum of EIGHTEEN THOUSAND ONE HUNDRED SIXTY DOLLARS AND 49 CENTS (U.S. $18,160.49). This debt is evidenced by Borrower's note"), 18160.49)
+  assert.equal(await amount("Borrower owes Lender the principal sum of EIGHTEEN THOUSAND ONE HUNDRED SIXTY DOLLARS AND 49 CENTS (U.S. $81,160.49). This debt is evidenced by Borrower's note"), null)
   assert.equal(await amount('UNDER THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF SEVENTY THOUSAND & 00/100 DOLLARS ($70,000.00) WHICH HAS THE MATURITY DATE OF SEPTEMBER 30, 2031, THE RELATED DOCUMENTS'), 70000)
   assert.equal(await amount('UNDER THE NOTE IN THE ORIGINAL PRINCIPAL AMOUNT OF $1,155,000.00 WHICH HAS THE MATURITY DATE OF'), 1155000)
   assert.equal(await amount('evidenced by a certain promissory note in the principal sum of one hundred fifty-three thousand eight hundred and 00/100, Dollars (S153,800.00) executed by Borrower'), 153800)

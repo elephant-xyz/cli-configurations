@@ -202,7 +202,7 @@ function principal(readings) {
   const whole = Math.floor(amount)
   const said = owed.map((m) => m[1].replace(/\W*(?:DOLLARS|\bLawful money.*)\W*$/i, ''))
   const CENTS = /\W*(?:AND|&)?\W*(NO|[\dO]\d?)(?: ?\/ ?[\dOQ]+(?:THS?)?| CENTS)\W*$/i
-  const words = said.map((v) => v.replace(CENTS, '')).map((raw) => (near(raw, whole) ? whole : spelled(raw))).filter(Boolean)
+  const words = said.map((v) => v.replace(CENTS, '').replace(/\W*DOLLARS$/i, '')).map((raw) => (near(raw, whole) ? whole : spelled(raw))).filter(Boolean)
   // What stands around the figure or after the clause's first words speaks against it, also where a reading misses the rest.
   const figure_ = String(whole).replace(/\B(?=(\d{3})+$)/g, '\\D{0,3}')
   const limited = new RegExp(LIMIT_WORD + NO_CHARGE + '{0,200}?' + figure_ + '|' + LEAD + NO_CHARGE + '{0,60}?' + LIMIT_WORD, 'i')
