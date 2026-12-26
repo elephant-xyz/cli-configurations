@@ -20,7 +20,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const site = /^(\S+(?: \S+)*)\s{2,}(\S+(?: \S+)*?)\s+(\d{5}(?:-\d{4})?)$/.exec(row.PROP_LOCATION?.trim())
   if (!site) return reject('INCOMPLETE_PROPERTY_ADDRESS')
   // 00xx is vacant residential land and 09xx common land, also in a condominium.
-  const physical = address(site[1], site[2] + ' FL ' + site[3], row.TOT_BLD_VAL === 0 && (/^0[09]/.test(row.DOR_USECD) || !/\bCONDO/i.test(row.SHORT_DESC + ' ' + row.DOR_USECD)))
+  const physical = address(site[1], site[2] + ' FL ' + site[3], row.TOT_BLD_VAL === 0 && (/^0[09]\d\d\b/.test(row.DOR_USECD) || !/\bCONDO/i.test(row.SHORT_DESC + ' ' + row.DOR_USECD)))
   if (!physical) return reject('AMBIGUOUS_PROPERTY_ADDRESS')
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||
       (row.DOR_USECD != null && typeof row.DOR_USECD !== 'string')) return reject('INVALID_PARCEL_DETAILS')
@@ -60,15 +60,15 @@ function address(line, cityZip, vacant) {
   let street = line.toUpperCase().trim().replace(/\s+/g, ' ').replace(/\.(?= |$)/g, '').replace(/ WAHNETA$/, '')
   const unit = /[ ,]+(?:(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)(?:\s+#?\s*|#|(?=\d))|#\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(street) ??
     // "100 OAK RD 5", "100 OAK DR E J9": the unit follows the suffix without a sign. A numbered road is no unit.
-    /(?<=^\d(?!.*\b(?:HWY|HIGHWAY|US|STATE|COUNTY|OLD (?:RD|ROAD))\b).+ (?:ST|AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|RD|TER|TRL|WAY)(?: [NS]?[EW]| [NS])?) ([A-Z]?\d+[A-Z]?|[A-Z]-\d+)$/.exec(street)
+    /(?<=^\d(?!.*\b(?:HWY|HIGHWAY|US|STATE|COUNTY|SR|CR|(?:OLD|CO|ST) (?:RD|ROAD))\b).+ (?:ST|AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|RD|TER|TRL|WAY)(?: [NS]?[EW]| [NS])?) ([A-Z]?\d+[A-Z]?|[A-Z]-\d+)$/.exec(street)
   if (unit) street = street.slice(0, unit.index)
   // The lexicon accepts a street without a house number for a LandParcel without a building only.
   const numberless = vacant && !unit && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
-  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !(numberless ? /^(?!(?:.* )?(?:AND|AT|(?<!CUT )OFF?|NEAR) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+| 1\/2)? (?:[A-Z\d '&-]|\b17\/92\b)+$/).test(street) ||
+  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !(numberless ? /^(?!(?:.* )?(?:AND|AT|(?<!CUT )OFF?|NEAR) )[A-Z\d '-]+$/ : /^\d+[A-Z]?(?:-\d+| 1\/2)? (?:[A-Z\d '&-]|(?<=(?:HWY|HIGHWAY|US) )17\/92\b)+$/).test(street) ||
       /\b(?:UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street) ||
       /^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city[1])) return null
   const parts = street.split(' ')
-  const number = numberless ? null : parts[1] === '1/2' ? parts.splice(0, 2).join(' ') : parts.shift()
+  const number = numberless ? null : parts.splice(0, parts[1] === '1/2' ? 2 : 1).join(' ')
   const directions = {N:'N',S:'S',E:'E',W:'W',NE:'NE',NW:'NW',SE:'SE',SW:'SW',NORTH:'N',SOUTH:'S',EAST:'E',WEST:'W'}
   const suffixes = {
     STREET:'St', AVENUE:'Ave', BOULEVARD:'Blvd', CIRCLE:'Cir', COURT:'Ct', DRIVE:'Dr', HIGHWAY:'Hwy',
@@ -77,12 +77,12 @@ function address(line, cityZip, vacant) {
     WALK:'Walk', BEND:'Bnd', TRACE:'Trce', EXPRESSWAY:'Expy', PLAZA:'Plz', GARDENS:'Gdns', GROVE:'Grv'
   }
   for (const code of Object.values(suffixes)) suffixes[code.toUpperCase()] = code
-  const post = (parts.length > 2 || parts.length > 1 && !directions[parts[0]] && !suffixes[parts[0]]) && directions[parts.at(-1)] ? directions[parts.pop()] : null
+  const post = (parts.length > 2 || parts.length > 1 && !directions[parts[0]] && !suffixes[parts[0]] && parts[1].length < 3) && directions[parts.at(-1)] ? directions[parts.pop()] : null
   const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
   const pre = parts.length > 1 && directions[parts[0]] ? directions[parts.shift()] : null
   const name = parts.join(' ')
   const road = suffix && !/^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b))/.test(name) || /^(?:(?:STATE|COUNTY|U ?S|OLD) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US|INTERSTATE|I)[ -]?(?:17 92|\d+(?:[ -]?A|[B-Z])?)$|^AVE(?:NUE)? [A-Z]$/.test(name)
-  if (!(numberless ? road : parseInt(number,10)) || !/[A-Z]/.test(name) || (suffix ? /^[NSEW]\b|\b[NSEW]$|\b[NS][EW]\b/ : /\b[NS]?[EW]\b|\b[NS]\b/).test(name.replace(/^U S |'S\b(?=.)/g, '')) ||
+  if (!(numberless ? road : parseInt(number,10)) || !/[A-Z]/.test(name) || (suffix && !name.includes('&') ? /^[NSEW]\b|\b[NSEW]$|\b[NS][EW]\b/ : /\b[NS]?[EW]\b|\b[NS]\b/).test(name.replace(/^U S |'S\b(?=.)/g, '')) ||
       /\b(?:RD|ST|LN|DR|AVE|CT|BLVD|ROAD|DRIVE|STREET) \d+[A-Z]?$/.test(name) && !/^(?:STATE|COUNTY|US|OLD (?:STATE|COUNTY|US|ROAD)) /.test(name))
     return null
   return {

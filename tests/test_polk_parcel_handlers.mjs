@@ -64,11 +64,13 @@ for (const transform of ['county_bulk', 'tax_bulk', 'sales_history_bulk']) {
         [number, pre, name, suffix, post, unit], line)
     }
     for (const line of ['100 AVENUE E', '100 AVENUE E SW', '100 E ST', '100 SAMPLE ST E A', '100 SAMPLE ST S C & D', '100 SAMPLE CT 3485/6', '100 SAMPLE DR A/B',
-      '100 SAMPLE ST NE 1-4', '100 HWY 27 LN 38', '100 S S B SAMPLE RD', '100 COUNTY RD 5 E A', '100 E', "100 SAMPLE'S AVE"])
+      '100 SAMPLE ST NE 1-4', '100 HWY 27 LN 38', '100 S S B SAMPLE RD', '100 COUNTY RD 5 E A', '100 E', "100 SAMPLE'S AVE", '100 OAK ST N & ELM RD', '100 CO RD 123', '100 ST RD 60', '100 SAMPLE RD 17/92'])
       assert.equal((await parcel(transform, { PROP_LOCATION: line + '  WINTER HAVEN 33880', TOT_BLD_VAL: 5 })).reason, 'AMBIGUOUS_PROPERTY_ADDRESS', line)
     const lot = { PROP_LOCATION: 'HIGHWAY 630 E  LAKE WALES 33898', SHORT_DESC: 'SAMPLE RESORT A CONDOMINIUM LOT 5' }
     assert.equal((await parcel(transform, { ...lot, DOR_USECD: '0044 (Vac. Condo/RV Lot)' })).files?.address.street_name, 'HIGHWAY 630')
     assert.equal((await parcel(transform, { ...lot, DOR_USECD: '1000 (Vacant Commercial)' })).kind, 'reject')
+    assert.equal((await parcel(transform, { ...lot, DOR_USECD: '09' })).kind, 'reject')
+    assert.equal((await parcel(transform, { PROP_LOCATION: '100 SAMPLE EAST  LAKELAND 33801' })).files.address.street_name, 'SAMPLE EAST')
   })
 
   test('Polk ' + transform + ': reads ZIP+4', async () => {
@@ -84,4 +86,18 @@ test('Polk sales_history_bulk: leaves out an older row without a transfer type',
   assert.equal(files.sales_history_2, undefined)
   for (const rows of [[untyped(deed.SALEDT), deed], [untyped(day('2021-01-01')), deed], [untyped(null), deed], [untyped(day('1965-03-01'))]])
     assert.equal((await parcel('sales_history_bulk', {}, rows)).reason, 'MISSING_TRANSFER_TYPE')
+})
+
+test('Polk sales_history_bulk: several deeds on the latest day', async () => {
+  const at = (PRICE, TRNS_DSCR = 'WARRANTY DEED', date = '2020-01-02') => ({ ...deed, PRICE, TRNS_DSCR, SALEDT: day(date) })
+  const old = at(500, 'WARRANTY DEED', '1999-05-06')
+  // the same date and price make one record; a nominal price of up to 100 is not the sale
+  const same = (await parcel('sales_history_bulk', {}, [at(1000), at(1000, 'CORRECTIVE DEED'), old])).files
+  assert.equal(same?.sales_history.purchase_price_amount, 1000)
+  assert.equal(same.sales_history_2.ownership_transfer_date, '1999-05-06')
+  assert.equal(same.sales_history_3, undefined)
+  const nominal = (await parcel('sales_history_bulk', {}, [at(100, 'QUIT CLAIM'), at(1000), old])).files
+  assert.deepEqual([nominal?.sales_history, nominal?.sales_history_2, nominal?.sales_history_3].map(s => s?.purchase_price_amount), [1000, 100, 500])
+  for (const rows of [[at(1000), at(2000)], [at(100), at(1000), at(2000)]])
+    assert.equal((await parcel('sales_history_bulk', {}, rows)).reason, 'AMBIGUOUS_LATEST_DEED')
 })
