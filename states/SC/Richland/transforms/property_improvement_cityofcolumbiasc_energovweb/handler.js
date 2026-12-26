@@ -16,8 +16,8 @@ function address(row) {
     qualifier = clean(a.AddressLine3),
     unit = clean(a.UnitOrSuite)
   const pre = clean(a.PreDirection),
-    post = clean(a.PostDirection),
-    city = clean(a.City),
+    post = clean(a.PostDirection)
+  let city = clean(a.City),
     zip = clean(a.PostalCode)
   const line = [number, pre, name, suffix, post, qualifier]
   const render = (u) => [...line, u, city, clean(a.StateName), zip].filter(Boolean).join(' ')
@@ -26,39 +26,51 @@ function address(row) {
     clean(row.AddressDisplay) !== render(unit ? 'UNIT: ' + unit : '')
   )
     throw invalidSourceRecord;
+  suffix = suffix.replace('.', '')
+  qualifier = qualifier.replace('.', '')
   // Some permits have the whole street in the first line: "2474 Millwood Avenue Unit A".
   const whole = !name && !suffix && !pre && !post && number.match(/^(\d+[A-Z]?) (.+) (STREET|ST|AVENUE|AVE|ROAD|RD|DRIVE|DR|LANE|LN)(?: (UNIT|APT|STE) (\S+))?$/)
   if (whole) {
     const [, , , , word = '', id = ''] = whole
-    if ((id && unit && id !== unit) || (word && qualifier && word !== qualifier)) throw invalidSourceRecord;
     ;[, number, name, suffix] = whole
-    qualifier ||= word
-    unit ||= id
+    // Two different units: none is certain.
+    if ((id && unit && id !== unit) || (word && qualifier && word !== qualifier)) unit = qualifier = ''
+    else {
+      qualifier ||= word
+      unit ||= id
+    }
   }
+  // "Plowden (Bldg 31)" and "Plowden- Building 1" have the building in the street. Another note in parentheses is no part of it.
+  const [, street, word, id] = name.match(/^(.+?)(?: *\(|- *)(BLDG|BUILDING|UNIT)(?: (\w+))?\)?$/) ?? []
+  if (street) {
+    name = street
+    if (id && word === 'UNIT') unit ||= id
+    else if (id) unit = [word + ' ' + id, unit.replace(/^UNIT /, '')].filter(Boolean).join(' UNIT ')
+  }
+  name = name.replace(/ *\([^)]*\)$/, '')
+  unit = unit.replace(/\./g, '').replace(/ *\([^)]*\)$/, '')
   number = number.replace(/^(\d+)\.5$/, '$1 1/2')
+  // "901 S" is the number and the direction of the street.
+  const [, digits, side] = (!pre && number.match(/^(\d+) ([NSEW])$/)) || []
+  if (side) number = digits
   const dir = /^(N|S|E|W|NE|NW|SE|SW)?$/
-  if (
-    // Work in the street has no house number, but names the street in full.
-    !(number ? /^[1-9]\d*(?:[A-Z]| 1\/2)?$/.test(number) : suffix && city) ||
-    !/^[A-Z0-9 '\-]+$/.test(name) ||
-    !/[A-Z]/.test(name) ||
-    !/^(?:[A-Z][A-Z '\-]*)?$/.test(city) ||
-    !/^(?:29\d{3}(-\d{4})?)?$/.test(zip) ||
-    !dir.test(pre) ||
-    !dir.test(post) ||
-    !/^[A-Z]*$/.test(suffix) ||
-    (qualifier && (!unit || !/^(?:[A-Z]+|#)$/.test(qualifier))) ||
-    (unit && !/^[A-Z0-9](?:[A-Z0-9 &\/-]*[A-Z0-9])?$/.test(unit)) ||
-    /\b(UNKNOWN|TBD|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|NO ADDRESS|NOT AVAILABLE)\b/.test(
-      [name, city, unit].join(' '),
-    ) ||
-    /\b(APT|UNIT|STE|SUITE)\b/.test(name)
-  )
-    throw invalidSourceRecord;
+  const unknown = /\b(UNKNOWN|TBD|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|NO ADDRESS|NOT AVAILABLE)\b/
+  // "1 Cottontown" and "SC State Fairgrounds" name no street.
+  const named = /^[A-Z0-9 '\-]+$/.test(name) && /[A-Z]/.test(name) && !unknown.test(name) && !/\b(APT|UNIT|STE|SUITE)\b/.test(name)
+  if (!/^[1-9]\d*[A-Z]?(?: ?[-\/&;] ?\d+[A-Z]?(?:\/\d+)?| \d+\/\d+)*$/.test(number) || !name) number = ''
+  if (!/^[A-Z][A-Z '\-]*$/.test(city) || unknown.test(city)) city = ''
+  if (!/^29\d{3}(-\d{4})?$/.test(zip)) zip = ''
+  if (!/^[A-Z0-9](?:[A-Z0-9 &,\/-]*[A-Z0-9])?$/.test(unit) || unknown.test(unit) || (qualifier && !/^(?:[A-Z]+|#)$/.test(qualifier))) unit = ''
   // A building, garage or floor is not an apartment: keep the word ("BLDG 20").
-  if (qualifier && !/^(?:APT|UNIT|STE|SUITES?|#)$/.test(qualifier)) unit = qualifier + ' ' + unit
+  if (unit && qualifier && !/^(?:APT|UNIT|STE|SUITES?|#)$/.test(qualifier)) unit = qualifier + ' ' + unit
+  // The schema has no street type for an arch.
+  if (suffix === 'ARCH') {
+    name += ' ' + suffix
+    suffix = ''
+  }
   suffix =
-    { STREET: 'ST', AVENUE: 'AVE', ROAD: 'RD', DRIVE: 'DR', LANE: 'LN', TRAIL: 'TRL', TRC: 'TRCE' }[suffix] ?? suffix
+    { STREET: 'ST', AVENUE: 'AVE', ROAD: 'RD', DRIVE: 'DR', LANE: 'LN', TRAIL: 'TRL', TRC: 'TRCE',
+      PLAZA: 'PLZ', ALLEY: 'ALY', PKW: 'PKWY', BOULEVARD: 'BLVD' }[suffix] ?? suffix
   return {
     country_code: 'US',
     state_code: 'SC',
@@ -67,10 +79,10 @@ function address(row) {
     postal_code: zip.slice(0, 5) || null,
     plus_four_postal_code: zip.slice(6) || null,
     street_number: number || null,
-    street_name: name,
-    street_pre_directional_text: pre || null,
-    street_post_directional_text: post || null,
-    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    street_name: named ? name : null,
+    street_pre_directional_text: (named && dir.test(pre) && (pre || side)) || null,
+    street_post_directional_text: (named && dir.test(post) && post) || null,
+    street_suffix_type: named && /^[A-Z]+$/.test(suffix) ? suffix[0] + suffix.slice(1).toLowerCase() : null,
     unit_identifier: unit || null,
     route_number: null,
   }
@@ -84,7 +96,7 @@ function date(text) {
     !Number.isFinite(Date.parse(text + 'Z')) ||
     new Date(text + 'Z').toISOString().slice(0, 10) !== text.slice(0, 10)
   )
-    throw invalidSourceRecord;
+    return null
   return text.slice(0, 10)
 }
 
@@ -138,17 +150,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
   const site = address(row)
   const issued = date(row.IssueDate)
-  if (!issued) throw invalidSourceRecord;
   const [applied, completed, closed] = [row.ApplyDate, row.CompleteDate, row.ClosedDate].map(date)
   const work = clean(row.CaseWorkclass)
   const improvement = {
     permit_number: row.CaseNumber,
     // Leave out a date that contradicts the issue date.
-    application_received_date: applied <= issued ? applied : null,
+    application_received_date: !issued || applied <= issued ? applied : null,
     permit_issue_date: issued,
     // A permit final date does not establish an approved inspection.
-    completion_date: completed >= issued ? completed : null,
-    permit_close_date: closed >= issued ? closed : null,
+    completion_date: !issued || completed >= issued ? completed : null,
+    permit_close_date: !issued || closed >= issued ? closed : null,
     improvement_status:
       { Issued: 'Permitted', Completed: 'Completed', Cancelled: 'Cancelled', 'On Hold': 'OnHold' }[
         row.CaseStatus

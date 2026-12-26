@@ -18,15 +18,24 @@ function street(s) {
     .replace(/\./g, '')
     .replace(/\b[A-Z]+$/, (w) => words[w] || w)
 }
+// The name of a lot or a block. A part of one ("LOT PT 5") or several ("LOT 6 & 7", "LOT 6 7") give none.
+function onlyOne(legal, word) {
+  const [, name, rest] = legal?.match(new RegExp(word + '\\s+([\\w-]+)(.*)', 'i')) ?? []
+  const range = /^([1-9]\d*)-(\d+)$/.exec(name)
+  return name && /^(?!(?:PT|NO|OF|TO)$)(?:[A-Z]{1,2}|[A-Z]-[A-Z]|(?=.*\d)[\w-]+)$/i.test(name) && !(range && +range[1] < +range[2]) &&
+    !/^\s*(?:(?:PT|PART|THRU)\b|(?:[&,]|(?:AND|TO)\b)\s*(?:(?:PT|PART|LOT) |\d{1,3}[A-Z]?\b(?!\s*X)|[A-Z]\b)|(?:\d{1,3}[A-Z]?|[A-Z])(?=[\s,&])(?!\s*X))/i.test(rest) ? name : null
+}
 // The number is null for land that has only a street, such as "E/S KINGVILLE RD"
 // (east side). Returns null when the line has no clear street.
 function address(line) {
   // A unit has a digit or is one or two letters. Other text stays in the name, which is then refused.
-  const [, base, unit] = clean(line).match(
+  // "KEY RD LOT 32" is lot 32 on KEY RD.
+  const [, whole, lot] = /^(?!PO BOX)(.+?)(?: (LOT [A-Z]?\d\S*))?$/.exec(clean(line)) ?? [null, clean(line)]
+  const [, base, unit = lot] = whole.match(
     /^(.*?)(?:(?: (?:APT|STE|UNIT|SUITE)(?![A-Z])| ?#)(?: ?(\d[A-Z0-9-]*|[A-Z]{1,2}(?:-?\d[A-Z0-9-]*)?))?)?$/,
   )
   const parts = street(base).split(' ')
-  const number = /^0*[1-9]\d*[A-Z]?$/.test(parts[0]) ? parts.shift() : null
+  const number = /^0*[1-9]\d*(?:[A-Z]|-[A-Z0-9]+)?$/.test(parts[0]) ? parts.shift() : null
   if (/^(?:0+|(?:N|S|E|W|NE|NW|SE|SW)\/S)$/.test(parts[0])) parts.shift()
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 2 && direction.test(parts[0]) ? parts.shift() : null
@@ -81,6 +90,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // Location is the property street. The receipt's city and ZIP belong to the owner.
   // The newest bill with a clear street gives the address. Older bills can spell it differently.
   let id, situs
+  const unclear = []
   const bills = input.captures.captures.filter((c) => c.name.startsWith('bill-'))
   if (!bills.length || bills.length !== input.captures.captures.length)
     throw invalidSourceRecord;
@@ -177,8 +187,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         'location',
         'location',
         {
-          lot: legal.match(/^LOT\s+([\w-]+)/i)?.[1] ?? null,
-          block: legal.match(/\b(?:BLOCK|BLK)\s+([\w-]+)/i)?.[1] ?? null,
+          lot: onlyOne(legal, '^LOT'),
+          block: onlyOne(legal, '\\b(?:BLOCK|BLK)'),
           township: null,
           section: null,
           range: null,
@@ -188,7 +198,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       await link('property_has_location', 'property', 'location')
     }
     if (!situs) {
-      situs = address(label('Location'))
+      const line = clean(label('Location'))
+      situs = address(line)
+      // Without a house number: the side ("S/W WALLACE DR"), the block ("1000BK") or the rear of a street.
+      const rest = address(line.replace(/^(?:\/?[A-Z&]{1,3}\/[A-Z]{1,2}|\d+ ?BL?K|REAR) /, ''))
+      // "S/W OF BLUFF RD" names a street where the parcel is not.
+      if (!situs && rest && !/^(?:OF|OFF|NEAR)\b/.test(rest.street_name)) unclear.push([rest, src])
       if (situs) {
         await emit('normalized_address', 'normalized_address', situs, src)
         await link('property_has_address', 'property', 'normalized_address')
@@ -224,7 +239,29 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       firstExemption = false
     }
   }
-  if (!situs) throw invalidSourceRecord;
+  if (!situs) {
+    // Some bills cut the street off ("CARRIAGE HOUSE R"): prefer one with its type.
+    const [address, src] = unclear.find(([a]) => a.street_suffix_type) ?? unclear[0] ?? [
+      {
+        country_code: 'US',
+        state_code: 'SC',
+        county_name: 'Richland',
+        city_name: null,
+        street_number: null,
+        street_name: null,
+        street_pre_directional_text: null,
+        street_post_directional_text: null,
+        street_suffix_type: null,
+        route_number: null,
+        unit_identifier: null,
+        postal_code: null,
+        plus_four_postal_code: null,
+      },
+      'source_http_request_' + bills[0].name.replace(/-/g, '_'),
+    ]
+    await emit('normalized_address', 'normalized_address', address, src)
+    await link('property_has_address', 'property', 'normalized_address')
+  }
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
