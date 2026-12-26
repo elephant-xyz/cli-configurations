@@ -51,10 +51,42 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     ]) assert.equal((await parcel(transform, line, options)).kind, 'reject', line)
   })
 
+  test('Sacramento ' + transform + ': the short forms on land without a number', async () => {
+    for (const [line, ...street] of [
+      [' SAMPLE OAK WY', null, 'SAMPLE OAK', 'Way'], ['  5TH AV', null, '5TH', 'Ave'], [' W SAMPLE BL', 'W', 'SAMPLE', 'Blvd'],
+      [' SAMPLE CR', null, 'SAMPLE', 'Cir'], [' SAMPLE  PWY', null, 'SAMPLE', 'Pkwy'], [' SAMPLE PW', null, 'SAMPLE', 'Pkwy'],
+      [' SAMPLE BYP', null, 'SAMPLE', 'Byp'], [' BROADWAY', null, 'BROADWAY', null], [' INTERSTATE 5', null, 'INTERSTATE 5', null],
+      [' U S HIGHWAY 50', null, 'U S HIGHWAY 50', null], [' HWY 160', null, 'HWY 160', null],
+    ]) {
+      const { files } = await parcel(transform, line, { unit: '0' })
+      const at = files?.normalized_address ?? {}
+      assert.deepEqual([at.street_number, at.street_pre_directional_text, at.street_name, at.street_suffix_type], [null, ...street], line)
+    }
+    for (const line of [' COLLECTOR B', '  NO  NAME', ' S P R R', ' E ST', ' SAMPLE CRK', ' SAMPLE S CANAL'])
+      assert.equal((await parcel(transform, line)).kind, 'reject', line)
+  })
+
+  test('Sacramento ' + transform + ': the unit of the address, not the unit of the condominium plan', async () => {
+    for (const [line, unit, expected] of [
+      ['100 SAMPLE OAK WAY   # 110', '  A-2', '110'], ['100 SAMPLE OAK WAY   APT L3', '  131', 'L3'],
+      ['100 SAMPLE OAK WAY     2', null, '2'], ['100 SAMPLE OAK WAY     4103', ' 4103', '4103'],
+    ]) assert.equal((await parcel(transform, line, { unit })).files?.normalized_address.unit_identifier, expected, line)
+    assert.equal((await parcel(transform, '100 SAMPLE OAK WAY     2')).files.normalized_address.street_name, 'SAMPLE OAK')
+  })
+
+  test('Sacramento ' + transform + ': initials and half numbers', async () => {
+    assert.equal((await parcel(transform, '100 SAM S OAK LN')).files?.normalized_address.street_name, 'SAM S OAK')
+    assert.equal((await parcel(transform, '308 1/2 SAMPLE ST')).files?.normalized_address.street_number, '308 1/2')
+    // the lexicon refuses E, N, S and W as the name of a street
+    for (const line of ['100 SAMPLE LN E 2', '100 E ST', '100 W E ST', '100 SAMPLE N CIR', '100 SAMPLE NE OAK LN'])
+      assert.equal((await parcel(transform, line)).reason, 'AMBIGUOUS_STREET_NAME', line)
+  })
+
   test('Sacramento ' + transform + ': unclear units stay rejected', async () => {
-    assert.deepEqual(await parcel(transform, '100 SAMPLE OAK WAY   # 110', { unit: 'A-2' }),
-      { kind: 'reject', reason: 'CONFLICTING_UNIT' })
     assert.equal((await parcel(transform, '100 SAMPLE OAK WAY   # IRRMTR', { unit: '0' })).kind, 'reject')
+    assert.equal((await parcel(transform, '100 SAMPLE OAK WAY   # IRRMTR', { unit: '131' })).kind, 'reject')
+    assert.equal((await parcel(transform, '100 SAMPLE OAK WAY   #   12')).files?.normalized_address.unit_identifier, '12')
+    assert.equal((await parcel(transform, '100 STATE HWY    99', { unit: '0' })).files?.normalized_address.street_name, 'STATE HWY 99')
   })
 }
 
