@@ -71,14 +71,19 @@ function clerk(tools) {
     if (!match && /your search did not return any results/i.test(body)) return { result, items: [] }
     if (!match || match[1] !== match[2]) throw Error('Incomplete clerk search')
     const items = []
+    const other = {}
     let total = 0
     table('#ctl00_cphMain_lrrgResults_cgvResults tr').each((_, el) => {
       const cells = table(el).children('td')
       if (cells.length < 14 || cells.eq(2).text().trim() === 'Index') return
       total++
       const cell = (n) => cells.eq(n).text().trim()
-      // The search asks for security deeds only, so a row without its class is one too. Another class must not vanish silently.
-      if (!['GLR', ''].includes(cell(2)) || !['SD', ''].includes(cell(5))) throw Error('Unexpected row ' + total + ' in the security deeds')
+      // The search asks for security deeds only, so a row without its class is one too. Any other class is left out and logged.
+      if (!['GLR', ''].includes(cell(2)) || !['SD', ''].includes(cell(5))) {
+        const kind = cell(2) + '/' + cell(5)
+        other[kind] = (other[kind] ?? 0) + 1
+        return
+      }
       const ref = cell(10).replace(/\s/g, '')
       const pos = /Image\$(\d+)/.exec(cells.eq(13).find('a').attr('href') || '')
       if (!cell(3).startsWith(date) || !/^\d+\/\d+$/.test(ref)) throw Error('Inconsistent recording date or reference')
@@ -88,6 +93,7 @@ function clerk(tools) {
       items.push({ row, position: pos?.[1] })
     })
     if (total !== Number(match[2])) throw Error('Incomplete clerk table ' + total + ' of ' + match[2])
+    if (Object.keys(other).length) tools.logger?.info?.('Forsyth ' + day + ' left out rows of other classes ' + JSON.stringify(other))
     return { result, items }
   }
   return { daily, post, visit, viewer, load }

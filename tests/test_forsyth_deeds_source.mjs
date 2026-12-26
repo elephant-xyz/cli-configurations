@@ -43,11 +43,20 @@ test('a deed without a page count or an image does not stop the deeds of its day
   assert.deepEqual(await list({ ...day, tools: t }), { rows: [row('1', 20), row('2', null), row('3', null), row('4', null)], portal_total: 4, listed_count: 4, truncated: false, gaps: [] })
   for (const wrong of [deed('900', '20'), { cells: deed('900 / 2', '20').cells.with(3, { text: '02/08/2026' }) }])
     await assert.rejects(list({ ...day, tools: tools([deed('900 / 1', '20'), wrong]) }), /Inconsistent recording date or reference/)
-  // Neither may a row vanish whose class is missing or another one.
-  const classed = (cell, text) => list({ ...day, tools: tools([deed('900 / 1', '20'), { cells: deed('900 / 2', '20').cells.with(cell, { text }) }]) })
-  for (const cell of [2, 5]) {
-    assert.deepEqual((await classed(cell, '')).rows, [row('1', 20), row('2', 20)])
-    await assert.rejects(classed(cell, 'WD'), /Unexpected row 2/)
+})
+
+test('a row of another class is left out and logged, and the other deeds of its day stay', async () => {
+  const classed = (cell, text) => [deed('900 / 1', '20'), { cells: deed('900 / 2', '20').cells.with(cell, { text }) }]
+  for (const [cell, kind] of [[2, 'WD/SD'], [5, 'GLR/WD']]) {
+    const t = tools(classed(cell, 'WD'), '5;6;7'), logged = []
+    t.logger = { info: (v) => logged.push(v) }
+    assert.deepEqual((await list({ ...day, tools: t })).rows, [row('1', 20)])
+    assert.equal(logged.length, 1)
+    assert.ok(logged[0].includes(JSON.stringify({ [kind]: 1 })), logged[0])
+    await fetch({ input: row('1', null), tools: { ...tools([deed('900 / 1', ''), classed(cell, 'WD')[1]], '5;6;7'), logger: t.logger, capture: { save: async (name) => logged.push(name) } } })
+    assert.equal(logged.at(-1), 'sd-900-1-3-20260209')
+    // A row without its class is a security deed, as the search asked.
+    assert.deepEqual((await list({ ...day, tools: tools(classed(cell, '')) })).rows, [row('1', 20), row('2', 20)])
   }
 })
 

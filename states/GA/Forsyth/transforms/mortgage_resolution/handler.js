@@ -70,6 +70,8 @@ function site(printed, zip, plus) {
     !/^(?=.*[A-Z]{2})[A-Z0-9][A-Z0-9 '-]*$/.test(name) ||
     // "5975 A PARKWAY NORTH BLVD": the letter may belong to the number.
     /^[A-D] [A-Z]{2}/.test(name) ||
+    // "100 SAMPLE DRIVE AND 102 SAMPLE DRIVE" are two houses.
+    /(?:^| )AND \d/.test(name) ||
     // "FLAT5HOALS" is a misread word, "10TH" is not.
     parts.some((w) => /\d/.test(w) && /[A-Z]/.test(w) && !/^\d+(?:ST|ND|RD|TH|[NSEW])$/.test(w)) ||
     // Another address, or a line of the page printed across the clause.
@@ -121,6 +123,7 @@ function situs(readings) {
   const ours = readings.map((t) => t.replace(/ ?\[[^\]:]{0,50}\]/g, '').replace(/\bFOR ?[A-Z]{1,2} ?TH\b/gi, 'Forsyth')) // "[Type of Recording Jurisdiction]", "For sy th"
   const counties = [
     /\b(?:in|of|at) (?:the )?([A-Z]{3,}?) ?County\b(?!\W{0,3}of\b)/gi,
+    /\bProperty County\W{1,3}([A-Z]{3,})/gi,
     /\b(?:in|of|at)([A-Z][A-Za-z]{2,}) ?C(?:ounty|OUNTY)\b/g,
     /\b([A-Z]{3,}?) ?(?:County|Co\.)\W{0,3}(?:State of )?(?:Georgia|G\.?A\b)/gi,
     /\bCounty ?of\W{1,3}([A-Z]{3,})/gi,
@@ -285,14 +288,15 @@ function minNumber(readings) {
 }
 // OCR reads LLC as LIC. "Inc. dba ..." may be missing at one place.
 function lender(readings) {
-  const names = matches(readings, /\bLender\w?\W{1,4}is ((?!an? )[^"]{2,110}?[.,•* ]*)(?:Lender ?is ?an?|organized and existing)/gi).map((v) => upper(v).replace(/[ ,•*]+$/, '').replace(/\.(\.*)$/, (_, more) => more && '.').replace(/\bLIC\b/, 'LLC').replace(/\. COM\b/, '.COM'))
+  const names = matches(readings, /\bLender\w?\W{1,4}is ((?!an? )[^"]{2,110}?[.,•* ]*)(?:Lender ?is ?an?|organized and existing)/gi).map((v) => upper(v).replace(/[ ,•*]+$/, '').replace(/\.(\.*)$/, (_, more) => more && '.').replace(/\bLIC\b/, 'LLC').replace(/\. COM\b/, '.COM')
+    .replace(/,? AN? (?:[A-Z]+ ){1,3}(?:CORPORATION|COMPANY|ASSOCIATION|PARTNERSHIP|BANK|UNION)$/, ''))
   const key = (v) => v.replace(/\W/g, '')
   const longest = names.reduce((a, b) => (key(b).length > key(a).length ? b : a), '')
   return names.length > 1 && names.every((v) => key(longest).startsWith(key(v))) ? longest : null
 }
 // The number directly after its own label, unless a second one follows. "177-000-407" is the County's "177   407".
 // Few parcels end in a letter, "194   032A". A letter that stands apart leaves the number unclear.
-const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBER| NO| INFORMATION(?: \(IF APPLICABLE\))?)?(?:\(S\))?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN|\btax identification number is)[\s.:#_]*([A-Z]\d\d|\d{3})[ -]*(?:000[ -]*)?(\d{3}[A-Z]?)(?![\w-]|\s[A-Z]\b|\s?(?:[;,&/]|and)\s?[A-Z]?\d{2,3}[ -]*\d{3}[A-Z]?\b|\s[A-Z]?\d{2,3}[ -]+(?:000[ -]+)?\d{3}[A-Z]?\b)/gi
+const PARCEL = /(?:\bPARCEL(?: ID| IDENTIFICATION)?(?: NUMBER| NO| INFORMATION(?: \(IF APPLICABLE\))?)?(?:\(S\))?|\bTAX ID|\bA\.?P\.?N\.?|\bPIN|\btax identification number is)[\s.:#_]*([A-Z]\d\d|\d{3})[ -]*(?:000[ -]*)?(\d{3}[A-Z]?)(?![\w-]|\s[A-Z]\b|\s?(?:[;,&/]|and)\s?[A-Z]?\d{2,3}[ -]*\d{3}[A-Z]?\b|\s[A-Z]?\d{2,3}[ -]+(?:000[ -]+)?\d{3}[A-Z]?\b|\s(?:[A-Z]\d\d|\d{3})\d{3}[A-Z]?\b)/gi
 const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)].map((m) => upper(m[1] + '   ').padEnd(6) + upper(m[2]))))
 
 // A title is a line, or two, of its own, in any case, or what the deed calls itself: "This Modification of Security Deed".
@@ -302,39 +306,47 @@ const CHANGE = '(?:RENEWAL|EXTENSION|MODIFICATION)(?:(?:,? (?:AND|&)|,) (?:RENEW
 const EARLIER = '(?:' + CHANGE + '|ASSIGNMENT|TRANSFER|AMENDMENT|RELEASE|CANCELLATION|SATISFACTION|SUBORDINATION|SUPPLEMENT)'
 const LINK = '(?:to|of|a|an|the|by|in|is|on|any|such|or|and|pursuant|for|from|this|that|with|under)'
 const CHANGED = '(?:(?!' + LINK + '\\b)[A-Z][\\w&\'’-]* ){0,3}?(?:' + EARLIER + " (?:(?:OF|TO) (?:(?!RENTS|LEASES|RIGHTS|THIS)[A-Z&'’]+ ){0,6}?" + DEED + "|OF (?:[A-Z&'’]+ ){0,4}?LIENS?)|" +
-  DEED + ' (?:MODIFICATION|AMENDMENT)(?: AGREEMENT)?|(?:' + CHANGE + '|SUBORDINATION|AMENDMENT) ?AGREEMENT|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)'
+  DEED + ' (?:MODIFICATION|AMENDMENT|ASSIGNMENT)(?: AGREEMENT)?|(?:' + CHANGE + '|SUBORDINATION|AMENDMENT) ?AGREEMENT(?: (?:OF|TO) (?:[A-Z]+ ){0,3}?' + DEED + ')?|(?:SUBSTITUTION|APPOINTMENT) OF (?:THE |A )?(?:SUBSTITUTE |SUCCESSOR )?TRUSTEE)'
 const CHANGE_LINE = new RegExp('^\\W*' + CHANGED + '(?:\\W*$| ?(?:[(,#–-]|AND\\b|NO\\b).{0,60}$)', 'i')
 const CHANGE_SELF = new RegExp('\\bTHIS ' + CHANGED + '\\b', 'i')
 const OTHER_LINE = /^\W*(?:[A-Z]+ ){0,2}?(?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED\W*$/i
 const LOAN_LINE = new RegExp('^\\W*(?:[A-Z]+ ){0,4}?' + DEED + '\\b', 'i')
-// The line before must not lead into it, "pursuant to a".
+// The line before must not lead into it, "pursuant to a", and the next one must not go on, "ASSIGNMENT / OF RENTS".
 const titled = (page, re) => {
   const lines = plain(page).split('\n').map(text).filter(Boolean)
-  return lines.some((line, i) => [line, line + ' ' + (lines[i + 1] ?? '')].some((v) => re.test(v)) && !new RegExp('(?:,|\\b' + LINK + ')$', 'i').test(lines[i - 1] ?? ''))
+  const leads = new RegExp('(?:,|\\b' + LINK + ')$', 'i')
+  return lines.some((_, i) => !leads.test(lines[i - 1] ?? '') && [1, 2].some((n) => re.test(lines.slice(i, i + n).join(' ')) && !/^OF\b/i.test(lines[i + n] ?? '')))
 }
 
 const RENEWS = /\b(?:in (?:\w+ )?|(?:is|are|being|given|made) (?:\w+ ){0,4}?)(?:renewal|extension|modification|consolidation)s?\b(?! of credit)|\b(?:renews|extends|modifies|amends|rearranges|consolidates|to (?:renew|rearrange|consolidate)|(?:given|made|executed) to (?:\w+ ){0,3}?(?:extend|modify|amend))\b/i
+
+const EARLIER_DEBT = /\b(?:prior|previous|earlier|existing|refinanc\w*)\b(?! (?:to|and|or)\b)(?:[^\w.;]+\w+){0,3}?[^\w.;]+(?:note|debt|loan|indebtedness)\b.*?(?:[.;](?= +["(]?[A-Z])|$)/gi
 
 // The Clerk's recording block: date and time, the Clerk's name, book and pages. The return address may stand in between.
 // "Recorded 10/22/2021 BK 10444 PG 394-406" is a reference to another deed, and so is a book after words that lead to one.
 const RECORDED = /\bRecorded\W{0,3}:(?=.{0,40}?\b(\d\d?\/\d\d?\/\d{4})\b)(?=.{0,60}?\d\d?:\d\d)/gi
 const BOOK = /\b(?:BK\s*)?(\d{5})\s*P[GA]\s*(\d+)\s*-\s*(\d+)/gi
-const REFERENCE = /\b(?:refi\w*|refer\w*|cross|see|re|book|deed|debt|instrument|modif\w*|amend\w*|assign\w*|correct\w*|releas\w*|cancel\w*|recorded|re-?record\w*)(?:\W+(?:of|in|at|to|by|the|from|on|as|reference|\d[\d/]*))*\W*$/i
+const LEADS_TO = /^(?:refi\w*|refer\w*|cross|see|re|book|deed|debt|instrument|modif\w*|amend\w*|assign\w*|correct\w*|releas\w*|cancel\w*|recorded|re-?record\w*)$/i
+function isReference(before) {
+  const words = before.split(/[^\w/-]+/).filter((w) => /\w/.test(w))
+  while (words.length && /^(?:of|in|at|to|by|the|from|on|as|and|bk|p[ga]|[\d/-]+)$/i.test(words.at(-1))) words.pop()
+  return LEADS_TO.test(words.at(-1) ?? '')
+}
 function recordings(page) {
   // Two blocks side by side are read line by line in turn. The dates and the books keep their order.
-  const books = [...page.matchAll(BOOK)].filter((m) => /\bsuperior\b.{0,250}$/i.test(page.slice(0, m.index)) && !REFERENCE.test(page.slice(0, m.index)))
+  const books = [...page.matchAll(BOOK)].filter((m) => /\bsuperior\b.{0,250}$/i.test(page.slice(0, m.index)) && !isReference(page.slice(0, m.index)))
   return [...page.matchAll(RECORDED)].map((m, i) => ({ day: date(m[1]), at: books[i]?.slice(1, 4).map(Number) ?? null }))
 }
 const oneDigitOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length < 2
 // Page one must carry the listed recording. A deed recorded again also shows its first one, so any other must be older.
+// One engine may misread a digit, or lose the book, of the block that the other engine reads as listed on the same page.
 function recordedAs(pages, listed) {
   const key = (v) => v.at.join('/')
-  const own = (v) => v.at && oneDigitOff(key(v), key(listed)) && oneDigitOff(String(v.day), listed.day)
-  const older = (v) => v.day < listed.day
-  const read = pages.map((p) => Object.values(p).map((t) => recordings(text(t))).filter((v) => v.length))
-  return read[0].flat().some((v) => v.at && key(v) === key(listed) && v.day === listed.day) &&
-    // One engine may lose the book of the only recording that the page has.
-    read.flat().every((found) => found.every((v) => own(v) || (v.day && older(v)) || (!v.at && found.length === 1 && oneDigitOff(String(v.day), listed.day))))
+  const own = (v) => v.at && key(v) === key(listed) && v.day === listed.day
+  const nearly = (v, found) => oneDigitOff(String(v.day), listed.day) && (v.at ? oneDigitOff(key(v), key(listed)) : found.length === 1)
+  const read = pages.map((p) => Object.values(p).map((t) => recordings(text(t))))
+  return read[0].some((found) => found.some(own)) && read.every((engines) => engines.every((found) =>
+    found.every((v) => own(v) || (v.day && v.day < listed.day) || (!found.some(own) && engines.some((other) => other.some(own)) && nearly(v, found)))))
 }
 
 export async function handler(ctx) {
@@ -367,12 +379,13 @@ export async function handler(ctx) {
 
   // The Clerk files changes of earlier deeds under the same kind.
   const has = (most, re) => pages.slice(0, most).some((p) => Object.values(p).some((t) => titled(t, re)))
-  if (has(4, CHANGE_LINE) || readings.some((t) => CHANGE_SELF.test(t))) return skip('NOT_A_NEW_LOAN')
+  if (has(4, CHANGE_LINE) || has(4, /^ASSIGNMENT$/) || readings.some((t) => CHANGE_SELF.test(t))) return skip('NOT_A_NEW_LOAN')
   if (has(2, OTHER_LINE) && !has(2, LOAN_LINE)) return reject('NOT_A_MORTGAGE')
   const property = situs(readings)
   // "This Note is given in renewal and extension of Borrower's note dated ..." states the earlier note's terms.
-  const owing = readings.some((t) => RENEWS.test(t)) ? [] : readings
-  const amount = principal(owing)
+  // So does the rest of a sentence that speaks of a prior, existing or refinanced one.
+  const owing = readings.some((t) => RENEWS.test(t)) ? [] : readings.map((t) => t.replace(EARLIER_DEBT, ' '))
+  const amount = readings.some((t) => CREDIT_LINE.test(t)) ? null : principal(owing)
   // The same date must stand once more: read by the other engine, or on the cover or the deed itself.
   const twice = (value) => (value && dates(owing, '').filter((d) => d === value).length > 1 ? value : null)
   const noted = twice(same([
