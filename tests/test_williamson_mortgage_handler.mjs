@@ -221,6 +221,14 @@ test('the written words and cents must confirm the figure', async () => {
   for (const other of ['This lien is subordinate to a prior lien securing a note in the original principal sum of TWO HUNDRED THOUSAND Dollars ($200,000.00).', 'Second Note in the principal sum of TEN THOUSAND AND 50/100 Dollars ($10,000.50).'])
     for (const note of [good, 'the Note to pay Lender EIGHTY THOUSAND AND NO/100 Dollars plus interest.', 'the Note to pay Lender']) for (const [a, b] of [[good + ' ' + other, note + ' ' + other], [note + ' ' + other, good], [good, note + ' ' + other]])
       assert.equal(await amount(a, b), 80000, a + b)
+  // A limit may also stand behind the figure.
+  const borrow = good.replace('plus interest', 'plus interest. This is the maximum amount Borrower may borrow under the Note. The initial advance is $8,000.00.')
+  for (const [a, b] of [[borrow, borrow], [good, borrow], [borrow, good]]) assert.equal(await amount(a, b), null, 'may borrow')
+  assert.equal(await amount(good.replace('plus interest', 'plus interest. Payment of such further sums as the owner hereafter may borrow from Lender')), 80000)
+  // "The principal sum of" is no part of the written number.
+  const sum = (words) => 'The Note states that Borrower owes Lender the principal sum of ' + words + ' THOUSAND AND NO/100 Dollars (U.S. $80,000.00) plus interest. '
+  assert.equal(await amount(sum('EIGHTY')), 80000)
+  for (const [a, b] of [[good, sum('EIGHT')], [sum('EIGHT'), good]]) assert.equal(await amount(a, b), null, 'the principal sum of')
   assert.equal(await amount(good, owes('EIGHTY THQUSXND', '80,000.00')), 80000)
   for (const limit of ['an amount no greater than', 'a sum not greater than']) {
     const limited = good.replace('to pay Lender', 'to pay Lender ' + limit)
