@@ -249,16 +249,19 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
   return { hasBuilding, rows, fields, year: +year, property, id, site, profiles, emit, link, req, readCapture }
 }
 // The page belongs to this parcel, so its permits do too. The permit's own
-// address is often blank or spelled differently (LANE for LN, a city appended),
-// but another house number contradicts the page.
+// address is often blank or spelled differently (LANE for LN, MORRISON for
+// MORRISSON, a city appended). Its first letters are enough to tell streets apart,
+// but another house number or street contradicts the page.
 // Only the first permit has details. The others state number, date and status.
 async function improvements({ rows, fields, site, emit, link }) {
   const permit = fields('PERMITS')
   const permits = rows('PERMITS_SUMMARY')
   if (Boolean(permits.length) !== Boolean(permit['Permit #'])) throw invalidSourceRecord;
   if (new Set(permits.map((row) => row[0])).size !== permits.length) throw invalidSourceRecord;
-  const house = (address) => /^\d+/.exec(address)?.[0]
-  if (house(permit.Address) && house(permit.Address) !== house(site)) throw invalidSourceRecord;
+  const place = (address) => /^(\d+)(?: (?:[NS][EW]?|[EW])\b)?(?: ([A-Z0-9'-]{1,3}))?/.exec(upper(address)) || []
+  const [, house, road] = place(permit.Address)
+  const [, siteHouse, siteRoad] = place(site)
+  if ((house && house !== siteHouse) || (road && road !== siteRoad)) throw invalidSourceRecord;
   for (const [i, [num, , when, status]] of permits.entries()) {
     if (
       !num ||
@@ -587,11 +590,12 @@ async function districts({ profiles, emit, link }) {
 }
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
-  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL)\b/i
+  /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX)\b/i
 
 function person(name, surnameFirst = false) {
   if (notPerson.test(name)) return null
   const parts = upper(name).replace(/[.,]/g, '').split(' ')
+  if (parts.slice(0, -1).some((p) => /^(?:JR|SR|II|III|IV)$/.test(p))) return null
   const suffix = { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[parts[parts.length - 1]]
   if (suffix) parts.pop()
   if (parts.length < 2 || parts.length > 4 || parts.some((p) => !/^[A-Z]+(?:['-][A-Z]+)*$/.test(p)))
@@ -613,14 +617,21 @@ function person(name, surnameFirst = false) {
 async function owners({ rows, emit, link }) {
   // Current owners are listed surname first. A separate digest row describes
   // January 1; it cannot establish the current title or date of acquisition.
+  const company = /\b(LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)\b/i
   for (const [i, [first, second, line, line2, city, state, zip]] of rows('DEK_PROF_P3').entries()) {
     // Some business names wrap across both fixed-width columns.
     const continuation =
       /^& /.test(second) && / (LLC|INC|CORP|LTD|LP)$/.test(second) && / & /.test(first)
-    const names = continuation ? [first + ' ' + second] : [first, second].filter(Boolean)
+    // Two people in the first column can go on in the second: that is a fragment.
+    const joint = / (?:&|OR|AND) ./.test(first) && !company.test(first)
+    const names = continuation
+      ? [first + ' ' + second]
+      : joint
+        ? []
+        : [first.replace(/ (?:&|OR|AND)$/, ''), second].filter(Boolean)
     const supported = []
     for (const [j, owner] of names.entries()) {
-      const type = /\b(LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)\b/i.test(owner) ? 'company' : 'person'
+      const type = company.test(owner) ? 'company' : 'person'
       const value = type === 'company' ? { name: owner, sunbiz_document_number: null } : person(owner, true)
       if (value) supported.push({ type, name: type + '_owner_' + i + '_' + j, value })
     }
