@@ -156,6 +156,11 @@ test('Lake Atlas permit: site addresses', async () => {
     '7TH ST, CLERMONT, FL 34711': [null, null, '7TH', 'St', null, null, 'CLERMONT', '34711'],
     'MANGO ST, EUSTIS, FL 32736': [null, null, 'MANGO', 'St', null, null, 'EUSTIS', '32736'],
     '1500 OAKLEY SEAVER DR, CLERMONT, FL': ['1500', null, 'OAKLEY SEAVER', 'Dr', null, null, 'CLERMONT', null],
+    // What cannot be read stays null.
+    'UNKNOWN, CLERMONT, FL 34711': [null, null, null, null, null, null, 'CLERMONT', '34711'],
+    '10 OAK ST UNIT & 5, CLERMONT, FL 34711': ['10', null, 'OAK', 'St', null, null, 'CLERMONT', '34711'],
+    '10 LIBBY NO 3 RD, CLERMONT, FL 34711': ['10', null, 'LIBBY NO 3', 'Rd', null, null, 'CLERMONT', '34711'],
+    '10 OAK ST': ['10', null, 'OAK', 'St', null, null, null, null],
     '2437 PRAIRIE DUNES, CLERMONT, FL 34711': ['2437', null, 'PRAIRIE DUNES', null, null, null, 'CLERMONT', '34711'],
   }
   for (const [text, expected] of Object.entries(cases)) {
@@ -168,8 +173,7 @@ test('Lake Atlas permit: site addresses', async () => {
 test('Lake Atlas permit: missing or conflicting evidence is rejected before any output', async () => {
   const cases = [
     [{ address: { unnormalized_address: null } }, 'NO_PROPERTY_ADDRESS'],
-    [{ address: { unnormalized_address: 'UNKNOWN, CLERMONT, FL 34711' } }, 'INVALID_PROPERTY_ADDRESS'],
-    [{ address: { unnormalized_address: '10 OAK ST, CLERMONT, GA 30301' } }, 'INVALID_PROPERTY_ADDRESS'],
+    [{ address: { unnormalized_address: '10 OAK ST, CLERMONT, GA 30301' } }, 'NO_LOCAL_ADDRESS'],
     [{ parcel: { parcel_identifier: '01-17-28' } }, 'INVALID_PARCEL_IDENTIFIER'],
     [{ origin: { multiValueQueryString: { activityNo: ['21-9999'] } } }, 'CONFLICTING_PERMIT_NUMBER'],
     [{ permit: { request_identifier: '21-9999' } }, 'CONFLICTING_PERMIT_NUMBER'],

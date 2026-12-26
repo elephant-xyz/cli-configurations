@@ -6,16 +6,20 @@ const origins = {
   'https://c.lakecountyfl.gov/offices/building_services/permit_report.ashx': 'number',
 }
 
-/** The parcel's site address, split like the County roll so that both give one address. */
+/** The parcel's site address, split like the County roll so that both give one address. What cannot be read stays null. */
 function situs(text) {
-  const parts = /^([A-Z0-9][A-Z0-9 .'/&#-]*), ([A-Z][A-Z '-]*), FL(?: (3\d{4}))?$/.exec(text)
-  if (!parts) return null
+  const parts = /^(.*?)(?:, ([A-Z][A-Z '-]*), FL(?: (3\d{4}))?)?$/.exec(text)
+  const local = {
+    country_code: 'US', state_code: 'FL', county_name: 'Lake', city_name: parts[2] ?? null,
+    postal_code: parts[3] ?? null, plus_four_postal_code: null, street_number: null, street_name: null, street_suffix_type: null,
+    street_pre_directional_text: null, street_post_directional_text: null, unit_identifier: null, route_number: null,
+  }
   const tokens = parts[1].split(/\s+/)
   // Land without a house number has only its street.
   const number = /^[1-9]\d*[A-Z]?(?:[-\/][A-Z0-9]+)?$/.test(tokens[0]) ? tokens.shift() : null
-  const at = tokens.findIndex((t, i) => i > 0 && /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/.test(t))
-  const unit = at > 0 ? tokens.splice(at).slice(1).join(' ') : null
-  if (at > 0 && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit)) return null
+  const at = tokens.findIndex((t, i) => i > 0 && /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/.test(t) && (t !== 'NO' || i === tokens.length - 2)) // LIBBY NO 3 RD is a street
+  let unit = at > 0 ? tokens.splice(at).slice(1).join(' ') : null
+  if (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit)) unit = null
   const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/
   const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null
   const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null
@@ -23,13 +27,11 @@ function situs(text) {
     .split(' ').find(s => tokens.length > 1 && s.toUpperCase() === tokens.at(-1))
   if (suffix) tokens.pop()
   const street = tokens.join(' ')
-  if (!/[A-Z]/.test(street) ||
-      /\b(?:N|S|W|E|NE|NW|SE|SW|UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street)) return null
+  if (!/^[A-Z0-9][A-Z0-9 .'/&#-]*$/.test(parts[1]) || !/[A-Z]/.test(street) ||
+      /\b(?:N|S|W|E|NE|NW|SE|SW|UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street)) return local
   return {
-    country_code: 'US', state_code: 'FL', county_name: 'Lake', city_name: parts[2],
-    postal_code: parts[3] ?? null, plus_four_postal_code: null,
-    street_number: number, street_name: street, street_suffix_type: suffix ?? null,
-    street_pre_directional_text: pre, street_post_directional_text: post, unit_identifier: unit, route_number: null,
+    ...local, street_number: number, street_name: street, street_suffix_type: suffix ?? null,
+    street_pre_directional_text: pre, street_post_directional_text: post, unit_identifier: unit,
   }
 }
 
@@ -52,7 +54,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const text = blocks.address.data.unnormalized_address
   if (!text) return reject('NO_PROPERTY_ADDRESS')
   const address = situs(text)
-  if (!address) return reject('INVALID_PROPERTY_ADDRESS')
+  if (!address.street_name && !address.city_name && !address.postal_code) return reject('NO_LOCAL_ADDRESS')
 
   const contractor = blocks.contractor?.data
   await writeJson('normalized_address', address)

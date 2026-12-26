@@ -12,8 +12,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (a.CO_NO !== 45 || a.FILE_T !== 'R' || a.ASMNT_YR !== 2026 || typeof a.PHY_ADDR1 !== 'string') return reject('INVALID_LAKE_ROLL_ROW')
   // S_LEGAL is the state's short description. It often ends mid-word.
   const legal = a.S_LEGAL?.trim() || ''
-  const address = situs(a, legal)
-  if (address.reason) return reject(address.reason)
+  const address = situs(a.PHY_ADDR2?.trim() ? '' : a.PHY_ADDR1, a.PHY_CITY?.trim().toUpperCase(), String(a.PHY_ZIPCD), null, legal)
+  if (!address.street_name && !address.city_name && !address.postal_code) return reject('NO_LOCAL_ADDRESS')
   const sales = []
   for (const i of [1, 2]) {
     const [price, year, month, book, page] = ['SALE_PRC', 'SALE_YR', 'SALE_MO', 'OR_BOOK', 'OR_PAGE'].map(k => a[k + i])
@@ -60,53 +60,41 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('sales_history_has_file', 'sales_history_1', 'file')
 }
 
-function situs(a, legal) {
-  const city = a.PHY_CITY?.trim().toUpperCase()
-  const zip = String(a.PHY_ZIPCD)
-  const tokens = a.PHY_ADDR1.trim().toUpperCase().replace(/#(?=[A-Z0-9])/g, '# ').split(/\s+/)
-  // The lexicon accepts a street without a house number for a LandParcel without a building only.
-  const numberless = a.NO_BULDNG === 0 && !/^00[45]$/.test(a.DOR_UC) && !/\bCONDO/i.test(legal) && !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(tokens.join(' '))
-  const number = numberless ? null : tokens.shift()
-  if (!(numberless || /^[1-9]\d*[A-Z]?(?:-\d+)?$/.test(number)) || !tokens.length ||
-      !city || !/^[A-Z][A-Z .'-]*$/.test(city) || !/^3\d{4}$/.test(zip) || a.PHY_ADDR2?.trim())
-    return { reason: 'INVALID_SITUS_ADDRESS' }
-  const marker = /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/
-  const at = tokens.findIndex((t, i) => i > 0 && marker.test(t))
-  let unit = at > 0 ? tokens.splice(at).slice(1).join(' ') : null
-  if (at > 0 && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit))
-    return { reason: 'AMBIGUOUS_PROPERTY_UNIT' }
-  // Lake sometimes embeds a bare unit number in the street column.
-  if (/\b(?:CONDO|CONDOMINIUM)\b/i.test(legal)) {
-    const units = [...legal.toUpperCase().matchAll(/\bUNIT\s+(?:NO\.?\s+|#\s*)?([A-Z0-9-]*\d[A-Z0-9-]*)\b/g)]
-    if (units.length && !unit && tokens.at(-1) === units[0][1]) unit = tokens.pop()
-    if (units.some(m => m[1] !== unit)) return { reason: 'CONFLICTING_PROPERTY_UNIT' }
+// What cannot be read stays null. Only `validate` decides whether the rest is enough.
+function situs(line, city, zip, plusFour, legal) {
+  const local = {
+    country_code: 'US', state_code: 'FL', county_name: 'Lake', city_name: /^[A-Z][A-Z '-]*$/.test(city) ? city : null,
+    postal_code: /^3\d{4}$/.test(zip) ? zip : null, plus_four_postal_code: plusFour, street_number: null, street_name: null,
+    street_pre_directional_text: null, street_post_directional_text: null, street_suffix_type: null, unit_identifier: null, route_number: null,
   }
+  let tokens = line.trim().toUpperCase().replace(/#(?=[A-Z0-9])/g, '# ').split(/\s+/)
+  const number = /^\d(?!\d*(?:ST|ND|RD|TH)$)/.test(tokens[0]) ? tokens.shift() : null
+  // The unit follows its mark: "UNIT 5", "# UNIT A6", "# # 124D". LIBBY NO 3 RD is a street.
+  const mark = /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/
+  const at = tokens.findIndex((t, i) => i > 0 && mark.test(t) && (!/^NO/.test(t) || i === tokens.length - 2))
+  let unit = at > 0 ? tokens.splice(at).filter(t => !mark.test(t)).join(' ') : null
+  if (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit)) unit = null
+  // A bare unit number may follow the street: "100 OAK DR 102", but not in "OLD US HWY 441".
+  const suffixes = 'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Pt Rd Sq St Ter Trl Way Path Run Cv Aly Bnd Xing Lndg Trce Pass Cres Rdg Gln Walk Vw Grv Holw Plz'.split(' ')
+  const planned = /\bCONDO(?:MINIUM)?\b/i.test(legal) && /\bUNIT\s+(?:NO\.?\s+|#\s*)?([A-Z0-9-]*\d[A-Z0-9-]*)\b/i.exec(legal)?.[1].toUpperCase()
+  const bare = new RegExp('^(?!(?:[NS]?[EW] |[NS] )?(?:OLD )?(?:(?:STATE|COUNTY|US) )?(?:ROAD|RD|HIGHWAY|HWY) ).+ (?:' + suffixes.join('|') + ')(?: [NS]?[EW]| [NS])? [A-Z]?\\d+[A-Z]?$', 'i')
+  if (at < 0 && tokens.length > 1 && (tokens.at(-1) === planned || bare.test(tokens.join(' ')))) unit = tokens.pop()
   const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/
   const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null
   const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null
-  const suffixes = 'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Pt Rd Sq St Ter Trl Way Path Run Cv Aly Bnd Xing Lndg Trce Pass Cres Rdg Gln Walk Vw Grv Holw Plz'.split(' ')
-  if (!unit && tokens.length > 2 && /^\d+[A-Z]?$/.test(tokens.at(-1)) &&
-      suffixes.some(s => s.toUpperCase() === tokens.at(-2)) &&
-      !/^(?:STATE|COUNTY|US) (?:ROAD|RD|HIGHWAY|HWY) /.test(tokens.join(' '))) {
-    // The 30-character legal field may stop at CONDOMINIUM. Require a
-    // single unit, condo use, and a corroborating Lake parcel suffix.
-    if (a.DOR_UC !== '004' || a.NO_RES_UNT !== 1 || !/\b(?:CONDO|CONDOMINIUM)\b/i.test(legal) ||
-        !/^\d{3}$/.test(tokens.at(-1)) || !a.PARCEL_ID.endsWith('-' + tokens.at(-1) + '00'))
-      return { reason: 'AMBIGUOUS_PROPERTY_UNIT' }
-    unit = tokens.pop()
-  }
-  const suffix = suffixes.find(s => tokens.length > 1 && s.toUpperCase() === tokens.at(-1))
-  if (suffix) tokens.pop()
+  const suffix = suffixes.find(s => s.toUpperCase() === tokens.at(-1))
+  if (suffix && tokens.length > 1) tokens.pop()
   const street = tokens.join(' ')
-  // Without a number, a unit label, another number, a placeholder, a cut route name, an intersection or a relative place is not a street name.
-  if ((numberless && (unit || /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street) || !(suffix || /^(?:(?:STATE|COUNTY|US) (?:RD|ROAD|HWY|HIGHWAY)|HWY|HIGHWAY|SR|CR|US) \d+[A-Z]?$/.test(street)))) ||
-      !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) || !/[A-Z]/.test(street) ||
-      /\b(?:N|S|W|E|NE|NW|SE|SW|UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street))
-    return { reason: 'INVALID_SITUS_ADDRESS' }
+  // Without a number, a street type alone, a unit label, another number, a placeholder, an intersection or a relative place is not a street name.
+  if (!(number ? /^[1-9]\d*[A-Z]?(?:[-\/](?:[A-Z]?\d+[A-Z]?|[A-Z]))?$/.test(number)
+      : street !== suffix?.toUpperCase() && !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)) ||
+      !/^[A-Z0-9](?:[A-Z0-9 .'-]|(?<=\b(?:HIGHWAY|HWY) \d+)\/(?=\d))*$/.test(street) || !/[A-Z]/.test(street) ||
+      /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street) ||
+      // The lexicon's own rule for street_name: no direction words, except in E ST.
+      !(suffix && /^[NESW]$/.test(street)) && /\b(?:NE|NW|SE|SW)\b|^[NESW]\b(?! [A-Z]\b)|^[NS] [EW]\b|[^\w'][NESW]$/.test(street))
+    return local
   return {
-    country_code: 'US', state_code: 'FL', county_name: 'Lake', city_name: city,
-    postal_code: zip, plus_four_postal_code: null, street_number: number, street_name: street,
-    street_pre_directional_text: pre, street_post_directional_text: post,
-    street_suffix_type: suffix || null, unit_identifier: unit, route_number: null,
+    ...local, street_number: number, street_name: street, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_suffix_type: street === suffix?.toUpperCase() ? null : suffix ?? null, unit_identifier: unit,
   }
 }

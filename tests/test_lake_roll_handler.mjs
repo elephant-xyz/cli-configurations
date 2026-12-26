@@ -24,24 +24,42 @@ function roll(row) {
   } }, { captures: { request_identifier: id }, parcel: { parcel_identifier: id } })
 }
 
-test('Lake roll_property: only land without a building may lack a house number', async () => {
-  for (const [line, name, suffix] of [
-    ['SAMPLE OAK RD', 'SAMPLE OAK', 'Rd'], ['US HIGHWAY 27', 'US HIGHWAY 27', null], ['5TH ST', '5TH', 'St'],
-  ]) {
-    const { files } = await roll({ PHY_ADDR1: line })
+const at = files => {
+  const a = files.normalized_address
+  return [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.unit_identifier, a.city_name, a.postal_code]
+}
+
+test('Lake roll_property: the address forms of the roll', async () => {
+  for (const [line, number, pre, name, suffix, unit = null] of [
+    ['SAMPLE OAK RD', null, null, 'SAMPLE OAK', 'Rd'], ['US HIGHWAY 27', null, null, 'US HIGHWAY 27', null], ['5TH ST', null, null, '5TH', 'St'],
+    ['100 SAMPLE OAK RD', '100', null, 'SAMPLE OAK', 'Rd'], ['100-A SAMPLE OAK RD', '100-A', null, 'SAMPLE OAK', 'Rd'],
+    ['100 SAMPLE OAK RD 96', '100', null, 'SAMPLE OAK', 'Rd', '96'], ['100 SAMPLE OAK RD B5', '100', null, 'SAMPLE OAK', 'Rd', 'B5'],
+    ['100 SAMPLE OAK RD # # 5D', '100', null, 'SAMPLE OAK', 'Rd', '5D'], ['100 SAMPLE OAK RD UNIT', '100', null, 'SAMPLE OAK', 'Rd'],
+    ['SAMPLE OAK RD LOT 5', null, null, 'SAMPLE OAK', 'Rd', '5'], ['SAMPLE OAK', null, null, 'SAMPLE OAK', null],
+    // The number of a road is not a unit.
+    ['100 W OLD US HWY 441', '100', 'W', 'OLD US HWY 441', null], ['100 US HIGHWAY 27/441', '100', null, 'US HIGHWAY 27/441', null],
+    ['100 SAMPLE NO 3 RD', '100', null, 'SAMPLE NO 3', 'Rd'], ["100 SAM'S RD", '100', null, "SAM'S", 'Rd'],
+  ]) for (const NO_BULDNG of [0, 1, null]) {
+    const { files } = await roll({ PHY_ADDR1: line, NO_BULDNG })
     assert.equal(files?.property.property_type, 'LandParcel', line)
-    assert.equal(files.normalized_address.street_number, null)
-    assert.equal(files.normalized_address.street_name, name)
-    assert.equal(files.normalized_address.street_suffix_type, suffix)
+    assert.deepEqual(at(files), [number, pre, name, suffix, unit, 'CLERMONT', '34711'], line)
   }
-  for (const [line, buildings] of [
-    ['SAMPLE OAK RD', 1], ['SAMPLE OAK RD', null], ['SAMPLE OAK', 0], ['', 0], ['0 SAMPLE OAK RD', 0], ['100-110SAMPLE OAK RD', 0],
-    ['SAMPLE OAK RD LOT 5', 0], ['SAMPLE N OAK RD', 0], ['UNKNOWN RD', 0], ['UNNAMED RD', 0], ['UNNAMED DIRT RD', 0], ['RD', 0],
-    ['LOT 5 SAMPLE RD', 0], ['LOT5 SAMPLE RD', 0], ['N 0 SAMPLE RD', 0], ['N OF LAKE SAMPLE RD', 0], ['OFF SAMPLE RD', 0], ['US HWY', 0], ['SAMPLE AVE AND OAK RD', 0],
-  ]) assert.equal((await roll({ PHY_ADDR1: line, NO_BULDNG: buildings })).reason, 'INVALID_SITUS_ADDRESS', line)
-  for (const row of [{ S_LEGAL: 'SAMPLE CONDOMINIUMS UNIT A' }, { DOR_UC: '004', S_LEGAL: 'SAMPLE VILLAS UNIT 102' }])
-    assert.equal((await roll({ PHY_ADDR1: 'SAMPLE OAK RD', ...row })).reason, 'INVALID_SITUS_ADDRESS')
-  assert.equal((await roll({ PHY_ADDR1: '100 SAMPLE OAK RD', NO_BULDNG: 1 })).files.normalized_address.street_number, '100')
+})
+
+test('Lake roll_property: without a clear street only the city and ZIP are written', async () => {
+  for (const line of ['', '0 SAMPLE OAK RD', '100-110SAMPLE OAK RD', 'SAMPLE NE OAK RD', 'UNKNOWN RD', 'UNNAMED RD', 'UNNAMED DIRT RD', 'RD',
+    'LOT 5 SAMPLE RD', 'LOT5 SAMPLE RD', 'N 0 SAMPLE RD', 'N OF LAKE SAMPLE RD', 'OFF SAMPLE RD', 'US HWY', 'SAMPLE AVE AND OAK RD', '100 SAMPLE A & B'])
+    assert.deepEqual(at((await roll({ PHY_ADDR1: line })).files), [null, null, null, null, null, 'CLERMONT', '34711'], line)
+  const none = { PHY_CITY: ' ', PHY_ZIPCD: 0 }
+  assert.equal((await roll({ PHY_ADDR1: '', ...none })).reason, 'NO_LOCAL_ADDRESS')
+  assert.deepEqual(at((await roll({ PHY_ADDR1: '100 SAMPLE OAK RD', ...none })).files), ['100', null, 'SAMPLE OAK', 'Rd', null, null, null])
+})
+
+test('Lake roll_property: the unit is the one of the address, not of the legal description', async () => {
+  const condo = row => roll({ PHY_ADDR1: '100 SAMPLE OAK RD', DOR_UC: '004', S_LEGAL: 'SAMPLE CONDOMINIUM UNIT 102', ...row })
+  assert.equal((await condo()).files.normalized_address.unit_identifier, null)
+  assert.equal((await condo({ PHY_ADDR1: '100 SAMPLE OAK 102' })).files.normalized_address.unit_identifier, '102')
+  assert.equal((await condo({ PHY_ADDR1: '100 SAMPLE OAK RD UNIT 7' })).files.normalized_address.unit_identifier, '7')
 })
 
 test('Lake roll_property: a cooperative home without a unit goes without the estate type', async () => {
