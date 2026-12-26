@@ -54,12 +54,9 @@ export async function fetch({ input, params, tools }) {
     typeof p.id !== 'string' || !/^\d+$/.test(p.id) ||
     typeof p.reid !== 'string' || !/^\d+$/.test(p.reid) ||
     p.parcelId !== p.reid || (reid && p.reid !== reid) ||
-    !p.propertyAddress1 || p.physicalAddressState !== 'NC' ||
-    p.isPending || p.nonMappedParcels?.length ||
     (row && (row.id !== p.id || row.reid !== p.reid || row.formattedPin !== p.formattedPin ||
-      row.propertyAddress1 !== p.propertyAddress1 || row.propertyAddress2 !== p.propertyAddress2 ||
-      row.isPending || row.hasNonMappedParcels))
-  ) throw Error('Parcel or situs mismatch')
+      row.propertyAddress1 !== p.propertyAddress1 || row.propertyAddress2 !== p.propertyAddress2))
+  ) throw Error('Parcel mismatch')
   if (search) await tools.capture.save('search', search)
   await tools.capture.save('parcel', response)
 }

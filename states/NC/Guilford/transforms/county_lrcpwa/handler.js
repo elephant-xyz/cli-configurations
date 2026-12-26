@@ -56,8 +56,6 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
       detail.multiValueQueryString?.ParcelId?.[0] !== p.id ||
       rows.length !== 1 ||
       p.formattedPin !== rows[0].formattedPin ||
-      rows[0].isPending ||
-      rows[0].hasNonMappedParcels ||
       p.reid !== rows[0].reid ||
       rows[0].id !== p.id ||
       search.totalCount !== search.results.length ||
@@ -78,69 +76,50 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     !/^\d{10}-\d{3}$/.test(id) || !matchesPin(p.formattedPin, id) ||
     typeof p.id !== 'string' || !/^\d+$/.test(p.id) ||
     typeof p.reid !== 'string' || !/^\d+$/.test(p.reid) ||
-    p.parcelId !== p.reid ||
-    p.physicalAddressState !== 'NC' ||
-    !/^[1-9]\d*[A-Z]?$/.test(p.physicalAddressStreetNumber) ||
-    !/[A-Z]/.test(clean(p.physicalAddressStreetName)) ||
-    [p.physicalAddressStreetName, p.physicalAddressCity].some(
-      (v) =>
-        /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/.test(
-          clean(v),
-        ),
-    ) ||
-    // The county has no city or ZIP yet for some new streets.
-    (p.physicalAddressCity && !/[A-Z]/.test(clean(p.physicalAddressCity))) ||
-    p.physicalAddressZip === '00000' ||
-    (p.physicalAddressPlus && !/^\d{4}$/.test(p.physicalAddressPlus)) ||
-    (p.physicalAddressZip && !/^\d{5}$/.test(p.physicalAddressZip)) ||
-    p.isPending ||
-    p.nonMappedParcels?.length
-  )
-    throw invalidSourceRecord;
+    p.parcelId !== p.reid
+  ) throw invalidSourceRecord
+  // A part of the address that is missing, unclear or contradicted by the printed line stays null. `validate` decides.
   const locality =
     [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].filter(Boolean).join(' ') +
     (p.physicalAddressPlus ? '-' + p.physicalAddressPlus : '')
-  if (clean(p.propertyAddress2) !== clean(locality)) throw invalidSourceRecord
+  const placed = clean(p.propertyAddress2) === clean(locality)
   const number = p.physicalAddressStreetNumber
+  const name = clean(p.physicalAddressStreetName)
+  // A unit, or a code such as ZZ or R1 that tells a lot without a house number
+  // of its own from the parcel next to it. Keep either as printed. A word such
+  // as OPEN (space) or NEAR is neither.
+  const misc = p.physicalAddressStreetMisc
   const road = [
     p.physicalAddressDirectionPrefix,
-    p.physicalAddressStreetName,
+    name,
     p.physicalAddressStreetType,
     p.physicalAddressDirectionSuffix,
-  ].filter(Boolean).join(' ')
-  const misc = p.physicalAddressStreetMisc
-  // NCPTS prints a bare designator last on the property line but immediately
-  // after the house number on both location lines. Require all three to agree.
-  // It is a unit, or a code such as ZZ or R1 that tells a lot without a house
-  // number of its own from the parcel next to it. Keep either as printed. A word
-  // such as OPEN (space) or NEAR is neither.
-  const bare = /^[A-Z0-9-]+$/.test(misc || '')
-  const baseStreet = clean(number + ' ' + road)
-  const street = clean([baseStreet, misc].filter(Boolean).join(' '))
-  const location = bare ? clean(number + ' ' + misc + ' ' + road) : street
-  if (
-    street !== clean(p.propertyAddress1) ||
-    location !== clean(p.locationAddress) ||
-    location !== clean(p.formattedPhysicalAddress) ||
-    // A parcel can hold several buildings with addresses of their own.
-    (p.buildings.some(b => b.address) &&
-      !p.buildings.some(b => [street, baseStreet].includes(clean(b.address)))) ||
-    (misc && !bare && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(misc))
-  )
-    throw invalidSourceRecord
+  ]
+  const joined = (...parts) => clean(parts.flat().filter(Boolean).join(' '))
+  const baseStreet = joined(number, road)
+  const street = joined(number, road, misc)
+  const unknown =
+    /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/
+  // NCPTS prints the unit last on the property line, but after the house number on the two location lines.
+  const printed = street === clean(p.propertyAddress1) &&
+    [p.locationAddress, p.formattedPhysicalAddress].every((v) => ['', street, joined(number, misc, road)].includes(clean(v)))
+  // GUILFORD alone is the county, GUILFORD AVE is a street.
+  const known = printed && /[A-Z]/.test(name) && !unknown.test(clean([name, p.physicalAddressStreetType].filter(Boolean).join(' ')))
+  const city = clean(p.physicalAddressCity)
   const address = {
-    street_number: String(p.physicalAddressStreetNumber),
-    ...streetParts(p.physicalAddressStreetName, p.physicalAddressDirectionPrefix),
-    street_post_directional_text: p.physicalAddressDirectionSuffix || null,
-    street_suffix_type: title(p.physicalAddressStreetType),
+    street_number: printed && /^[1-9]/.test(number) ? String(number) : null,
+    ...(known ? streetParts(name, p.physicalAddressDirectionPrefix) : { street_name: null, street_pre_directional_text: null }),
+    street_post_directional_text: (known && p.physicalAddressDirectionSuffix) || null,
+    street_suffix_type: known ? title(p.physicalAddressStreetType) : null,
     route_number: null,
-    unit_identifier: (!/^[A-Z]{4,}$/.test(misc || '') && misc?.replace(/^(UNIT |APT |#)/, '')) || null,
-    city_name: clean(p.physicalAddressCity) || null,
+    unit_identifier: (printed && !/^[A-Z]{4,}$/.test(misc || '') && misc?.replace(/^(UNIT |APT |#)/, '')) || null,
+    // The county has no city or ZIP yet for some new streets.
+    city_name: placed && /[A-Z]/.test(city) && !unknown.test(city) ? city : null,
     county_name: 'Guilford',
     state_code: 'NC',
     country_code: 'US',
-    postal_code: p.physicalAddressZip || null,
-    plus_four_postal_code: p.physicalAddressPlus || null,
+    postal_code: placed && /^(?!00000)\d{5}$/.test(p.physicalAddressZip) ? p.physicalAddressZip : null,
+    plus_four_postal_code: placed && /^\d{4}$/.test(p.physicalAddressPlus) ? p.physicalAddressPlus : null,
   }
   await entity('normalized_address', address)
   if (legacy) await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
@@ -318,45 +297,52 @@ function partyNames(entry, business) {
       (names.length > 1 && !names.every((n) => new RegExp(`\\b${legalForm}$`).test(n))) ? [] : names
   })
 }
+// 1899-12-30 and 1900-01-01 are placeholders of the county's system, not dates.
+const day = (stamp) => /^\d{4}-\d\d-\d\d/.test(stamp) && !/^(1899-12-3[01]|1900-01-01|0)/.test(stamp) ? stamp.slice(0, 10) : null
 // Multiple owner history rows can refer to a single recorded deed.
 function transfers(p) {
-  const byDeed = new Map()
-  for (const row of p.deeds) {
+  const listed = new Map()
+  for (const row of p.deeds.map((d) => ({ ...d, deedDate: day(d.deedDate) }))) {
     if (/DEATH CERT|ANNEXATION|^ERROR$|DEED OF TRUST|PLAT|CORRECTION|SATISFACTION/.test(row.deedType))
       continue
     if (!/DEED|QUITCLAIM|CONVEYANCE|TRANSFER/.test(row.deedType)) continue
-    const date = row.deedDate?.slice(0, 10)
-    if (!date || date <= '1900-01-01') continue
+    if (!row.deedDate && !(row.salePrice > 0)) continue
     const key = row.book && row.page ? row.book + '/' + row.page : String(row.deedPk)
-    if (!byDeed.has(key)) byDeed.set(key, { date, owners: new Set(), row })
-    const t = byDeed.get(key)
-    if (t.date !== date) t.redated = true
-    if (row.deedType !== t.row.deedType) t.mixed = true
-    if (row.salePrice > 0) {
-      if (t.price && t.price !== row.salePrice) t.repriced = true
-      t.price = row.salePrice
-    }
-    for (const name of partyNames(row.ownerName)) t.owners.add(name)
+    listed.set(key, [...(listed.get(key) ?? []), row])
   }
-  // The date of a deed that is listed under two dates is unknown, so is a
-  // price that differs between two rows. The other sales of the parcel stand.
-  for (const [key, t] of byDeed) {
-    if (t.redated) byDeed.delete(key)
-    if (t.repriced) t.price = undefined
+  const byDeed = new Map()
+  for (const [key, all] of listed) {
+    const datesOf = (rows) => new Set(rows.map((row) => row.deedDate).filter(Boolean))
+    // Revenue stamps cost $1 per $500. A row whose stamps confirm its price is evidence of its own.
+    // An entry of the same deed under another date does not contradict it, unless it has the same key.
+    const sure = all.filter((row) => row.salePrice > 0 && Math.ceil(row.salePrice / 500) === row.revenueStamps)
+    const rows = sure.length && datesOf(all).size > 1
+      ? all.filter((row) => sure.some((s) => s.deedPk === row.deedPk || s.deedDate === row.deedDate)) : all
+    const dates = datesOf(rows)
+    const prices = new Set(all.map((row) => row.salePrice).filter((price) => price > 0))
+    // A date or a price that differs between the rows is unknown. The sale stands.
+    const t = { dates, date: dates.size === 1 ? [...dates][0] : null, price: prices.size === 1 ? [...prices][0] : undefined,
+      repriced: prices.size > 1, mixed: rows.some((row) => row.deedType !== rows[0].deedType), owners: new Set(), row: rows[0] }
+    for (const row of rows) for (const name of partyNames(row.ownerName)) t.owners.add(name)
+    byDeed.set(key, t)
   }
-  for (const [stamp, price] of [
-    [p.packageSaleDate, p.packageSalePrice],
-    [p.landSaleDate, p.landSalePrice],
-  ]) {
-    const date = stamp?.slice(0, 10)
-    if (!date || date <= '1900-01-01' || !(price > 0)) continue
-    const same = [...byDeed.values()].filter((t) => t.date === date)
+  const lines = [
+    [day(p.packageSaleDate), p.packageSalePrice],
+    [day(p.landSaleDate), p.landSalePrice],
+  ].filter(([date, price]) => date && price > 0)
+  for (const [date, price] of lines) {
+    let same = [...byDeed.values()].filter((t) => t.dates?.has(date))
+    // An undated deed belongs to the line of its price, if there is only one of each.
+    const undated = [...byDeed.values()].filter((t) => t.dates?.size === 0 && t.price === price)
+    if (!same.length && undated.length === 1 && lines.every((l) => l[1] !== price || l[0] === date)) same = undated
+    // The sale line of the parcel says which of two dates is the sale's.
+    if (same.length === 1) same[0].date = date
     if (same.some((t) => t.price === price)) continue
     if (same.length === 1) same[0].price = same[0].price || same[0].repriced ? undefined : price
     else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set() })
   }
   return Array.from(byDeed.values()).sort((a, b) =>
-    a.date < b.date ? 1 : a.date > b.date ? -1 : a.row.seq - b.row.seq,
+    (b.date ?? '').localeCompare(a.date ?? '') || a.row.seq - b.row.seq,
   )
 }
 
@@ -402,15 +388,16 @@ async function ownership({ p, address, entity, link }) {
       }
     }
     const name = await entity(type, value, type + '_' + parties.size)
-    parties.set(key, { type, name })
-    return { type, name }
+    const who = { type, name }
+    parties.set(key, who)
+    return who
   }
 
   const current = []
   for (const owner of p.owners)
     for (const name of partyNames(owner.completeName, owner.businessName)) {
       const who = await party(name, owner)
-      if (who) current.push(who)
+      if (who && !current.includes(who)) current.push(who)
     }
   let mail
   const m = /^(\d+[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) (?![A-Z]\b))?(.+?)(?: (AVE|ST|DR|CT|RD|LN|CIR|PL|WAY|BLVD))?(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |UNIT |STE |#)([A-Z0-9-]+))?$/.exec(clean(p.mailingAddress1).replace(/ ([NS]) ([EW]) (?=\S+ \S)/, ' $1$2 '))
@@ -548,31 +535,33 @@ function buildingValue(p) {
 // The total value of the card is what is left after the use-value or historic
 // deferral and the exemption. Farm land is assessed at its use value.
 function assessed(p) {
-  const total = p.totalPropertyValue
-  const exempt = p.otherExempt || 0
-  const deferred = p.totalDeferredValue || 0
-  const land = p.totalLandValueAssessed
-  if (
-    ![total, exempt, deferred, land, p.totalBuildingValueAssessed].every(v => Number.isSafeInteger(v) && v >= 0) ||
-    (p.valueApproach === 'VLAPCOST' && land + p.totalBuildingValueAssessed - deferred - exempt !== total)
-  ) throw invalidSourceRecord
+  const whole = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null)
+  // A new parcel has no value yet.
+  const total = whole(p.totalPropertyValue)
+  const exempt = whole(p.otherExempt)
+  const deferred = whole(p.totalDeferredValue)
+  const land = whole(p.totalLandValueAssessed)
+  // The parts add up to the total, apart from a rounded dollar. If they do not, only the total is known.
+  const agrees = total === null || p.valueApproach !== 'VLAPCOST' ||
+    Math.abs(land + whole(p.totalBuildingValueAssessed) - deferred - exempt - total) <= 1
   const values = {
-    property_assessed_value_amount: total + exempt,
-    property_land_amount: land,
-    property_building_amount: buildingValue(p),
+    // The lexicon leaves an unknown assessed value out.
+    property_assessed_value_amount: total === null ? undefined : total + exempt,
+    property_land_amount: agrees ? land : null,
+    property_building_amount: agrees ? buildingValue(p) : null,
   }
-  if (deferred && land - deferred === p.landUseValue) values.property_land_amount = p.landUseValue
+  if (agrees && deferred && land - deferred === p.landUseValue) values.property_land_amount = p.landUseValue
   else if (deferred) values.property_land_amount = values.property_building_amount = null
   if (exempt) {
     values.property_exemption_amount = exempt
-    values.property_taxable_value_amount = total
+    values.property_taxable_value_amount = total ?? undefined
   }
   return values
 }
 
 async function assessment({ p, entity, link }, b) {
   await entity('tax', {
-    tax_year: Number(p.taxYear),
+    tax_year: Number(p.taxYear) || null,
     ...assessed(p),
     building_depreciated_value_amount: b?.totalDepreciatedValue ?? undefined,
     building_replacement_cost_amount: b?.totalAdjustedReplacementValue ?? undefined,
