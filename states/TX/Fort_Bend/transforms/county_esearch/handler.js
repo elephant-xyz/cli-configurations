@@ -11,7 +11,8 @@ const suffixes = 'DR BLVD LN ST RD CT WAY CIR TRL PKWY PL AVE TER PASS LOOP PARK
   'ALY BRK CRES CRST CTR ESTS EXPY FLD FWY GDNS GRN GRV HL HLS HOLW HTS KNL LNDG MDW MDWS MNR OVAL PLZ RDG ROW SPG SPGS SPUR VIS VLG VLY'
 
 function addressOf(raw) {
-  const line = tidy(raw).toUpperCase()
+  // In "710 A S 11th ST" the A belongs to the number.
+  const line = tidy(raw).toUpperCase().replace(/^(\d+) ([A-Z]) (?=[NSEW] \d)/, '$1$2 ')
   const match = new RegExp("^(?:(\\d+[A-Z]?) )?(?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?)(?: (" + suffixes.replaceAll(' ', '|') +
     "))?(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX(?: (\\d{5})(?:-(\\d{4}))?)?$").exec(line)
   if (!match || /\b(?:APT|UNIT|STE|SUITE)\b|#/.test(match[3])) throw invalidSourceRecord;
