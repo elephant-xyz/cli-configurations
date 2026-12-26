@@ -1,81 +1,96 @@
+// Forsyth Clerk security deeds. The address and principal vocabulary is adapted from
+// the Volusia, FL mortgage transform.
 const text = (v) =>
   String(v ?? '')
     .trim()
     .replace(/\s+/g, ' ')
 const upper = (v) => text(v).toUpperCase()
-const streetKey = (v) =>
-  upper(v)
-    .replace(/\./g, '')
-    .replace(
-      /\b(ROAD|LANE|DRIVE|WY|TRAIL|COURT|STREET|AVENUE|TRACE)$/,
-      (x) =>
-        ({
-          ROAD: 'RD',
-          LANE: 'LN',
-          DRIVE: 'DR',
-          WY: 'WAY',
-          TRAIL: 'TRL',
-          COURT: 'CT',
-          STREET: 'ST',
-          AVENUE: 'AVE',
-          TRACE: 'TRCE',
-        })[x],
-    )
 
-function address(line) {
-  const parts = streetKey(line).split(' ')
+const DIRECTIONS = {
+  N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
+  NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W',
+  NORTHEAST: 'NE', NORTHWEST: 'NW', SOUTHEAST: 'SE', SOUTHWEST: 'SW',
+}
+const SUFFIXES = {
+  ALLEY: 'Aly', AVENUE: 'Ave', BEND: 'Bnd', BOULEVARD: 'Blvd', CIRCLE: 'Cir', COMMONS: 'Cmns', COURT: 'Ct',
+  COVE: 'Cv', CREEK: 'Crk', CREST: 'Crst', CROSSING: 'Xing', DRIVE: 'Dr', GLEN: 'Gln', GREEN: 'Grn', GROVE: 'Grv',
+  HIGHWAY: 'Hwy', HILL: 'Hl', HOLLOW: 'Holw', KNOLL: 'Knl', LANDING: 'Lndg', LANE: 'Ln', LOOP: 'Loop', MANOR: 'Mnr',
+  PARKWAY: 'Pkwy', PASS: 'Pass', PATH: 'Path', PLACE: 'Pl', POINT: 'Pt', POINTE: 'Pt', RIDGE: 'Rdg',
+  ROAD: 'Rd', ROW: 'Row', RUN: 'Run', SQUARE: 'Sq', STREET: 'St', TERRACE: 'Ter', TRACE: 'Trce', TRAIL: 'Trl', VIEW: 'Vw',
+  VISTA: 'Vis', WALK: 'Walk', WAY: 'Way', WY: 'Way',
+}
+const CODES = new Set(Object.values(SUFFIXES))
+const suffixOf = (word) => {
+  const code = word.charAt(0) + word.slice(1).toLowerCase()
+  return SUFFIXES[word] ?? (CODES.has(code) ? code : null)
+}
+
+// Mailing cities of county parcels. OCR drops the comma before them.
+const CITIES = ['CUMMING', 'ALPHARETTA', 'SUWANEE', 'GAINESVILLE', 'DAWSONVILLE', 'BALL GROUND', 'DULUTH', 'JOHNS CREEK',
+  'MILTON', 'CANTON', 'BUFORD', 'FLOWERY BRANCH', 'SUGAR HILL']
+const CITY_END = new RegExp('^(.*?)[\\s,.]+(' + CITIES.join('|').replace(/ /g, '\\s*') + ')$')
+const STATE = '\\bG(?:eorgia|\\.?A)\\b\\.?[\\s,]*'
+const CLAUSE = new RegExp(
+  '\\b(?:(?:which (?:currently )?has the|at the) address of|property address\\s*[:#]|(?:commonly|also|better|currently) known(?: and (?:addressed|numbered))? as:?|(?:property|premises|collateral)["”)]*(?: is)?,? (?:commonly )?(?:located|situated|known)(?: in Forsyth County)? (?:at|as)|(?<!\\bto (?:a )?)improved property known as(?: No\\.?)?)' +
+    '[\\s:;,.]*(\\d[^:;$]{5,150}?)' + STATE + '(3[01]\\d{3})(?:(?:\\s?-\\s?)(\\d{4}))?(?!\\d)',
+  'gi',
+)
+// Printed captions such as [Street] [City] stand between or after the parts.
+const CAPTIONS = /[[({|]\s*(?:S\w{4,5}|C\w{1,3}y|County|Z[il1]p(?: C\w{2,4})?)\s*[\])}|]+|(?:\[Street\]|\[City\]|\[Zip Code\])/gi
+// The address of a party, not of the property.
+const PARTY = /\b(?:lender|grantee|mortgagee|nominee|beneficiary|bank|notices?|mail(?:ed|ing)|offices?|place of business)\b(?:(?!property|premises)[^;]){0,80}$/i
+function site(printed, zip, plus) {
+  const left = upper(printed).replace(/[›»•„]/g, ',').replace(/[, ]*\b(?:FORSYTH|FULTON|HALL|CHEROKEE|DAWSON)(?: COUNTY)?[ ,.]*$/, '').replace(/[, _.:]*$/, '')
+  const known = CITY_END.exec(left)
+  if (!known) return null
+  const [marked, unit] = known[1].replace(/\./g, '').split(/[\s,]+(?:APT|APARTMENT|UNIT|STE|SUITE|#)[\s#]*(?=[A-Z0-9-]+$)/)
+  const parts = marked.replace(/,$/, '').split(' ')
   const number = parts.shift()
-  const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
-  const post = direction.test(parts.at(-1)) ? parts.pop() : null
-  const pre = direction.test(parts[0]) ? parts.shift() : null
-  const suffix =
-    'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn'
-      .split(' ')
-      .find((v) => upper(v) === parts.at(-1))
+  const post = parts.length > 2 && DIRECTIONS[parts.at(-1)] && suffixOf(parts.at(-2)) ? DIRECTIONS[parts.pop()] : null
+  const suffix = parts.length > 1 ? suffixOf(parts.at(-1)) : null
   if (suffix) parts.pop()
+  const pre = parts.length > 1 && DIRECTIONS[parts[0]] ? DIRECTIONS[parts.shift()] : null
+  const name = parts.join(' ')
   if (
     !/^[1-9]\d*[A-Z]?$/.test(number) ||
-    !parts.length ||
-    /\b(UNIT|STE|APT|SUITE)\b|#/.test(upper(line)) ||
-    !/^[A-Z0-9 '-]*[A-Z][A-Z0-9 '-]*$/.test(parts.join(' ')) ||
-    /\b(UNKNOWN|UNASSIGNED|TBD|UNNAMED|NOT ASSIGNED|NO ADDRESS|NULL|NONE|VACANT|UNAVAILABLE|UNDETERMINED|MULTIPLE|LOT|TRACT|PO BOX)\b/.test(
-      upper(line),
-    )
+    !/^(?=.*[A-Z]{2})[A-Z0-9][A-Z0-9 '-]*$/.test(name) ||
+    // Another address, or a line of the page printed across the clause.
+    / (?:STREET|AVE|AVENUE|BLVD|CIR|CIRCLE|CT|COURT|DR|DRIVE|LN|LANE|PL|PLACE|RD|ROAD|TER|TRL|TRAIL|WAY) [A-Z]/.test(name + ' ') && !suffix ||
+    /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|LOT|TRACT|PARCEL)\b/.test(name) ||
+    (!suffix && !/^(?:GA |GEORGIA )?(?:HWY|HIGHWAY) \d+$/.test(name) && parts.length > 3)
   )
-    throw invalidSourceRecord;
+    return null
   return {
     street_number: number,
-    street_name: parts.join(' '),
-    street_suffix_type: suffix ?? null,
+    street_name: name,
+    street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    unit_identifier: null,
+    unit_identifier: unit ?? null,
     route_number: null,
-    city_name: null,
+    city_name: CITIES.find((c) => c.replace(/ /g, '') === known[2].replace(/\s/g, '')),
     state_code: 'GA',
     country_code: 'US',
-    postal_code: null,
-    plus_four_postal_code: null,
+    postal_code: zip,
+    plus_four_postal_code: plus ?? null,
     county_name: 'Forsyth',
   }
 }
-
-function person(first, last, middle = null) {
-  const title = (s) =>
-    upper(s)
-      .toLowerCase()
-      .replace(/(^|[ '-])([a-z])/g, (v) => v.toUpperCase())
-  return {
-    first_name: title(first),
-    last_name: title(last),
-    middle_name: middle ? title(middle) : null,
-    birth_date: null,
-    suffix_name: null,
-    prefix_name: null,
-    us_citizenship_status: null,
-    veteran_status: null,
+function situs(readings) {
+  const found = []
+  for (const reading of readings) {
+    const t = reading.replace(CAPTIONS, ' ').replace(/\s+/g, ' ')
+    for (const m of t.matchAll(CLAUSE)) {
+      if (/^(?:at|commonly|also|better|currently)/i.test(m[0]) && PARTY.test(t.slice(Math.max(0, m.index - 100), m.index))) continue
+      const s = site(m[1], m[2], m[3])
+      if (s) found.push({ site: s, literal: text(m[1]).replace(/ ,/g, ',').replace(/[ ,]*$/, '') + ', Georgia ' + m[2] + (m[3] ? '-' + m[3] : '') })
+    }
   }
+  const plus = new Set(found.map((f) => f.site.plus_four_postal_code).filter(Boolean))
+  for (const f of found) f.site.plus_four_postal_code = plus.size === 1 ? [...plus][0] : null
+  return new Set(found.map((f) => JSON.stringify(f.site))).size === 1 ? found[0] : null
 }
+
 function date(raw) {
   const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(raw)
   const month = parts
@@ -83,249 +98,137 @@ function date(raw) {
     : 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ').indexOf(upper(raw).slice(0, 3)) + 1
   const day = parts ? +parts[2] : Number(raw.match(/\d+/)[0])
   const iso = raw.slice(-4) + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0')
-  if (!Number.isFinite(Date.parse(iso)) || !new Date(iso).toISOString().startsWith(iso))
-    throw invalidSourceRecord;
-  return iso
+  return Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString().startsWith(iso) ? iso : null
 }
+// An optional fact that the readings state differently, or not at all, stays empty.
+const only = (values) => (new Set(values).size === 1 ? values[0] : null)
+const matches = (readings, re) => readings.flatMap((t) => [...t.matchAll(re)].map((m) => m[1]))
 
-function unique(values, label) {
-  const items = [...new Set(values)]
-  if (items.length !== 1) throw Error('Missing or conflicting ' + label)
-  return items[0]
-}
-function digits(raw) {
-  if (!/^([0-9]{1,3}(?:[.,;]\d{3})+|\d+)[.:]\d{2}$/.test(raw)) throw Error('Unclear dollar amount')
-  return Number(raw.replace(/\D/g, ''))
-}
-function spelled(raw) {
-  const small =
-    'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(
-      ' ',
-    )
-  const tens = 'ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split(' ')
-  let amount = 0,
-    part = 0
-  for (const word of upper(raw).split(/[- ]+/)) {
-    if (small.includes(word)) part += small.indexOf(word)
-    else if (tens.includes(word)) part += tens.indexOf(word) * 10
-    else if (word === 'HUNDRED') part *= 100
-    else if (word === 'THOUSAND' || word === 'MILLION') {
-      amount += part * (word === 'THOUSAND' ? 1000 : 1000000)
-      part = 0
-    } else if (word !== 'AND') throw Error('Unclear written principal')
-  }
-  return amount + part
-}
+// OCR puts spaces inside a figure, "$750, 000. 00". A figure must not go on after the match.
+const FIGURE =
+  /^[^$]{0,200}?(?:\$|\bU\.?\s?S\.?)[\s*]*(\d{1,3}(?:\s?[,.;]\s?\d{3})+|\d{4,8})(?:\s?[.:,]\s?(\d\d))?(?![\d]|\s?[,.]\s?\d|[ODQSIL]\b)/i
+// Fees, taxes, earlier loans and limits are not the principal of this loan.
+const OTHER =
+  /\b(?:maximum|up to|not (?:to )?exceed|limit|advances?|unpaid|outstanding|install?ments?|monthly|payments?|tax(?:es)?|fees?|penalty|insurance|(?:first|prior|senior|superior|existing) (?:mortgage|lien|security deed))\b/i
 function principal(readings) {
   const amounts = []
-  let words = 0
-  for (const t of readings) {
-    if (
-      /\b(?:HOME EQUITY LINE|CREDIT LIMIT|LINE OF CREDIT|REVOLVING CREDIT|OPEN.END CREDIT|MODIFICATION AGREEMENT)\b/i.test(
-        t,
-      )
-    )
-      throw Error('Not an unambiguous closed-end security deed')
+  for (const t of readings)
     for (const m of t.matchAll(
-      /\b(?:ORIGINAL LOAN AMOUNT|ORIGINAL PRINCIPAL AMOUNT)\s*:?\s*\$\s*([0-9.,;:]+)/gi,
-    ))
-      amounts.push(digits(m[1]))
-    for (const m of t.matchAll(/\b(?:Dollars\s*)?\(U\.S\.\s*\$\s*([0-9.,;:]+)/gi))
-      amounts.push(digits(m[1]))
-    for (const m of t.matchAll(/(?:owes|pay) Lender ["'*]*([A-Z -]+?) AND (NO|\d\d)\/100/gi)) {
-      words++
-      amounts.push(spelled(m[1]) * 100 + (upper(m[2]) === 'NO' ? 0 : +m[2]))
-    }
-  }
-  const value = unique(amounts, 'principal')
-  if (!words || !(value > 0) || !readings.some((t) => /Dollars \(U\.S\.\s*\$\s*[0-9]/i.test(t)))
-    throw Error('Missing note principal in words or figures')
-  return value / 100
-}
-function situs(readings) {
-  const found = []
-  for (const t of readings) {
-    for (const m of t.matchAll(
-      /\bthe address of (.{1,115}?)\b(Georgia|Geergia)[, ]+(\d{5}(?:-\d{4})?)\b/gi,
+      /\b(?:(?:original )?(?:loan|principal) amount(?: of(?: the)?(?: (?:loan|note|debt|indebtedness))?| \([^)]{1,120}\))?\s*[:(]?|principal sum of|(?:owes|to pay) (?:the )?Lender|in the (?:original |principal |stated )*(?:amount|sum) of)/gi,
     )) {
-      // Printed street/city labels may follow the fields or come between them.
-      const parts =
-        /^(\d+ [A-Za-z0-9 '-]+?)(?:, | \[Street\] )([A-Za-z '-]+?)(?:,? (?:[[(][a-z]+\] ?)+)?\s*,?\s*$/i.exec(
-          m[1],
-        )
-      if (
-        !parts ||
-        /\b(?:UNKNOWN|UNASSIGNED|NONE|NULL|TBD|UNINCORPORATED|UNIT|APT|SUITE|STE)\b/i.test(parts[2]) ||
-        /^00000/.test(m[3])
-      )
-        throw invalidSourceRecord;
-      const [zip, plus] = m[3].split('-')
-      const site = {
-        ...address(parts[1]),
-        city_name: upper(parts[2]),
-        postal_code: zip,
-        plus_four_postal_code: plus || null,
-      }
-      if (!site.street_suffix_type) throw invalidSourceRecord;
-      found.push({
-        site,
-        labeled: /\[S[a-z]+\] \[C[a-z]+\]/i.test(m[1]),
-        mergedCaption: / IS[a-z]{4,12}l$/.test(parts[2]),
-        literal: parts[1] + ', ' + parts[2] + ', Georgia ' + m[3],
-      })
+      const clause = t.slice(m.index + m[0].length, m.index + m[0].length + 260)
+      const figure = FIGURE.exec(clause)
+      if (!figure || OTHER.test(clause.slice(0, figure[0].length)) || /\b(?:new|unpaid|maximum|outstanding|up to(?: the)?)\s*$/i.test(t.slice(Math.max(0, m.index - 20), m.index))) continue
+      amounts.push(Number(figure[1].replace(/\D/g, '') + '.' + (figure[2] ?? '00')))
     }
-  }
-  // A merged [Street][City] caption can look like an extra word after
-  // the city. Resolve it only when another engine separates both labels
-  // and all other address components agree.
-  const labeled = found.filter((x) => x.labeled)
-  // If the second engine missed the clause, a merged caption is not a city.
-  if (!labeled.length && found.some((row) => row.mergedCaption)) throw invalidSourceRecord
-  if (labeled.length) {
-    for (const row of found) {
-      const city = labeled[0].site.city_name
-      if (
-        !row.labeled &&
-        row.site.city_name.startsWith(city + ' ') &&
-        /^I?S[A-Z]{4,12}L$/.test(row.site.city_name.slice(city.length + 1))
-      ) {
-        row.site.city_name = city
-        row.literal = labeled[0].literal
-      }
-    }
-  }
-  unique(
-    found.map((x) => JSON.stringify(x.site)),
-    'collateral address',
-  )
-  return found[0]
+  // The deed prints the amount on its cover and in the note clause, and two engines read each.
+  const amount = only(amounts)
+  return amounts.length > 1 && amount >= 1000 ? amount : null
 }
-function parties(t) {
-  const borrowers = [
-    ...t.matchAll(
-      /\([AB]\) ["'*]?Borrower["'*]?\s*is ([A-Z' -]{3,80}?)(?:\. Borrower is the grantor|, (?:A )?(?:SINGLE ?(?:MAN|WOMAN|PERSON)|UNMARRIED (?:MAN|WOMAN))\b(?: currently residing at [^.]{1,100})?\.? Borrower is the grantor)/gi,
-    ),
-  ]
-  const name = unique(
-    borrowers.map((m) => upper(m[1])),
-    'individual borrower',
+
+// One individual borrower, "FIRST M LAST". Anything else stays without a person.
+function person(readings) {
+  const name = only(
+    matches(
+      readings,
+      /\([AB]\) ["'*“”]*Borrower["'*“”]*\s*is ([A-Z' -]{3,80}?)(?:,? (?:currently residing at|(?:A )?(?:SINGLE ?(?:MAN|WOMAN|PERSON)|UNMARRIED (?:MAN|WOMAN|PERSON)))[^.]{0,130}\.?|\.) ?Borrower is the grantor/gi,
+    ).map(upper),
   )
-  const names = name.split(' ')
-  if (
-    names.length < 2 ||
-    names.length > 3 ||
-    /\b(LLC|INC|AND|OR|TRUST|ET AL|JR|SR|CORP|COMPANY|TRUSTEE)\b/.test(name)
-  )
-    throw Error('Ambiguous grantor')
-  return person(names[0], names.at(-1), names[2] ? names[1] : null)
+  const names = name?.split(' ') ?? []
+  if (names.length < 2 || names.length > 3 || /\b(LLC|INC|AND|OR|TRUST|ET AL|JR|SR|I{2,3}|IV|CORP|COMPANY|TRUSTEE|A|AN)\b/.test(name))
+    return null
+  const title = (s) => s.toLowerCase().replace(/(^|[ '-])([a-z])/g, (v) => v.toUpperCase())
+  return {
+    first_name: title(names[0]),
+    last_name: title(names.at(-1)),
+    middle_name: names[2] ? title(names[1]) : null,
+    birth_date: null,
+    suffix_name: null,
+    prefix_name: null,
+    us_citizenship_status: null,
+    veteran_status: null,
+  }
 }
 function minNumber(readings) {
-  const numbers = new Set()
-  for (const t of readings) {
-    for (const m of t.matchAll(/\bMIN[: ]+([0-9-]{18,20})\b/gi)) {
-      const min = m[1].replace(/-/g, '')
+  const valid = matches(readings, /\bMIN[: #]+([0-9-]{18,20})\b/gi)
+    .map((v) => v.replace(/-/g, ''))
+    .filter((min) => {
       const check = [...min].reverse().reduce((sum, n, i) => {
         const v = Number(n) * (i % 2 ? 2 : 1)
         return sum + (v > 9 ? v - 9 : v)
       }, 0)
-      if (min.length === 18 && check % 10 === 0) numbers.add(min)
-    }
-  }
-  if (numbers.size > 1) throw Error('Conflicting MINs')
-  return [...numbers][0] || null
+      return min.length === 18 && check % 10 === 0
+    })
+  return only(valid)
 }
-async function mapPreparedRecord({ input, readCaptureBytes, ocr, writeJson, writeRelationship }) {
-  const docs = input.captures.captures
-  if (docs.length !== 1) throw Error('Expected one recorded security deed')
-  const { name, request } = docs[0]
-  const ref = /^sd-(\d+)-(\d+)-(\d+)-(\d{8})$/.exec(name)
+
+export async function handler(ctx) {
+  const { input, readCaptureBytes, ocr, writeJson, writeRelationship, reject, skip } = ctx
+  const docs = input?.captures?.captures
+  if (!Array.isArray(docs)) return ctx.block('UNSUPPORTED_CAPTURE_FORMAT')
+  if (!docs.length) return reject('MISSING_CAPTURE')
+  const { name, request } = docs[0] ?? {}
+  const ref = /^sd-(\d+)-(\d+)-(\d+)-(\d{4})(\d\d)(\d\d)$/.exec(name)
   if (
+    docs.length !== 1 ||
     !ref ||
     +ref[3] < 1 ||
-    request.url !==
-      'https://resolution.forsythco.com/External/HTML5Viewer/wscottfilexfer.asmx/RetrieveCachedPDF'
+    request?.url !== 'https://resolution.forsythco.com/External/HTML5Viewer/wscottfilexfer.asmx/RetrieveCachedPDF'
   )
-    throw Error('Missing public instrument')
-  const [, book, page, count, day] = ref
+    return reject('INVALID_CAPTURE_METADATA')
+  const [, book, page, count, year, month, day] = ref
+  const recording_date = [year, month, day].join('-')
   const pages = ocr(readCaptureBytes(name), { engines: true, pages: Math.min(4, +count) })
-  if (
-    pages.length !== Math.min(4, +count) ||
-    pages.some((p) => !text(p.vision || p.tesseract || p.livetext))
-  )
-    throw Error('Missing in-scope page')
-  const readings = [text(pages.map((p) => p.vision || p.tesseract || p.livetext).join(' '))]
-  if (pages.every((p) => p.livetext)) readings.push(text(pages.map((p) => p.livetext).join(' ')))
+  if (pages.length !== Math.min(4, +count)) return reject('PDF_PAGE_COUNT_MISMATCH')
+  const readings = ['vision', 'livetext', 'tesseract']
+    .filter((engine) => pages.some((p) => text(p[engine])))
+    .map((engine) => text(pages.map((p) => p[engine]).join(' ')).replace(/[“”]/g, '"'))
   const fronts = Object.values(pages[0]).map(text)
+
+  // The Clerk's stamp ties the scan to the listed book, page, length and day.
   const stamps = fronts.flatMap((t) => [...t.matchAll(/\bBK\s*(\d+)\s*P[GA]\s*(\d+)\s*-\s*(\d+)/gi)])
+  const dates = matches(fronts, /\bRecorded:\s*(?:\$[0-9.,]+ )?(\d{1,2}\/\d{1,2}\/\d{4})\b/gi).map(date)
   if (
-    !stamps.length ||
-    stamps.some((m) => m[1] !== book || m[2] !== page || +m[3] - Number(page) + 1 !== Number(count)) ||
+    !stamps.some((m) => m[1] === book && m[2] === page && +m[3] - Number(page) + 1 === Number(count)) ||
+    !dates.includes(recording_date) ||
     !fronts.some((t) => /Forsyth County,? GA/i.test(t))
   )
-    throw invalidSourceRecord;
-  const recording_date = unique(
-    fronts.flatMap((t) =>
-      [...t.matchAll(/\bRecorded:\s*(?:\$[0-9.,]+ )?(\d{1,2}\/\d{1,2}\/\d{4})\b/gi)].map((m) =>
-        date(m[1]),
-      ),
-    ),
-    'recording date',
-  )
-  const t = readings[0]
-  if (
-    recording_date.replace(/-/g, '') !== day ||
-    !(/\bSECURITY DEED\b/i.test(t) && /\bpromissory note\b/i.test(t)) ||
-    /\b(?:TRACT|PARCEL) (?:TWO|2)\b/i.test(t)
-  )
-    throw invalidSourceRecord;
-  const dates = (re) => readings.flatMap((t) => [...t.matchAll(re)].map((m) => date(m[1])))
-  const note_date = unique(
-    dates(/promissory note (?:signed by Borrower and )?dated\.? ([a-z]+ \d{1,2}[.,] ?\d{4})/gi),
-    'note date',
-  )
-  const end_date = unique(
-    dates(/(?:in full not later than|MATURITY DATE FOR SUCH DEBT:) ([a-z]+ \d{1,2}[.,] ?\d{4})/gi),
-    'maturity',
-  )
-  if (note_date > recording_date || end_date <= note_date) throw Error('Invalid dates')
+    return reject('RECORDING_STAMP_MISMATCH')
+
+  // The Clerk files changes of earlier deeds under the same kind.
+  if (fronts.some((t) => NOT_A_NEW_LOAN.test(t))) return skip('NOT_A_NEW_LOAN')
+  // A credit limit does not establish a draw or a note amount.
+  if (readings.some((t) => CREDIT_LINE.test(t))) return skip('CREDIT_LIMIT_NOT_PRINCIPAL')
+  if (!readings.some((t) => /\b(?:SECURITY DEED|DEED TO SECURE DEBT)\b/i.test(t))) return reject('MISSING_MORTGAGE_TITLE')
+  const property = situs(readings)
+  if (!property) return reject('UNREADABLE_SITUS')
   const amount = principal(readings)
-  const { site, literal } = situs(readings)
-  const parcel = unique(
-    readings.flatMap((t) =>
-      [
-        ...t.matchAll(
-          /\b(?:APN|TAX ID|MAP PARCEL|PARCEL ID(?: NUMBER)?)\s*[:# ]+\s*(\d{3}[ -]?(?:000[ -]?)?\d{3})\b/gi,
-        ),
-      ].map((m) => m[1].replace(/[- ]/g, '')),
-    ),
-    'parcel',
+  if (!amount) return reject('UNREADABLE_PRINCIPAL')
+
+  const DATE = '([A-Z]{3,9}\\.? ?\\d{1,2}[.,]? ?\\d{4})'
+  const day_ = (pattern) => only(matches(readings, new RegExp(pattern + DATE, 'gi')).map(date))
+  const noted = day_('promissory note (?:signed by Borrower and )?dated\\.? ')
+  const due = day_('(?:in full (?:not|no) later than|maturity date(?: for such debt)?\\s*:?) ')
+  const note_date = noted && noted <= recording_date ? noted : null
+  const end_date = due && due > (note_date ?? recording_date) ? due : null
+  const parcel = only(
+    matches(
+      readings,
+      /\b(?:A\.?P\.?N\.?|PIN|TAX ID|(?:MAP(?: AND|\/| &)? )?PARCEL(?: (?:ID|IDENTIFICATION|NUMBER|NO))?(?: (?:NUMBER|NO))?|tax identification number is)(?:\(S\))?\s*[.:# ]*\s*([A-Z]?\d{2,3}[ -]?(?:000[ -]?)?\d{3})\b(?![ -]?\d)/gi,
+    ).map((v) => upper(v).replace(/[- ]/g, '').replace(/^(\w{3})000(?=\d{3}$)/, '$1')),
+    // The other groups print the parcel number with three spaces.
   )
-  const lenderReadings = readings.flatMap((t) =>
-    [...t.matchAll(/\bLender["'”]{1,2}\s*is (.{2,120}?)\.? Lender\s*is\s*a/gi)].map((m) => upper(m[1])),
-  )
-  const lender_name = unique(
-    lenderReadings.map((value) => {
-      const candidate = value.replace(/\bDUA\b/, 'DBA')
-      return lenderReadings.includes(candidate) ? candidate : value
-    }),
-    'lender',
-  )
-  const borrower = parties(t)
+  const borrower = person(readings)
   const link = (type, from, to) => writeRelationship({ name: 'rel_' + from + '_' + to, type, from, to })
   await writeJson('source_http_request', request)
-  await link(
-    'source_http_request_has_source_document',
-    'source_http_request',
-    input.capture_documents[name],
-  )
+  await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents[name])
   async function emit(type, value) {
     await writeJson(type, value)
     await link(type + '_has_source_http_request', type, 'source_http_request')
   }
-  await emit('normalized_address', site)
-  await emit('parcel', { parcel_identifier: parcel })
+  const box = (rider) => (new RegExp('\\bXX ' + rider + ' Rider', 'i').test(readings[0]) ? true : null)
+  await emit('normalized_address', property.site)
   await emit('deed', { book, page, deed_type: 'Security Deed' })
-  await emit('person', borrower)
   await emit('loan', {
     loan_identifier: '13117:' + book + '/' + page,
     loan_amount: amount,
@@ -333,14 +236,12 @@ async function mapPreparedRecord({ input, readCaptureBytes, ocr, writeJson, writ
     note_date,
     recording_date,
     end_date,
-    lender_name,
-    borrower_count: 1,
-    property_address_as_written: literal,
+    lender_name: only(matches(readings, /\bLender["']{1,2}\s*is (.{2,120}?)\.? Lender\s*is\s*a/gi).map(upper)),
+    borrower_count: borrower ? 1 : null,
+    property_address_as_written: property.literal,
     mers_mortgage_identification_number: minNumber(readings),
-    planned_unit_development_rider_indicator: /\bXX Planned Unit Development Rider/i.test(t)
-      ? true
-      : null,
-    condominium_rider_indicator: /\bXX Condominium Rider/i.test(t) ? true : null,
+    planned_unit_development_rider_indicator: box('Planned Unit Development'),
+    condominium_rider_indicator: box('Condominium'),
     loan_closing_date: null,
     interest_rate_type: null,
     lien_priority_type: null,
@@ -354,34 +255,16 @@ async function mapPreparedRecord({ input, readCaptureBytes, ocr, writeJson, writ
   })
   await link('loan_has_address', 'loan', 'normalized_address')
   await link('loan_has_deed', 'loan', 'deed')
-  await link('parcel_has_loan', 'parcel', 'loan')
-  await link('person_has_loan', 'person', 'loan')
-}
-
-const invalidSourceRecord = Symbol("invalidSourceRecord")
-
-
-export async function handler(context) {
-  const archive = context.input?.captures
-  if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT')
-  if (!archive.captures.length) return context.reject('MISSING_CAPTURE')
-  if (archive.captures.some(c => !c?.name || !c.request) ||
-      new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
-    return context.reject('INVALID_CAPTURE_METADATA')
+  if (parcel) {
+    await emit('parcel', { parcel_identifier: parcel.replace(/(?=\d{3}$)/, '   ') })
+    await link('parcel_has_loan', 'parcel', 'loan')
   }
-  const input = context.input
-
-  // Validate the complete record before any host writes. Host failures propagate.
-  const pending = []
-  try {
-    await mapPreparedRecord({
-      ...context, input,
-      writeJson: (...args) => { pending.push(['writeJson', args]) },
-      writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
-    })
-  } catch (error) {
-    if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
-    throw error
+  if (borrower) {
+    await emit('person', borrower)
+    await link('person_has_loan', 'person', 'loan')
   }
-  for (const [method, args] of pending) await context[method](...args)
 }
+const NOT_A_NEW_LOAN =
+  /\bMODIFICATION AGREEMENT\b|\b(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION)S? (?:OF|TO) (?:THE |A )?(?:SECURITY DEED|DEED TO SECURE DEBT|SECURITY INSTRUMENT)\b/i
+const CREDIT_LINE =
+  /\b(?:line of credit|equity line|credit line|credit limit|revolving (?:credit|loan|line)|open.end (?:credit|deed|line))\b/i

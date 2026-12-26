@@ -4,7 +4,7 @@ async function acquireParcel({ input, params = {}, tools }) {
     Object.keys(input).join() !== 'parcel_id' ||
     typeof input.parcel_id !== 'string' ||
     !/^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/.test(input.parcel_id) ||
-    Object.keys(params).length
+    Object.keys(params).some((k) => k !== 'skip_tax_bill' || params[k] !== true)
   )
     throw Error('Expected only the original string parcel_id')
   const id = input.parcel_id
@@ -36,7 +36,9 @@ async function acquireParcel({ input, params = {}, tools }) {
   if (/__RequestVerificationToken/i.test(search.text())) throw Error('Session-specific search form')
   await tools.capture.save('history', search)
   const query = '?pcliID=' + settled.ParcelInfoID + '&pan=' + settled.Account
-  for (const page of settled === sorted[0] ? ['Summary', 'TaxBill'] : ['Summary']) {
+  // The site allows about 30 requests a minute. Without the bill a parcel needs two
+  // instead of three and loses the current year's levies, exemptions and value split.
+  for (const page of settled === sorted[0] && !params.skip_tax_bill ? ['Summary', 'TaxBill'] : ['Summary']) {
     const result = await tools.http.get(root + page + query)
     if (result.status !== 200 || /__RequestVerificationToken/i.test(result.text()))
       throw Error('Cannot archive public ' + page)

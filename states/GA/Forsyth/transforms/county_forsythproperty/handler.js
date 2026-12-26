@@ -26,7 +26,9 @@ const streetKey = (v) =>
 
 function address(line) {
   const parts = streetKey(line).split(' ')
-  const number = parts.shift()
+  // Vacant land and common areas have a street but no number.
+  const numbered = /^\d/.test(parts[0])
+  const number = numbered ? parts.shift() : null
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
   const post = direction.test(parts.at(-1)) ? parts.pop() : null
   const pre = direction.test(parts[0]) ? parts.shift() : null
@@ -36,7 +38,9 @@ function address(line) {
       .find((v) => upper(v) === parts.at(-1))
   if (suffix) parts.pop()
   if (
-    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    (numbered
+      ? !/^[1-9]\d*[A-Z]?$/.test(number)
+      : !suffix && !/ (?:AV|CR|HW|HL|OV|PS|PW|RU|TE|TL|TR|WA|XI)$| HWY? \d+$/.test(' ' + parts.join(' '))) ||
     !parts.length ||
     /\b(UNIT|STE|APT|SUITE)\b|#/.test(upper(line)) ||
     !/^[A-Z0-9 '-]*[A-Z][A-Z0-9 '-]*$/.test(parts.join(' ')) ||
@@ -109,8 +113,9 @@ export async function handler(ctx) {
   )
     return ctx.reject('AMBIGUOUS_PARCEL')
 
-  const hasBill = settled === current
-  if (captures.length !== (hasBill ? 3 : 2)) return ctx.reject('INVALID_CAPTURE_METADATA')
+  // The bill page is optional: the source can leave it out to save a request.
+  const hasBill = requests.has('taxbill')
+  if (captures.length !== (hasBill ? 3 : 2) || (hasBill && settled !== current)) return ctx.reject('INVALID_CAPTURE_METADATA')
   for (const page of hasBill ? ['Summary', 'TaxBill'] : ['Summary']) {
     const req = requests.get(page.toLowerCase())
     const query = req?.multiValueQueryString
