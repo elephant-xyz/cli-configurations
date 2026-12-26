@@ -110,6 +110,7 @@ const MONTHS = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ')
 const DATE = '((?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]* ?\\d{1,2}(?:st|nd|rd|th)?[.,]? ?\\d{4}|\\d\\d?/\\d\\d?/\\d{4})\\b'
 function date(raw) {
   const digits = raw.match(/\d+/g)
+  if (digits.length < 2) return null // "December 142026"
   const year = digits.at(-1)
   const month = raw.includes('/') ? digits[0] : String(MONTHS.indexOf(upper(raw).slice(0, 3)) + 1)
   const iso = [year, month.padStart(2, '0'), digits.at(-2).padStart(2, '0')].join('-')
@@ -123,11 +124,11 @@ const money = (m, i) => Number(m[i].replace(/\D/g, '') + '.' + (m[i + 1] ?? '00'
 // The sentence that states what this deed's own note owes, in the three forms that the deeds use.
 const OWED = new RegExp(
   '(?:\\bthe Note to pay Lender|\\bThe Note states that Borrower owes Lender|\\bBorrower (?:owes Lender|is indebted to Lender in) ?the principal sum of)' +
-    '([^$:;]{0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
-    '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by)',
+    '((?:(?!\\b(?:up to|maximum)\\b)[^$:;]){0,300}?)(?:\\(?U\\.?S\\.?|\\()[\\s$*_]*' + DIGITS +
+    '[^\\w;]{0,5}(?:plus interest|(?:This debt |which |indebtedness |as |is ){0,3}evidenced by (?:Borrower.s note|that certain|a Promissory Note))',
   'gi',
 )
-const COVER = new RegExp('\\b(?:loan|mortgage) amount(?: \\(or [^)$]{0,120}\\))?\\s?:[\\s$]*' + DIGITS, 'gi')
+const COVER = new RegExp('\\b(maximum )?(?:loan|mortgage) amount(?: \\(or [^)$]{0,120}\\))?\\s?:[\\s$]*' + DIGITS, 'gi')
 const UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ')
 const TENS = 'ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split(' ')
 const WRITTEN = /^\W*([A-Z, -]+?)(?: DOLLARS)?(?: (?:AND|&) (NO|\d\d?)(?: ?\/ ?100(?:THS)?| CENTS))?\W*(?:DOLLARS)?\W*$/i
@@ -149,9 +150,10 @@ function spelled(raw) {
 // The figure needs a second statement: its own words, or the loan amount on the cover. None may differ.
 function principal(readings) {
   const owed = readings.flatMap((t) => [...t.matchAll(OWED)])
+  const cover = readings.flatMap((t) => [...t.matchAll(COVER)])
   const amount = same(owed.map((m) => money(m, 2)))
-  const second = [...owed.map((m) => spelled(m[1])).filter(Boolean), ...readings.flatMap((t) => [...t.matchAll(COVER)].map((m) => money(m, 1)))]
-  return second.length && second.every((v) => v === amount) ? amount : null
+  const second = [...owed.map((m) => spelled(m[1])).filter(Boolean), ...cover.map((m) => money(m, 2))]
+  return second.length && !cover.some((m) => m[1]) && second.every((v) => v === amount) ? amount : null
 }
 
 function minNumber(readings) {
@@ -171,10 +173,10 @@ const LENDER = [
   /(?:MERS|\d{4})\.? ([^."]{2,80}?),? \(\W?Lender\W{0,2}\) is organized/gi,
   /\bSecurity Instrument is given to (?:the )?([^"]{2,110}?),?(?: and)? whose address is/gi,
   /\bnominee for ((?!Lender\b)[^"]{2,80}?),? (?:hereinafter|\(?herein) called Grantee/gi,
-  /\bGRANTEE\/LENDER(?: NAME AND)? MAILING ADDRESS: ([A-Z][^:"]{2,80}?(?:LLC|INC|N\.A|BANK|UNION|CORPORATION|COMPANY|LTD)\b(?:, (?:N\.A|LLC|INC|LTD)\b)?\.?)(?=,| \d)/gi,
+  /\bGRANTEE\/LENDER(?: NAME AND)? MAILING ADDRESS: (?:MORTGAGE ELECTRONIC [^:"]{0,80}? nominee for )?([A-Z][^:"]{2,80}?(?:LLC|INC|N\.A|BANK|UNION|CORPORATION|COMPANY|LTD)\b(?:, (?:N\.A|LLC|INC|LTD)\b)?\.?)(?=,| \d)/gi,
 ]
 function lender(readings) {
-  const read = LENDER.flatMap((re) => matches(readings, re)).map(upper)
+  const read = LENDER.flatMap((re) => matches(readings, re)).map(upper).filter((v) => !/^MERS\b|MORTGAGE ELECTRONIC/.test(v)) // only a nominee
   if (read.every((v) => /\bLIC\b/.test(v))) return null
   // OCR reads LLC as LIC. Another reading says LLC.
   const names = read.map((v) => v.replace(/\bLIC\b/, 'LLC').replace(/\. COM\b/, '.COM').replace(/,? (?:(?:HIS\/HER|ITS) SUCCESSORS AND(?:\/OR)? ASSIGNS|ISAOA.*)$/, ''))
@@ -189,14 +191,14 @@ const parcel = (readings) => only(readings.flatMap((t) => [...t.matchAll(PARCEL)
 
 // The title is the first line that starts with a kind of document. A cover sheet has none, then the next page has it.
 const TITLES = {
-  change: /^(?:[A-Z]+ ){0,3}?(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION) (?:AGREEMENT|OF|TO)\b/i,
-  other: /^(?:[A-Z]+ ){0,3}?(?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED\b/i,
-  loan: /^(?:TITLE\S* OF DOCUMENT: |MIN: \d+ )?(?:[A-Z]+ ){0,3}?(?:SECURITY DEED|DEED TO SECURE|SECURITY INSTRUMENT|(?:CLAIMS?|SUPPLEMENT) MORTGAGE)\b(?! RECORD| IS\b)|^THIS DEED\b/i,
+  change: /^(?:[A-Z]+ ){0,5}?(?:MODIFICATION|AMENDMENT|ASSIGNMENT|CANCELLATION|SATISFACTION|RELEASE|SUBORDINATION|EXTENSION) (?:AGREEMENT|TO|OF (?!CREDIT|RENTS|LEASES))\b/i,
+  other: /^(?:[A-Z]+ ){0,3}?(?:WARRANTY|QUIT ?CLAIM|GIFT|EXECUTOR.?S|ADMINISTRATOR.?S|TRUSTEE.?S|FORECLOSURE) DEED\b|^ASSIGNMENT OF (?:RENTS|LEASES)\b/i,
+  loan: /^(?:[A-Z]+ ){0,3}?(?:SECURITY DEED|DEED TO SECURE|SECURITY INSTRUMENT|(?:CLAIMS?|SUPPLEMENT) MORTGAGE)\b(?! RECORD| IS\b)|^THIS DEED\b/i,
 }
 function title(pages, engine) {
   for (const page of pages)
-    for (const line of String(page[engine] ?? '').split('\n'))
-      for (const [kind, re] of Object.entries(TITLES)) if (re.test(text(line))) return kind
+    for (const line of String(page[engine] ?? '').split('\n').map((v) => text(v).replace(/^(?:TITLE\S* OF DOCUMENT|MIN): ?[\d ]*/i, '')))
+      for (const [kind, re] of Object.entries(TITLES)) if (re.test(line)) return kind
 }
 
 const STAMP = /\b(\d{8,}) DEED BOOK (\d+) (?:PG|PAGE) (\d+)\b/gi
@@ -245,7 +247,7 @@ export async function handler(ctx) {
     .map((engine) => text(pages.map((p, i) => (stamps[i].length ? text(p[engine]).replace(STAMP, '') : '')).join(' '))
       .replace(/[“”]/g, '"').replace(/[А-Х]/g, (c) => latin[c] ?? c).replace(/[_\s]+/g, ' '))
   // The Clerk files changes of earlier deeds under the same kind.
-  const kinds = ['vision', 'livetext', 'tesseract'].map((engine) => title(pages, engine)).filter(Boolean)
+  const kinds = ['vision', 'livetext', 'tesseract'].map((engine) => title(pages.filter((_, i) => stamps[i].length), engine)).filter(Boolean)
   if (kinds.includes('change')) return skip('NOT_A_NEW_LOAN')
   if (kinds.includes('other')) return reject('NOT_A_MORTGAGE')
 
@@ -253,8 +255,8 @@ export async function handler(ctx) {
   // The same date must stand once more: read by the other engine, or on the cover or the deed itself.
   const twice = (value) => (value && dates(readings, '').filter((d) => d === value).length > 1 ? value : null)
   const noted = twice(same([
-    ...dates(readings, '\\bNote\\S{0,2} means the (?:promissory )?note (?:signed by Borrower and )?dated\\.? '),
-    ...dates(readings, OWED.source + ' Borrower.s note dated '),
+    ...dates(readings, '(?<![a-z] )\\bNote\\S{0,2} means the (?:promissory )?note (?:signed by Borrower and )?dated\\.? '),
+    ...dates(readings, OWED.source + ' dated '),
   ]))
   const due = twice(same(dates(readings, '\\b(?:pay the debt in full not later than|if not (?:sooner paid|paid earlier), due and payable on) ')))
   const matures = dates(readings, '\\bmaturity date(?: for such debt| of loan)?\\s?: ?').every((d) => d === due) ? due : null

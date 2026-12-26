@@ -67,6 +67,8 @@ test('an amount that is contradictory, stated once or not of this note is left o
   for (const pages of [
     deed({ cover: COVER.replace('$374,155.00', '$374,165.00') }),
     deed({ cover: 'SECURITY DEED\nLoan Amount: $5,000.00', note: '' }),
+    deed({ cover: 'SECURITY DEED\nMAXIMUM LOAN AMOUNT: $80,000.00', note: 'Borrower is indebted to Lender in the principal sum of up to EIGHTY THOUSAND DOLLARS ($80,000.00), as evidenced by a Promissory Note' }),
+    deed({ cover: COVER.replace('ORIGINAL LOAN', 'MAXIMUM LOAN') }),
     deed({ note: NOTE.replace('THREE HUNDRED SEVENTY', 'THREE HUNDRED SIXTY') }),
     ...[
       `subject to a prior loan in the principal amount of ${eighty}`,
@@ -74,6 +76,7 @@ test('an amount that is contradictory, stated once or not of this note is left o
       `Borrower owes Lender the principal sum of ${eighty}; this is the maximum amount that may be drawn.`,
       `Borrower owes Lender the principal sum of ${eighty}, which is the maximum amount that may be drawn.`,
       `made a loan to Grantor in the maximum principal amount of ${eighty}`,
+      'Borrower is indebted to Lender in the principal sum of up to EIGHTY THOUSAND DOLLARS ($80,000.00), as evidenced by a Home Equity Line of Credit Agreement',
       'Borrower promises to pay Lender FIVE THOUSAND Dollars ($5,000.00) as a prepayment penalty.',
     ].map((note) => deed({ cover: 'SECURITY DEED', note })),
   ]) {
@@ -161,6 +164,18 @@ test('finds the lender in the other forms', async () => {
   assert.equal((await run(deed({ note: NOTE + ' GRANTEE/LENDER NAME AND MAILING ADDRESS: Another Bank, 1 Sample Pkwy' }))).loan.lender_name, null)
 })
 
+test('MERS is a nominee, never the lender', async () => {
+  const label = 'GRANTEE/LENDER NAME AND MAILING ADDRESS: Mortgage Electronic Registration Systems, Inc.'
+  assert.equal((await run(deed({ note: label + ', as nominee for Sample Bank, 1 Sample Pkwy' }))).loan.lender_name, 'SAMPLE BANK')
+  assert.equal((await run(deed({ note: label + ', 1 Sample Pkwy' }))).loan.lender_name, null)
+})
+
+test('an unreadable date is left out', async () => {
+  const f = await run(deed({ note: NOTE.replace('dated December 14, 2026', 'dated December 142026') }))
+  assert.deepEqual([f.loan.note_date, f.loan.loan_amount], [null, 374155])
+  assert.equal((await run(deed({ note: NOTE.replace('"Note" means', '"Original Note" means') }))).loan.note_date, null)
+})
+
 test('dates and parcels that contradict each other are left out', async () => {
   const f = await run(deed({ note: NOTE.replace('dated December 14, 2026', 'dated December 24, 2026').replace('than January 1, 2057', 'than January 1, 2047') + ' TAX ID#: 16-229-00-217' }))
   assert.equal(f.loan.note_date, null)
@@ -190,6 +205,7 @@ test('refuses a scan of another recording', async () => {
   // Nothing ties a page without a stamp to the deed. It gives no facts.
   const bare = await run(deed(), { stamp: (n) => (n ? 'no stamp' : '2026000001 DEED BOOK 32937 PG 317') })
   assert.equal(bare.normalized_address, undefined)
+  assert.ok((await run(['COVER SHEET', 'ASSIGNMENT OF SECURITY DEED'], { stamp: (n) => (n ? 'no stamp' : '2026000001 DEED BOOK 32937 PG 317') })).loan)
   assert.equal(bare.loan.lender_name, null)
   // One engine misreads one figure of the stamp. The other reads the listed number.
   assert.ok((await run(deed(), { stamp: (n) => [`2026000001 DEED BOOK 32937 PG ${317 + n}`, `2026000001 DEED BOOK 32987 PG ${317 + n}`] })).loan)
@@ -198,12 +214,15 @@ test('refuses a scan of another recording', async () => {
 test('the title decides what the document is', async () => {
   for (const cover of ['LOAN MODIFICATION AGREEMENT\nOriginal Loan Amount: $247,350.00 of the Security Deed', 'SPREADER AND MODIFICATION AGREEMENT REGARDING DEED TO SECURE DEBT',
     'Original Security Instrument recorded on 11/22/2024\nLOAN MODIFICATION AGREEMENT',
+    'Title(s) of Document: Assignment of Security Deed\nASSIGNMENT OF SECURITY DEED',
+    'DEED TO SECURE DEBT MODIFICATION AGREEMENT',
     'Assignment of Security Deed\nAssignor transfers the Security Deed dated June 1, 2020.'])
     assert.equal(await run(deed({ cover })), 'skip NOT_A_NEW_LOAN')
   assert.equal(await run(['WARRANTY DEED\nsubject to an existing mortgage', 'conveys the land']), 'reject NOT_A_MORTGAGE')
   // A cover sheet has no title. The next page has it.
   assert.equal(await run(["CLERK'S COVER SHEET", 'LOAN MODIFICATION AGREEMENT']), 'skip NOT_A_NEW_LOAN')
   for (const title of ['PARTIAL CLAIM MORTGAGE', 'Deed to Secure Debt, Assignment of Rents', 'MIN: 100032412267628425 SECURITY DEED', 'Title(s) of Document: Security Deed',
+    'SECURITY DEED AND ASSIGNMENT OF RENTS', 'SECURITY DEED AND ASSIGNMENT OF LEASES AND RENTS',
     'SECURITY DEED\nUPON RELEASE OF THE SECURITY DEED, LENDER SHALL RETURN THE NOTE.\nRELEASE OF THE SECURITY DEED'])
     assert.equal((await run(deed({ cover: COVER.replace('SECURITY DEED', title) }))).loan.loan_amount, 374155, title)
 })
