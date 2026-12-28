@@ -1,11 +1,24 @@
 version: 1
 sources:
+  gis: {mode: direct, host: gis.marionfl.org}
   services9: {mode: direct, host: services9.arcgis.com}
+  gis_property_improvement: {mode: list, host: gis.marionfl.org}
 datasets:
+  gis: {sources: [gis]}
   services9: {sources: [services9]}
+  gis_property_improvement: {sources: [gis_property_improvement]}
 transforms:
+  county_gis: {dataset: gis}
   tax_services9: {dataset: services9}
+  sales_history_gis: {dataset: gis}
+  property_improvement_gis_property_improvement: {dataset: gis_property_improvement}
 publications:
+  County: [county_gis]
   Tax: [tax_services9]
+  Sales History: [sales_history_gis]
+  Property Improvement: [property_improvement_gis_property_improvement]
 publication_identities:
+  County: [parcel_identifier]
   Tax: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Property Improvement: [permit_number]
