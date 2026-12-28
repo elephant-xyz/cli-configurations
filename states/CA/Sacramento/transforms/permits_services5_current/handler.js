@@ -6,18 +6,18 @@ const streetTypes = 'ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL
 const trailingUnit = new RegExp('^(\\d+[A-Z]? .+ (?:' + streetTypes + ')) (\\d{1,5}[A-Z]?)$')
 const inlineNumber = new RegExp('\\b(?:' + streetTypes + ') \\d')
 
+// What cannot be read stays null. Only `validate` decides whether the rest is enough.
 function parseAddress(line, city, postal) {
   const town = clean(city)?.toUpperCase()
-  const rawPostal = clean(postal)
-  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(rawPostal ?? '')
+  const zip = /^(?!0{5})(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/(?<!\d)\.|\.(?!\d)/g, '').replace(/\s+/g, ' ')
-  if (!street) return { ok: false, reason: 'MISSING_SITUS_ADDRESS' }
   street = street.replace(/, ?LOT# ?[A-Z0-9-]+$/, '') // The lot of a subdivision is not a unit.
-  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)$/.exec(street)
-  let identifier = secondary?.[1] ?? null
+  const secondary = /^(.+?), ?(?:APT|UNIT|STE)# ?([A-Z0-9-]+(?: ?[,/&] ?(?:[A-Z]?\d[A-Z0-9-]*|[A-Z]))*)$/.exec(street) ?? // also a list, as printed: APT# 4,5,6
+    /^(.*?),?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)$/.exec(street)
+  let identifier = secondary?.[2] ?? null
   if (secondary) {
-    street = street.slice(0, secondary.index)
+    street = secondary[1]
   } else {
     const building = /^(.+), ?BLDG# ?([A-Z0-9-]+)$/.exec(street)
     // "100 OAK ST 12": a number after the street type is the unit, except a ZIP code or "COUNTY RD 12".
@@ -27,31 +27,19 @@ function parseAddress(line, city, postal) {
       identifier = building ? 'BLDG ' + building[2] : trailing[2]
     }
   }
-  for (const extraUnit of street.matchAll(/(?:^|[\s,])(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)(?:\s+#?|#))\s*([A-Z0-9-]+)(?=$|[\s,])/g)) {
-    if (identifier != null && extraUnit[1] !== identifier) {
-      return { ok: false, reason: 'CONFLICTING_UNIT_IDENTIFIERS' }
-    }
+  const local = {
+    street_number: null, street_pre_directional_text: null, street_post_directional_text: null,
+    street_name: null, street_suffix_type: null, route_number: null, unit_identifier: null,
+    city_name: /^[A-Z][A-Z '-]*$/.test(town) && !invalid.test(town) ? town : null,
+    county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
+    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
   }
-  if (town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) {
-    return { ok: false, reason: 'INVALID_SITUS_ADDRESS' }
-  }
-  if (rawPostal && !zip) {
-    return { ok: false, reason: 'INVALID_POSTAL_CODE' }
-  }
-  if (identifier != null && (/^0+$/.test(identifier) || !/^(?:BLDG )?[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))) {
-    return { ok: false, reason: 'INVALID_UNIT_IDENTIFIER' }
-  }
-  if (invalid.test(street)) {
-    return { ok: false, reason: 'INVALID_SITUS_ADDRESS' }
-  }
-  if (!/^[1-9]\d*[A-Z]?(?: |$)/.test(street)) {
-    return { ok: false, reason: 'NO_HOUSE_NUMBER' }
-  }
-  if (!/^[1-9]\d*[A-Z]? [A-Z0-9][A-Z0-9 '-]*$/.test(street) || /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street)) {
-    return { ok: false, reason: 'INVALID_SITUS_ADDRESS' }
-  }
+  const numberless = !/^\d(?!\d*(?:ST|ND|RD|TH) )/.test(street)
+  if (!(numberless ? /^[A-Z0-9 '-]+$/ : /^[1-9]\d*[A-Z]?(?: 1\/2)? [A-Z0-9][A-Z0-9 '-]*$/).test(street) || invalid.test(street) || /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street))
+    return local
+  if (/^0+$/.test(identifier) || invalid.test(identifier)) identifier = null
   const tokens = street.split(' ')
-  const number = tokens.shift()
+  const number = numberless ? null : tokens.splice(0, tokens[1] === '1/2' ? 2 : 1).join(' ')
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const post = tokens.length > 1 && direction.test(tokens.at(-1)) ? tokens.pop() : null
   const expanded = { STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', BOULEVARD: 'Blvd', DRIVE: 'Dr', PLACE: 'Pl',
@@ -63,18 +51,14 @@ function parseAddress(line, city, postal) {
   const name = tokens.join(' ')
   const trailingNumber = !suffix && /(?:^| )\d+(?:-[A-Z0-9]+|[A-Z])?$/.test(name) &&
     !/^(?:(?:US|STATE|CA|CALIFORNIA)\s+)?(?:HWY|HIGHWAY|SR|US|I|INTERSTATE|RTE|ROUTE)\s+\d+[A-Z]?$/.test(name)
-  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || trailingNumber ||
+  // Without a number only a clear road is a street.
+  if (numberless && (!suffix || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name)) || !/[A-Z]/.test(name) || !(suffix && /^[NSEW]$/.test(name)) && tokens.some(s => direction.test(s)) || trailingNumber ||
       inlineNumber.test(name)) {
-    return { ok: false, reason: 'AMBIGUOUS_STREET_NAME' }
+    return local
   }
   return {
-    ok: true,
-    value: {
-      street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
-      street_name: name, street_suffix_type: suffix ?? null, route_number: null, unit_identifier: identifier,
-      city_name: town ?? null, county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
-      postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
-    },
+    ...local, street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_name: name, street_suffix_type: suffix ?? null, unit_identifier: identifier,
   }
 }
 
@@ -142,9 +126,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (record.Address == null) return reject('MISSING_SITUS_ADDRESS')
   if (typeof record.Address !== 'string') return reject('INVALID_SITUS_ADDRESS')
-  const siteRes = parseAddress(record.Address, null, record.ZIP)
-  if (!siteRes.ok) return reject(siteRes.reason)
-  const site = siteRes.value
+  const site = parseAddress(record.Address, null, record.ZIP)
+  if (!site.street_name && !site.city_name && !site.postal_code) return reject('NO_LOCAL_ADDRESS')
 
   const statuses = {
     Finaled: 'Completed', Issued: 'Permitted', Cancelled: 'Cancelled', 'On Hold': 'OnHold',
