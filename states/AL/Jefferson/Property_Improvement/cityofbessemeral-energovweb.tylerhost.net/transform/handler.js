@@ -304,7 +304,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (
     r.PermitId?.toLowerCase() !== id.toLowerCase() ||
     r.Issued !== true ||
-    !/^[A-Z0-9][-A-Z0-9.]* *$/i.test(r.PermitNumber || '') ||
+    !/^-?[A-Z0-9][-A-Z0-9.]* *$/i.test(r.PermitNumber || '') ||
     excluded.test(String(r.PermitType ?? ''))
   )
     throw Error('Invalid permit detail')

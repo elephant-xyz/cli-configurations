@@ -29,7 +29,7 @@ function check(row) {
     typeof row.CaseId !== 'string' ||
     !guid.test(row.CaseId) ||
     typeof row.CaseNumber !== 'string' ||
-    !/^[A-Z0-9][-A-Z0-9.]* *$/i.test(row.CaseNumber) ||
+    !row.CaseNumber.trim() ||
     typeof row.IssueDate !== 'string' ||
     !localTime.test(row.IssueDate) ||
     new Date(Date.parse(row.IssueDate + 'Z')).toISOString().slice(0, 19) !==
