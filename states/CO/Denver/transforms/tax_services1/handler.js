@@ -111,10 +111,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to + '_' + type });
   }
   // The shared parcel download also holds the sale reception count, which this group does not read.
-  // Record only the requests this group's records come from.
-  for (const { name, request } of captures)
-    if (['parcel', 'publication'].includes(name))
-      await writeJson('source_http_request_' + name.replace(/-/g, '_'), request);
+  // Record every request, and tie the unread one to its saved response so it is never left unlinked.
+  for (const { name, request } of captures) {
+    const key = 'source_http_request_' + name.replace(/-/g, '_');
+    await writeJson(key, request);
+    if (!['parcel', 'publication'].includes(name)) {
+      if (!input.capture_documents?.[name]) throw Error('Missing saved response for ' + name);
+      await link('source_http_request_has_source_document', key, input.capture_documents[name]);
+    }
+  }
   async function emit(type, name, entity, ...keys) {
     await writeJson(name, entity);
     for (const key of keys)
