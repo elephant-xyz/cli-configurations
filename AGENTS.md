@@ -34,7 +34,8 @@ Check for additional obligations whenever the wording changes. Ask only for term
   - **One archive per transform, many transforms per publication**: every transform runs offline from one prepared archive alone (never multi-archive transforms) and feeds exactly one canonical publication group. Many independent transforms may feed the same canonical publication group.
 - For legacy handlers, transform offline from that handler's own prepare ZIP alone.
 - Mortgage requires the original recorded mortgage or deed of trust. OCR only pages 1–4, including cover sheets. Stop at the last available page for shorter instruments. Extract the actual principal into `loan_amount` and all supported terms. Never substitute indexes, notices, summaries, tax estimates, credit limits or balances. Flag missing or conflicting amounts. Without the instrument, fail clearly.
-- Every fact and relationship needs evidence. Use only the record's property address. Never substitute a mailing address, jurisdiction or placeholder. Omit unsupported fields and links or fail if required.
+- **Only `validate` refuses a record.** A transform does not reject a record because a value is missing, unreadable or unusual. Write what the source says, leave an unknown value `null` (never an invented or neighbouring one) and let `elephant-cli validate` decide. A transform fails only when it has no record to write: an error page, a changed format, or the page of another record.
+- Every fact and relationship needs evidence. Use only the record's property address. Never substitute a mailing address, jurisdiction or placeholder. Omit unsupported fields and links.
 
 ## Verification and PRs
 
