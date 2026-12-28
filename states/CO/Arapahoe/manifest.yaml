@@ -2,17 +2,22 @@ version: 1
 sources:
   parcelsearch: {mode: direct, host: parcelsearch.arapahoegov.com}
   taxsearch: {mode: direct, host: taxsearch.arapahoegov.com}
+  ags: {mode: list, host: ags.auroragov.org}
 datasets:
   parcelsearch: {sources: [parcelsearch]}
   taxsearch: {sources: [taxsearch]}
+  ags: {sources: [ags]}
 transforms:
   county_parcelsearch: {dataset: parcelsearch}
   tax_taxsearch: {dataset: taxsearch}
   sales_history_parcelsearch: {dataset: parcelsearch}
+  property_improvement_ags: {dataset: ags}
 publications:
   County: [county_parcelsearch]
   Tax: [tax_taxsearch]
   Sales History: [sales_history_parcelsearch]
+  Property Improvement: [property_improvement_ags]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
+  Property Improvement: [permit_number]
