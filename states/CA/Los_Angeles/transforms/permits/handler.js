@@ -54,7 +54,9 @@ function address(line, zip) {
 // Leaves out what the permit does not do ("no foundation replacement"), auto repair shops and doors inside the building.
 const work = (text = '') => text
   .replace(/\b(?:no|not|without) (?:(?:(?!permits?\b)[a-z-]+ ){0,3}(?:replacement|change[- ]?outs?|repairs?|alterations?|remodel(?:ing)?|re-?roofing|roofing|revisions?)|replac(?:ed?|ing)|re-?roof)\b/gi, '')
-  .replace(/\b(?:auto(?:motive|mobile)?|vehicle|car|truck|tire|body)s? repairs?\b|\brepair (?:shop|garage|facility|station|center|bays?)\b/gi, '')
+  .replace(/\b(?:auto(?:motive|mobile)?|vehicle|car|truck|tire|body)s?[ -]repairs?\b|\brepair (?:shop|facility|station|center)\b/gi, '')
+  // "(E) repair garage" is a shop. "Repair garage" at the start of a sentence and "repair garage roof" are work.
+  .replace(/(?<=[a-z\d)&+] |\/)(?<!\band )repair (?:garage|bays?)\b(?! (?:roof|walls?|doors?|fram|floor|slab|windows?|damage|fire))/gi, '')
   .replace(/\bint(?:erior|\.)? (?:\w+ )?doors?\b/gi, '');
 
 // The trade decides. Only a building permit for work on an existing building gets its type from the description.
