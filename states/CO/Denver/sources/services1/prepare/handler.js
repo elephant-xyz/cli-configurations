@@ -55,7 +55,8 @@ export async function fetch({ input, params, tools }) {
     await tools.capture.save('receptions', total);
   }
   // Publication metadata supports the residential assessment only.
-  if (!/^SFR\b/i.test(p.D_CLASS_CN) || !(p.APPRAISED_TOTAL_VALUE > 0)) return;
+  // Single-family homes, rowhouses and duplexes share the 2026 residential formula.
+  if (!/^(?:SFR\b|RESIDENTIAL-(?:ROWHOUSE|DUPLEX)$)/i.test(p.D_CLASS_CN) || !(p.APPRAISED_TOTAL_VALUE > 0)) return;
   const metadata = await tools.http.request({
     url: layer,
     method: 'GET',

@@ -180,7 +180,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     meta.id !== 245 ||
     meta.error ||
     year !== 2026 ||
-    !/^SFR\b/i.test(p.D_CLASS_CN) ||
+    // Rowhouses and duplexes are held to the same 2026 residential formula as single-family homes.
+    !/^(?:SFR\b|RESIDENTIAL-(?:ROWHOUSE|DUPLEX)$)/i.test(p.D_CLASS_CN) ||
     !(value > 0) ||
     value !== p.APPRAISED_LAND_VALUE + p.APPRAISED_IMP_VALUE ||
     Math.abs(p.ASSESSED_TOTAL_VALUE_LOCAL - (value - Math.min(value * 0.1, 70000)) * 0.068) > 10 ||

@@ -347,56 +347,79 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Require both independently rounded assessment bases and the 2026
   // publication vintage. A layer edit date alone does not identify a roll.
   const value = p.APPRAISED_TOTAL_VALUE;
-  if (/^SFR\b/i.test(p.D_CLASS_CN) && value > 0) {
-    const req = request('publication');
-    const meta = JSON.parse(await readCapture('publication'));
-    const year = new Date(meta.editingInfo?.dataLastEditDate).getUTCFullYear();
-    if (
-      year !== 2026 ||
-      req.method !== 'GET' ||
-      req.url !== service + parcelPath ||
-      meta.id !== 245 ||
-      meta.error ||
-      value !== p.APPRAISED_LAND_VALUE + p.APPRAISED_IMP_VALUE ||
-      Math.abs(p.ASSESSED_TOTAL_VALUE_LOCAL - (value - Math.min(value * 0.1, 70000)) * 0.068) >
-        10 ||
-      Math.abs(p.ASSESSED_TOTAL_VALUE_SCH - value * 0.0705) > 10
-    )
-      throw Error('Cannot establish assessment year and bases');
-    for (const basis of ['LOCAL', 'SCH']) {
-      const assessed = p['ASSESSED_TOTAL_VALUE_' + basis];
-      const amounts = [
-        p['ASSESSED_LAND_VALUE_' + basis],
-        p['ASSESSED_BLDG_VALUE_' + basis],
-        p['EXEMPT_AMT_' + basis],
-        p['TAXABLE_AMT_' + basis],
-      ];
+  const single = /^SFR\b/i.test(p.D_CLASS_CN);
+  // Rowhouses and duplexes are assessed by the same 2026 residential formula. One whose figures do
+  // not prove the roll keeps its County record, as before; only the tax entity is left out.
+  const attached = /^RESIDENTIAL-(?:ROWHOUSE|DUPLEX)$/i.test(p.D_CLASS_CN);
+  if ((single || attached) && value > 0) {
+    const assessment = async () => {
+      const req = request('publication');
+      const meta = JSON.parse(await readCapture('publication'));
+      const year = new Date(meta.editingInfo?.dataLastEditDate).getUTCFullYear();
       if (
-        ![...amounts, value, p.APPRAISED_LAND_VALUE, p.APPRAISED_IMP_VALUE].every(
-          (x) => Number.isFinite(x) && x >= 0,
-        ) ||
-        assessed !== amounts[0] + amounts[1] ||
-        assessed !== amounts[2] + amounts[3]
+        year !== 2026 ||
+        req.method !== 'GET' ||
+        req.url !== service + parcelPath ||
+        meta.id !== 245 ||
+        meta.error ||
+        value !== p.APPRAISED_LAND_VALUE + p.APPRAISED_IMP_VALUE ||
+        Math.abs(p.ASSESSED_TOTAL_VALUE_LOCAL - (value - Math.min(value * 0.1, 70000)) * 0.068) >
+          10 ||
+        Math.abs(p.ASSESSED_TOTAL_VALUE_SCH - value * 0.0705) > 10
       )
-        throw Error('Assessment mismatch ' + basis);
-    }
-    const tax = {
-      tax_year: year,
-      property_market_value_amount: value,
-      property_land_amount: p.APPRAISED_LAND_VALUE,
-      property_building_amount: p.APPRAISED_IMP_VALUE,
-      property_assessed_value_amount: p.ASSESSED_TOTAL_VALUE_LOCAL,
-      property_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
-      property_exemption_amount: p.EXEMPT_AMT_LOCAL,
-      county_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
-      city_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
-      school_taxable_value_amount: p.TAXABLE_AMT_SCH,
-      monthly_tax_amount: null,
-      period_start_date: null,
-      period_end_date: null,
+        throw Error('Cannot establish assessment year and bases');
+      for (const basis of ['LOCAL', 'SCH']) {
+        const assessed = p['ASSESSED_TOTAL_VALUE_' + basis];
+        const amounts = [
+          p['ASSESSED_LAND_VALUE_' + basis],
+          p['ASSESSED_BLDG_VALUE_' + basis],
+          p['EXEMPT_AMT_' + basis],
+          p['TAXABLE_AMT_' + basis],
+        ];
+        if (
+          ![...amounts, value, p.APPRAISED_LAND_VALUE, p.APPRAISED_IMP_VALUE].every(
+            (x) => Number.isFinite(x) && x >= 0,
+          ) ||
+          assessed !== amounts[0] + amounts[1] ||
+          assessed !== amounts[2] + amounts[3]
+        )
+          throw Error('Assessment mismatch ' + basis);
+      }
+      const tax = {
+        tax_year: year,
+        property_market_value_amount: value,
+        property_land_amount: p.APPRAISED_LAND_VALUE,
+        property_building_amount: p.APPRAISED_IMP_VALUE,
+        property_assessed_value_amount: p.ASSESSED_TOTAL_VALUE_LOCAL,
+        property_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+        property_exemption_amount: p.EXEMPT_AMT_LOCAL,
+        county_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+        city_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+        school_taxable_value_amount: p.TAXABLE_AMT_SCH,
+        monthly_tax_amount: null,
+        period_start_date: null,
+        period_end_date: null,
+      };
+      return tax;
     };
-    await emit('tax', 'tax', tax, 'parcel', 'publication');
-    await link('property_has_tax', 'property', 'tax');
+    let tax;
+    try {
+      tax = await assessment();
+    } catch (error) {
+      if (single) throw error;
+    }
+    if (tax) {
+      await emit('tax', 'tax', tax, 'parcel', 'publication');
+      await link('property_has_tax', 'property', 'tax');
+    } else {
+      // The publication request is not read here, so tie it to its saved response.
+      if (!input.capture_documents?.publication) throw Error('Missing saved response for publication');
+      await link(
+        'source_http_request_has_source_document',
+        'source_http_request_publication',
+        input.capture_documents.publication,
+      );
+    }
   }
   await emit(
     'file',
