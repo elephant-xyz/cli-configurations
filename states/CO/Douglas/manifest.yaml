@@ -1,0 +1,17 @@
+version: 1
+sources:
+  apps: {mode: direct, host: apps.douglas.co.us}
+datasets:
+  apps: {sources: [apps]}
+transforms:
+  county_apps: {dataset: apps}
+  tax_apps: {dataset: apps}
+  sales_history_apps: {dataset: apps}
+publications:
+  County: [county_apps]
+  Tax: [tax_apps]
+  Sales History: [sales_history_apps]
+publication_identities:
+  County: [parcel_identifier]
+  Tax: [parcel_identifier]
+  Sales History: [parcel_identifier]
