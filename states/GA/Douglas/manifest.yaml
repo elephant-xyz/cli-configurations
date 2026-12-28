@@ -29,5 +29,4 @@ publications:
   - property_improvement_www
 publication_identities:
   County: [parcel_identifier]
-  Sales History: [parcel_identifier]
   Property Improvement: [permit_number, permit_issue_date]
