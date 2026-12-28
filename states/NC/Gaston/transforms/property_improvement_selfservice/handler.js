@@ -74,7 +74,8 @@ function address(r) {
   const suffix = street.length > 1 ? suffixOf(street[street.length - 1]) : null
   if (suffix) street.pop()
   const name = street.join(' ')
-  const city = clean(a.City).replace(/\./g, '')
+  // Older permits shorten two town names. The parcel records spell them out.
+  const city = clean(a.City).replace(/\./g, '').replace(/^MT HOLLY$/, 'MOUNT HOLLY').replace(/^KINGS MTN$/, 'KINGS MOUNTAIN')
   const zip = /^(28\d{3})(?:-(\d{4}))?$/.exec(clean(a.PostalCode))
   if (
     !/^[A-Z0-9 '-]+$/.test(name) ||
