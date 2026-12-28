@@ -1,0 +1,18 @@
+version: 1
+sources:
+  parcelsearch: {mode: direct, host: parcelsearch.arapahoegov.com}
+  taxsearch: {mode: direct, host: taxsearch.arapahoegov.com}
+datasets:
+  parcelsearch: {sources: [parcelsearch]}
+  taxsearch: {sources: [taxsearch]}
+transforms:
+  county_parcelsearch: {dataset: parcelsearch}
+  tax_taxsearch: {dataset: taxsearch}
+  sales_history_parcelsearch: {dataset: parcelsearch}
+publications:
+  County: [county_parcelsearch]
+  Tax: [tax_taxsearch]
+  Sales History: [sales_history_parcelsearch]
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]
