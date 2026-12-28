@@ -3,19 +3,30 @@ sources:
   services:
     mode: direct
     host: services.arcgis.com
+  www:
+    mode: list
+    host: www.douglasvillega.gov
 datasets:
   services:
     sources:
     - services
+  www:
+    sources:
+    - www
 transforms:
   county_services:
     dataset: services
   sales_history_services:
     dataset: services
+  property_improvement_www:
+    dataset: www
 publications:
   County:
   - county_services
   Sales History:
   - sales_history_services
+  Property Improvement:
+  - property_improvement_www
 publication_identities:
   County: [parcel_identifier]
+  Property Improvement: [permit_number, permit_issue_date]
