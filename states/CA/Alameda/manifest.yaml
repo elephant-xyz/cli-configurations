@@ -3,13 +3,30 @@ sources:
   services1:
     mode: list
     host: services1.arcgis.com
+  services5:
+    mode: direct
+    host: services5.arcgis.com
 datasets:
   services1:
     sources:
     - services1
+  services5:
+    sources:
+    - services5
 transforms:
   property_improvement_services1:
     dataset: services1
+  county_services5:
+    dataset: services5
+  tax_services5:
+    dataset: services5
 publications:
   Property Improvement:
   - property_improvement_services1
+  County:
+  - county_services5
+  Tax:
+  - tax_services5
+publication_identities:
+  County: [parcel_identifier]
+  Tax: [parcel_identifier]
