@@ -6,6 +6,9 @@ sources:
   services6:
     mode: list
     host: services6.arcgis.com
+  selfservice:
+    mode: list
+    host: selfservice.gastongov.com
 datasets:
   gis:
     sources:
@@ -14,6 +17,9 @@ datasets:
   services6:
     sources:
     - services6
+  selfservice:
+    sources:
+    - selfservice
 transforms:
   county_gis:
     dataset: gis
@@ -23,6 +29,8 @@ transforms:
     dataset: gis
   property_improvement_services6:
     dataset: services6
+  property_improvement_selfservice:
+    dataset: selfservice
 publications:
   County:
   - county_gis
@@ -32,5 +40,6 @@ publications:
   - sales_history_gis
   Property Improvement:
   - property_improvement_services6
+  - property_improvement_selfservice
 publication_identities:
   County: [parcel_identifier]
