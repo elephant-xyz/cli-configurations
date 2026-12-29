@@ -397,17 +397,36 @@ function statement({ year, amount, pdf }, card, charges) {
   return { tax, exemption, fields };
 }
 
+// The description is one run of labeled items in a fixed order, wrapped over
+// one or more text fields and followed by the Treasurer's "(PH) ... (FAX) ..."
+// line. Only Section, Township and Range are always printed. Unplatted land
+// has no subdivision, and Block, Lot and Tract can be printed with no value
+// or left out, e.g. "Section 10 Township 03 Range 69 SubdivisionCd 123400
+// SubdivisionName SOME PLACE FLG # 2 Block Lot 0031 Size: 8526 Tract Value:
+// .196" or "Section 10 Township 03 Range 69 Qtr NE Size: 7421 Value: .170
+// KEY=058". A block or lot is only what follows its own label.
 function legalDescription(fields) {
   const start = fields.findIndex((s) => s.startsWith('Section '));
   check(start >= 0, 'Missing statement location');
-  const text = fields.slice(start, start + 2).join(' ');
-  const parts =
-    /^Section (\d+) Township (\d+) Range (\d+) Qtr \w+ SubdivisionCd \d+ SubdivisionName (.+?) Block (?:([\w-]+) )?Lot ([\w-]+) Size: /.exec(
-      text,
-    );
+  const end = fields.findIndex((s, i) => i > start && s.startsWith('(PH) '));
+  check(end > start, 'Unsupported legal description');
+  const text = fields.slice(start, end).join(' ');
+  // A word of a name or value is never one of the labels that follow it.
+  const word = ' (?!(?:Block|Lot|Tract|Size:|Value:)(?: |$)|KEY=)';
+  const value = `(?:${word}([\\w-]+))?`;
+  const parts = new RegExp(
+    '^Section (\\d+) Township (\\d+) Range (\\d+)(?: Qtr \\w+)?' +
+      `(?: SubdivisionCd \\d+ SubdivisionName${word}(\\S+(?:${word}\\S+)*))?` +
+      `(?: Block${value})?(?: Lot${value})?(?: Size: \\d+)?` +
+      `(?: Tract${value})?(?: Value: [\\d.]+)?(?: KEY=\\w+)?$`,
+  ).exec(text);
   check(parts, 'Unsupported legal description');
   const [, section, township, range, subdivision, block, lot] = parts;
-  return { text, subdivision, location: { section, township, range, block: block || null, lot } };
+  return {
+    text,
+    subdivision: subdivision || null,
+    location: { section, township, range, block: block || null, lot: lot || null },
+  };
 }
 export async function handler({
   input,
