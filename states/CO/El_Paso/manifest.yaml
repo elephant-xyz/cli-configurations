@@ -15,6 +15,9 @@ sources:
   permit_layer:
     mode: bulk
     host: maps.pprbd.org
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   parcels:
     sources: [assessor]
@@ -29,6 +32,9 @@ datasets:
   permit_layer:
     sources: [permit_layer]
     assemble: permit_layer
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county:
     dataset: parcels
@@ -42,16 +48,20 @@ transforms:
     dataset: permits
   permit_layer:
     dataset: permit_layer
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [county, roll_county]
   Tax: [tax]
   Sales History: [sales_history]
   Property Improvement: [permits, permit_layer]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier, tax_year]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+  HOA: [parcel_identifier]
 publication_priority:
   County:
     - transform: county

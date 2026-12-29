@@ -12,6 +12,9 @@ sources:
   permits:
     mode: list
     host: services6.arcgis.com
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   parcels:
     sources: [appraiser]
@@ -22,6 +25,9 @@ datasets:
     sources: [clerk]
   permits:
     sources: [permits]
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county:
     dataset: parcels
@@ -35,17 +41,21 @@ transforms:
     dataset: instruments
   permits:
     dataset: permits
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [county, roll_county]
   Tax: [tax]
   Sales History: [sales_history]
   Mortgage: [mortgage]
   Property Improvement: [permits]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
   Property Improvement: [permit_number]
+  HOA: [parcel_identifier]
 publication_priority:
   County:
     - transform: county

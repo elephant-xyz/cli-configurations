@@ -4,11 +4,17 @@ sources:
   clerk: {mode: list, host: apps.polkcountyclerk.net}
   permits: {mode: list, host: services1.arcgis.com}
   permit_file: {mode: bulk, host: www.polkflpa.gov}
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   parcel_history: {sources: [gis_pages], assemble: group_parcels}
   instruments: {sources: [clerk]}
   issued_permits: {sources: [permits]}
   filed_permits: {sources: [permit_file], assemble: permit_rows}
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county_bulk: {dataset: parcel_history}
   tax_bulk: {dataset: parcel_history}
@@ -16,12 +22,15 @@ transforms:
   mortgage: {dataset: instruments}
   permit: {dataset: issued_permits}
   permit_file: {dataset: filed_permits}
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [county_bulk]
   Tax: [tax_bulk]
   Sales History: [sales_history_bulk]
   Mortgage: [mortgage]
   Property Improvement: [permit, permit_file]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier, tax_year]
@@ -30,6 +39,7 @@ publication_identities:
   # `name` is the source document's: the appraiser's parcel and line number of a permit, since agencies reuse permit
   # numbers. It is `permit` for a Lakeland number that both sources can hold, so that one of the two is published.
   Property Improvement: [permit_number, name]
+  HOA: [parcel_identifier]
 publication_priority:
   Property Improvement:
     - {transform: permit_file, hosts: [www.polkflpa.gov]}
