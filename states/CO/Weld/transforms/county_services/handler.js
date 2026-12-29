@@ -469,7 +469,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     lot_condition_issues: null,
   };
   lot.lot_size_acre = a.LANDNETACRECOUNT;
-  lot.lot_area_sqft = a.LANDNETSF;
+  // The lexicon takes whole square feet. The source may give a fraction.
+  lot.lot_area_sqft =
+    Number.isFinite(a.LANDNETSF) && a.LANDNETSF > 0 ? Math.round(a.LANDNETSF) : a.LANDNETSF;
   await add('lot', 'lot', lot, 'account');
   for (const key of ['parcel', 'layout', 'structure', 'lot'])
     await link('property_has_' + key, 'property', key);
