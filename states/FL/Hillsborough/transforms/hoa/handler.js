@@ -49,7 +49,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!isPlainObject(home.address) || !home.address.street_name) return reject('NO_ADDRESS');
 
   const hoa = home.hoa || {};
-  const validated = hoa.member_status === 'hoa_sunbiz_verified' || hoa.member_status === 'condo_ctmh_verified';
+  // hoa_land_owner_sunbiz_verified: a local Sunbiz association owns land in the home's community and its name is in that community name (Prism source, Dec 29).
+  const validated = ['hoa_sunbiz_verified', 'condo_ctmh_verified', 'hoa_land_owner_sunbiz_verified'].includes(hoa.member_status);
 
   const req = 'source_http_request_1';
   await writeJson(req, entry.request);
