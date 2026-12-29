@@ -50,7 +50,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const hoa = home.hoa || {};
   // Texas: membership comes from the association's TREC management certificate (Property Code 209.004 / 82.116); no Sunbiz number.
-const validated = ['hoa_sunbiz_verified', 'condo_ctmh_verified', 'hoa_trec_certificate_verified'].includes(hoa.member_status);
+  // hoa_trec_land_owner_verified: the association owns land in the home's plat and section, its name is in that land's plat name, and TREC lists it (Prism source, Dec 29).
+  const validated = ['hoa_sunbiz_verified', 'condo_ctmh_verified', 'hoa_trec_certificate_verified', 'hoa_trec_land_owner_verified'].includes(hoa.member_status);
 
   const req = 'source_http_request_1';
   await writeJson(req, entry.request);
