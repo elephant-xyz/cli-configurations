@@ -5,12 +5,18 @@ sources:
   appraiser: {mode: direct, host: search.pascopa.com}
   weekly: {mode: bulk, host: ftp01.pascopa.com}
   state_roll: {mode: bulk, host: services9.arcgis.com}
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   projects: {sources: [erp]}
   county_permit_pages: {sources: [county_permits], assemble: county_permits}
   parcels: {sources: [appraiser]}
   weekly_sites: {sources: [weekly], assemble: by_parcel}
   tax_sites: {sources: [weekly, state_roll], assemble: tax_by_parcel}
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   erp_permit: {dataset: projects}
   county_permit: {dataset: county_permit_pages}
@@ -20,16 +26,20 @@ transforms:
   sales_history: {dataset: parcels}
   weekly_county: {dataset: weekly_sites}
   weekly_sales: {dataset: weekly_sites}
+  hoa:
+    dataset: hoa_homes
 publications:
   Property Improvement: [county_permit, erp_permit]
   County: [county, weekly_county]
   Tax: [tax, roll_tax]
   Sales History: [sales_history, weekly_sales]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+  HOA: [parcel_identifier]
 publication_priority:
   County:
     - transform: weekly_county

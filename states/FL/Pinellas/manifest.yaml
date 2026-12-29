@@ -18,6 +18,9 @@ sources:
   permit_release:
     mode: list
     host: www.pcpao.gov
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   parcels:
     sources: [appraiser]
@@ -34,6 +37,9 @@ datasets:
   catalog_permits:
     sources: [permit_release, catalog]
     assemble: permit_by_number
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   property:
     dataset: parcels
@@ -53,17 +59,21 @@ transforms:
     dataset: issued_permits
   catalog_permit:
     dataset: catalog_permits
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [property, roll_property]
   Tax: [taxes, roll_taxes]
   Sales History: [sales, roll_sales]
   Mortgage: [mortgage]
   Property Improvement: [permit, catalog_permit]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+  HOA: [parcel_identifier]
 publication_priority:
   County:
     - transform: property

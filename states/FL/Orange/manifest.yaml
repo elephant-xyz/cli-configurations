@@ -12,6 +12,9 @@ sources:
   sales_pages:
     mode: bulk
     host: vgispublic.ocpafl.org
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   parcels:
     sources: [appraiser]
@@ -23,6 +26,9 @@ datasets:
   parcel_sales:
     sources: [sales_pages]
     assemble: split_sales
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   property:
     dataset: parcels
@@ -36,15 +42,19 @@ transforms:
     dataset: all_permits
   sales_bulk:
     dataset: parcel_sales
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [property]
   Tax: [taxes]
   Sales History: [sales, sales_bulk]
   Property Improvement: [permits, permit_rows]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+  HOA: [parcel_identifier]
 publication_priority:
   Sales History:
     - transform: sales

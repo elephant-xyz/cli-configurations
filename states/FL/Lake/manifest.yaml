@@ -27,6 +27,9 @@ sources:
   roll_history:
     mode: bulk
     host: services9.arcgis.com
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   parcels:
     sources: [appraiser]
@@ -52,6 +55,9 @@ datasets:
   history_parcels:
     sources: [roll_history]
     assemble: history_by_parcel
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   property:
     dataset: parcels
@@ -77,18 +83,22 @@ transforms:
     dataset: history_parcels
   roll_sales:
     dataset: history_parcels
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [property, roll_property]
   Tax: [taxes, roll_taxes]
   Sales History: [sales, roll_sales]
   Mortgage: [mortgage]
   Property Improvement: [county_permit, clermont_permit, eustis_permit, permit, archive_permit]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier, tax_year]
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
   Property Improvement: [parcel_identifier, permit_number]
+  HOA: [parcel_identifier]
 publication_priority:
   Tax:
     - transform: taxes
