@@ -6,6 +6,9 @@ sources:
   services5:
     mode: direct
     host: services5.arcgis.com
+  services5_sales_history:
+    mode: direct
+    host: services5.arcgis.com
 datasets:
   services1:
     sources:
@@ -13,6 +16,9 @@ datasets:
   services5:
     sources:
     - services5
+  services5_sales_history:
+    sources:
+    - services5_sales_history
 transforms:
   property_improvement_services1:
     dataset: services1
@@ -20,6 +26,8 @@ transforms:
     dataset: services5
   tax_services5:
     dataset: services5
+  sales_history_services5_sales_history:
+    dataset: services5_sales_history
 publications:
   Property Improvement:
   - property_improvement_services1
@@ -27,6 +35,8 @@ publications:
   - county_services5
   Tax:
   - tax_services5
+  Sales History:
+  - sales_history_services5_sales_history
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
