@@ -454,7 +454,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     } catch {
       /* Nonstandard mailing address */
     }
-    if (postal) mail = await emit('normalized_address', 'normalized_address_mail', postal, 'card');
+    // The card does not state the county of a mailing address. The lexicon
+    // accepts an address with no county_name but not a null one.
+    if (postal) {
+      delete postal.county_name;
+      mail = await emit('normalized_address', 'normalized_address_mail', postal, 'card');
+    }
   }
   for (const [i, owner] of card.ownerList.entries()) {
     const name = clean(owner.displayName);
