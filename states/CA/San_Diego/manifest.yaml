@@ -15,9 +15,9 @@ sources:
 datasets:
   parcels:
     sources: [sandag]
+  # Not joined with sandag for its ZIP+4: a join of the county's million parcels runs out of memory.
   assessments:
-    sources: [arcc, sandag]
-    assemble: by_parcel
+    sources: [arcc]
   permits:
     sources: [pds]
   city_permits:

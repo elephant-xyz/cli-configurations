@@ -50,78 +50,35 @@ function address(row) {
   }
 }
 
-// Match the County transform's single-site restrictions before comparing
-// the two sources. A building, fractional address or range is ambiguous.
-function parcelAddress(row) {
-  if (
-    [row.situs_building, row.nucleus_situs_thru_fractn].some(
-      (v) => v != null && (typeof v !== 'string' || v.trim()),
-    ) ||
-    (row.nucleus_situs_from_nbr && row.nucleus_situs_from_nbr !== row.situs_address) ||
-    (row.nucleus_situs_thru_nbr && row.nucleus_situs_thru_nbr !== row.situs_address)
-  )
-    return { reason: 'AMBIGUOUS_PARCEL_ADDRESS' }
-  return address({
-    Situs_st_nbr: row.situs_address,
-    Situs_st_name: row.situs_street,
-    Situs_Community: row.situs_community,
-    Situs_unit_nbr: row.situs_suite,
-    Situs_zip: row.situs_zip,
-    Situs_prfx_dir: row.situs_pre_dir,
-    Situs_sffx_dir: row.situs_post_dir,
-    Situs_st_type: row.situs_suffix,
-    Situs_fraction: row.situs_fraction,
-  })
-}
-
-function requestFor(input, name, source) {
-  const hits = input.captures.captures.filter((c) => c.name === name)
-  if (
-    hits.length !== 1 || hits[0].request?.method !== 'GET' || !input.capture_documents[name] ||
-    hits[0].provenance?.source_id !== source || hits[0].provenance.original_name !== name ||
-    hits[0].provenance.kind !== 'capture'
-  )
-    throw Error('Missing or ambiguous source ' + name)
-  return hits[0].request
-}
-
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
-  if (input.captures.captures.length !== 2) throw Error('Expected assessment and parcel evidence')
-  const roll = requestFor(input, 'assessment', 'arcc')
-  const query = requestFor(input, 'parcel', 'sandag')
-  const body = await readCapture('assessment')
-  const parcelBody = await readCapture('parcel')
-  let rows, data
+export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+  const [capture, ...others] = input.captures.captures
+  const roll = capture?.request
+  if (others.length || capture?.name !== 'assessment' || roll?.method !== 'GET' || !input.capture_documents.assessment)
+    throw Error('Expected only the secured assessment')
+  let rows
   try {
-    rows = JSON.parse(body)
-    data = JSON.parse(parcelBody)
+    rows = JSON.parse(await readCapture('assessment'))
   } catch (error) {
     if (error instanceof SyntaxError) return reject('INVALID_CAPTURE_JSON')
     throw error
   }
-  const assessment = rows?.[0]
-  const id = input.parcel?.parcel_identifier
   const numbers = roll.multiValueQueryString?.parcelNumber
-  const where = query.multiValueQueryString?.where
-  const row = data?.features?.[0]?.attributes
+  const id = numbers?.[0]
   if (
+    roll.url !== 'https://www.sdarcc.gov/bin/cosd/parcel-request' ||
+    !Array.isArray(numbers) || numbers.length !== 1 ||
     typeof id !== 'string' || !/^(?!0{10})\d{10}$/.test(id) ||
-    input.captures.request_identifier !== id || input.captures.assembly?.record_key !== id ||
-    query.url !== 'https://geo.sandag.org/server/rest/services/Hosted/Parcels/FeatureServer/0/query' ||
-    !Array.isArray(where) || where.length !== 1 || where[0] !== "apn='" + id + "'" ||
-    data?.error || data?.exceededTransferLimit ||
-    !Array.isArray(data?.features) || data.features.length !== 1 ||
-    row?.apn !== id || row.apn_8 !== id.slice(0, 8)
+    (input.captures.request_identifier != null && input.captures.request_identifier.replace(/-/g, '') !== id) ||
+    (input.parcel && input.parcel.parcel_identifier !== id) ||
+    !Array.isArray(rows) || rows.some((row) => row?.Parcel_number !== id)
   )
     return reject('PARCEL_IDENTIFIER_MISMATCH')
+  if (!rows.length) return skip('NO_SECURED_ASSESSMENT')
+  if (rows.length > 1) return reject('SEVERAL_ASSESSMENTS')
+  const [assessment] = rows
   if (
-    !Array.isArray(rows) ||
-    rows.length !== 1 ||
-    assessment?.Parcel_number !== id ||
     typeof assessment.Situs_state !== 'string' ||
     assessment.Situs_state.trim() !== 'CA' ||
-    roll.url !== 'https://www.sdarcc.gov/bin/cosd/parcel-request' ||
-    !Array.isArray(numbers) || numbers.length !== 1 || numbers[0] !== id ||
     !/^(19|20)\d{2}$/.test(assessment.Assessment_year) ||
     Number(assessment.Assessment_year) > new Date().getUTCFullYear() + 1 ||
     !Number.isFinite(assessment.Total_assessed_value) ||
@@ -136,26 +93,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_ASSESSMENT')
   const siteAddress = address(assessment)
   if (siteAddress.reason) return reject(siteAddress.reason)
-  const parcelSite = parcelAddress(row)
-  if (parcelSite.reason) return reject(parcelSite.reason)
-  if (Object.keys(siteAddress).some((key) =>
-    key !== 'plus_four_postal_code' && siteAddress[key] !== parcelSite[key]))
-    return reject('CONFLICTING_SITUS_ADDRESS')
-  if (siteAddress.plus_four_postal_code && parcelSite.plus_four_postal_code &&
-      siteAddress.plus_four_postal_code !== parcelSite.plus_four_postal_code)
-    return reject('CONFLICTING_ZIP_EXTENSION')
-  siteAddress.plus_four_postal_code ??= parcelSite.plus_four_postal_code
 
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   const rollSource = 'source_http_request_assessment'
   await writeJson(rollSource, roll)
   await link('source_http_request_has_source_document', rollSource, input.capture_documents.assessment)
-  const parcelSource = 'source_http_request_parcel'
-  await writeJson(parcelSource, query)
-  await link('source_http_request_has_source_document', parcelSource, input.capture_documents.parcel)
   await writeJson('normalized_address', siteAddress)
-  await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
   await link('normalized_address_has_source_http_request', 'normalized_address', rollSource)
   await writeJson('property', {
     parcel_identifier: assessment.Parcel_number,
