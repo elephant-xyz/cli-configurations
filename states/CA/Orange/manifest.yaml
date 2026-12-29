@@ -16,6 +16,7 @@ publications:
   Tax: [tax_ocgis_tax]
   Property Improvement: [property_improvement_services3]
 publication_identities:
-  # Tax has no key: the layer is one roll year. Property Improvement has none either: the layer
-  # repeats 29 permit numbers on rows with the same parcel and issue date.
+  # Property Improvement has no key: the layer repeats 29 permit numbers on rows with the same
+  # parcel and issue date.
   County: [parcel_identifier]
+  Tax: [parcel_identifier]
