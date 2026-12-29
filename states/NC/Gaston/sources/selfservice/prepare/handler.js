@@ -113,7 +113,14 @@ export async function fetch({ input, params = {}, tools }) {
   if (Object.keys(params).length) throw Error('Only permit list rows accepted')
   check(input)
   // Fees, contacts and inspections are shown only to people on the permit, so they are not requested.
-  const { response, result: r } = await request(tools, 'permits/permitdetail', { EntityId: input.CaseId, ModuleId: 1 })
+  const detail = () => request(tools, 'permits/permitdetail', { EntityId: input.CaseId, ModuleId: 1 })
+  // The portal lists a few permits whose detail page is empty. Ask twice, in case it is only a hiccup.
+  const blank = ({ result: r }) => !r.PermitId && !r.PermitNumber && !r.IssueDate && !r.MainAddressInfo
+  let answer = await detail()
+  if (blank(answer)) answer = await detail()
+  const { response, result: r } = answer
+  // Save the empty page as it is. The transform rejects this permit, so it does not hold up the others.
+  if (blank(answer)) return tools.capture.save('permit', response)
   if (
     r.PermitId?.toLowerCase() !== input.CaseId.toLowerCase() ||
     r.PermitNumber !== input.CaseNumber ||
