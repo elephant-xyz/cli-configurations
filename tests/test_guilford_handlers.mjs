@@ -176,3 +176,33 @@ test('a sale without a date comes after the dated ones', async () => {
   const { files } = await run('sales_history', { deeds: [at(1, '2', '1990-01-02T00:00:00'), at(2, '2', '1991-01-02T00:00:00'), at(3, '3', '1980-01-02T00:00:00')] })
   assert.deepEqual([files.sales_history_0.ownership_transfer_date, files.sales_history_1.ownership_transfer_date], ['1980-01-02', null])
 })
+
+test('the register is asked only after its disclaimer is accepted, and with no other setting', async () => {
+  const { list, fetch } = await import('../states/NC/Guilford/sources/rdlxweb/prepare/handler.js')
+  const input = { request_identifier: '2026000001', date: '2026-12-01', book: '1', page: '2' }
+  const pdf = Buffer.from('%PDF-1.4 example %%EOF')
+  const calls = []
+  const saved = []
+  const tools = {
+    http: {
+      request: async ({ url }) => (calls.push(url), { status: 200, text: () =>
+        url.endsWith('guilfordNameSearch.php') ? '<form action="guilfordNamePick.php">'
+          : '12/05/2026 - 12/05/2026 DEED OF TRUST 0 Names Found' }),
+      get: async (url) => (calls.push(url), { status: 200, body: pdf }),
+    },
+    cheerio: { load: () => () => ({ each: () => {} }) },
+    capture: { save: async (name) => saved.push(name) },
+  }
+  const refused = [undefined, null, {}, { accept_disclaimer: false }, { accept_disclaimer: 'true' },
+    { accept_disclaimer: true, automated_access_authorized: true }]
+  for (const params of refused) {
+    await assert.rejects(list({ from: '2026-12-05', to: '2026-12-05', tools, params }), /accept_disclaimer/)
+    await assert.rejects(fetch({ input, tools, params }), /accept_disclaimer/)
+  }
+  assert.deepEqual(calls, [])
+  const params = { accept_disclaimer: true }
+  assert.deepEqual(await list({ from: '2026-12-05', to: '2026-12-05', tools, params }), { rows: [], listed_count: 0, truncated: false })
+  await fetch({ input, tools, params })
+  assert.deepEqual(saved, ['instrument-2026-12-01'])
+  assert.equal(calls.length, 3)
+})

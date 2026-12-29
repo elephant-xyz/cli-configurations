@@ -67,11 +67,10 @@ async function daily(tools, date, rows) {
 }
 
 function requireConsent(params) {
-  // The public crawler policy excludes the search and image paths. The
-  // operator must hold separate permission covering both before opting in.
-  if (params?.automated_access_authorized !== true || params.accept_disclaimer !== true ||
-      Object.keys(params).sort().join() !== 'accept_disclaimer,automated_access_authorized')
-    throw Error('Guilford requires automated access authorization and explicit disclaimer acceptance')
+  // robots.txt asks crawlers to stay on the front page. The operator decided to
+  // go ahead without a separate permission from the county.
+  if (params?.accept_disclaimer !== true || Object.keys(params).length !== 1)
+    throw Error('Review the Guilford register disclaimer and set accept_disclaimer to true')
 }
 
 export async function list({ from, to, tools, params }) {
