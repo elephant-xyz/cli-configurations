@@ -16,19 +16,23 @@ function situs(p) {
   // The county files the direction of "US HIGHWAY 19 N" in the street type column.
   const shifted = p.STR_SFX && !p.STR_SFX_DIR && directions.test(p.STR_SFX)
   const suffix = suffixes.find(s => s.toUpperCase() === p.STR_SFX)
-  const unit = p.STR_UNIT?.replace(/^#\s*/, '')
+  // It also files it in the name.
+  const highway = !p.STR_SFX && !p.STR_SFX_DIR && /^(US HIGHWAY \d+) ([NS])$/.exec(p.STR_NAME)
+  const name = highway ? highway[1] : p.STR_NAME
+  const zip = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(p.STR_ZIP)
+  const unit = p.STR_UNIT?.replace(/^(?:STE\. ?)?#\s*/, '')
   if (p.SITE_ADDRESS !== street || p.SITE_CITYZIP !== p.STR_CITY + ', FL ' + p.STR_ZIP ||
-      !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !/^(?!00000)\d{5}$/.test(p.STR_ZIP) ||
+      !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !zip ||
       !/^[1-9]\d*$/.test(p.STR_NUM) || !/^(?:[A-Z]|1\/2)?$/.test(p.STR_NUM_SFX) ||
       !directions.test(p.STR_PFX) || !directions.test(p.STR_SFX_DIR) || (p.STR_SFX && !suffix && !shifted) ||
-      !/^[A-Z0-9 .'-]+$/.test(p.STR_NAME) || /(?<!')\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(p.STR_NAME) ||
+      !/^[A-Z0-9 .'-]+$/.test(name) || /(?<!')\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(name) ||
       (p.STR_UNIT && !/^[A-Z0-9][A-Z0-9 .-]*$/.test(unit))) return null
   return {
     city_name: p.STR_CITY, county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
-    postal_code: p.STR_ZIP, plus_four_postal_code: null,
+    postal_code: zip[1], plus_four_postal_code: zip[2] || null,
     street_number: [p.STR_NUM, p.STR_NUM_SFX].filter(Boolean).join(' '),
-    street_name: streetName(p.STR_NAME), street_suffix_type: suffix || null,
-    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: (shifted ? p.STR_SFX : p.STR_SFX_DIR) || null,
+    street_name: streetName(name), street_suffix_type: suffix || null,
+    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: highway?.[2] || (shifted ? p.STR_SFX : p.STR_SFX_DIR) || null,
     unit_identifier: unit || null, route_number: null
   }
 }
