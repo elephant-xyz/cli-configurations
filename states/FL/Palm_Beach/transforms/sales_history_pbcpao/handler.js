@@ -53,11 +53,11 @@ function dateOf(raw) {
   if (date.toISOString().slice(0, 10) !== iso || date.getTime() > Date.now()) throw invalidSourceRecord;
   return iso
 }
-function address(line) {
+function address(line, attached = false) {
   const words = clean(line).toUpperCase().split(' ')
   const number = words.shift()
   const at = words.findIndex((w) => /^(?:UNIT|STE|APT|#.*)$/.test(w))
-  const unit =
+  let unit =
     at < 0
       ? null
       : words
@@ -66,12 +66,28 @@ function address(line) {
           .replace(/^(?:(?:UNIT|STE|APT) |#\s*)/, '')
   const dir = /^(N|NE|E|SE|S|SW|W|NW)$/
   const pre = dir.test(words[0]) ? words.shift() : null
-  const post = dir.test(words.at(-1)) ? words.pop() : null
   const types =
     'Ave Blvd Cir Ct Dr Hwy Ln Loop Pl Pkwy Rd Run Sq St Ter Trl Way Pt Cv Aly Plz Row Path Drs Xing Bnd Trce Isle Vw Walk Mews Gln Lndg Grv'.split(
       ' ',
     )
-  const type = types.find((x) => x.toUpperCase() === words.at(-1))
+  const typeOf = (w) => types.find((x) => x.toUpperCase() === w)
+  // The county prints most condominium units without a label ("1 SAMPLE DR 203", "1 SAMPLE CIR W 205").
+  if (
+    unit === null &&
+    /^(?=.{1,6}$)(?:[A-Z]{0,3}-?\d+-?[A-Z]?|[A-Z])$/.test(words.at(-1)) &&
+    words.length > 2 &&
+    ((typeOf(words.at(-2)) && !dir.test(words.at(-1))) || (dir.test(words.at(-2)) && typeOf(words.at(-3))))
+  )
+    unit = words.pop()
+  // "1 SAMPLE CT E" can be unit E or the east part of the street in attached homes.
+  if (unit === null && attached && /^[NESW]$/.test(words.at(-1)) && typeOf(words.at(-2))) throw invalidSourceRecord;
+  // "1 SAMPLE K": in these condominiums the letter names the building and is part of the street name.
+  // The Lexicon reads a final N, E, S or W as a direction, so those buildings are refused.
+  const building = unit === null && attached && /^[A-Z'-]{3,}(?: [A-Z'-]{3,})? [A-DF-MO-RT-VX-Z]$/.test(words.join(' ')) && !typeOf(words.at(-2))
+  const post = !building && dir.test(words.at(-1)) ? words.pop() : null
+  // "1 VIA SAMPLE" has no street type.
+  const untyped = building || /^(?:VIA|CAMINO|CALLE|PASEO|PIAZZA|RUE|AVENIDA) [A-Z' ]*[A-Z']{3,}$/.test(words.join(' '))
+  const type = typeOf(words.at(-1)) ?? null
   if (type) words.pop()
   if (
     !/^0*[1-9]\d*[A-Z]?$/.test(number) ||
@@ -80,7 +96,7 @@ function address(line) {
     /\b(?:UNK|UNNAMED|UNDETERMINED|NO SITUS|NO STREET|NOT AVAILABLE|PENDING|TBA|UNASSIGNED|UNKNOWN|PLACEHOLDER|ADDRESS NOT FOUND|AND|OR|TO)\b/.test(
       words.join(' '),
     ) ||
-    !type ||
+    (!type && !untyped) ||
     words.some((w) => dir.test(w) || !/^[A-Z0-9'-]+$/.test(w)) ||
     (unit !== null &&
       (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNIT|APT|STE|NONE|UNKNOWN|TBD|0+)$/.test(unit)))
@@ -120,10 +136,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const html = await readCapture('card')
   const model = parseCard(html, id)
   const d = model.propertyDetail
-  const site = address(d.Location)
-  const legalUnits = [...clean(d.LegalDesc).matchAll(/\bUNIT ([A-Z0-9-]+)\b/g)]
-  if (site.unit_identifier && legalUnits.some((m) => m[1] !== site.unit_identifier))
-    throw invalidSourceRecord;
+  const site = address(d.Location, /CONDO|TOWNHOUSE|CO-?OP|MULTI|APART|DUPLEX/i.test(clean(d.UseCodeDesc)))
+  // The legal description uses the declaration's own unit numbers ("UNIT 5-301" for apartment 301),
+  // so it is not compared with the unit in the situs address.
   if (!/^\d{2}-\d{2}-\d{2}-\d{2}-/.test(d.FormattedPCN)) throw Error('Missing PCN segments')
 
   const link = (type, from, to) =>
@@ -206,6 +221,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (sales.length && printed.length !== sales.length) throw invalidSourceRecord;
   const instruments = new Set()
   for (const [i, row] of sales.entries()) {
+    // The county sometimes lists the same transfer twice, line by line identical.
+    if (i && JSON.stringify(row) === JSON.stringify(sales[i - 1])) continue
     const name = 'sales_history_' + i
     const price = amount(row.Price)
     const date = dateOf(row.SaleDate)

@@ -3,16 +3,10 @@ sources:
   pbcpao:
     mode: direct
     host: pbcpao.gov
-  ca:
-    mode: list
-    host: ca.dep.state.fl.us
 datasets:
   pbcpao:
     sources:
     - pbcpao
-  ca:
-    sources:
-    - ca
 transforms:
   county_pbcpao:
     dataset: pbcpao
@@ -20,8 +14,6 @@ transforms:
     dataset: pbcpao
   tax_pbcpao:
     dataset: pbcpao
-  property_improvement_ca:
-    dataset: ca
 publications:
   County:
   - county_pbcpao
@@ -29,5 +21,6 @@ publications:
   - sales_history_pbcpao
   Tax:
   - tax_pbcpao
-  Property Improvement:
-  - property_improvement_ca
+publication_identities:
+  County: [parcel_identifier]
+  Tax: [parcel_identifier]
