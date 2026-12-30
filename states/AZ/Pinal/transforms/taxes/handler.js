@@ -53,11 +53,11 @@ function parseSitus(raw) {
     // Only right before a known city: a rarer type, a type word that ends the name ("QUAIL RUN RD") or two blanks
     // in place of a missing type ("AVENIDA SAMPLE  CASA GRANDE", "HIGHWAY 1  ELOY").
     const start = String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z']+(?: [A-Z']+)*`;
-    const end = String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|DUDLEYVILLE|ELOY|FLORENCE|GOLD CANYON|KEARNY|MAMMOTH|MARICOPA|ORACLE|QUEEN CREEK|SADDLEBROOKE|SAN MANUEL|SAN TAN VALLEY|VALLEY FARMS|WINKELMAN),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
+    const end = String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|DUDLEYVILLE|ELOY|FLORENCE|GOLD CANYON|KEARNY|MAMMOTH|MARICOPA|MARANA|ORACLE|QUEEN CREEK|QUEEN VALLEY|RED ROCK|SADDLEBROOKE|SAN MANUEL|SAN TAN VALLEY|STANFIELD|SUPERIOR|TOP OF THE WORLD|VALLEY FARMS|WINKELMAN),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
     street = RegExp(start + `) (${Object.keys(suffixes).join('|')})()(),? ` + end).exec(value) ??
-      RegExp(start + String.raw`|(?:OLD )?HIGHWAY \d+)()()() {2}` + end).exec(shorten(raw.trim().toUpperCase()));
-    const inner = street && !/\d$/.test(street[3]) ? street[3].split(' ').slice(1) : [];
-    if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE|TERRACE|PARKWAY)$/.test(inner.at(-1))) inner.pop();
+      RegExp(start + String.raw`|(?:OLD |US )?HIGHWAY \d+[A-Z]?)()()() {2}` + end).exec(shorten(raw.trim().toUpperCase()));
+    const inner = street && !/\d[A-Z]?$/.test(street[3]) ? street[3].split(' ').slice(1) : [];
+    if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE|TERRACE|PARKWAY|CIRCLE|LANE|PLACE)$/.test(inner.at(-1))) inner.pop();
     // "SAMPLE RD OAK LN" is two streets.
     if (inner.some(word => suffixes[word]) || /\b(?:AND|OR|AKA|AT|NO|NOT|SPC|CV|XING)\b|(?<!^AVENUE) [A-Z]$/.test(street?.[3])) street = null;
   }
