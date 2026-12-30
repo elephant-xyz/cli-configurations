@@ -180,7 +180,8 @@ async function mapPreparedRecord(helpers) {
   if (location.lot) from('LOT_NUM', 'location', 'lot')
   await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
-  await cite('location')
+  // The group requires a location. Cite the page only when the location holds a value read from it.
+  if (location.lot || 'longitude' in location) await cite('location')
   // The layer stores Shape__Area in square feet (native EPSG:2240).
   // ACRES is truncated to whole acres, including zero for smaller lots.
   const acres = a.Shape__Area > 0 ? a.Shape__Area / 43560 : null

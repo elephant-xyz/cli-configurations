@@ -161,7 +161,7 @@ function siteAddress(r) {
     route_number: highway?.[1] ?? null,
   }
 }
-export async function handler({ input, readCapture, reject, writeJson, writeRelationship }) {
+export async function handler({ input, map, readCapture, reject, writeJson, writeRelationship }) {
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const captures = input.captures.captures
@@ -190,6 +190,19 @@ export async function handler({ input, readCapture, reject, writeJson, writeRela
   const site = siteAddress(r)
   // The Property Improvement group requires the permit's own site address.
   if (!site) return reject('INVALID_SITUS_ADDRESS')
+  // Record which layer attribute fed each written field. Call it only for written fields: a mapped field missing from its
+  // output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('permit', ['features', 0, 'attributes', key], { entity, field })
+  }
+  from('PROJECT', 'property_improvement', 'permit_number')
+  from('DESCRIPTION', 'property_improvement', 'improvement_type', ...(k[1] ? ['improvement_action'] : []))
+  if (k[0] === 'Electrical') from('PermitType', 'property_improvement', 'improvement_type')
+  from('FULL_ADDRESS', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+    'street_post_directional_text', 'unit_identifier', 'route_number'].filter(field => site[field]))
+  if (site.city_name) from('PostalCity', 'normalized_address', 'city_name')
+  if (site.postal_code) from('Zip', 'normalized_address', 'postal_code')
+  from('State', 'normalized_address', 'state_code')
   await writeJson('source_http_request_permit', request)
   const doc = input.capture_documents?.permit
   if (!doc) throw Error('Missing embedded document')
@@ -213,6 +226,7 @@ export async function handler({ input, readCapture, reject, writeJson, writeRela
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
   // Henry County parcel IDs as the county parcel layer prints them (for example 075-01008003).
   if (/^[A-Z0-9]{3}[A-Z0-9-][0-9]{8}$/.test(pin)) {
+    from('PARCEL_NO', 'parcel', 'parcel_identifier')
     await emit('parcel', 'parcel', { parcel_identifier: pin })
     await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   }
