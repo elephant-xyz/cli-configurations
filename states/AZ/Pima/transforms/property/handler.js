@@ -181,8 +181,9 @@ function transfer(row) {
     return { reason: 'INVALID_DEED_SEQUENCE' }
   if (/^\d{11}$/.test(String(sequence))) {
     // Legacy sequences do not consistently encode a calendar day of year.
-    if (!String(sequence).startsWith(raw.slice(0, 4)))
-      return { reason: 'DEED_YEAR_MISMATCH' }
+    // A number and a date of different years do not describe one deed, and nothing tells which is right.
+    // The property goes without both; the sales script still refuses them.
+    if (!String(sequence).startsWith(raw.slice(0, 4))) return null
     return { day, deed: { instrument_number: String(sequence) } }
   }
   if (/^[1-9]\d*$/.test(docket) && Number.isSafeInteger(row.PAGE) && row.PAGE > 0)
