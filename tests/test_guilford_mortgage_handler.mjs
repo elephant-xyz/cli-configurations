@@ -58,6 +58,40 @@ test('reads the address as OCR and the forms print it', async () => {
     assert.equal(await place(line), expected, line)
 })
 
+test('reads an address whose closing words are misread, and the other forms that name the property', async () => {
+  for (const [line, expected] of [
+    // Newer OCR garbles or drops ("Property Address") behind the address.
+    ...['\u1EA0\u1EA0roperty Address);', 'iProperty Address\u1ECBi:', '\u1EA0Property', ''].map((end) =>
+      ['which currently has the address of 46 Sample Cir, Greensboro, North Carolina 27405-1234 ' + end + ' TO HAVE AND TO HOLD this property unto Trustee, forever', '46 SAMPLE Cir GREENSBORO 27405 1234']),
+    ['which has the address of 46 SAMPLE RD, GIBSONVILLE, NC 27249 "Property Address");', '46 SAMPLE Rd GIBSONVILLE 27249'],
+    ['the Premises located at: 46 SAMPLE DR, GREENSBORO, GUILFORD, NORTH CAROLINA 27410-1234 (the "Premises") and further described', '46 SAMPLE Dr GREENSBORO 27410 1234'],
+    ['and commonly known as 46 SAMPLE RD, GREENSBORO, NC 27410 ("Real Property"), and', '46 SAMPLE Rd GREENSBORO 27410'],
+    ['in the County of Guilford, State of North Carolina: Address: 46 Sample Dr, Greensboro, North Carolina 27410 Legal Description:', '46 SAMPLE Dr GREENSBORO 27410'],
+    ['in the County of Guilford _ State of NC commonly known and addressed as: 46 Sample Street, Greensboro. NC 27401 and more', '46 SAMPLE St GREENSBORO 27401'],
+    ['APN: 10000 Street Address: 46 Sample Ct, Greensboro, NC 27455 TOGETHER WITH', '46 SAMPLE Ct GREENSBORO 27455'],
+    ['has the address of 46 SAMPLE DR [Street] KERNERSVILLE, NC 27 ., North Carolina 27284 ("Property Address")', '46 SAMPLE Dr KERNERSVILLE 27284'],
+  ])
+    assert.equal(await place(line), expected, line)
+  const known = (city) => 'Real Property or its address is commonly known as 46 SAMPLE PL, ' + city + ', NC 27406.'
+  assert.equal(await place(known('Greensboro'), known('Greensbore')), '46 SAMPLE Pl GREENSBORO 27406')
+})
+
+test('a sentence about the trustee is no name', async () => {
+  const trustee = async (line) => (await run({ note: NOTE.replace(/\(C\).*?Trustee\. /, '') + ' ' + line })).loan.trustee_name
+  assert.equal(await trustee('the Trustee is hereby authorized and empowered, to expose to sale and to sell the Property. The proceeds'), null)
+  assert.equal(await trustee('The trustee is Sample Trustee, whose address is 46 Sample Rd'), 'Sample Trustee')
+})
+
+test('the address of a party is not the address of the property', async () => {
+  for (const line of [
+    'Grantor, whose address is 46 Sample Rd, Greensboro, NC 27405. Borrower is the mortgagor',
+    'Lender, which has the address of 46 Sample Rd, Greensboro, NC 27405, Property Address: see Exhibit A TO HAVE AND TO HOLD this property unto Trustee',
+    'the store commonly known as 46 SAMPLE RD, GREENSBORO, NC 27410, and',
+    'Lender Address: 46 Sample Rd, Greensboro, NC 27405',
+  ])
+    assert.equal(await place(line), undefined, line)
+})
+
 test('an unclear address is left out and the deed goes to validation', async () => {
   const at = (line) => `which has the address of ${line} ("Property Address")`
   assert.equal(await place([at('46 SAMPLE RD, GREENSBORO, NC 27410'), at('48 SAMPLE RD, GREENSBORO, NC 27410')]), undefined)

@@ -72,20 +72,34 @@ const fold = (v) => upper(v).replace(/ /g, '').replace(/[I1|]/g, 'L')
 const ADDRESS = '[\\s:;,.]*(\\d[^:;$]{5,150}?)\\b(North\\s*Carolina|N\\.?\\s?C\\b\\.?)[\\s,./]*(2[78]\\d{3})(?:(?:\\s?-\\s?)?(\\d{4}))?(?!\\d)'
 const NAMED = new RegExp(
   '\\b(?:(?:which )?(?:currently )?has (?:the|an) address\\s?of|(?:premises|Property) located at)' + ADDRESS +
-    '(?=([^\\w.;]{0,4}\\(\\W{0,2}(?:herein |the )?\\W{0,2}(?:Property\\W{0,2}Addres|(?<=(?:premises|Property) located at.{0,250})Property\\b)|(?:(?!Addres\\w*\\W{0,3}:)[^.\\d]){0,45}?\\bTOGETHER W[^.]{0,12}\\bimpro)?)',
+    '(?=([^\\w.;]{0,4}[("]\\W{0,2}(?:herein |the )?\\W{0,2}(?:Property\\W{0,2}Addres|(?<=(?:premises|Property) located at.{0,250})(?:Property|Premises)\\b)|(?:(?!Addres\\w*\\W{0,3}:(?! ?TO HAVE\\b))[^.\\d]){0,45}?\\b(?:TOGETHER W[^.]{0,12}\\bimpro|TO HAVE AND TO HOLD this property unto))?)',
   'gi',
 )
-const FIXED = new RegExp('\\b(?:Property Address\\s?:|Real Property or its address.{0,8}commonly known as|County, (?:North Carolina|NC)[;.,]* (?:and )?(?:more )?commonly known as|(?:property is|Homestead) located in Guilford County at)' + ADDRESS, 'gi')
+// "Commonly known as 100 Sample Rd, Greensboro, NC 27401 ("Real Property")".
+const REAL = new RegExp('\\bcommonly known as' + ADDRESS + '(?=[^\\w.;]{0,3}\\(\\W{0,2}Real Property\\b)', 'gi')
+const FIXED = new RegExp('\\b(?:Property Address\\s?:|Real Property or its address.{0,8}commonly known as|County, (?:North Carolina|NC)[;.,]* (?:and )?(?:more )?commonly known as|(?:property is|Homestead) located in Guilford County at|County of Guilford[\\s_,]*State of (?:North Carolina|NC)[\\s:]*(?:Address\\s?:|commonly known and addressed as)|(?:Tax Parcel No\\. \\d+|APN\\W{0,3}\\d+|\\d{4}-\\d\\d-\\d{4}) Street Address\\s?:)' + ADDRESS, 'gi')
 // Printed captions such as [Street] [City] stand between or after the parts.
 const CAPTIONS = /\/?\s*[\\[({|¡]+\s*(?:S\w{4,5}|C\w{1,3}y|Municipality|County|State|Z[il1]p(?: C\w{2,4})?)\s*[\])}|!]+|\[S\w{4,6}\[\w{4}\]|\S*(?:\$treet|treet|eet|et)\s?\]|[[({|Il]\s?(?:Street|Ci[tl]y|[ZR]ip Code)\s?[\])}|!lI]/gi
 const STREETS = /\b(?:STREET|AVE|AVENUE|BLVD|CIR|CIRCLE|CT|COURT|DR|DRIVE|LN|LANE|PL|PLACE|RD|ROAD|TER|TRL|TRAIL|WAY) [A-Z]/
 
+// "GREENSBORE" is GREENSBORO: a last word that is one letter off exactly one city, and is none itself.
+function city(line) {
+  const end = line.replace(/[\s,.]+$/, '')
+  for (const [words] of [/[A-Z]+ [A-Z]+$/i, /[A-Z]+$/i].map((re) => re.exec(end)).filter(Boolean)) {
+    const near = CITIES.filter((c) => c.length > 6 && c.length === words.length && oneOff(c, upper(words)))
+    if (near.length === 1) return end.slice(0, -words.length) + near[0]
+  }
+  return line
+}
 function site(printed, state, zip, plus) {
-  const line = text(printed).replace(/[,\s]+Guilford(?: County)?[,\s]*$/i, '')
+  const read = text(printed).replace(/[,\s]+Guilford(?: County)?[,\s]*$/i, '')
+    // A form that prints the state and the start of the ZIP code before "North Carolina 27284".
+    .replace(/, NC 27[\s.,]*$/, '')
     .replace(/\/(?=\s)/g, '')
     // "Windmi11" is "Windmill".
     .replace(/\b[A-Z][a-z]+1+[a-z]*\b/g, (w) => w.replace(/1/g, 'l'))
     .replace(/-(?=(?:Avenue|Ave|Court|Ct|Drive|Dr|Lane|Ln|Road|Rd|Street|St|Trail|Trl|Way)\b)/gi, ' ')
+  const line = CITY_END.test(read.replace(/[\s,.:/(]+$/, '')) ? read : city(read)
   const known = CITY_END.exec(line.replace(/[›»•„]/g, ',').replace(/[, .:/(]*$/, ''))
   if (!known) return null
   let [marked, unit] = upper(known[1]).replace(/\./g, '').split(/(?:[\s,]+(?:APT|APARTMENT|UNIT|STE|SUITE)\b|[\s,]*#)[\s#,]*(?=[A-Z0-9-]+$)/)
@@ -114,10 +128,10 @@ function site(printed, state, zip, plus) {
     (!suffix && parts.length > 3)
   )
     return null
-  const city = CITIES.find((c) => fold(c) === fold(known[2]))
+  const town = CITIES.find((c) => fold(c) === fold(known[2]))
   return {
     // The deed's text without OCR's marks between the parts, and with a misread city corrected.
-    written: line.replace(/[\s,_›»•„*(]*[,_›»•„*][\s,_›»•„*(]*/g, ', ').replace(upper(known[2]) === city ? '' : known[2], (was) => was && city)
+    written: line.replace(/[\s,_›»•„*(]*[,_›»•„*][\s,_›»•„*(]*/g, ', ').replace(upper(known[2]) === town ? '' : known[2], (was) => was && town)
       .replace(/ P[I1](?=[ ,])/, ' Pl').replace(/ In(?=, )/i, ' Ln').replace(/ B[I1]vd(?=[ ,])/i, ' Blvd').replace(/(?<! )$/, ' ') + text(state).replace(/^N\W*C\W*$/i, 'NC') + ' ' + zip,
     site: {
       street_number: number,
@@ -127,7 +141,7 @@ function site(printed, state, zip, plus) {
       street_post_directional_text: post,
       unit_identifier: unit ?? null,
       route_number: null,
-      city_name: city,
+      city_name: town,
       state_code: 'NC',
       country_code: 'US',
       postal_code: zip,
@@ -140,7 +154,7 @@ function situs(readings) {
   const found = [], unread = [], loose = []
   for (const reading of readings) {
     const t = text(reading.replace(CAPTIONS, ' , '))
-    for (const m of [...t.matchAll(NAMED), ...t.matchAll(FIXED)]) {
+    for (const m of [...t.matchAll(NAMED), ...t.matchAll(FIXED), ...t.matchAll(REAL)]) {
       const s = site(...m.slice(1, 5))
       const trusted = m.length < 6 || m[5]
       if (s) (trusted ? found : loose).push(s)
@@ -307,7 +321,8 @@ function named(readings, re) {
 }
 // MERS is a nominee, never the lender. The deed may also be given to the trustee, so it must say ("Lender") right after the address.
 const LENDER = /\bLender\W{1,4}is ((?!an? |M\.? ?E\.? ?R\.? ?S\b|Mortgage Electronic )[^"]{2,110}?)(?: ?\. (?:[A-Z]\.){2,4}|\.* [A-Z]{1,3}(?= Initials))?[.,; ]* (?:Initials\W* )?(?:Lender is an?\b|NORTH CAROLINA ?-)|\bSecurity Instrument is given to (?:the )?((?!M\.? ?E\.? ?R\.? ?S\b|Mortgage Electronic )(?:(?!\b(?:trustee|nominee|beneficiary)\b)[^"]){2,110}?),?(?: and)? whose address is (?:(?!\b(?:trustee|nominee|beneficiary|benefit|behalf|favor|for|to)\b)[^(]){5,150}\d{5}(?:-\d{4})?[^\w(]{0,3}\(\W{0,2}Lender\b|\bThe beneficiary is ([^"(]{2,110}?),?[ -]+which is organized and existing under [^(]{5,220}\(\W{0,2}Lender\b/gi
-const TRUSTEE = /\bTrustee\W{1,4}is ((?!an? )[^"\d]{2,110}?)[.,; ]* (?:\W{0,3}\S{4,10} address is|with an address of|NORTH CAROLINA ?-|The )|\bThe trustee is ([^"(\d]{2,110}?),? \(\W{0,2}Trustee\b|; ([^;"(\d]{2,90}?), as trustee \(\W{0,2}Trustee\b/gi
+// "The Trustee is hereby authorized" goes on with no name.
+const TRUSTEE = /\bTrustee\W{1,4}is ((?!(?:hereby|herein|further|empowered|authorized|named|appointed|not)\b)(?!an? )[^"\d]{2,110}?)[.,; ]* (?:\W{0,3}\S{4,10} address is|with an address of|NORTH CAROLINA ?-|The )|\bThe trustee is ((?!(?:hereby|herein|further|empowered|authorized|named|appointed|not)\b)[^"(\d]{2,110}?),? \(\W{0,2}Trustee\b|; ([^;"(\d]{2,90}?), as trustee \(\W{0,2}Trustee\b/gi
 
 // The earliest title phrase decides, on page one or else, after a cover sheet, on page two. Without any it is
 // a loan, as the register listed it. "Deed of Trust Recording/Recorded" labels a line or a cover sheet.
