@@ -138,7 +138,9 @@ const OURS = ['FORT', 'BEND', 'FORTBEND']
 // The address that one reading of the deed gives.
 function clause(reading) {
   const found = [], unread = [], loose = []
-  const t = text(reading.replace(CAPTIONS, ' , '))
+  // The bank form "RICHMOND (Municipality), Fort Bend (County) Texas (State) 77407 (Zip)". One engine reads its "Texas" in Cyrillic letters.
+  const t = text(reading.replace(/[TТ][eе][xхX]?[aа][s5]?(?=\W{0,3}State\b)/gi, 'Texas').replace(CAPTIONS, ' , '))
+    .replace(/[\s,]*\bFort\W{0,2}Bend[\s,]+(?=Texas\b)/gi, ', ')
   for (const m of [...t.matchAll(NAMED), ...t.matchAll(FIXED)]) {
     const s = site(...m.slice(1, 5))
     const trusted = m.length < 6 || m[5]
