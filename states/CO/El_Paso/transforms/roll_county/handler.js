@@ -9,7 +9,7 @@ function parseJson(text) {
 
 // LOCATION is the assessor's physical address. LOCATIONZIP is GIS-derived,
 // not a postal assertion. Preserve the card's street and unit identity.
-function situs(value) {
+function situs(row) {
   const address = {
     country_code: 'US',
     state_code: 'CO',
@@ -25,7 +25,7 @@ function situs(value) {
     unit_identifier: null,
     route_number: null,
   };
-  let street = value.trim().toUpperCase().replace(/\s+/g, ' ');
+  let street = row.LOCATION.trim().toUpperCase().replace(/\s+/g, ' ');
   const unit = street.match(/ (?:#\s*|(?:UNIT|APT|STE|SUITE)\s+#?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/);
   if (unit) {
     address.unit_identifier = unit[1];
@@ -34,8 +34,8 @@ function situs(value) {
   if (/[#,;/]|\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|UNASSIGNED|TBD)\b/.test(street))
     return { reason: 'AMBIGUOUS_STREET_OR_UNIT' };
   const parts = street.split(' ');
-  if (!/^[1-9]\d*[A-Z]?$/.test(parts[0])) return { reason: 'NO_HOUSE_NUMBER' };
-  address.street_number = parts.shift();
+  const numbered = /^[1-9]\d*[A-Z]?$/.test(parts[0]);
+  if (numbered) address.street_number = parts.shift();
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
   if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
   if (direction.test(parts[parts.length - 1])) address.street_post_directional_text = parts.pop();
@@ -48,8 +48,17 @@ function situs(value) {
     parts.pop();
   }
   if (!parts.length || parts.some((s) => direction.test(s)) || !/[A-Z]/.test(parts.join(' ')))
-    return { reason: 'INVALID_SITUS_STREET' };
+    return { reason: numbered ? 'INVALID_SITUS_STREET' : 'NO_HOUSE_NUMBER' };
   address.street_name = parts.join(' ');
+  // Only land without a unit or a building may have a clear street and no house number.
+  if (
+    !numbered &&
+    (unit || row.IMPCOUNT.trim() ||
+      !(address.street_suffix_type || /^(?:(?:US|STATE|COUNTY) )?(?:HIGHWAY|HWY) \d+[A-Z]?$/.test(address.street_name)) ||
+      !/^[A-Z0-9 ']+$/.test(address.street_name) ||
+      /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|PRIVATE|PUBLIC|[NS][EW]C|NOT)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO|TRACT|TR|PARCEL|BLOCK|BLK)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:SIDE|COR|CORNER|AND|OR|AKA|AT|TO|THRU|THROUGH|OFF?|NEAR)(?: |$))/.test(address.street_name))
+  )
+    return { reason: 'NO_HOUSE_NUMBER' };
   return address;
 }
 
@@ -242,7 +251,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const stamp = row.LastUpdate.match(/^(\d\d?)\/(\d\d?)\/(\d{4})$/);
   if (!stamp || stamp[3] + stamp[1].padStart(2, '0') + stamp[2].padStart(2, '0') !== date)
     return reject('INCONSISTENT_ROLL_DATE');
-  const site = situs(row.LOCATION);
+  const site = situs(row);
   if (site.reason) return reject(site.reason);
   const property = parcelProperty(row);
   await writeJson('source_http_request', request);

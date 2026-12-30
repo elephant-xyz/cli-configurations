@@ -40,3 +40,25 @@ for (const transform of ['county', 'tax', 'sales_history'])
     ]) assert.equal((await run(transform, situs, evidence)).reason, 'NO_HOUSE_NUMBER', situs + ' ' + JSON.stringify(evidence))
     assert.equal((await run(transform, '100 N')).reason, 'INVALID_SITUS_STREET')
   })
+
+test('El Paso roll_county: land without a building needs no house number', async () => {
+  const roll = (LOCATION, fields) => runHandler('CO/El_Paso/transforms/roll_county', { roll: {
+    request: { method: 'GET', url: 'https://epc-assets.elpasoco.com/wp-content/uploads/sites/4/Data/EPC-Parcel-Data-20260102.zip' },
+    provenance: { member: 'EPC Parcel Data.txt', source_id: 'epc_roll' },
+    body: { PARCEL: ID, LastUpdate: '1/2/2026', LOCATION, PARTIALLEGAL: 'TR A SAMPLE SUB FIL NO 1', ZONING: 'A-35', LANDCODEDESCR: 'VACANT RESIDENTIAL LOTS', Acreage: '5',
+      IMPCOUNT: ' ', IMPLOCALDESCR: ' ', YearBlt: ' ', UNITS: ' ', RESSTYLE: ' ', TotalBSMT: ' ', FinishedBSMT: ' ', MARKETVALUE: '1000', ASSESSEDVALUE_NONSCHOOL: '100', ...fields },
+  } }, { parcel: { parcel_identifier: ID }, captures: { request_identifier: ID } })
+  for (const [line, number, pre, name, suffix, fields] of [
+    ['N SAMPLE OAK RD', null, 'N', 'SAMPLE OAK', 'Rd'], ['HIGHWAY 94', null, null, 'HIGHWAY 94', null],
+    ['100 SAMPLE OAK RD', '100', null, 'SAMPLE OAK', 'Rd'], ['100 SAMPLE OAK RD', '100', null, 'SAMPLE OAK', 'Rd', { IMPCOUNT: '1' }],
+  ]) {
+    const { files, reason } = await roll(line, fields)
+    const address = files?.normalized_address
+    assert.deepEqual([address?.street_number, address?.street_pre_directional_text, address?.street_name, address?.street_suffix_type, files?.property.property_type],
+      [number, pre, name, suffix, 'LandParcel'], line + ' ' + reason)
+  }
+  for (const [line, fields] of [
+    ['SAMPLE OAK RD', { IMPCOUNT: '1' }], ['SAMPLE OAK RD UNIT 5'], ['VIA SAMPLE'], ['10-13-65'], ['SEC 10-13-65 RD'], ['SAMPLE AND OAK RD'], ['100-29 SAMPLE DR'], ['PRIVATE ACCESS'], [' '],
+  ]) assert.equal((await roll(line, fields)).reason, 'NO_HOUSE_NUMBER', line)
+  assert.equal((await roll('100 N')).reason, 'INVALID_SITUS_STREET')
+})
