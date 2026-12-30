@@ -64,6 +64,19 @@ test('Pima sales: older deeds are read with a short sequence or without one', as
     assert.equal((await run('sales', fields)).reason, 'INCOMPLETE_DEED', JSON.stringify(fields))
 })
 
+test('Pima: a property goes without a deed whose number and date are of different years', async () => {
+  const { files, links } = await run('property', {})
+  assert.deepEqual([files.sales_history.ownership_transfer_date, files.deed.instrument_number], ['2020-01-02', '20200020001'])
+  for (const fields of [{ RECORDDATE: '19900102' }, { RECORDDATE: '20210102' }, { RECORDDATE: '19900102', DOCKET: '12', PAGE: 3 }]) {
+    const other = await run('property', fields)
+    assert.equal(other.files?.parcel.parcel_identifier, PARCEL, JSON.stringify(fields))
+    assert.deepEqual([other.files.sales_history, other.files.deed], [undefined, undefined])
+    assert.deepEqual(other.links, links.filter(link => !/sales_history|deed/.test(link)))
+    assert.equal((await run('sales', fields)).reason, 'DEED_YEAR_MISMATCH')
+  }
+  assert.equal((await run('property', { RECORDDATE: '20201302' })).reason, 'INVALID_DEED_DATE')
+})
+
 test('Pima taxes: a legal text without a lot is published without one', () => {
   for (const [legal, lot] of [['SAMPLE ESTATES LOT 5', '5'], ['S100 FT OF W200 FT NW4 NE4 1 AC SEC 1-2-3', null]]) {
     const { files } = runCli('AZ/Pima/transforms/taxes', 'Tax', { inquiry: {
