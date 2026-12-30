@@ -17,10 +17,10 @@ function parseAddress(text) {
   const [, site, city, zip, plus4] = /^(.*?)(?:, ([A-Z ]+?) ?, CA)?(?:,? (9[12]\d{3})(?:-(\d{4}))?)?$/.exec(line)
   const [, street, first, second] = /^(.*?)(?:,? UNIT\b(.*)|, ((?:(?:SUITE|STE|APT|BLDG|FLOOR)\b|#).*))?$/.exec(site)
   const printed = first ?? second
-  const unit = printed?.replace(/^(?:(?:STE|SUITE|UNIT|APT)(?=\b|\d)|[#. -])+|[ .]+$/g, '').replace(/^BLDG\b[ .#]*/, 'BLDG ')
+  const unit = printed?.replace(/^(?:(?:STE|SUITE|UNIT|APT)(?=\b|\d)|[#. -])+|[ .]+$/g, '').replace(/^BLDG\b[ .#]*/, 'BLDG ').replace(/^SP\.? ?#(?=\d)/, 'SP ')
   if (printed !== undefined && (notOneUnit.test(unit) || unit.match(/[A-Z]{3,}/g)?.some((word) => !unitWords.test(word)) || !/^[A-Z0-9]+(?:[ .-]+[A-Z0-9]+)*$/.test(unit)))
     return null
-  const [, number, rest] = /^([1-9]\d{0,4}[A-Z]?(?: [1-9]\/[1-9])?) ([A-Z0-9 '-]+)$/.exec(street) ?? []
+  const [, number, rest] = /^([1-9]\d{0,4}[A-Z]?(?: [1-9]\/[1-9])?) ([A-Z0-9 '-]+)$/.exec(street.replace(/\.$/, '')) ?? []
   if (!number || notOnlyStreet.test(rest)) return null
   const words = rest.split(' ')
   // "SANTALUZ VILLAGE GREEN E" or "EVENING CREEK N DR".
@@ -30,7 +30,8 @@ function parseAddress(text) {
   post ??= last()
   const pre = words.length > 1 && direction.test(words[0]) ? words.shift() : null
   const name = words.join(' ').replace(/^0+(?=\d+(?:ST|ND|RD|TH)\b)/, '')
-  if (!/[A-Z]/.test(name) || words.some((word) => direction.test(word))) return null
+  // The E of Cesar E Chavez is a middle initial.
+  if (!/[A-Z]/.test(name) || (name !== 'CESAR E CHAVEZ' && words.some((word) => direction.test(word)))) return null
   return {
     street_number: number, street_pre_directional_text: pre, street_name: name, street_suffix_type: suffix,
     street_post_directional_text: post, unit_identifier: unit ?? null, route_number: null,
