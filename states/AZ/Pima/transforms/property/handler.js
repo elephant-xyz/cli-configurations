@@ -4,6 +4,19 @@ function lotOf(row) {
 
 const unpadded = (lot) => lot.replace(/^0+(?=\d)/, '')
 
+// Every lot the description names as its own: "LOT 5", "LOTS 3 4 & 5", "L 7". Not a length ("40'"),
+// a part of a lot ("5-A"), a lot after EXC, or the lots of the older plat that was resubdivided.
+function lotsNamed(legal) {
+  const own = legal
+    .split(/\bEXC(?:EPT(?:ING)?)?\b/i)[0]
+    .replace(/\b(?:(?:RE[ -]?)?(?:SUB|SUBDIVISION|PLAT) OF LOTS?|RE[ -]?(?:SUB|PLAT) LOTS)\b[\d\s&,-]+[A-Z]?\b(?:\s*(?:&\s*)?\b(?:PTN?|PORTION)\b(?: OF)?(?: LOTS?)?[\d\s&,-]+)*(?:\bBLK \w+)?/gi, ' ; ')
+    .replace(/\bRE[ -]?(?:SUB|PLAT) LOT \d+[A-Z]?(?: BLK \w+)?(?: AMENDED)?(?= LOTS?\b)/gi, ' ; ')
+  const one = String.raw`\d+[A-Z]?(?![\w.'"/%]|\s*-)`
+  return [...own.matchAll(new RegExp(String.raw`\bL(?:OTS?\s*|\s+)(${one}(?:\s*[\s&,]\s*${one})*)`, 'gi'))].flatMap((match) =>
+    match[1].match(/\d+[A-Z]?/gi).map(unpadded),
+  )
+}
+
 // Restrict the split to a full platted description with a single lot.
 function plat(legal, lot) {
   const parts = /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
@@ -11,10 +24,8 @@ function plat(legal, lot) {
   )
   if (!parts || !lot || parts[2] === lot) return parts
   if (unpadded(parts[2]) === unpadded(lot)) return /\bLOTS?\b/i.test(parts[1]) ? null : parts
-  // "SAMPLE LOT 5 & W30' LOT 4" names the assessor's lot first and then another one: split nothing.
-  // The lots of a resubdivision are those of the older plat.
-  const first = [...parts[1].matchAll(/\bLOT\s+(\d+[A-Z]?)(?=[\s&]|$)(?!\s*-)/gi)].map((match) => unpadded(match[1]))
-  return !/\bRE[ -]?(?:SUB|PLAT)|\b(?:SUB|SUBDIVISION|PLAT) OF LOT/i.test(parts[1]) && first.includes(unpadded(lot)) ? null : parts
+  // "SAMPLE LOT 5 & W30' LOT 4" names the assessor's lot and then another one: split nothing.
+  return lotsNamed(parts[0]).includes(unpadded(lot)) ? null : parts
 }
 
 function property(row) {

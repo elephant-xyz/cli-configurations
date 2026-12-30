@@ -19,13 +19,18 @@ for (const transform of ['property', 'sales']) {
       ['SAMPLE ESTATES LOT 5 BLK 2', 'SAMPLE ESTATES', '2'], ['SAMPLE ESTATES    LOT 0005 BLK 002', 'SAMPLE ESTATES', '002'],
       ["SAMPLE ESTATES LOT 5 & W30' LOT 4 BLK 2", null, null], ["SAMPLE ESTATES LOT 5& W30' LOT 4", null, null], ['SAMPLE RESUB OF LOTS 1 2 & 3 LOT 5 BLK 2', 'SAMPLE RESUB OF LOTS 1 2 & 3', '2'],
       ['SAMPLE ESTATES LOT 4 BLK 1 & LOT 005 BLK 2', null, null],
+      ["SAMPLE ESTATES LOTS 4 5 & N7' LOT 6 BLK 2", null, null], ["SAMPLE ESTATES LOTS 5,6 & 7 & LOT 8", null, null], ["SAMPLE ESTATES W30' OF L 5 & E13' OF LOT 6 BLK 2", null, null],
+      ["SAMPLE RESUB LOT 5 & S2.67' OF LOT 6", null, null], ["SAMPLE RESUB E42' LOT 5 & W2' LOT 4 BLK 2", null, null], ['SAMPLE CONDOMINIUM LOT 5 & UND .15 INT IN COMMON AREAS OLDER PLAT RESUB LOT 1 BLK 6', null, null],
+      ["SAMPLE RESUB OF LOTS 13 14 & PT OF 12 BLK 2 AMENDED LOT 5 & W7' LOT 6", null, null], ["SAMPLE RESUB LOTS 4 5 & 6 BLK 6 LOT 5 & N1' LOT 6", null, null], ["SAMPLE RESUB OF BLKS 1 & 3 L 5 6 & W2 OF LOT 7 BLK 3", null, null],
     ]) {
       const { files } = await run(transform, { LEGAL1 })
       assert.deepEqual([files?.location.lot, files?.property.subdivision, files?.location.block], ['5', subdivision, block], LEGAL1)
     }
     const { files } = await run(transform, { LOT_R: '005', LEGAL1: 'SAMPLE ESTATES LOT 005 BLK 2' })
     assert.deepEqual([files.location.lot, files.location.block], ['005', '2'])
-    for (const LEGAL1 of ['SAMPLE ESTATES LOT 6', 'SAMPLE RESUB OF LOTS 1 2 & 3 LOT 6', 'SAMPLE RESUB OF LOT 5 LOT 6', 'SAMPLE REPLAT OF LOT 5 LOT 6', 'SAMPLE SUBDIVISION OF LOT 5 LOT 6', 'SAMPLE ESTATES LOT 5 -A & LOT 4', 'SAMPLE ESTATES LOT 5-A & LOT 4'])
+    for (const LEGAL1 of ['SAMPLE ESTATES LOT 6', 'SAMPLE RESUB OF LOTS 1 2 & 3 LOT 6', 'SAMPLE RESUB OF LOT 5 LOT 6', 'SAMPLE REPLAT OF LOT 5 LOT 6', 'SAMPLE SUBDIVISION OF LOT 5 LOT 6', 'SAMPLE ESTATES LOT 5 -A & LOT 4', 'SAMPLE ESTATES LOT 5-A & LOT 4',
+      'SAMPLE RESUB OF LOTS 5 & 9 LOT 9', 'SAMPLE RESUB LOTS 4 5 & PTN LOT 3 BLK 2 AMENDED LOT 6', 'SAMPLE RESUB OF LOTS 4 & PTN LOT 5 BLK 2 LOT 6', 'SAMPLE RESUB LOT 5 BLK 2 LOT 6', "SAMPLE ESTATES 5' OF LOT 6",
+      "SAMPLE ESTATES LOTS 4 & 5' OF LOT 6", 'SAMPLE ESTATES LOT 7 EXC LOT 5 & LOT 6', 'SAMPLE ESTATES UNIT 5 LOT 6', 'SAMPLE ESTATES LOT 55 & LOT 6', 'SAMPLE ESTATES BLK 5 LOT 6'])
       assert.equal((await run(transform, { LEGAL1 })).reason, 'CONFLICTING_LOTS', LEGAL1)
   })
 }
