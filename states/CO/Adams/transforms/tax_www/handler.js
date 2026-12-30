@@ -48,38 +48,42 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Ambiguous parcel search result');
   const cells = result.find('td');
   const situs = cells.eq(1).find('b');
-  // The second line may be blank. The complete first line and the
-  // account's Situs Address both include the city after the street type.
+  // The first line holds the street, then a unit and a city when the Treasurer has them.
+  // The second line may repeat the city, with "_" between its words.
   const full = upper(situs.eq(0).text()),
-    separateCity = upper(situs.eq(1).text());
+    separateCity = upper(situs.eq(1).text().replace(/_/g, ' '));
   const part = full.match(
-    /^([1-9]\d*) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9 '-]*?) (AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PKWY|PL|RD|ST|TER|TRL|WAY)(?: (N|S|E|W|NE|NW|SE|SW))? ([A-Z][A-Z '-]+)$/,
+    /^([1-9]\d*) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9 '-]*?) (?:(ALY|AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|LP|PKWY|PKY|PL|RD|ST|TER|TRL|WAY)|(CIR|PKY)([NSEW]))(?: (N|S|E|W|NE|NW|SE|SW))?(?: #([A-Z0-9][A-Z0-9-]*(?: [A-Z])?))?(?: ([A-Z][A-Z '-]+))?$/,
   );
   if (
     cells.length !== 4 ||
     situs.length !== 2 ||
     !part ||
     !/[A-Z]/.test(part[3]) ||
-    (separateCity && separateCity !== part[6]) ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|NO ADDRESS|UNNAMED|NOT ASSIGNED|N\/A|UNIT|APT|STE|SUITE|SPACE|LOT)\b|#/.test(
+    (part[6] && part[7]) ||
+    // A street type is never a city: "100 SAMPLE RD CT" has no readable street.
+    /\b(?:ALY|AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|LP|PKWY|PKY|PL|RD|ST|TER|TRL|WAY)\b/.test(part[9] ?? '') ||
+    (separateCity && separateCity !== part[9]) ||
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|NO ADDRESS|UNNAMED|NOT ASSIGNED|N\/A|UNIT|APT|STE|SUITE|SPACE|LOT)\b/.test(
       full,
     )
   )
     throw Error('Incomplete or ambiguous Treasurer situs');
-  const city = part[6];
+  const suffix = part[4] || part[5];
   const site = {
     country_code: 'US',
     state_code: 'CO',
     county_name: 'Adams',
-    city_name: city,
+    city_name: part[9] || null,
     postal_code: null,
     plus_four_postal_code: null,
     street_number: part[1],
     street_name: part[3],
     street_pre_directional_text: part[2] || null,
-    street_post_directional_text: part[5] || null,
-    street_suffix_type: part[4][0] + part[4].slice(1).toLowerCase(),
-    unit_identifier: null,
+    street_post_directional_text: part[6] || part[7] || null,
+    street_suffix_type:
+      { LP: 'Loop', PKY: 'Pkwy' }[suffix] || suffix[0] + suffix.slice(1).toLowerCase(),
+    unit_identifier: part[8] || null,
     route_number: null,
   };
   const base = 'https://www.adcotax.com/treasurer/treasurerweb/account.jsp';
@@ -133,13 +137,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!/^-?\d+(?:\.\d+)?$/.test(s)) throw Error('Invalid tax amount');
     return Number(s);
   }
+  // The search page cuts a long legal description and ends it with "...".
+  function sameLegal(listed, complete) {
+    const short = upper(listed);
+    return short.endsWith('...')
+      ? short.length > 3 && upper(complete).startsWith(short.slice(0, -3).trimEnd())
+      : short === upper(complete);
+  }
   const overview = await view('summary');
   const summary = fields(overview);
   if (
     summary['Account Id'] !== account ||
     summary['Parcel Number'] !== id ||
     upper(summary['Situs Address']) !== full ||
-    upper(summary.Legal) !== upper(cells.eq(3).text())
+    !sameLegal(cells.eq(3).text(), summary.Legal)
   )
     throw Error('Treasurer parcel or situs mismatch');
   await entity('normalized_address', site, 'search', 'summary');
@@ -185,9 +196,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const summaryTax = clean(overview('#middle').text()).match(
     /(?:Original Taxes|Total Billed)\s*(\$[\d,.]+)/,
   );
-  if (!summaryTax || number(summaryTax[1]) !== number(totals[4]))
+  // A senior or veteran exemption is taken off after the levies are added up.
+  // The bill then prints the amount before it, the exemption and the net amount.
+  const exemption = bill.filter((r) => r[0] === 'Exemptions ' + year);
+  const net = bill.filter((r) => r[0] === 'Net Taxes Billed for ' + year);
+  if (exemption.length > 1 || net.length !== exemption.length)
+    throw Error('Missing or ambiguous tax exemption');
+  let billed = number(totals[4]);
+  if (net.length) {
+    const less = exemption[0][4].match(/^\((\$[\d,.]+)\)/);
+    if (!less || Math.abs(billed - number(less[1]) - number(net[0][4])) > 0.005)
+      throw Error('Exemption and net taxes disagree');
+    billed = number(net[0][4]);
+  }
+  if (!summaryTax || number(summaryTax[1]) !== billed)
     throw Error('Summary and billing disagree');
-  if (years.get(year) !== number(totals[4])) throw Error('Billing and annual charge disagree');
+  // A property that owes nothing has a bill of $0.00 and no charge for that year.
+  if (billed === 0 && !years.has(year)) years.set(year, 0);
+  if (years.get(year) !== billed) throw Error('Billing and annual charge disagree');
 
   const normal = bill.find((r) => r[0] === 'Total' && r[1] === 'Non-School');
   const school = bill.find((r) => r[0] === 'Total' && r[1] === 'School');
@@ -227,6 +253,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     ) > 0.000001
   )
     throw Error('Conflicting assessment or authority totals');
+  // Without the second line, the bill has to name the city.
+  if (
+    site.city_name &&
+    !separateCity &&
+    !agencies.some((r) => r[0].replace(/^(?:CITY|TOWN) OF /, '') === site.city_name)
+  )
+    throw Error('Incomplete or ambiguous Treasurer situs');
   let i = 0;
   for (const [tax_year, yearly_tax_amount] of years) {
     const current = tax_year === year;
@@ -246,6 +279,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         property_land_amount: sum(land),
         property_building_amount: sum(buildings),
         property_assessed_value_amount: number(normal[3]),
+      });
+    // The bill prints taxable values only as they were before an exemption.
+    if (current && !net.length)
+      Object.assign(tax, {
         county_taxable_value_amount: number(normal[3]),
         school_taxable_value_amount: number(school[3]),
         city_taxable_value_amount: agencies.some(
