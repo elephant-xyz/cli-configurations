@@ -236,6 +236,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     latest !== Math.max(...a.value_history.map((x) => x.tax_year))
   )
     throw Error('Incomplete assessment years');
+  // Some account pages count every yearly value twice: the newest one is double the page's own total.
+  const newest = a.value_history.find((x) => x.tax_year === latest);
+  const times = a.actual_value_sum > 0 && newest.actual_value === 2 * a.actual_value_sum ? 2 : 1;
   const authorities = c.taxAuthorities.map((x) => x.id);
   if (
     new Set(authorities).size !== authorities.length ||
@@ -298,11 +301,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const assessedRow = a.value_history.find((v) => v.tax_year === year);
     if (assessedRow) {
       if (
-        assessedRow.actual_value !== tax.property_market_value_amount ||
-        assessedRow.assessed_value !== assessed
+        assessedRow.actual_value !== times * tax.property_market_value_amount ||
+        assessedRow.assessed_value !== times * assessed
       )
         throw Error('Assessment conflict for ' + year);
-      if (Number.isFinite(assessedRow.taxable_assessed_value))
+      if (times === 1 && Number.isFinite(assessedRow.taxable_assessed_value))
         tax.property_taxable_value_amount = assessedRow.taxable_assessed_value;
     }
     const name = 'tax_' + year;
