@@ -12,7 +12,8 @@ function situs(p) {
       (!p.SITUS_UNIT_IDENT.trim() ||
         /^(?:UNKNOWN|NONE|N\/?A|TBD|NULL)$/i.test(p.SITUS_UNIT_IDENT.trim()))) ||
     zip?.[1] === '00000' ||
-    !zip ||
+    // The county leaves the ZIP of some parcels empty. A ZIP that is printed must be complete.
+    (p.SITUS_ZIP?.trim() && !zip) ||
     p.SITUS_STATE !== 'CO' ||
     p.SITUS_CITY !== 'DENVER' ||
     p.SITUS_ADDRESS_LINE2 ||
@@ -42,8 +43,8 @@ function situs(p) {
     state_code: 'CO',
     county_name: 'Denver',
     city_name: p.SITUS_CITY,
-    postal_code: zip[1],
-    plus_four_postal_code: zip[2] || null,
+    postal_code: zip?.[1] || null,
+    plus_four_postal_code: zip?.[2] || null,
     street_number: [p.SITUS_ADDR_NBR, p.SITUS_ADDR_NBR_SUFFIX].filter(Boolean).join(' '),
     street_name: [
       p.SITUS_STR_NAME_PRE_MOD,
