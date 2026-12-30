@@ -24,8 +24,35 @@ function site(street, cityZip, county = 'Jefferson') {
     'Missing or placeholder situs',
   );
   const dir = /^(N|NE|E|SE|S|SW|W|NW)$/;
+  const suffixes =
+    'St Dr Ave Pl Blvd Pkwy Rd Cir Sq Ct Way Trl Ln Ter Hwy Loop Run Aly Pt Path Pass Pike Vw Cv Rdg Xing Grv Bnd Hts Gln Park'.split(
+      ' ',
+    );
+  const type = (t) => suffixes.find((s) => s.toUpperCase() === t);
   const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null;
-  const unitAt = tokens.findIndex((t) => /^(?:UNIT|APT|STE|SUITE|#.*)$/.test(t));
+  // A numbered road is a name without a street type: STATE HWY 74, COUNTY RD 126.
+  const road = /^(?:(?:US |STATE |COUNTY )?HWY|COUNTY RD) \d+[A-Z]?(?= |$)/.exec(tokens.join(' '));
+  const name =
+    road && !/ (?:FRONTAGE|ACCESS) /.test(tokens.join(' ')) ? road[0].split(' ').length : 0;
+  // The county prints most units without a mark: 100 SAMPLE ST B, 100 SAMPLE CIR 5-202.
+  // A last N, S, E or W is a unit too, except on the streets that its address table lists
+  // with a direction after the street type.
+  const directed =
+    /^(?:48TH AVE|CONIFER TOWN CENTER DR|HAMPDEN AVE FRONTAGE RD|I-70 FRONTAGE RD|KINGS VALLEY|MONTANE DR|POMONA DR|PROMENADE DR|SIDNEY RD)$/;
+  let unitAt = tokens.findIndex((t) => /^(?:UNIT|APT|STE|SUITE|#.*)$/.test(t));
+  if (
+    unitAt < 0 &&
+    tokens.length > (name || 2) &&
+    (name
+      ? tokens.length === name + 1
+      : type(tokens.at(-2)) ||
+        (dir.test(tokens.at(-2)) && directed.test(tokens.slice(0, -2).join(' '))) ||
+        // A few streets have no type: 100 SAMPLE PROMENADE 203.
+        (county && /\d/.test(tokens.at(-1)) && !tokens.some(type))) &&
+    /^(?:[A-Z]|[A-Z]?\d+[A-Z]?|[A-Z\d]+-[A-Z\d]+)$/.test(tokens.at(-1)) &&
+    !(dir.test(tokens.at(-1)) && (!county || directed.test(tokens.slice(0, -1).join(' '))))
+  )
+    unitAt = tokens.length - 1;
   const unit =
     unitAt < 0
       ? null
@@ -34,11 +61,7 @@ function site(street, cityZip, county = 'Jefferson') {
           .join(' ')
           .replace(/^(?:(?:UNIT|APT|STE|SUITE) )?#?\s*/, '');
   const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null;
-  const suffixes =
-    'St Dr Ave Pl Blvd Pkwy Rd Cir Sq Ct Way Trl Ln Ter Hwy Loop Run Aly Pt Path Pass Pike Vw Cv Rdg Xing Grv Bnd Hts Gln Park'.split(
-      ' ',
-    );
-  const suffix = tokens.length > 1 && suffixes.find((s) => s.toUpperCase() === tokens.at(-1));
+  const suffix = tokens.length > 1 && !name && type(tokens.at(-1));
   if (suffix) tokens.pop();
   check(
     tokens.length &&
@@ -46,7 +69,8 @@ function site(street, cityZip, county = 'Jefferson') {
       /[A-Z]/.test(tokens.join(' ')) &&
       (unitAt < 0 || (/^[A-Z\d-]+$/.test(unit) && !missing.test(unit))) &&
       !tokens.some((t) => dir.test(t)) &&
-      !tokens.slice(0, -1).some((t) => suffixes.some((s) => s.toUpperCase() === t)),
+      // A street type inside the name is part of it only when another one follows: PARK RANGE RD.
+      (name ? tokens.length === name : suffix || !tokens.some(type)),
     'Ambiguous street or unit',
   );
   return {
@@ -325,6 +349,7 @@ function statement({ year, amount, pdf }, card, charges) {
   const fields = Array.from(body.matchAll(/\(((?:\\.|[^()\\])*)\)\s*Tj/g), (m) =>
     clean(m[1].replace(/\\([()\\])/g, '$1')),
   );
+  const place = (v) => clean(v).replace(/ UNIT (?=\S+$)/i, ' ');
   const after = (label, offset = 1) => {
     const pos = fields.indexOf(label);
     check(pos >= 0 && pos + offset < fields.length, 'Missing statement field ' + label);
@@ -335,7 +360,8 @@ function statement({ year, amount, pdf }, card, charges) {
       fields.includes('TAX STATEMENT') &&
       after('PIN:') === card.pin &&
       after('AIN:') === card.ain &&
-      after('Property Address:') === clean(card.propertyAddress) &&
+      // The statement prints `Unit B` where the page prints `B`.
+      place(after('Property Address:')) === place(card.propertyAddress) &&
       after('Tax Year / Payable') === String(year + 1) &&
       after('Tax Year / Payable', 2) === String(year),
     'Statement property or year mismatch',
