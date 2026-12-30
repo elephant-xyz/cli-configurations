@@ -630,7 +630,8 @@ function propertyAddresses(text) {
       )
     )
       return found.push({ reason: 'TRAILING_UNIT' })
-    const printed = trimAddress(value).replace(/\s+/g, ' ').trim()
+    // "SAMPLE.DR" is two words.
+    const printed = trimAddress(value).replace(/(?<=[A-Z]{3,})\.(?=[A-Z]{2,}\b)/g, ' ').replace(/\s+/g, ' ').trim()
     if (!/^\d/.test(printed) || printed.length > 200) return
     // Remove printed form labels only. Fuzzy watermark removal can delete street words.
     const line = printed.replace(ADDRESS_LABEL, ' , ').replace(/\[(?:State|Zip Code)\]/gi, ' ')
@@ -643,7 +644,8 @@ function propertyAddresses(text) {
     const after = flat.slice(m.index + m[0].length)
     const zip = /^\d{5}(?:-\d{4})?\b/.exec(after)?.[0] ?? ''
     const labeled =
-      /^\s*(?:\[Zip Code\]\s*)?\(\s*(?:herein\s+)?["“”‘’'#*]{0,2}Property Address/i.test(
+      // The bracket and quote before "Property Address" can be misread as up to four letters.
+      /^\s*(?:\[Zip Code\]\s*)?(?:\(\s*(?:herein\s+)?["“”‘’'#*]{0,2}|\S{1,4})Property Address/i.test(
         after.slice(zip.length),
       )
     if (!m[1] && !labeled && !/\b(?:property|premises|parcel|land)\b[^.;]{0,120}$/i.test(before))
@@ -668,6 +670,10 @@ function propertyAddresses(text) {
     /\b(?:(?:real )?property(?: or its address)? is commonly known as|premises located at|(?:property|parcel|legal description)\s*[:.-]?\s*street address)\s*:?\s*(\d.{5,180}?\b\d{5}(?:-\d{4})?)\b/gi,
   ))
     add(m[1], flat.slice(m.index + m[0].length))
+  for (const m of flat.matchAll(
+    /\bproperty is located in Duval County at:?\s+(\d.{5,180}?\b\d{5}(?:-\d{4})?)(?=[.,;]?\s)/gi,
+  ))
+    add(m[1], flat.slice(m.index + m[0].length).replace(/^\./, ''))
   return found
 }
 
@@ -2297,6 +2303,14 @@ function riderTerms(loan, pages) {
   }
 }
 
+// The deed's own words for a revolving credit that it secures. A credit line that is only mentioned is not enough.
+// Such a deed has a limit and no principal, so its amounts stay empty. The limit is never written instead.
+export function isCreditLine(pages) {
+  return Object.values(textsOf(pages)).some((text) =>
+    /\bunder the (?:Credit )?Agreement\W{0,3} shall not exceed\b|\bhome equity line of credit (?:mortgage|agreement)\b|\bThe Credit Limit is\b|\(\W{0,3}Credit Limit\W{0,3}\)|\bup to a credit limit of\b|\bprincipal amount outstanding not to exceed\b/i
+      .test(text.replace(/\s+/g, ' ')))
+}
+
 // Check every engine's principal clauses, including later pages that did not
 // need to fill a missing field. Never substitute a credit limit or balance.
 function principalError(pages, amount, checks) {
@@ -2347,7 +2361,11 @@ export async function handler({
   const stampError = checkStamp(pages, index)
   if (stampError) return reject(stampError)
   const { fields, checks } = record(pages, index.recordDate)
-  const amountError = principalError(pages, fields.loan_amount, checks)
+  // 'Sample Servicing, LLC ("Lender"), its successors and assigns' names one company.
+  fields.lender_name = fields.lender_name?.replace(/\s*\(\W{0,3}Lender\b.*$/i, '') || null
+  const creditLine = isCreditLine(pages)
+  if (creditLine) fields.loan_amount = fields.note_amount = null
+  const amountError = !creditLine && principalError(pages, fields.loan_amount, checks)
   if (amountError) return reject(amountError)
   fields.trustee_name ??= printedTrustee(pages)
   const property = collateral(pages, fields, index)
