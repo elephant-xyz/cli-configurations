@@ -91,6 +91,15 @@ function normalize(raw, separateUnit) {
   }
 }
 
+// The treasurer prints a building between the street and the unit: "100 E SAMPLE RD BLDG 7 UNIT 207".
+// The permits script writes such a unit the same way.
+function inBuilding(raw) {
+  const id = String.raw`(?!(?:0+|NULL|NONE|NA|UNKNOWN|TBD|UNIT)(?![A-Z0-9-]))[A-Z0-9]+(?:-[A-Z0-9]+)*`
+  const parts = new RegExp(`^(.+?),? (BLDG ${id}(?: UNIT ${id})?)$`).exec(raw.trim().toUpperCase().replace(/\s+/g, ' '))
+  const address = parts && !/\bBLDG\b/.test(parts[1]) && normalize(parts[1])
+  return address && !address.unit_identifier ? { ...address, unit_identifier: parts[2] } : null
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
   const $ = load(await readCapture('inquiry'))
   const id = $('h4 b').first().text().trim()
@@ -115,7 +124,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     .filter((_, el) => $(el).text().trim() === 'PROPERTY ADDRESS')
     .next('p')
   if (site.length !== 1) return reject('MISSING_OR_AMBIGUOUS_SITUS')
-  const address = normalize(site.text())
+  const address = normalize(site.text()) ?? inBuilding(site.text())
   if (!address) return reject('MISSING_OR_AMBIGUOUS_SITUS')
   const bills = []
   const years = new Set()

@@ -89,3 +89,25 @@ test('Pima taxes: a legal text without a lot is published without one', () => {
     assert.deepEqual([files?.location.lot, files?.tax_2025.yearly_tax_amount], [lot, 1000.5], legal)
   }
 })
+
+test('Pima taxes: a building before the unit is part of the unit, as in the permits', () => {
+  const at = place => {
+    const { files, reason } = runCli('AZ/Pima/transforms/taxes', 'Tax', { inquiry: {
+      request: { method: 'GET', url: 'https://www.to.pima.gov/propertyInquiry', multiValueQueryString: { stateCode: [PARCEL] } },
+      body: '<h4><b>' + PARCEL + '</b></h4><h6 class="card-title">PROPERTY ADDRESS</h6><p>' + place + '</p><div class="yearlyCollapse">' +
+        [['STATE CODE', PARCEL], ['TAX YEAR', '2025'], ['TOTAL TAX', '$1,000.50']].map(([key, value]) =>
+          '<div class="card-header">' + key + '</div><div class="card-body">' + value + '</div>').join('') + '</div>',
+    } })
+    const a = files?.normalized_address
+    return a ? [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.unit_identifier].join('|') : reason
+  }
+  for (const [place, read] of [
+    ['100 E SAMPLE OAK RD  BLDG 7 UNIT 207', '100|E|SAMPLE OAK|Rd|BLDG 7 UNIT 207'], ['100 E SAMPLE RD BLDG G UNIT 5', '100|E|SAMPLE|Rd|BLDG G UNIT 5'],
+    ['100 E SAMPLE HY BLDG E UNIT 4-B', '100|E|SAMPLE|Hwy|BLDG E UNIT 4-B'], ['100 W SAMPLE PASS BL BLDG 12', '100|W|SAMPLE PASS|Blvd|BLDG 12'],
+    ['100 E SAMPLE RD UNIT 5', '100|E|SAMPLE|Rd|5'], ['100 E SAMPLE RD', '100|E|SAMPLE|Rd|'],
+  ]) assert.equal(at(place), read, place)
+  for (const place of ['NO LOCATION DATA AVAILABLE', '100 E SAMPLE RD BLDG', '100 E SAMPLE RD BLDG UNIT 5', '100 E SAMPLE RD BLDG 7 UNIT', '100 E SAMPLE RD BLDG 0 UNIT 5',
+    '100 E SAMPLE RD BLDG 7 UNIT 000', '100 E SAMPLE RD BLDG 7 BLDG 8', '100 E SAMPLE RD BLDG 7 & 8', '100 E SAMPLE RD UNIT 5 BLDG 7', '100 E SAMPLE ST OAK AV BLDG 7 UNIT 5',
+    'SAMPLE RD BLDG 7 UNIT 5', '0 E SAMPLE RD BLDG 7 UNIT 5', '100 E SAMPLE S ST BLDG 7 UNIT 5'])
+    assert.equal(at(place), 'MISSING_OR_AMBIGUOUS_SITUS', place)
+})
