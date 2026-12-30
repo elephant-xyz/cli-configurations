@@ -6,14 +6,17 @@ const ID = '282201123400050'
 const NO_SALES = '<tr><td colspan="8"> There are no sales for the selected parcel </td></tr>'
 const SALE = '<tr class="DataRow"><td>01/02/2020</td><td>$100,000</td><td>20200000001</td><td>/</td><td>Warranty Deed</td></tr>'
 const value = text => '<tr class="ValueRow"><td class="OperatorCell">+</td>' + (text ? '<td class="ValueCell"><span>' + text + '</span></td>' : '') + '</tr>'
-const page = ({ situs, market = ['$75,000', '$70,000'], use = '0001 - Vacant Residential', sales = SALE, buildings = ['$0', '$0'], land = ['$75,000', '$70,000'], built = '', headers = ['Land', 'Building(s)', 'Market Value', 'Assessed Value'] }) => `
+const page = ({ situs, market = ['$75,000', '$70,000'], use = '0001 - Vacant Residential', sales = SALE, buildings = ['$0', '$0'], land = ['$75,000', '$70,000'], built = '', headers = ['Land', 'Building(s)', 'Market Value', 'Assessed Value'], legal = 'SAMPLE ESTATES 1/2 LOT 5', owner = '', mail = '', lots = [], columns = [land, buildings, market, ['$75,000', '$70,000']], years = [2026, 2025] }) => `
 <h1>Property Record - 01-22-28-1234-00-050</h1>
 <fieldset><legend>Physical Address</legend>${situs}<br>Orlando, FL 32801</fieldset>
-<span id="PropertyUse">${use}</span><span id="PropertyDescription">SAMPLE ESTATES 1/2 LOT 5</span>
+<span id="PropertyUse">${use}</span><span id="PropertyDescription">${legal}</span>
+<fieldset><legend>Names</legend>${owner}</fieldset><fieldset><legend>Mailing Address</legend>${mail}</fieldset>
+<table id="LandGrid"><tr class="HeaderRow"><th>Land Use Code</th><th>Zoning</th><th>Land Units</th><th>Unit Price</th><th>Land Value</th></tr>
+${lots.map(amount => '<tr class="DataRow"><td>0001 - Vacant Residential</td><td>R-1</td><td>1 Units</td><td>$1.00</td><td>' + amount + '</td></tr>').join('')}</table>
 <table class="BenefitsGrid"><tr class="HeaderRow"><th>Tax Year Values</th>
 ${headers.map(name => '<th class="ValueColumnHeader">' + name + '</th>').join('')}</tr>
-<tr><td><table>${[2026, 2025].map(year => '<tr class="MetaRow"><td class="MetaDescription">' + year + '</td><td><img title="Certified Tax Roll"></td></tr>').join('')}</table></td>
-${[land, buildings, market, ['$75,000', '$70,000']].map(column => '<td class="DataCell"><table>' + column.map(value).join('') + '</table></td>').join('')}</tr></table>
+<tr><td><table>${years.map(year => '<tr class="MetaRow"><td class="MetaDescription">' + year + '</td><td><img title="Certified Tax Roll"></td></tr>').join('')}</table></td>
+${columns.map(column => '<td class="DataCell"><table>' + column.map(value).join('') + '</table></td>').join('')}</tr></table>
 ${built && '<table class="PrintableGrid"><tr><td class="HeaderColumn">Actual Year Built</td><td>' + built + '</td></tr></table>'}
 <table id="SalesGrid"><tr class="HeaderRow"><th>Sale Date</th><th>Sale Amount</th><th>Instrument #</th><th>Book/Page</th><th>Deed Code</th></tr>${sales}</table>`
 const run = (transform, group, fields) => runCli('FL/Orange/transforms/' + transform, group, { 'property-card': {
@@ -60,4 +63,43 @@ test('Orange: a year without separate land and building values keeps its other v
     for (const fields of [{ land: ['$75,000'] }, { market: ['', '$70,000'] }])
       assert.equal(run(transform, group, { situs: '100 Sample Oak Dr', ...fields }).reason, 'MISALIGNED_TAX_VALUES')
   }
+})
+
+for (const [transform, group] of [['property', 'County'], ['sales', 'Sales History'], ['taxes', 'Tax']]) {
+  test('Orange ' + transform + ': a new parcel is land if its land is worth the whole market value', () => {
+    const fresh = { situs: 'Sample Oak Dr', headers: ['Market Value', 'Assessed Value'], years: [2026], columns: [['$30,000'], ['$30,000']], lots: ['$20,000', '$10,000'] }
+    const { files } = run(transform, group, fresh)
+    assert.deepEqual([files.normalized_address.street_number, files.normalized_address.street_name, files.property.property_type], [null, 'SAMPLE OAK', 'LandParcel'])
+    for (const fields of [{ lots: ['$20,000'] }, { lots: [] }, { lots: ['$30,000', ''] }, { built: '2026' }, { use: '0004 - Vacant Condo' }, { headers: ['Features', 'Assessed Value'] },
+      { years: [2026, 2025], columns: [['$30,000', '$90,000'], ['$30,000', '$90,000']] }])
+      assert.equal(run(transform, group, { ...fresh, ...fields }).reason, 'INVALID_STREET_OR_UNIT', JSON.stringify(fields))
+    // A small correction below zero in an older year is no building.
+    assert.equal(run(transform, group, { situs: 'Sample Oak Dr', buildings: ['$0', '($7)'] }).kind, 'completed')
+    for (const buildings of [['($7)', '$0'], ['$0', '$7']]) assert.equal(run(transform, group, { situs: 'Sample Oak Dr', buildings }).reason, 'INVALID_STREET_OR_UNIT')
+  })
+
+  test('Orange ' + transform + ': an unusual unit form needs the same unit in the legal description', () => {
+    const use = '0400 - Condo-Residential'
+    const read = (situs, legal) => {
+      const { reason, files } = run(transform, group, { situs, use, legal: 'SAMPLE CONDO 1/2 ' + legal })
+      return reason ?? [files.normalized_address.street_name, files.normalized_address.street_suffix_type, files.normalized_address.unit_identifier].join('|')
+    }
+    for (const [situs, legal, unit] of [
+      ['100 Sample Oak Rd Hngr 77', 'UNIT 77', '77'], ['100 Sample Oak Rd 5105', 'UNIT 5105 BLDG 2', '5105'], ['100 Sample Oak Rd Unit 2020 N', 'UNIT 2020 N', '2020 N'],
+      ['100 Sample Oak Rd Unit 4C/N', 'UNIT 4C/N (LESS PART)', '4C/N'], ['100 Sample Oak Rd Unit C-9 A/K/A Unit 104', 'BLDG 1 UNIT C-9', 'C-9'],
+      ['100 Sample Oak Rd Unit D/Ste 205', 'UNIT D A/K/A SUITE 205', 'D'], ['100 Sample Oak Rd Unit 7', 'UNIT 8', '7'],
+    ]) assert.equal(read(situs, legal), 'SAMPLE OAK|Rd|' + unit, situs)
+    for (const [situs, legal] of [['100 Sample Oak Rd Hngr 77', 'UNIT 78'], ['100 Sample Oak Rd 5105', 'UNIT 5'], ['100 Sample Oak Rd', 'UNIT 5'], ['100 Sample Oak Rd Bldg A', 'BLDG A UNIT 5'], ['100 Highway 50', 'UNIT 50']])
+      assert.equal(read(situs, legal), 'MISSING_CONDOMINIUM_UNIT', situs)
+    for (const [situs, legal] of [['100 Sample Oak Rd Unit 2020 N', 'UNIT 2020 S'], ['100 Sample Oak Rd Ste 310/330', 'UNIT 8101'], ['100 Sample Oak Rd Unit 3 A/K/A Unit 4', 'UNIT 3 AND UNIT 4'], ['Sample Oak Rd Hngr 77', 'UNIT 77']])
+      assert.equal(read(situs, legal), 'INVALID_STREET_OR_UNIT', situs)
+  })
+}
+
+test('Orange: a mailing address that cannot be read does not cost the parcel', () => {
+  const company = mail => run('property', 'County', { situs: '100 Sample Oak Dr', owner: 'Sample Homes LLC', mail }).files
+  assert.equal(company('200 Example St Ste 5<br>Orlando, FL 32801').normalized_address_mail.unit_identifier, '5')
+  const files = company('200 Example St Ste 5 N<br>Orlando, FL 32801')
+  assert.equal(files.company.name, 'Sample Homes LLC')
+  assert.equal(files.normalized_address_mail, undefined)
 })
