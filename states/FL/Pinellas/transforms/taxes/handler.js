@@ -3,6 +3,12 @@ import { load } from 'cheerio'
 // Words and ordinals only: a lone letter, a number or a dash may belong to the house number, a unit or a range.
 const clearName = /^(?:[A-Z']{2,}|\d+(?:ST|ND|RD|TH))(?: (?:[A-Z']{2,}|\d+(?:ST|ND|RD|TH)))*$/
 
+// Without a street type, a street type inside the name or a written unit may mean "SAMPLE AVE REAR".
+const writtenUnit = /\b(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|BUILDING|FLOOR|PH|PENTHOUSE|REAR|FRONT|UPPER|LOWER|GARAGE|CARPORT|SLIP)\b| (?:AVE|BLVD|CIR|CT|DR|HWY|LN|PKWY|PL|RD|ST|TER|TRL|WAY) /
+const ownHouse = a => clearName.test(a.street_name) && Boolean(a.street_suffix_type || !writtenUnit.test(a.street_name))
+// A possessive at the end reads as the direction S. The Postal Service leaves the apostrophe out.
+const streetName = name => name.replace(/'S$/, 'S')
+
 function parcelIdentity(html, $, request) {
   const matches = [...html.matchAll(/\bvar\s+g_strap\s*=\s*["'](\d{6}[A-Z0-9]{12})["']/g)]
   const strap = matches[0]?.[1]
@@ -45,7 +51,7 @@ function situs($) {
   return {
     city_name: city[1], county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
     postal_code: city[2], plus_four_postal_code: city[3] || null,
-    street_number: number, street_name: name, street_suffix_type: suffix || null,
+    street_number: number, street_name: streetName(name), street_suffix_type: suffix || null,
     street_pre_directional_text: pre, street_post_directional_text: post,
     unit_identifier: unit || null, route_number: null
   }
@@ -81,9 +87,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!use || !/^\d+$/.test(buildings)) return reject('INVALID_PROPERTY_DETAILS')
   const built = Number(buildings) > 0
   // Many condominium villas have their own house number and no unit: publish the building and leave out the estate type.
-  // Without a street type the name may end in a unit ("SAMPLE AVE 5B").
   const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use) &&
-    !(built && !address.unit_identifier && address.street_suffix_type && clearName.test(address.street_name))
+    !(built && !address.unit_identifier && ownHouse(address))
   const property = {
     parcel_identifier,
     property_type: condo ? 'Unit' : built ? 'Building' : 'LandParcel',

@@ -145,7 +145,11 @@ test('roll_taxes and roll_sales publish a condominium villa without a unit and n
     assert.deepEqual(await go({}), ['SAMPLE OAK', null, 'Building', undefined])
     assert.deepEqual(await go({ STR_UNIT: '# 7' }), ['SAMPLE OAK', '7', 'Unit', 'Condominium'])
     assert.deepEqual(await go({ STR_NAME: "SAMPLE'S OAK" }), ["SAMPLE'S OAK", null, 'Building', undefined])
-    for (const fields of [{ TOTAL_GROSS_SQFT: '' }, { STR_NAME: 'SAMPLE OAK DR 5B', STR_SFX: '' }, { STR_NAME: 'A SAMPLE OAK' }])
+    assert.deepEqual(await go({ STR_NAME: "SAMPLE'S" }), ['SAMPLES', null, 'Building', undefined])
+    assert.deepEqual(await go({ STR_NAME: 'SAMPLE WYNDE', STR_SFX: '' }), ['SAMPLE WYNDE', null, 'Building', undefined])
+    assert.deepEqual(await go({ PROPERTY_USE: '0904 Condo Common Area Assn Own - open/green space', TOTAL_GROSS_SQFT: '' }), ['SAMPLE OAK', null, 'LandParcel', undefined])
+    for (const fields of [{ TOTAL_GROSS_SQFT: '' }, { STR_NAME: 'SAMPLE OAK DR 5B', STR_SFX: '' }, { STR_NAME: 'A SAMPLE OAK' },
+      { STR_NAME: 'SAMPLE HIGHWAY 7', STR_SFX: '' }, { STR_NAME: 'SAMPLE REAR', STR_SFX: '' }, { STR_NAME: 'SAMPLE DR WEST', STR_SFX: '' }])
       assert.equal(await go(fields), 'reject MISSING_CONDO_UNIT', JSON.stringify(fields))
     assert.equal(await go({ STR_NAME: 'S SAMPLE' }), 'reject INVALID_PROPERTY_SITUS')
   }
