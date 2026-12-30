@@ -6,22 +6,30 @@ const suffixes = 'Ave Dr St Blvd Rd Way Ln Ct Cir Ter Pl Trl Pkwy Loop Is Pt Plz
 // Words and ordinals only: a lone letter, a number or a dash may belong to the house number, a unit or a range.
 const clearName = /^(?:[A-Z']{2,}|\d+(?:ST|ND|RD|TH))(?: (?:[A-Z']{2,}|\d+(?:ST|ND|RD|TH)))*$/
 
+// Without a street type, a street type inside the name or a written unit may mean "SAMPLE AVE REAR".
+const writtenUnit = /\b(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|BUILDING|FLOOR|PH|PENTHOUSE|REAR|FRONT|UPPER|LOWER|GARAGE|CARPORT|SLIP)\b| (?:AVE|BLVD|CIR|CT|DR|HWY|LN|PKWY|PL|RD|ST|TER|TRL|WAY) /
+const ownHouse = a => clearName.test(a.street_name) && Boolean(a.street_suffix_type || !writtenUnit.test(a.street_name))
+// A possessive at the end reads as the direction S. The Postal Service leaves the apostrophe out.
+const streetName = name => name.replace(/'S$/, 'S')
+
 function situs(p) {
   const street = [p.STR_NUM,p.STR_NUM_SFX,p.STR_PFX,p.STR_NAME,p.STR_SFX,p.STR_SFX_DIR,p.STR_UNIT].filter(Boolean).join(' ')
+  // The county files the direction of "US HIGHWAY 19 N" in the street type column.
+  const shifted = p.STR_SFX && !p.STR_SFX_DIR && directions.test(p.STR_SFX)
   const suffix = suffixes.find(s => s.toUpperCase() === p.STR_SFX)
   const unit = p.STR_UNIT?.replace(/^#\s*/, '')
   if (p.SITE_ADDRESS !== street || p.SITE_CITYZIP !== p.STR_CITY + ', FL ' + p.STR_ZIP ||
       !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !/^(?!00000)\d{5}$/.test(p.STR_ZIP) ||
       !/^[1-9]\d*$/.test(p.STR_NUM) || !/^(?:[A-Z]|1\/2)?$/.test(p.STR_NUM_SFX) ||
-      !directions.test(p.STR_PFX) || !directions.test(p.STR_SFX_DIR) || (p.STR_SFX && !suffix) ||
+      !directions.test(p.STR_PFX) || !directions.test(p.STR_SFX_DIR) || (p.STR_SFX && !suffix && !shifted) ||
       !/^[A-Z0-9 .'-]+$/.test(p.STR_NAME) || /(?<!')\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(p.STR_NAME) ||
       (p.STR_UNIT && !/^[A-Z0-9][A-Z0-9 .-]*$/.test(unit))) return null
   return {
     city_name: p.STR_CITY, county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
     postal_code: p.STR_ZIP, plus_four_postal_code: null,
     street_number: [p.STR_NUM, p.STR_NUM_SFX].filter(Boolean).join(' '),
-    street_name: p.STR_NAME, street_suffix_type: suffix || null,
-    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: p.STR_SFX_DIR || null,
+    street_name: streetName(p.STR_NAME), street_suffix_type: suffix || null,
+    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: (shifted ? p.STR_SFX : p.STR_SFX_DIR) || null,
     unit_identifier: unit || null, route_number: null
   }
 }
@@ -63,9 +71,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcel_identifier = key.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$1 $2 $3 $4 $5 $6')
   const built = amount(p.TOTAL_GROSS_SQFT) > 0
   // Many condominium villas have their own house number and no unit: publish the building and leave out the estate type.
-  // Without a street type the name may end in a unit ("SAMPLE AVE 5B").
-  const unit = p.PARCEL_TYPE === 'Condo' && /\bCONDO(?:MINIUM)?\b/i.test(p.PROPERTY_USE) && 
-    !(built && !address.unit_identifier && address.street_suffix_type && clearName.test(address.street_name))
+  // A common area belongs to the association and is not a unit.
+  const unit = p.PARCEL_TYPE === 'Condo' && /\bCONDO(?:MINIUM)?\b/i.test(p.PROPERTY_USE) && !/\bcommon area\b/i.test(p.PROPERTY_USE) &&
+    !(built && !address.unit_identifier && ownHouse(address))
+  // The lexicon needs a unit in the address of a condominium.
+  if (unit && !address.unit_identifier) return reject('MISSING_CONDO_UNIT')
   const property = {
     parcel_identifier, property_type: unit ? 'Unit' : built ? 'Building' : 'LandParcel',
     property_legal_description_text: p.LEGAL || null
