@@ -35,6 +35,20 @@ for (const transform of ['property', 'sales']) {
   })
 }
 
+for (const transform of ['property', 'sales']) {
+  test('Pima ' + transform + ': PASS, LOOP and WAY may be part of a street name with its own suffix', async () => {
+    for (const [ADDRESS_OL, name, suffix] of [
+      ['100 W SAMPLE PASS BL', 'SAMPLE PASS', 'Blvd'], ['100 N SAMPLE OAK LOOP RD', 'SAMPLE OAK LOOP', 'Rd'], ['100 S SAMPLE WAY PL', 'SAMPLE WAY', 'Pl'],
+      ['100 W SAMPLE PASS ESTATES CT', 'SAMPLE PASS ESTATES', 'Ct'], ['100 E SAMPLE PASS', 'SAMPLE', 'Pass'],
+    ]) {
+      const { files } = await run(transform, { ADDRESS_OL })
+      assert.deepEqual([files?.normalized_address.street_name, files?.normalized_address.street_suffix_type], [name, suffix], ADDRESS_OL)
+    }
+    for (const ADDRESS_OL of ['100 W SAMPLE PASS ESTATES', '100 W SAMPLE ST OAK AV', '100 W SAMPLE RD PL', '100 W SAMPLE S ST'])
+      assert.equal((await run(transform, { ADDRESS_OL })).reason, 'MISSING_OR_AMBIGUOUS_SITUS', ADDRESS_OL)
+  })
+}
+
 test('Pima sales: older deeds are read with a short sequence or without one', async () => {
   for (const [fields, name] of [
     [{}, ', sequence 20200020001'], [{ RECORDDATE: '19920102', SEQ_NUM_D: 92000001 }, ', sequence 92000001'],
