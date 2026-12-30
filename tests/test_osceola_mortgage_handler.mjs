@@ -22,7 +22,7 @@ const page = ({ stamp = E_STAMP, owes = OWES, parcel = 'Parcel ID Number: 012345
   [owes, parcel, situs, stamp].join('\n')
 
 // Each argument is what one OCR engine read; one reading stands for both.
-async function run(vision, livetext = vision, index = {}) {
+async function read(vision, livetext = vision, index = {}) {
   const doc = { ...INDEX, ...index }
   const split = t => [t].flat()
   const out = {}
@@ -42,6 +42,11 @@ async function run(vision, livetext = vision, index = {}) {
     map: () => {},
     reject: reason => { rejected = reason },
   })
+  return { out, rejected }
+}
+const files = async (...args) => (await read(...args)).out
+async function run(...args) {
+  const { out, rejected } = await read(...args)
   const a = out.normalized_address
   return {
     rejected, amount: out.loan?.loan_amount, parcel: out.parcel?.parcel_identifier,
@@ -103,7 +108,7 @@ test('reads a principal below $1,000 and one split by the Clerk stamp', async ()
   assert.equal((await run([first, 'AND NO/100' + tail], undefined, { doc_pages: 2 })).amount, 215000)
 })
 for (const [name, owes, reason, index] of [
-  ['a credit line', 'up to a credit limit of U.S. $215,000.00. ' + OWES, 'MISSING_PRINCIPAL'],
+  ['a deed that only mentions a credit line', 'This lien is subordinate to a line of credit of another lender. ' + OWES, 'MISSING_PRINCIPAL'],
   ['a maximum lien', 'Note, up to a maximum principal amount of $215,000.00, plus interest, and', 'MISSING_PRINCIPAL'],
   ['a figure the Clerk does not confirm', OWES, 'CONFLICTING_PRINCIPAL', { consid_1: 251000 }],
   ['a figure whose first digit the Clerk dropped', OWES.replace('215,000.00', '357,403.29'), 'CONFLICTING_PRINCIPAL', { consid_1: 57403.29 }],
@@ -303,7 +308,6 @@ for (const [name, owes, other = owes, index] of [
   ['an unpaid balance in capitals', 'Note Amount: $215,000.00 (i.e. UNPAID PRINCIPAL BALANCE)'],
   ['a revolving loan', 'REVOLVING LOAN AGREEMENT\nNote Amount: $215,000.00. Borrower may borrow, repay and reborrow up to the Note Amount.'],
   ['a right to reborrow', 'Note Amount: $215,000.00. Borrower may borrow, repay and reborrow.'],
-  ['an open-end mortgage', 'OPEN-END MORTGAGE\nNote Amount: $215,000.00'],
   ['a second principal with a letter in its cents', 'Borrower owes Lender $215,000.00.' + SECOND + '$325,000.0O.'],
   ['a second principal with half its cents', 'Borrower owes Lender $215,000.00.' + SECOND + '$325,000.5.'],
   ['a second principal with unreadable cents', 'Borrower owes Lender $215,000.00.' + SECOND + '$325,000.S5.'],
@@ -403,4 +407,58 @@ test('rejects that footer without the date, with another date, or for another re
     line + FOOTER.replace('of 1', 'of 2'), line + FOOTER.replace(CFN, '2026000002')]) {
     assert.equal((await run(page({ stamp }))).rejected, 'INVALID_RECORDING_STAMP', stamp)
   }
+})
+
+// A credit line has a limit and no principal, whatever amount the Clerk indexes.
+const LINE = { ...OK, amount: null }
+for (const [name, owes] of [
+  ['an open-end title', 'FLORIDA OPEN-END MORTGAGE\n(Securing Future Advances)'],
+  ['an open-end title with a note amount', 'OPEN-END MORTGAGE\nNote Amount: $215,000.00'],
+  ['a home equity title', 'HOME EQUITY LINE OF CREDIT\nSHORT FORM MORTGAGE'],
+  ['a title over two lines', 'MORTGAGE\nHOME EQUITY LINE OF CREDIT\n(Securing Future Advances)'],
+  ['a title in brackets', 'MORTGAGE\n(Line of Credit)\nLoan in the principal amount of $215,000.00 or so much thereof as may be advanced'],
+  ['a revolving title', 'REVOLVING CREDIT MORTGAGE'],
+  ['a secured revolving agreement', 'MORTGAGE\nFOR USE WITH SECURED REVOLVING CREDIT AGREEMENT\nMAXIMUM LIEN. shall not exceed $430,000.00'],
+  ['a credit limit', 'amounts fluctuating from time to time up to a credit limit of U.S. $215,000.00. ' + OWES],
+  ['advances up to an outstanding amount', 'Lender agrees to make advances to the Borrower in a principal amount outstanding not to exceed Two hundred fifteen thousand and 00/100 Dollars (U.S. $215,000.00). Borrower has promised to pay this debt'],
+  ['a clause that secures a revolving line', 'REVOLVING LINE OF CREDIT. This Mortgage secures the Indebtedness including, without limitation, a revolving line of credit'],
+  ['a promissory note for the limit', 'Promissory Note. The principal amount of $215,000.00, which is the credit limit under the revolving line of credit and is evidenced by the promissory note'],
+  ['an agreement for a line of credit', '"Agreement" means the Home Equity Line of Credit. signed by Borrower'],
+]) test(`keeps a credit line without an amount: ${name}`, async () => {
+  assert.deepEqual(await run(page({ owes })), LINE)
+  assert.deepEqual(await run(page({ owes }), undefined, { consid_1: 0 }), LINE)
+})
+test('never writes the note amount of a credit line', async () => {
+  const { loan } = (await files(page({ owes: 'REVOLVING CREDIT MORTGAGE\n' + OWES })))
+  assert.deepEqual([loan.loan_amount, loan.note_amount], [null, null])
+})
+for (const [name, owes] of [
+  ['a reverse mortgage', 'HOME EQUITY CONVERSION MORTGAGE\nThis Mortgage secures a revolving line of credit up to a maximum principal amount of $215,000.00'],
+  ['a non-revolving line', 'evidenced by a certain Commercial Non-Revolving Line of Credit Promissory Note in the principal amount of $215,000.00'],
+  ['a maximum lien alone', 'MORTGAGE\nMAXIMUM LIEN. The maximum amount of principal indebtedness shall not exceed $215,000.00'],
+  ['an investment', 'Mortgagee paid to Mortgagor an Investment Amount equal to $215,000.00'],
+  ['another deed that is a credit line', 'This Mortgage is junior to a home equity line of credit mortgage of another lender'],
+]) test(`still rejects without a principal: ${name}`, async () =>
+  assert.equal((await run(page({ owes }))).rejected, 'MISSING_PRINCIPAL'))
+
+const CREDIT = { owes: 'REVOLVING CREDIT MORTGAGE' }
+test('checks the address, stamp and engines of a credit line like those of any mortgage', async () => {
+  const refused = async (...args) => (await run(...args)).rejected
+  assert.equal(await refused(page({ ...CREDIT, situs: '' })), 'MISSING_OR_AMBIGUOUS_COLLATERAL')
+  assert.equal(await refused(page(CREDIT), page({ ...CREDIT, situs: SITUS.replace('100', '108') })), 'MISSING_OR_AMBIGUOUS_COLLATERAL')
+  assert.equal(await refused(page({ ...CREDIT, stamp: E_STAMP.replace('PG 100', 'PG 101') })), 'INVALID_RECORDING_STAMP')
+})
+test('rejects a credit line whose street or city is misread', async () => {
+  const twice = 'SAMPLE BORROWER, residing at 100 SAMPLE OAK DR\n'
+  const misread = { owes: twice + CREDIT.owes, situs: SITUS.replace('SAMPLE', 'SAMPIE') }
+  assert.equal((await run(page(misread))).rejected, 'MISSING_OR_AMBIGUOUS_COLLATERAL')
+  assert.deepEqual(await run(page({ owes: twice + CREDIT.owes })), LINE)
+  const city = name => page({ ...CREDIT, situs: SITUS.replace('KISSIMMEE', name) })
+  assert.equal((await run(city('KISSISMEE'), city('K1SSISMEE'))).rejected, 'MISSING_OR_AMBIGUOUS_COLLATERAL')
+  assert.equal((await run(city('CHAMPIONS GATE'))).situs, '100 SAMPLE OAK Dr CHAMPIONS GATE 34746')
+})
+test('reads the whole lender of a credit line and not the words after it', async () => {
+  const lender = async text => (await files(page({ owes: CREDIT.owes + '\n' + text }))).loan.lender_name
+  assert.equal(await lender('(herein "Borrower"), and the Mortgagee, Sample Credit Union\ncorporation organized and existing under the laws of Florida, whose address is 1 Sample Blvd (herein "Lender").'), 'Sample Credit Union')
+  assert.equal(await lender('(B) The Lender is Sample Services, Inc. DBA Sample Home\nNetwork ("Lender"), its successors and assigns'), 'Sample Services, Inc. DBA Sample Home Network')
 })
