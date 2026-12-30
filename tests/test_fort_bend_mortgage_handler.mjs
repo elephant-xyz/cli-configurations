@@ -58,6 +58,13 @@ test('a street of several words needs a known ending, even when every reading ag
   assert.equal(await place(at('100 SAMPLE RIDGE KING, Richmond, Texas 77469')), undefined)
 })
 
+test('a letter that every reading sees differently before "ING" is the X of "XING"', async () => {
+  const read = async (...ends) => street((await run(((l) => ({ place: l.slice(0, 2), larger: [l.slice(2, 4), l.slice(4)] }))(
+    ends.map((end) => at('100 SAMPLE RIDGE' + end + ', Richmond, Texas 77469'))))).normalized_address)
+  assert.equal(await read(' KING', ' ING', ', KING', ' KING', ' KING', ' SING'), '100 SAMPLE RIDGE Xing RICHMOND 77469')
+  assert.equal(await read(' KING', ' KING', ' KING', ' KING', ' KING', ' KING'), undefined)
+})
+
 test('each page is read at three sizes, and the saved deed stays as it is', async () => {
   const { sheets } = await run()
   assert.deepEqual(sheets.map((s) => /\[(.*)\]/.exec(s)[1].trim()), ['0 0 612.000 1008.000', '0 0 655 1079', '0 0 716 1179'])
