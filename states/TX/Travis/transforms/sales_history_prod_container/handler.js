@@ -26,9 +26,11 @@ const isDay = (text) => {
   return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === text.slice(0, 10)
 }
 
-function address(number, line, city, zip, county, unit = null) {
+// `trace` receives the word count of the street line and whether a direction and a suffix were taken from it.
+function address(number, line, city, zip, county, unit = null, trace = {}) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord;
   const words = street(line).split(' ')
+  trace.words = words.length
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
@@ -50,6 +52,8 @@ function address(number, line, city, zip, county, unit = null) {
     /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw invalidSourceRecord;
+  trace.pre = Boolean(pre)
+  trace.suffix = Boolean(suffix)
   return {
     street_number: number,
     street_pre_directional_text: pre,
@@ -65,6 +69,26 @@ function address(number, line, city, zip, county, unit = null) {
     plus_four_postal_code: zip?.slice(6) || null,
     ...(county ? { county_name: county } : {}),
   }
+}
+
+// The source key of each word of a street line, from [key, text] columns in line order.
+const wordKeys = (columns) => columns.flatMap(([key, text]) => (clean(text) ? clean(text).split(' ').map(() => key) : []))
+
+// Record which roll keys fed the situs address, the property, and the location.
+function mapSite(from, at, site, situs, trace, property, location) {
+  from(at(site, 'streetNum'), 'normalized_address', situs, 'street_number')
+  const keys = wordKeys([['streetPrefix', site.streetPrefix], ['streetName', site.streetName], ['streetSuffix', site.streetSuffix]]).slice(0, trace.words)
+  if (trace.suffix) from(at(site, keys.pop()), 'normalized_address', situs, 'street_suffix_type')
+  if (trace.pre) from(at(site, keys.shift()), 'normalized_address', situs, 'street_pre_directional_text')
+  for (const key of new Set(keys)) from(at(site, key), 'normalized_address', situs, 'street_name')
+  for (const key of ['streetSecondary', 'condoUnit']) if (site[key]) from(at(site, key), 'normalized_address', situs, 'unit_identifier')
+  from(at(site, 'city'), 'normalized_address', situs, 'city_name')
+  from(at(site, 'zip'), 'normalized_address', situs, 'postal_code', 'plus_four_postal_code')
+  from(at(site, 'pid'), 'property', property, 'parcel_identifier')
+  if (property.property_type === 'Unit') from(at(site, 'streetSecondary'), 'property', property, 'property_type')
+  from(at(site, 'legalDescription'), 'property', property, 'property_legal_description_text', 'subdivision')
+  from(at(site, 'zoning'), 'property', property, 'zoning')
+  for (const key of ['lot', 'block', 'latitude', 'longitude']) from(at(site, key), 'location', location, key)
 }
 
 // The name after the lot, without a closing note such as "(1-D-1)". What still describes land is no name.
@@ -99,7 +123,7 @@ function legalLot(legalText, lotField, blockField) {
   return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: subdivisionOf(legal) }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (
     captures
@@ -136,6 +160,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     roll.results.some((x) => String(x.pid) !== id || x.webSuppression || x.confidential)
   )
     throw invalidSourceRecord;
+  // Record that `selector` of a capture fed the written, non-null `fields` of `entity`. A mapped field missing from
+  // its output fails the transform.
+  const fromCapture = (name) => (selector, entity, value, ...fields) => {
+    for (const field of fields)
+      if (value[field] != null)
+        map(name, selector, { entity, field, ...(entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}) })
+  }
+  const from = fromCapture('roll')
+  const at = (row, key) => ['results', roll.results.indexOf(row), key]
   const years = roll.results
     .filter((x) => x.valueReady === 1 && x.active === 'Yes')
     .sort((a, b) => b.pYear - a.pYear)
@@ -188,7 +221,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // Some TCAD situs records have no city. Keep it null even when the mailing city is populated.
-  const situs = address(clean(site.streetNum), [site.streetPrefix, site.streetName, site.streetSuffix].filter(Boolean).join(' '), site.city, site.zip, 'Travis', unit)
+  const trace = {}
+  const situs = address(clean(site.streetNum), [site.streetPrefix, site.streetName, site.streetSuffix].filter(Boolean).join(' '), site.city, site.zip, 'Travis', unit, trace)
   await writeJson('normalized_address', situs)
   await evidence('roll', 'normalized_address')
   const { subdivision, ...position } = legalLot(site.legalDescription, site.lot, site.block)
@@ -212,9 +246,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     location.latitude = Number(site.latitude)
     location.longitude = Number(site.longitude)
   }
+  mapSite(from, at, site, situs, trace, property, location)
   await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
-  await evidence('roll', 'location')
+  // The group requires a location. Cite the roll only when the location holds a value read from it.
+  if (Object.values(location).some((value) => value != null)) await evidence('roll', 'location')
 
   if (request('deeds')?.url !== api + id + '/deeds' || request('deeds').method !== 'GET')
     throw invalidSourceRecord;
@@ -247,6 +283,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   for (const [index, d] of transfers.entries()) {
     const key = 'sales_history_' + index
     const date = d.deedDt.slice(0, 10)
+    fromCapture('deeds')(['results', deeds.indexOf(d), 'deedDt'], key, { ownership_transfer_date: date }, 'ownership_transfer_date')
     await writeJson(key, { ownership_transfer_date: date })
     await evidence('deeds', 'sales_history', key)
     // This group allows a single direct edge. Keep every dated conveyance
@@ -284,6 +321,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')
