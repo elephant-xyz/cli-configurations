@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { list } from '../states/AZ/Maricopa/sources/recorder/prepare/handler.js'
 import { handler } from '../states/AZ/Maricopa/transforms/mortgage/handler.js'
 
 // Made-up deeds: no real person, address or instrument.
@@ -88,4 +89,59 @@ test('the county printed with wide letters is read, another county is refused', 
   for (const name of ['Mar i cop', 'Mari copa, State of Arizona:', 'Mar icopa:', 'MARICOPA'])
     assert.equal((await run(at(name))).reason, null, name)
   assert.equal((await run(at('Pinal'))).reason, 'CONFLICTING_COLLATERAL_COUNTY')
+})
+
+// A made-up day of `count` deeds. `broken` says what the recorder answers for a position instead.
+const day = (count, broken = {}) => {
+  const asked = {}
+  const deed = (n, recordingDate = '7-1-2026') => ({ recordingNumber: String(20260000000 + n), recordingSuffix: '', recordingDate, documentCode: 'DEED TRST' })
+  const request = async ({ url }) => {
+    const q = new URL(url).searchParams
+    const size = Number(q.get('pageSize')), first = (Number(q.get('pageNumber')) - 1) * size + 1
+    const searchResults = []
+    for (let n = first; n < first + size && n <= count; n++) {
+      if (size === 1) asked[n] = (asked[n] ?? 0) + 1
+      const how = typeof broken[n] === 'function' ? broken[n](asked[n] ?? 0) : broken[n]
+      if (how === 500) return { status: 500, body: Buffer.from('') }
+      searchResults.push(deed(n, how))
+    }
+    return { status: 200, body: Buffer.from(JSON.stringify({ searchResults })) }
+  }
+  const warned = []
+  const tools = { http: { request }, logger: { warn: (m) => warned.push(m) } }
+  return { warned, run: () => list({ from: '2026-07-01', to: '2026-07-01', tools }) }
+}
+const numbers = (out) => out.rows.map((r) => Number(r.instrumentNumber) - 20260000000)
+const all = (count, ...without) => Array.from({ length: count }, (_, i) => i + 1).filter((n) => !without.includes(n))
+
+test('one deed that the recorder does not return, or returns with another date, does not hold back its day', async () => {
+  for (const answer of [500, '12-30-2022']) {
+    const d = day(120, { 70: answer })
+    const out = await d.run()
+    assert.deepEqual(numbers(out), all(120, 70))
+    assert.deepEqual(out.gaps, [])
+    assert.equal(d.warned.length, 1)
+    assert.match(d.warned[0], /position 70 /)
+  }
+})
+
+test('a deed that the recorder returns when asked again is listed', async () => {
+  for (const answer of [500, '12-30-2022']) {
+    const d = day(120, { 70: (asked) => (asked < 3 ? answer : undefined) })
+    const out = await d.run()
+    assert.deepEqual(numbers(out), all(120))
+    assert.deepEqual([out.gaps, d.warned], [[], []])
+  }
+})
+
+test('more missing deeds than 1 in 100 stay gaps, and three in a row stop the search', async () => {
+  const out = await day(120, { 20: 500, 70: 500 }).run()
+  assert.deepEqual(numbers(out), all(120, 20, 70))
+  assert.equal(out.gaps.length, 2)
+  await assert.rejects(day(120, { 20: 500, 21: 500, 22: 500 }).run(), /three consecutive positions/)
+})
+
+test('a last page with a missing deed ends the day', async () => {
+  assert.deepEqual(numbers(await day(101, { 101: 500 }).run()), all(100))
+  assert.deepEqual(numbers(await day(100).run()), all(100))
 })

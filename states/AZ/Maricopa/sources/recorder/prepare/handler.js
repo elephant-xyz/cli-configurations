@@ -87,50 +87,58 @@ export async function list({ from, to, params, tools }) {
   const window = { from, to }
   const size = 50
   const rows = []
-  const gaps = []
   const seenPages = new Set()
   let consecutiveFailures = 0
+  const missing = []
   const capturedAt = new Date().toISOString()
-  // The API once answered with another year's recording date: a date outside the search is an error
-  // worth retrying, never a record.
-  /** @param {MaricopaRecord} item */
-  const toRow = (item) => {
-    const row = indexRow(item, capturedAt)
-    if (row.recordDate < from || row.recordDate > to)
-      throw new Error('Maricopa returned a recording date outside the search: ' + row.recordDate)
-    return row
+  // The API can answer with a deed of another date. That is never a record of this search, and its
+  // place is searched again alone.
+  /** @param {MaricopaRecord[] | null} page */
+  const toRows = (page) => {
+    const batch = page?.map((item) => indexRow(item, capturedAt))
+    return batch?.every((row) => row.recordDate >= from && row.recordDate <= to) ? batch : null
   }
   // totalResults is unreliable. Keep paging until the recorder returns a short page.
   for (let n = 1; ; n++) {
-    const url = searchUrl(window, n, size)
-    const page = await search(tools, url)
-    if (page) {
+    const batch = toRows(await search(tools, searchUrl(window, n, size)))
+    if (batch) {
       consecutiveFailures = 0
-      const batch = page.map(toRow)
       const key = JSON.stringify(batch.map((row) => row.instrumentNumber))
       if (seenPages.has(key)) throw new Error('Maricopa returned a repeated page')
       seenPages.add(key)
       rows.push(...batch)
-      if (page.length < size) break
+      if (batch.length < size) break
       continue
     }
     // A single bad record can break its whole page. Probe just that range.
     for (let position = (n - 1) * size + 1; position <= n * size; position++) {
       const singleUrl = searchUrl(window, position, 1)
-      const single = await search(tools, singleUrl)
+      let single = null
+      for (let attempt = 0; attempt < 3 && !single; attempt++)
+        single = toRows(await search(tools, singleUrl))
       if (!single) {
         if (++consecutiveFailures >= 3)
-          throw new Error('Maricopa returned HTTP 500 at three consecutive positions')
-        gaps.push(`Maricopa DT position ${position} returned HTTP 500`)
+          throw new Error('Maricopa did not return three consecutive positions')
+        missing.push(position)
       } else if (!single.length) {
-        return { rows, portalTotal: null, truncated: false, gaps }
+        return finish()
       } else {
         consecutiveFailures = 0
-        rows.push(toRow(single[0]))
+        rows.push(single[0])
       }
     }
   }
-  return { rows, portalTotal: null, truncated: false, gaps }
+  return finish()
+
+  // The recorder never returns some deeds. One of them must not hold back its whole day, and the
+  // node lists a day with gaps again without using its rows. So up to 1 deed in 100 is only logged.
+  function finish() {
+    const gaps = missing.map((position) => `Maricopa DT position ${position} is not returned by the recorder`)
+    if (missing.length > Math.max(1, Math.floor(rows.length / 100)))
+      return { rows, portalTotal: null, truncated: false, gaps }
+    for (const gap of gaps) tools.logger?.warn?.(`${from} to ${to}: ${gap}`)
+    return { rows, portalTotal: null, truncated: false, gaps: [] }
+  }
 }
 
 // The viewer sometimes serves the PDF directly. Only follow a redirect for this exact instrument.
