@@ -85,6 +85,7 @@ test('the recording stamp can follow an electronic signature\'s number', async (
 
 test('the county printed with wide letters is read, another county is refused', async () => {
   const at = (name) => deed({ body: LIMIT, county: `the following described property located in the COUNTY of ${name} See Exhibit` })
-  assert.equal((await run(at('Mar i cop'))).reason, null)
+  for (const name of ['Mar i cop', 'Mari copa, State of Arizona:', 'Mar icopa:', 'MARICOPA'])
+    assert.equal((await run(at(name))).reason, null, name)
   assert.equal((await run(at('Pinal'))).reason, 'CONFLICTING_COLLATERAL_COUNTY')
 })
