@@ -136,6 +136,18 @@ function address(line, city, zip = null, plus = null, $ = null) {
       if (before === 'HNGR') parts.pop();
     }
   }
+  // "100 Oak Dr Bay 24": a condominium's bay is its unit if the legal description names the same one.
+  if (
+    num &&
+    unit < 0 &&
+    !unitId &&
+    parts[parts.length - 2] === 'BAY' &&
+    /^\d+[A-Z]?$/.test(parts[parts.length - 1]) &&
+    /\b(?:condo|condominium)\b/i.test($ ? $('#PropertyUse').text() : '')
+  ) {
+    const bays = [...$('#PropertyDescription').text().toUpperCase().matchAll(/\bBAY\s+([A-Z0-9-]+)/g)];
+    if (bays.length === 1 && bays[0][1] === parts[parts.length - 1]) unitId = parts.splice(-2)[1];
+  }
   const dir = /^(N|S|E|W|NE|NW|SE|SW)$/;
   const pre = dir.test(parts[0]) ? parts.shift() : null;
   const post = dir.test(parts[parts.length - 1]) ? parts.pop() : null;
@@ -228,10 +240,8 @@ function sales($) {
     if (raw && amount === null) return { reason: 'INVALID_SALE_AMOUNT' };
     const instrument = cells.eq(2).text().trim();
     const reference = cells.eq(3).text().trim();
-    if (
-      (instrument && !/^\d{11}$/.test(instrument)) ||
-      (reference && !/^(?:\d+\s*\/\s*\d+|\/)$/.test(reference))
-    )
+    // The county mistypes some deed numbers. This group has none, so the sale stays.
+    if (reference && !/^(?:\d+\s*\/\s*\d+|\/)$/.test(reference))
       return { reason: 'INVALID_SALE_REFERENCE' };
     const kind = cells
       .eq(4)

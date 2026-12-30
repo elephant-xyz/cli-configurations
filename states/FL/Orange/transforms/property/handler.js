@@ -136,6 +136,18 @@ function address(line, city, zip = null, plus = null, $ = null) {
       if (before === 'HNGR') parts.pop();
     }
   }
+  // "100 Oak Dr Bay 24": a condominium's bay is its unit if the legal description names the same one.
+  if (
+    num &&
+    unit < 0 &&
+    !unitId &&
+    parts[parts.length - 2] === 'BAY' &&
+    /^\d+[A-Z]?$/.test(parts[parts.length - 1]) &&
+    /\b(?:condo|condominium)\b/i.test($ ? $('#PropertyUse').text() : '')
+  ) {
+    const bays = [...$('#PropertyDescription').text().toUpperCase().matchAll(/\bBAY\s+([A-Z0-9-]+)/g)];
+    if (bays.length === 1 && bays[0][1] === parts[parts.length - 1]) unitId = parts.splice(-2)[1];
+  }
   const dir = /^(N|S|E|W|NE|NW|SE|SW)$/;
   const pre = dir.test(parts[0]) ? parts.shift() : null;
   const post = dir.test(parts[parts.length - 1]) ? parts.pop() : null;
@@ -264,10 +276,8 @@ function sales($) {
     if (raw && amount === null) return { reason: 'INVALID_SALE_AMOUNT' };
     const instrument = cells.eq(2).text().trim();
     const reference = cells.eq(3).text().trim();
-    if (
-      (instrument && !/^\d{11}$/.test(instrument)) ||
-      (reference && !/^(?:\d+\s*\/\s*\d+|\/)$/.test(reference))
-    )
+    // The county mistypes some deed numbers: only the number is left out, further down.
+    if (reference && !/^(?:\d+\s*\/\s*\d+|\/)$/.test(reference))
       return { reason: 'INVALID_SALE_REFERENCE' };
     const kind = cells
       .eq(4)
@@ -462,6 +472,9 @@ function taxRoll($) {
   return { rows, sources, authorities, certified };
 }
 
+// The lexicon's pattern for a street name: a direction belongs in its own field.
+const STREET =
+  /^(?!.*\b(?:NE|NW|SE|SW)\b)(?!(?:E|N|S|W)\b(?! [A-Z]\b))(?!(?:N|S) (?:E|W)\b)(?!.*\b(?:E|N|S|W)$).*$/;
 export async function handler({
   input,
   readCapture,
@@ -530,7 +543,7 @@ export async function handler({
     if (parts.length === 2 && place && /^\d+\s+/.test(parts[0])) {
       mail = address(parts[0], place[1], place[3], place[4]);
       // The parcel's record does not depend on a mailing address that cannot be read.
-      if (mail.reason) mail = null;
+      if (mail.reason || !STREET.test(mail.street_name) || !/^[A-Z\s\-']+$/.test(mail.city_name)) mail = null;
       else {
         mail.state_code = place[2].toUpperCase();
         delete mail.county_name;
@@ -834,7 +847,8 @@ export async function handler({
 
     await link('property_has_sales_history', 'property', name, '_' + index);
     const deed = {};
-    if (/^\d+$/.test(instrument)) deed.instrument_number = instrument;
+    // A deed number has 11 digits: the year and 7 more.
+    if (/^\d{11}$/.test(instrument)) deed.instrument_number = instrument;
     const pair = reference.match(/^(\d+)\s*\/\s*(\d+)$/);
     if (pair) {
       deed.book = pair[1];
