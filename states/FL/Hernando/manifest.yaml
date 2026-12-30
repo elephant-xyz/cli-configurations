@@ -1,0 +1,15 @@
+version: 1
+sources:
+  clerk:
+    mode: list
+    host: or.hernandoclerk.com
+datasets:
+  instruments:
+    sources: [clerk]
+transforms:
+  mortgage_clerk:
+    dataset: instruments
+publications:
+  Mortgage: [mortgage_clerk]
+publication_identities:
+  Mortgage: [loan_identifier]
