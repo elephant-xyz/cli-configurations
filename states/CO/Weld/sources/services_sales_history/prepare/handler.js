@@ -12,21 +12,26 @@ function addressOf(situs, city) {
 
   const placeholder =
     /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|PENDING|UNNAMED|VACANT|NO ADDRESS|NOT ASSIGNED|NO SITUS|NO LOCATION|UNINCORPORATED|N A|NA|UNIT|APT|SUITE|STE|LOT|SPACE|BOX)\b/;
-  const parts = clean(situs).split(' ');
+  const [line, unit = null] = clean(situs).split(/ UNIT (?=[A-Z0-9]+(?:-[A-Z0-9]+)*$)/);
+  const parts = line.split(' ');
   const number = parts.shift();
   const dir = /^(?:N|E|W|S|NE|NW|SE|SW)$/.test(parts[0]) ? parts.shift() : null;
   const suffixFor = (code) => suffixes.find((s) => s.toUpperCase() === code);
   const town = clean(city);
 
-  const suffix = suffixFor(parts.pop());
+  // A numbered road has no type: COUNTY ROAD 18 1/2, HIGHWAY 52.
+  const route = /^(?:COUNTY ROAD|HIGHWAY) (\d+[A-Z]?(?: [13]\/[24])?)$/.exec(parts.join(' '))?.[1];
+  const post =
+    !route && /^[NEWS]$/.test(parts.at(-1)) && suffixFor(parts.at(-2)) ? parts.pop() : null;
+  const suffix = route ? null : suffixFor(parts.pop());
   const name = parts.join(' ');
   if (
     !/^[1-9]\d*$/.test(number) ||
-    !suffix ||
-    !/^[A-Z0-9][A-Z0-9' -]*$/.test(name) ||
-    !/^[A-Z][A-Z' -]+$/.test(town) ||
+    (!route && (!suffix || !/^[A-Z0-9][A-Z0-9' -]*$/.test(name))) ||
+    (town && !/^[A-Z][A-Z' -]+$/.test(town)) ||
     placeholder.test(name) ||
     placeholder.test(town) ||
+    /^(?:0+|UNKNOWN|TBD|NONE|NA)$/.test(unit ?? '') ||
     /^(?:N|E|W|S|NE|NW|SE|SW)\b/.test(town)
   )
     throw Error('Missing or ambiguous property situs');
@@ -34,14 +39,15 @@ function addressOf(situs, city) {
     country_code: 'US',
     state_code: 'CO',
     county_name: 'Weld',
-    city_name: town,
+    // The county prints WELD for land outside any town.
+    city_name: town === 'WELD' ? null : town || null,
     street_number: number,
     street_pre_directional_text: dir || null,
     street_name: name,
     street_suffix_type: suffix,
-    street_post_directional_text: null,
-    unit_identifier: null,
-    route_number: null,
+    street_post_directional_text: post,
+    unit_identifier: unit,
+    route_number: route ?? null,
     postal_code: null,
     plus_four_postal_code: null,
   };
