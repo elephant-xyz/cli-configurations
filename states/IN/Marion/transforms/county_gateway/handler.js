@@ -71,7 +71,7 @@ function owners(text) {
   return {people};
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures, provenance = captures[0].provenance;
   if (captures.length!==1 || captures[0].name!=='parcel' || captures[0].request.method!=='POST' || captures[0].request.url!==url) throw invalidSourceRecord;
   let row;
@@ -85,14 +85,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   const source = 'source_http_request_parcel';
   const link = (type,from,to) => writeRelationship({ type, from, to, name:'relationship_'+from+'_'+to });
-  async function add(type,data,key=type) {
+  // Write an entity, cite the file, and attribute each written field to the row keys it came from.
+  async function add(type,data,key=type,from={}) {
     await writeJson(key,data);
     await link(type+'_has_source_http_request',key,source);
+    for (const [field,keys] of Object.entries(from))
+      if (data[field]!=null) for (const k of keys) map('parcel',[k],{entity:key,field,class:type});
     return key;
   }
+  // The fields of an address and the row keys behind them.
+  const addressFrom = (street,city,zip,state) => ({city_name:[city],postal_code:[zip],plus_four_postal_code:[zip],
+    street_number:[street],street_pre_directional_text:[street],street_name:[street],street_suffix_type:[street],
+    street_post_directional_text:[street],unit_identifier:[street],...(state?{state_code:[state]}:{})});
   await writeJson(source,request);
   await link('source_http_request_has_source_document',source,input.capture_documents.parcel);
-  await add('normalized_address',{...site,county_name:'Marion'});
+  await add('normalized_address',{...site,county_name:'Marion'},undefined,addressFrom('street','city','zip'));
 
   const use = row.property_class, legal = clean(row.legal.replace(/\x92/g,"'")), improved = +row.improvements>0;
   const vacant = !improved && /^(?:100|300|400|50\d)$/.test(use);
@@ -100,27 +107,31 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const property = {parcel_identifier:id,property_type:improved?'Building':'LandParcel',property_legal_description_text:legal||null,
     property_structure_built_year:null,...(vacant?{build_status:'VacantLand'}:improved?{build_status:'Improved'}:{}),
     property_usage_type:improved && ['510','511'].includes(use) ? 'Residential' : {1:'Agricultural',3:'Industrial',4:'Commercial'}[use[0]] ?? null};
-  await add('property',property);
+  await add('property',property,undefined,{parcel_identifier:['parcel'],property_type:['improvements'],property_legal_description_text:['legal'],
+    build_status:['improvements','property_class'],property_usage_type:['improvements','property_class']});
   await link('property_has_address','property','normalized_address');
-  await add('parcel',{parcel_identifier:id});
+  await add('parcel',{parcel_identifier:id},undefined,{parcel_identifier:['parcel']});
   await link('property_has_parcel','property','parcel');
   await add('file',{name:'Marion County real property file of August 14, 2025, assessment year 2025',original_url:url});
   await link('property_has_file','property','file');
   const lotNumber = /\bL(?:OT)?\s*(\d+[A-Z]?)$/i.exec(legal) || /\bLOTS\s+([0-9 ,&]+)$/i.exec(legal);
-  await add('location',{township:null,range:null,section:null,block:null,lot:lotNumber?.[1]||null});
+  const location = {township:null,range:null,section:null,block:null,lot:lotNumber?.[1]||null};
+  // Without a lot the location holds nothing from the file, so it does not cite it.
+  if (location.lot) await add('location',location,undefined,{lot:['legal']});
+  else await writeJson('location',location);
   await link('property_has_location','property','location');
   // A parcel lies in one section of 640 acres. Some rows state thousands.
   const acreage = /^\d{12}$/.test(row.acreage) ? row.acreage/10000 : 0;
   if (acreage>0 && acreage<=640) {
     await add('lot',{lot_type:acreage>0.25?'GreaterThanOneQuarterAcre':'LessThanOrEqualToOneQuarterAcre',lot_size_acre:acreage,
       lot_length_feet:null,lot_width_feet:null,lot_area_sqft:null,landscaping_features:null,view:null,fencing_type:null,fence_height:null,
-      fence_length:null,driveway_material:null,driveway_condition:null,lot_condition_issues:null});
+      fence_length:null,driveway_material:null,driveway_condition:null,lot_condition_issues:null},undefined,{lot_type:['acreage'],lot_size_acre:['acreage']});
     await link('property_has_lot','property','lot');
   }
   // The county wrote the file on 2025-08-14. A day in 1900 is a placeholder.
   const day = row.transferred.replace(/^(\d\d)\/(\d\d)\/(\d{4})$/,'$3-$1-$2');
   if (day>'1901' && day<='2025-08-14' && !Number.isNaN(Date.parse(day)) && new Date(day).toISOString().slice(0,10)===day) {
-    await add('sales_history',{ownership_transfer_date:day});
+    await add('sales_history',{ownership_transfer_date:day},undefined,{ownership_transfer_date:['transferred']});
     await link('property_has_sales_history','property','sales_history');
   }
   // The file has only the first line of the owner. The lines behind "&" can say that these people are trustees.
@@ -131,10 +142,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     mailing = address(row.owner_street,row.owner_city,row.owner_state,row.owner_zip);
     if (!mailing.street_number || !mailing.street_suffix_type || !mailing.city_name || !/^[A-Z]{2}$/.test(row.owner_state)) mailing = undefined; // not a street address
   }
-  if (mailing) await add('normalized_address',mailing,'normalized_address_mailing');
+  if (mailing) await add('normalized_address',mailing,'normalized_address_mailing',addressFrom('owner_street','owner_city','owner_zip','owner_state'));
   for (const [type,data,key] of [...(company?[['company',{name:company,sunbiz_document_number:null},'company']]:[]),
       ...people.map((person,i)=>['person',person,'person_'+(i+1)])]) {
-    await add(type,data,key);
+    await add(type,data,key,type==='company'?{name:['owner']}:{first_name:['owner'],last_name:['owner'],middle_name:['owner'],suffix_name:['owner']});
     await link(type+'_has_property',key,'property');
     if (mailing) await link(type+'_has_mailing_address',key,'normalized_address_mailing');
   }
@@ -159,6 +170,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
