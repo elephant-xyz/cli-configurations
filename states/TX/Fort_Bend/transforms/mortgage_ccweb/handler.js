@@ -107,7 +107,8 @@ function site(printed, state, zip, plus) {
     / [CD][IL]$/.test(name) || // CT, CIR or DR misread
     /\b(?:UNKNOWN|UNASSIGNED|NOT ASSIGNED|TBD|UNNAMED|REDACTED|PLACEHOLDER|PO BOX|NO ADDRESS|NONE|NULL|VACANT|UNAVAILABLE|UNDETERMINED|LOT|TRACT|PARCEL)\b/.test(name) ||
     /(?:^| )[NSEW]{1,2}$/.test(name) ||
-    (!suffix && parts.length > 3)
+    // "Sample Ridge King" was "Sample Ridge Xing" under the watermark, in most readings.
+    (!route && !suffix && parts.length > 1)
   )
     return null
   const town = CITIES.find((c) => fold(c) === fold(known[2]))

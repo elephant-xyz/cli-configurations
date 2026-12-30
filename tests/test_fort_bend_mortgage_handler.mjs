@@ -53,6 +53,11 @@ test('an ordinary deed gives every fact', async () => {
   assert.ok(files['loan > normalized_address'] && files['loan > deed'] && files['source_http_request > document'])
 })
 
+test('a street of several words needs a known ending, even when every reading agrees', async () => {
+  assert.equal(await place(at('100 SAMPLE RIDGE XING, Richmond, Texas 77469')), '100 SAMPLE RIDGE Xing RICHMOND 77469')
+  assert.equal(await place(at('100 SAMPLE RIDGE KING, Richmond, Texas 77469')), undefined)
+})
+
 test('each page is read at three sizes, and the saved deed stays as it is', async () => {
   const { sheets } = await run()
   assert.deepEqual(sheets.map((s) => /\[(.*)\]/.exec(s)[1].trim()), ['0 0 612.000 1008.000', '0 0 655 1079', '0 0 716 1179'])
