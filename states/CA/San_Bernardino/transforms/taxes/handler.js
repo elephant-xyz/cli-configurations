@@ -59,6 +59,19 @@ function address(number, direction, name, suffix, city, zip, vacant) {
   }
 }
 
+// The street qualifier is the unit of the address: "UNIT 120", "# 5", "STE 102", "U-9", "204". The unit of the legal
+// description numbers the condominium plan, so it counts only as a sign of a shared house number: a detached
+// condominium has its own. undefined: the unit is unclear.
+function unitOf(p) {
+  if ([p.f_STREET_FRA, p.f_UNIT, p.f_UNIT_NBR, p.f_APT].some(text)) return undefined
+  const qualifier = text(p.f_STREET_QUAL)?.toUpperCase()
+  if (!qualifier) return !text(p.p_LEGL_UNIT) || /^0536\s*\|\s*DET CONDO$/.test(text(p.p_USE_CODE)) ? null : undefined
+  const marked = /^(?:(?:UNIT|APT|STE|SUITE|SPACE|SP|NO\.?|U)(?=[ #\d-])[ -]*(?:# *)?|# *)([A-Z]?\d+[A-Z]?|\d+-\d+|\d+-[A-Z]|[A-Z]-?\d+|[A-Z])$/.exec(qualifier)
+  // A bare N, S, E or W can be a direction.
+  const unit = marked?.[1] ?? /^(?:\d{1,4}[A-Z]?|[A-Z]\d+|[A-DF-MO-RT-VX-Z])$/.exec(qualifier)?.[0]
+  return unit && !/^0+$/.test(unit) ? unit : undefined
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
@@ -90,12 +103,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     return reject('REPORT_CAPTURE_MISMATCH')
   // Street fractions, qualifiers and unit identifiers cannot be silently
-  // discarded. The legal unit may not be a postal unit.
-  if (
-    p.f_ADDR_TYPE !== 'ST' ||
-    p.f_STATE !== 'CA' ||
-    [p.f_STREET_FRA, p.f_STREET_QUAL, p.p_LEGL_UNIT, p.f_UNIT, p.f_UNIT_NBR, p.f_APT].some(text)
-  )
+  // discarded.
+  const unit = unitOf(p)
+  if (p.f_ADDR_TYPE !== 'ST' || p.f_STATE !== 'CA' || unit === undefined)
     return reject('UNSUPPORTED_SITUS_OR_UNIT')
   const rolls = Array.isArray(report.rollValueHistoryList)
     ? report.rollValueHistoryList.filter((row) => row?.rvh_ParcelNumber === apn)
@@ -112,7 +122,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       rolls.every((row) => text(row.rvh_ImprovementValue) === '0') &&
       !report.sfrCharacteristicsList?.length,
   )
-  if (!situs) return reject('MISSING_OR_AMBIGUOUS_SITUS')
+  if (!situs || (unit && !situs.street_number)) return reject('MISSING_OR_AMBIGUOUS_SITUS')
+  situs.unit_identifier = unit
   // Assessments only. Exclude supplement deltas and foreign parcels.
   // Detect conflicting years before writing any part of the group.
   function amount(value) {
