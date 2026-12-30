@@ -2119,6 +2119,14 @@ function riderTerms(loan, pages) {
   }
 }
 
+// The deed's own words for a revolving credit that it secures. A credit line that is only mentioned is not enough.
+// Such a deed has a limit and no principal, so its amounts stay empty. The limit is never written instead.
+export function isCreditLine(pages) {
+  return Object.values(textsOf(pages)).some((text) =>
+    /\bunder the (?:Credit )?Agreement\W{0,3} shall not exceed\b|\bhome equity line of credit (?:mortgage|agreement)\b|\bThe Credit Limit is\b|\(\W{0,3}Credit Limit\W{0,3}\)|\bup to a credit limit of\b|\bprincipal amount outstanding not to exceed\b/i
+      .test(text.replace(/\s+/g, ' ')))
+}
+
 export async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship, reject }) {
   if (input.address || input.parcel || input.source_http_request) return reject('EXTERNAL_PROPERTY_DATA')
   const captures = input.captures?.captures
@@ -2137,7 +2145,9 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
     .replace(/\s+/g, ' '))
   if (texts.some((t) => /\b(?:mortgage|promissory note|loan) modification agreement\b/i.test(t.slice(0, 1700))) ||
       !texts.some((t) => /\bmortgage\b/i.test(t) &&
-        /\b(?:property|premises|land) (?:located|situated) in (?:the )?(?:county of hillsborough|hillsborough county)\b/i.test(t)))
+        // Also "property (or the leasehold estate …) located in the County of", "land … situate in Hillsborough, Florida",
+        // and "The property is located HILLSBOROUGH at", where the form's own words surround the county.
+        /\b(?:property|premises|land)\b[^.;:]{0,110}\b(?:located|situated?) (?:in )?(?:the )?(?:county )?(?:\([^)]{0,45}\) )?(?:of )?hillsborough\b/i.test(t)))
     return reject('UNSUPPORTED_MORTGAGE_OR_MISSING_COLLATERAL')
   const { fields, checks } = record(pages, recordDate)
   const property = propertyEvidence(pages, item)
@@ -2146,14 +2156,16 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   const rec = { ...fields, instrumentNumber: String(item.Instrument), recordDate, property_address: written }
   rec.trustee_name ??= printedTrustee(pages)
   supportedParties(rec, item)
-  if (checks.amount_words === 'fail' || item.DocType.startsWith('(MTGREV)') ||
+  const creditLine = isCreditLine(pages)
+  if (creditLine) rec.loan_amount = rec.note_amount = null
+  else if (checks.amount_words === 'fail' || item.DocType.startsWith('(MTGREV)') ||
       texts.some((t) => /\b(?:maximum principal|credit limit|line of credit|maximum credit)\b/i.test(t)) ||
       !texts.some((text) =>
         /(?:promissory note|note amount|principal (?:amount|sum)|note evidences)/i.test(text)))
     return reject('UNVERIFIED_PRINCIPAL')
-  if (!(rec.loan_amount > 0)) return reject('MISSING_OR_CONFLICTING_PRINCIPAL')
+  if (!creditLine && !(rec.loan_amount > 0)) return reject('MISSING_OR_CONFLICTING_PRINCIPAL')
 
-  for (const text of texts) {
+  for (const text of creditLine ? [] : texts) {
     const amounts = principalAmounts(unstamped(deaccent(text)))
     if (amounts.size > 1 || (amounts.size === 1 && !amounts.has(rec.loan_amount)))
       return reject('CONFLICTING_PRINCIPAL')
@@ -2221,10 +2233,21 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
 export function collateralAddresses(text) {
   // A Florida ZIP in an explicit situs clause can disambiguate the watermark's EL for FL.
   const flat = text.replace(/\s+/g, ' ').replace(/\bEL(?=[\s,]+3[234]\d{3}\b)/g, 'FL')
+    // The page ends between the street and the city: "100 SAMPLE CT (Street) © … Instrument #: 2026000001, Pg 2 of 6 TAMPA".
+    .replace(/\(Street\)(?:(?!Property Address|\bFlorida\b).){0,190}?Instrument ?#: \d+, Pg \d+ of \d+/gi, ', ')
+    // A ZIP code printed with wide letters.
+    .replace(/(?<=\bFlorida )(\d) (\d) (\d) (\d) (\d)(?: - (\d) (\d) (\d) (\d))?(?= \()/gi, (...d) =>
+      d.slice(1, 6).join('') + (d[6] ? '-' + d.slice(6, 10).join('') : ''))
+    // The watermark's letters, and the labels under the blanks, also misread.
+    .replace(/\b(?:UNC(?:E|I|ERT|ERTII?|ERTIFIEL?)?|TIFIEL|FIEL)\b|(?<=, )UN(?= [A-Z])/g, ' ')
+    // "SAMPLE.DR" is two words.
+    .replace(/(?<=\d [A-Z]{3,})\.(?=[A-Z]{2,}\b)/g, ' ')
+    .replace(/[[(](?:s\w{4,5}|ci\w{2}|county|address)[\])]/gi, ' , ')
+    .replace(/\s+/g, ' ')
   const found = []
   const premises = [...text.matchAll(/^\W*Premises:\s*(\d[^\n]{8,150}?\bFL(?:ORIDA)?[\s,]+3[234]\d{3}(?:-\d{4})?)\s*$/gim)]
   for (const [, line] of premises) found.push({ written: line, line })
-  const lead = /\b(?:which (?:currently )?has the (?:property )?address of|property address\s*[:#]|(?:real )?property (?:or its address )?is commonly known as|commonly known as:?|address is|premises located at:?|street address\s*:)\s*,?\s*/gi
+  const lead = /\b(?:which (?:currently )?has the (?:property |street )?address of|property is located HILLSBOROUGH at|described property located in the County of HILLSBOROUGH(?: COUNTY)?, State of Florida: Address:|property address\s*[:#]|(?:real )?property (?:or its address )?is commonly known as|commonly known as:?|address is|premises located at:?|street address\s*:)\s*,?\s*/gi
   for (const m of flat.matchAll(lead)) {
     const before = flat.slice(Math.max(0, m.index - 1000), m.index)
     const rest = flat.slice(m.index + m[0].length, m.index + m[0].length + 210)
@@ -2232,7 +2255,9 @@ export function collateralAddresses(text) {
     if (/^street/i.test(m[0]) && (!propertyContext ||
         !/\b(?:parcel (?:id|number)|APN|legal description)\b/i.test(before.slice(-180)))) continue
     if (/^which/i.test(m[0]) && !propertyContext && !/\bProperty Address\b/i.test(rest)) continue
-    if (/\b(?:borrower|mortgagor|lender|servicer|mers|mailing|return to|prepared by|bank|LLC|Inc)\b[^;:]{0,55}$/i.test(before))
+    // "Mortgagor's right, title and interest in the following described property" names the collateral itself.
+    if (!/^(?:described property|property is) located/i.test(m[0]) &&
+        /\b(?:borrower|mortgagor|lender|servicer|mers|mailing|return to|prepared by|bank|LLC|Inc)\b[^;:]{0,55}$/i.test(before))
       continue
     const value = /^(\d[^;]{3,150}?[\s,](?:FLORIDA|FL)[\s,]*(?:\[State\]\s*)?\d{5}(?:-?\d{4})?)\b/i.exec(rest)
     if (!value) continue
