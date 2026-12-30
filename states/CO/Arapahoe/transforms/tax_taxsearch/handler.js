@@ -151,7 +151,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       monthly_tax_amount: null,
       period_start_date: null,
       period_end_date: null,
-      yearly_tax_amount: amount(field('OrigTaxAmt')),
+      // Some bills leave the assessed tax blank. It is unknown then, not zero.
+      ...(field('OrigTaxAmt') ? { yearly_tax_amount: amount(field('OrigTaxAmt')) } : {}),
       millage_rate: Number(
         (1000 * amount(field(key === 'bill' ? 'Milllevy' : 'TaxRate'))).toFixed(6),
       ),
@@ -162,7 +163,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (
         first &&
         second &&
-        Math.abs(amount(first) + amount(second) - tax.yearly_tax_amount) > 0.001
+        // Colorado takes a tax of up to $25 in one payment, so both installments are zero.
+        !(amount(first) + amount(second) === 0 && tax.yearly_tax_amount <= 25) &&
+        !(Math.abs(amount(first) + amount(second) - tax.yearly_tax_amount) <= 0.001)
       )
         throw Error('Assessed tax installments disagree');
       tax.property_taxable_value_amount = amount(field('TaxableValue'));
