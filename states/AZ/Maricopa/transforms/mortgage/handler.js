@@ -2111,8 +2111,9 @@ export function collateral(pages) {
     const invalid = new Set()
     for (const engine of engineOrder(page)) {
       const text = unstamped(page[engine])
-      // Some deeds are printed with wide letters, and the watermark hides the last one: "Mar i cop".
-      const flat = text.replace(/\s+/g, ' ').replace(/\bMar i cop ?a?(?=[ ,.]|Unof)/gi, 'Maricopa ')
+      // Some deeds are printed with gaps, "Mari copa", and the watermark can hide the last letter: "Mar i cop".
+      const flat = text.replace(/\s+/g, ' ').replace(/\bM ?a ?r ?i ?c ?o ?p ?a\b/gi, (name) => (name.includes(' ') ? 'Maricopa' : name))
+        .replace(/\bMar i cop ?a?(?=[ ,.]|Unof)/gi, 'Maricopa ')
       const legal =
         /\b(?:legal description|described (?:real )?property|property (?:is )?(?:situated|located)|land referred to herein|further described as)\b/i.test(
           flat,
@@ -2204,7 +2205,7 @@ export function collateral(pages) {
         // OCR reads the street endings "Pl" as "PI" and "Ln" as "In".
         const raw = read.replace(/(?<=\w) P[I1](?=[ ,]|$)/, ' Pl').replace(/(?<=\w) (?:In(?=[ ,]|$)|IN(?=,))/, ' Ln')
           // Marks beside the city's blank, and an unreadable end of the ZIP code: "85000-12ł".
-          .replace(/[\s,]+-[\s,]*(?=(?:Arizona|AZ)\b)/i, ', ').replace(/(\b\d{5})-(?!\d{4}$)\S*$/, '$1')
+          .replace(/[\s,]+[-–—•][\s,]*(?=(?:Arizona|AZ)\b)/i, ', ').replace(/(\b\d{5})-(?!\d{4}$)\S*$/, '$1')
         const result = normalizeAddress(raw.replace(ADDRESS_LABEL, ', '), 'AZ', 'maricopa')
         // The deed's text without the line of the blank.
         const written = raw.replace(ADDRESS_LABEL, ' ').replace(/[\s,]*_[\s,_]*/g, ', ').replace(/\s+/g, ' ').trim()
