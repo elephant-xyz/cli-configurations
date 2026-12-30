@@ -159,7 +159,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     transfers.set(r.RECEPTIONNO, { ...r, origin: 'sales', sources: ['sales'] });
   }
   // Sales2 includes pre-map history and no-consideration deeds. Join by
-  // reception, not date. Ignore subdivision plats and placeholder sale dates.
+  // reception, not date. Ignore placeholder sale dates and papers that are no
+  // deed: plats, affidavits, death certificates, and unpriced papers with the
+  // same name on both sides, such as a survey. Title can pass by a death, but
+  // that is not published as a transfer.
+  // The county explains no code. Its rows show that N marks a deed without a
+  // fee and that E does not change the kind of deed. A code can have both.
+  const deed = /^(?:SWD|WD|SPWD|QC|QCD|BSD|PRD|PTD|TRU|D)N?E?$/;
+  const isNoDeed = (r) =>
+    r.deedtype === 'PLT' ||
+    (!r.salep &&
+      (/^(?:AFFD|DTHC)N?E?$/.test(r.deedtype) ||
+        (!deed.test(r.deedtype) && clean(r.grantor) && clean(r.grantor) === clean(r.grantee))));
   const seen = new Set();
   for (const r of ledger) {
     if (
@@ -171,11 +182,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       throw Error('Conflicting account ledger');
     if (
       transfers.has(r.recptno) &&
-      (r.deedtype === 'PLT' || !Number.isFinite(r.saledt) || day(r.saledt) === '1900-01-01')
+      (isNoDeed(r) || !Number.isFinite(r.saledt) || day(r.saledt) === '1900-01-01')
     )
       throw Error('Conflicting sale date');
     seen.add(r.recptno);
-    if (r.deedtype === 'PLT') continue;
+    if (isNoDeed(r)) continue;
     if (!Number.isFinite(r.saledt) || day(r.saledt) === '1900-01-01') {
       if (r.salep || r.grantor || r.grantee) throw Error('Missing transfer date');
       continue;
@@ -190,8 +201,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         throw Error('Sales sources disagree');
       point.sources.push('ledger');
     } else {
-      if (!/^(?:SWD|WD|QC|QCD|BSD|PRD)[EN]?$/.test(r.deedtype))
-        throw Error('Unrecognized ledger instrument');
+      if (!deed.test(r.deedtype)) throw Error('Unrecognized ledger instrument');
       transfers.set(r.recptno, {
         RECEPTIONNO: r.recptno,
         SALEDATE: r.saledt,
