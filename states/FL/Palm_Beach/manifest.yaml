@@ -1,0 +1,26 @@
+version: 1
+sources:
+  pbcpao:
+    mode: direct
+    host: pbcpao.gov
+datasets:
+  pbcpao:
+    sources:
+    - pbcpao
+transforms:
+  county_pbcpao:
+    dataset: pbcpao
+  sales_history_pbcpao:
+    dataset: pbcpao
+  tax_pbcpao:
+    dataset: pbcpao
+publications:
+  County:
+  - county_pbcpao
+  Sales History:
+  - sales_history_pbcpao
+  Tax:
+  - tax_pbcpao
+publication_identities:
+  County: [parcel_identifier]
+  Tax: [parcel_identifier]
