@@ -70,7 +70,8 @@ function normalize(raw, separateUnit) {
     ) ||
     words.some((word) => dir.test(word)) ||
     (!suffix && words.length === 1 && Object.hasOwn(suffixes, street)) ||
-    words.slice(1).some((word) => Object.hasOwn(suffixes, word))
+    // STARR PASS BL and TANQUE VERDE LOOP RD print their own suffix after the name.
+    words.slice(1).some((word) => Object.hasOwn(suffixes, word) && !(suffix && /^(?:PASS|LOOP|WAY)$/.test(word)))
   )
     return null
   return {
