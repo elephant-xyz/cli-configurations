@@ -68,7 +68,7 @@ test('reads a unit without a mark after the street type', async () => {
 
 test('reads a last N, S, E or W as a unit, but as a direction on the streets that have one', async () => {
   for (const letter of ['N', 'S', 'E', 'W']) assert.deepEqual(await address('100 W SAMPLE AVE ' + letter), ['W', 'SAMPLE', 'Ave', null, letter])
-  for (const [street, name, type] of [['MONTANE DR', 'MONTANE', 'Dr'], ['48TH AVE', '48TH', 'Ave'], ['I-70 FRONTAGE RD', 'I-70 FRONTAGE', 'Rd'], ['KINGS VALLEY', 'KINGS VALLEY', null]]) {
+  for (const [street, name, type] of [['MONTANE DR', 'MONTANE', 'Dr'], ['48TH AVE', '48TH', 'Ave'], ['I-70 FRONTAGE RD', 'I-70 FRONTAGE', 'Rd'], ['KINGS VALLEY', 'KINGS VALLEY', null], ['POMONA DR', 'POMONA', 'Dr'], ['PROMENADE DR', 'PROMENADE', 'Dr'], ['SIDNEY RD', 'SIDNEY', 'Rd'], ['CONIFER TOWN CENTER DR', 'CONIFER TOWN CENTER', 'Dr'], ['HAMPDEN AVE FRONTAGE RD', 'HAMPDEN AVE FRONTAGE', 'Rd']]) {
     assert.deepEqual(await address(`100 ${street} E`), [null, name, type, 'E', null])
     assert.deepEqual(await address(`100 ${street} E 5`), [null, name, type, 'E', '5'])
   }
@@ -80,14 +80,41 @@ test('reads numbered roads and names that hold a street type', async () => {
     assert.deepEqual(await address('100 ' + road), [null, road, null, null, null])
     assert.deepEqual(await address(`100 ${road} 5`), [null, road, null, null, '5'])
   }
-  assert.deepEqual(await address('100 US HWY 1 FRONTAGE RD'), [null, 'US HWY 1 FRONTAGE', 'Rd', null, null])
+  for (const kind of ['FRONTAGE', 'ACCESS']) assert.deepEqual(await address(`100 US HWY 1 ${kind} RD`), [null, 'US HWY 1 ' + kind, 'Rd', null, null])
+  assert.deepEqual(await address('100 AVENUE B'), [null, 'AVENUE B', null, null, null])
+  assert.deepEqual(await address('100 FS ROAD 5'), [null, 'FS ROAD 5', null, null, null])
+  assert.deepEqual(await address('100 1ST AVE DR'), [null, '1ST AVE', 'Dr', null, null])
+  assert.deepEqual(await address('100 SAMPLE 5'), [null, 'SAMPLE', null, null, '5'])
+  assert.deepEqual(await address('100 SAMPLE PASS E'), [null, 'SAMPLE', 'Pass', null, 'E'])
   assert.deepEqual(await address('100 PARK SAMPLE RD'), [null, 'PARK SAMPLE', 'Rd', null, null])
   assert.deepEqual(await address('100 SAMPLE PROMENADE 203'), [null, 'SAMPLE PROMENADE', null, null, '203'])
   assert.deepEqual(await address('100 W 1ST'), ['W', '1ST', null, null, null])
 })
 
+// The mailing address of an owner can be in any state. An unclear one is left out.
+async function mailing(street) {
+  const { captures } = await download('propertysearch', '100 SAMPLE ST')
+  Object.assign(captures.card.body.propertyDetails, { mailPropertyAddress: street, mailPropertyCityStateZip: 'EXAMPLETON, TX 70000', ownerList: [{ displayName: 'SAMPLE HOLDINGS LLC' }] })
+  const { files } = await runHandler('CO/Jefferson/transforms/county_propertysearch', captures, { captures: { request_identifier: id } })
+  assert.ok(files.company_0)
+  const a = files.normalized_address_mail
+  return a && [a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier]
+}
+
+test('reads mailing addresses of other places without the rules of this county', async () => {
+  assert.deepEqual(await mailing('100 SAMPLE ST 202'), [null, 'SAMPLE', 'St', null, '202'])
+  // Elsewhere a last W is a direction, as before.
+  assert.deepEqual(await mailing('100 SAMPLE ST W'), [null, 'SAMPLE', 'St', 'W', null])
+  assert.deepEqual(await mailing('100 W LOOP S'), ['W', 'LOOP', null, 'S', null])
+  assert.deepEqual(await mailing('100 PARK'), [null, 'PARK', null, null, null])
+  assert.deepEqual(await mailing('100 STATE RD 7'), [null, 'STATE RD 7', null, null, null])
+  assert.deepEqual(await mailing('100 SAMPLE PROMENADE 203'), [null, 'SAMPLE PROMENADE 203', null, null, null])
+  for (const road of ['COUNTY RD F', 'OLD HWY 81', 'RANCH RD 620', 'CO RD 126', 'FOREST RD 12', 'INTERSTATE HWY 35', 'OLD US HWY 40', 'SAMPLE HWY 5', 'SAMPLE ST OAK AVE', 'SAMPLE AVE TRAILER PARK'])
+    assert.equal(await mailing('100 ' + road), undefined, road)
+})
+
 test('refuses what does not name one place', async () => {
-  for (const street of ['100 SAMPLE ST 1/2', '100 SAMPLE ST NORTH', '100 SAMPLE ST B 5', '100 SAMPLE E ST', '100 AVE D', '100 SAMPLE ST REAR'])
+  for (const street of ['100 SAMPLE ST 1/2', '100 SAMPLE ST NORTH', '100 SAMPLE ST B 5', '100 SAMPLE E ST', '100 AVE D', '100 SAMPLE ST REAR', '100 SAMPLE ST OAK AVE', '100 SAMPLE ST OAK PARK 5', '100 SAMPLE ST STE-200', '100 OLD HWY 81'])
     assert.equal(await refusal(street), 'Ambiguous street or unit', street)
   assert.notEqual(await refusal('VACANT LAND'), null)
 })
