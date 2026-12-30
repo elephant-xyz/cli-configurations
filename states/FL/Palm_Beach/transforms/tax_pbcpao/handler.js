@@ -226,10 +226,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const b = amount(v.ImprovementValue),
       land = amount(v.LandValue),
       total = amount(v.TotalMarketValue)
-    const unallocated = b === 0 && land === 0 && total > 0
+    // In others, a year's components do not add up to its total: only the total is kept.
+    const unallocated =
+      (b === 0 && land === 0 && total > 0) ||
+      (b !== null && land !== null && total !== null && Math.abs(b + land - total) > 1)
     if (unallocated) tax.property_building_amount = null
-    else if (b !== null && land !== null && total !== null && Math.abs(b + land - total) > 1)
-      throw Error('Conflicting appraisal components')
     const assessed = amount(a.AssessedValue),
       exemption = amount(a.ExemptionAmount),
       taxable = amount(a.TaxableValue)

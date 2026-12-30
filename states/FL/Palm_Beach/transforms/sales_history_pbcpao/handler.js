@@ -219,7 +219,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const table = html.split('id="salesTable"')[1]?.split('</table>')[0] || ''
   const printed = [...table.matchAll(/<tr>\s*<td>([\s\S]*?)<\/tr>/g)]
   if (sales.length && printed.length !== sales.length) throw invalidSourceRecord;
-  const instruments = new Set()
+  const instruments = new Map()
   for (const [i, row] of sales.entries()) {
     // The county sometimes lists the same transfer twice, line by line identical.
     if (i && JSON.stringify(row) === JSON.stringify(sales[i - 1])) continue
@@ -239,8 +239,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       throw invalidSourceRecord;
     if (clean(row.Book) && clean(row.Page)) {
       const key = clean(row.Book) + ' / ' + clean(row.Page)
-      if (fields[2] !== key || instruments.has(key)) throw Error('Conflicting transfer book/page')
-      instruments.add(key)
+      if (fields[2] !== key) throw invalidSourceRecord;
+      const first = instruments.get(key)
+      if (first) {
+        // One deed can have a line per buyer, or a second line without its type or dated the first of its month.
+        if (
+          price !== first.price ||
+          (date !== first.date && date !== first.date.slice(0, 8) + '01') ||
+          (clean(row.SaleType) && clean(row.SaleType) !== first.type)
+        )
+          throw invalidSourceRecord;
+        continue
+      }
+      instruments.set(key, { name, date, price, type: clean(row.SaleType) })
     }
     await emit(name, { ownership_transfer_date: date, purchase_price_amount: price ?? undefined })
     // Both direct relationships are singular in Sales History. Every row links to its source.
