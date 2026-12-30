@@ -117,7 +117,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     route_number: null,
   });
   await link('property_improvement_has_address', item, 'normalized_address');
-  if (row.Parcel_) {
+  // M0000001 is the account of a mobile home, not a parcel.
+  if (row.Parcel_ && !/^M\d{7}$/.test(row.Parcel_)) {
     if (typeof row.Parcel_ !== 'string' || !/^(?!0{13})[A-Z0-9]{13}$/.test(row.Parcel_))
       throw Error('Invalid permit parcel');
     await entity('parcel', { parcel_identifier: row.Parcel_ });
@@ -138,12 +139,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_property_improvement', 'property', item);
   }
   if (row.LinkToAccela) {
+    // The link holds a number of the permit site, which often differs from the permit number. The
+    // site cannot be checked, so only a link with the same number is published.
     const expected =
       'https://aca-prod.accela.com/ADAMSCO/Cap/CapDetail.aspx?Module=Building&TabName=Building&capID1=' +
       id.slice(3, 5) +
       'BDP&capID2=00000&capID3=' +
       id.slice(6).padStart(5, '0');
-    if (row.LinkToAccela !== expected) throw Error('Unverified permit detail reference');
+    if (row.LinkToAccela !== expected) return;
     await entity('file', {
       document_type: 'BuildingPermit',
       name: 'Adams County building permit ' + id,
