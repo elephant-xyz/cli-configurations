@@ -34,6 +34,7 @@ function propertyCard($) {
   return { id, situs, street: lines[0].toUpperCase() };
 }
 // The newest roll values the buildings at exactly $0, no other year has a value and the card describes no building.
+// A small correction below zero in an older year, "($7)", is no building either.
 function isBareLand($) {
   const grid = $('table.BenefitsGrid').filter(
     (_, el) => $(el).find('th').first().text().trim() === 'Tax Year Values',
@@ -50,26 +51,78 @@ function isBareLand($) {
     .map((row) => $(row).find('td.ValueCell').text().trim());
   return (
     grid.length === 1 &&
-    column >= 0 &&
     grid.find('th.ValueColumnHeader').length === grid.find('td.DataCell').length &&
-    values.length === grid.find('tr.MetaRow').length &&
-    values[0] === '$0' &&
-    values.every((value) => !value || value === '$0') &&
+    (column < 0
+      ? isAllLandValue($, grid)
+      : values.length === grid.find('tr.MetaRow').length &&
+        values[0] === '$0' &&
+        values.every((value) => /^(?:\$0|\(\$\d+\))?$/.test(value))) &&
     !$('td.HeaderColumn').length &&
     !/condo|(?:mobile|manufactured)\s+home/i.test($('#PropertyUse').text())
+  );
+}
+// A new parcel has one year, without a building column. Its land is worth exactly the whole market value.
+function isAllLandValue($, grid) {
+  const names = grid
+    .find('th.ValueColumnHeader')
+    .toArray()
+    .map((th) => $(th).text().trim());
+  const market = grid.find('td.DataCell').eq(names.indexOf('Market Value')).find('td.ValueCell');
+  const land = $('#LandGrid tr.DataRow, #LandGrid tr.alt')
+    .toArray()
+    .map((row) => money($(row).children('td').eq(4).text()));
+  return (
+    names.join('|') === 'Market Value|Assessed Value' &&
+    grid.find('tr.MetaRow').length === 1 &&
+    market.length === 1 &&
+    $('#LandGrid tr.HeaderRow').first().children().eq(4).text().trim() === 'Land Value' &&
+    land.length > 0 &&
+    !land.includes(null) &&
+    land.reduce((a, b) => a + b, 0) === money(market.text())
   );
 }
 function address(line, city, zip = null, plus = null, $ = null) {
   const parts = line.trim().toUpperCase().split(/\s+/);
   const num = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null;
   const unit = parts.findIndex((s) => /^(?:#|APT$|UNIT$|STE$|SUITE$)/.test(s));
-  const unitId =
+  let unitId =
     unit < 0
       ? null
       : parts
           .splice(unit)
           .join(' ')
           .replace(/^(?:#|UNIT|APT|STE|SUITE)\s*/, '') || null;
+  // Unusual unit forms count only if the legal description names the same unit.
+  const units = [
+    ...($ ? $('#PropertyDescription').text() : '')
+      .toUpperCase()
+      .replace(/\s+/g, ' ')
+      .matchAll(/\bUNIT ([A-Z0-9][A-Z0-9./-]*(?: [NS](?= ?$))?)/g),
+  ].map((found) => found[1]);
+  const plainUnit = /^[A-Z0-9][A-Z0-9.-]*$/;
+  let legalUnit = false;
+  if (num && unitId && !plainUnit.test(unitId)) {
+    // "2020 N", "100/102", "C-9 A/K/A UNIT 104", "D/STE 205"
+    const named = unitId
+      .split(/ ?A\/K\/A ?|\/(?=STE )/)
+      .map((s) => s.replace(/^(?:#|UNIT|APT|STE|SUITE)\s*/, ''))
+      .filter((s) => units.includes(s));
+    legalUnit = named.length === 1;
+    if (legalUnit) unitId = named[0];
+  } else if (
+    num &&
+    unit < 0 &&
+    /^\d+$/.test(parts[parts.length - 1]) &&
+    units.includes(parts[parts.length - 1]) &&
+    /\b(?:condo|condominium)\b/i.test($('#PropertyUse').text())
+  ) {
+    // "100 Oak Rd Hngr 77", "100 Oak Rd 205"
+    const before = parts[parts.length - 2];
+    if (before === 'HNGR' || /^(?:AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|RD|ST|TER|TRL|WAY)$/.test(before)) {
+      unitId = parts.pop();
+      if (before === 'HNGR') parts.pop();
+    }
+  }
   const dir = /^(N|S|E|W|NE|NW|SE|SW)$/;
   const pre = dir.test(parts[0]) ? parts.shift() : null;
   const post = dir.test(parts[parts.length - 1]) ? parts.pop() : null;
@@ -97,7 +150,7 @@ function address(line, city, zip = null, plus = null, $ = null) {
     !city ||
     !/[A-Z]/.test(parts.join(' ')) ||
     /^(?:UNKNOWN|UNASSIGNED|TBD|NONE|N\/A|NO ADDRESS)$/.test(parts.join(' ')) ||
-    (unit >= 0 && !/^[A-Z0-9][A-Z0-9.-]*$/.test(unitId || ''))
+    (unit >= 0 && !legalUnit && !plainUnit.test(unitId || ''))
   )
     return { reason: 'INVALID_STREET_OR_UNIT' };
   return {
