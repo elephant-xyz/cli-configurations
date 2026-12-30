@@ -130,3 +130,10 @@ test('names of borrowers and sentences about the trustee are left out', async ()
   assert.equal(loan.borrower_count, null)
   assert.ok(!JSON.stringify(loan).includes('Person'))
 })
+
+test('reads the address of the bank form with its captions, also with "Texas" in Cyrillic letters', async () => {
+  const bank = (state, county = 'Fort Bend') => `grant and convey to the Trustee the Property located at: 100 SAMPLE CT (Street), Sugar Land (Municipality), ${county} (County) ${state} (State) 77479 (Zip) (the "Property") and further described as: LOT 1`
+  assert.equal(await place(bank('Texas')), '100 SAMPLE Ct SUGAR LAND 77479')
+  assert.equal(await place(bank('\u0422\u0435\u0445\u0430'), bank('\u0422\u0435\u0430', 'Fort. Bend')), '100 SAMPLE Ct SUGAR LAND 77479')
+  assert.equal(await place(bank('Texas', 'Sample')), undefined)
+})

@@ -1,4 +1,6 @@
 // This public detail service uses the real property Quick Ref ID.
+// It closes every night at about 2:00 Central time, for up to an hour, and then answers every address with a redirect.
+export const config = { timeoutMs: 270000 }
 const tidy = s => s.replace(/\s+/g, ' ').trim()
 
 async function acquireParcel({ input, params, tools }) {
@@ -6,7 +8,12 @@ async function acquireParcel({ input, params, tools }) {
       !/^R\d+$/.test(input.parcel_id) || Object.keys(params || {}).length)
     throw Error('Expected only parcel_id as a Fort Bend real property Quick Ref ID')
   const url = 'https://esearch.fbcad.org/Property-Detail/PropertyQuickRefID/' + input.parcel_id
-  const response = await tools.http.get(url)
+  let response = await tools.http.get(url)
+  // Waiting here keeps the closure from failing the whole list, one record after the other.
+  for (let n = 0; n < 3 && response.status === 302; n++) {
+    await new Promise((resolve) => setTimeout(resolve, 75000))
+    response = await tools.http.get(url)
+  }
   if (response.status !== 200) throw Error('Fort Bend CAD HTTP ' + response.status)
   const html = response.text()
   const $ = tools.cheerio.load(html)
