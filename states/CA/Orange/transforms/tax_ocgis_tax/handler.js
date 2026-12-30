@@ -1,7 +1,33 @@
 const layer = 'https://www.ocgis.com/arcpub/rest/services/Treasurer_Tax_Collector/TTC/MapServer/0'
+// Many streets have no type (VIA SAMPLE) and many units no mark (SAMPLE ST 5).
+function ending(parts, post, unit) {
+  const types = {
+    STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', DRIVE: 'Dr', COURT: 'Ct', PLACE: 'Pl', LANE: 'Ln',
+    CIRCLE: 'Cir', BOULEVARD: 'Blvd', BND: 'Bnd', RDG: 'Rdg', IS: 'Is',
+  }
+  const at = parts.findLastIndex((p, i) => i > 0 && (types[p] || suffixOf(p)))
+  if (at > 0) {
+    const suffix = types[parts[at]] ?? suffixOf(parts[at])
+    const rest = parts.splice(at).slice(1).join(' ')
+    if (!rest) return { suffix, post, unit }
+    if (!post && !unit && /^(?:NORTH|SOUTH|EAST|WEST)$/.test(rest))
+      return { suffix, post: rest[0], unit }
+    if (!post && !unit && /^(?!9\d{4}$)(?:[A-Z]|(?:[A-Z]-?|[A-DF-MO-RT-VX-Z] )?\d{1,5}[A-Z]?)$/.test(rest))
+      return { suffix, post, unit: rest }
+  } else if (
+    parts.every((p) => /^[A-Z][A-Z'-]*[A-Z]$/.test(p) && /[AEIOUY]/.test(p)) &&
+    !(parts.length === 1 && (suffixOf(parts[0]) || /^(?:VIA|CALLE|AVENIDA|CAMINO|PASEO)$/.test(parts[0])))
+  )
+    return { suffix: null, post, unit }
+  throw Error('Unrecognized street suffix or unmarked unit')
+}
+const suffixOf = (word) =>
+  'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row Walk Park'
+    .split(' ')
+    .find((v) => v.toUpperCase() === word)
 function street(raw, city, zip = null) {
   const line = raw.trim().toUpperCase().replace(/\s+/g, ' ')
-  const match = /^([1-9]\d*) ([A-Z0-9' -]+?)(?: (?:APT |UNIT |STE |# ?)([A-Z0-9-]+))?$/.exec(line)
+  const match = /^([1-9]\d*(?: 1\/2)?) ([A-Z0-9' -]+?)(?: (?:APT |UNIT |STE |# ?)([A-Z0-9-]+))?$/.exec(line)
   if (
     !match ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|SITUS|ADDRESS|PENDING|UNNAMED|UNDETERMINED|NOT ASSIGNED|NO STREET|NO NAME|NA|PO BOX|MULTIPLE|VARIOUS|TEST)\b/.test(
@@ -14,13 +40,11 @@ function street(raw, city, zip = null) {
   const parts = match[2].split(' ')
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
-  const post = parts.length > 2 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
-  const suffix =
-    'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row Walk Park'
-      .split(' ')
-      .find((v) => v.toUpperCase() === parts[parts.length - 1])
+  let post = parts.length > 2 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
+  let suffix = suffixOf(parts[parts.length - 1])
+  let unit = match[3] ?? null
   if (suffix && parts.length > 1) parts.pop()
-  else throw Error('Unrecognized street suffix or unmarked unit')
+  else ({ suffix, post, unit } = ending(parts, post, unit))
   if (parts.some((p) => direction.test(p) || !/[A-Z]/.test(p)))
     throw Error('Ambiguous street or unit')
   return {
@@ -35,14 +59,16 @@ function street(raw, city, zip = null) {
     street_suffix_type: suffix,
     postal_code: zip,
     plus_four_postal_code: null,
-    unit_identifier: match[3] ?? null,
+    unit_identifier: unit,
     route_number: null,
   }
 }
 // The situs includes the city but has no postal code. Require a literal city
 // after the street, including for multi-word cities and unincorporated places.
+// The county joins both with a space: a value that ends with it has no city.
 function situs(value) {
   const text = value?.trim().toUpperCase().replace(/\s+/g, ' ')
+  if (/\S $/.test(value)) return street(text, null)
   const city =
     / (ALISO VIEJO|ANAHEIM|BREA|BUENA PARK|COSTA MESA|CYPRESS|DANA POINT|FOUNTAIN VALLEY|FULLERTON|GARDEN GROVE|HUNTINGTON BEACH|IRVINE|LA HABRA|LA PALMA|LAGUNA BEACH|LAGUNA HILLS|LAGUNA NIGUEL|LAGUNA WOODS|LAKE FOREST|LOS ALAMITOS|MISSION VIEJO|NEWPORT BEACH|ORANGE|PLACENTIA|RANCHO SANTA MARGARITA|SAN CLEMENTE|SAN JUAN CAPISTRANO|SANTA ANA|SEAL BEACH|STANTON|TUSTIN|VILLA PARK|WESTMINSTER|YORBA LINDA|ROSSMOOR|LADERA RANCH|MIDWAY CITY|TRABUCO CANYON|SILVERADO|NORTH TUSTIN|COTO DE CAZA|RANCHO MISSION VIEJO|NEWPORT COAST|CORONA DEL MAR|CAPISTRANO BEACH|SUNSET BEACH|FOOTHILL RANCH|PORTOLA HILLS|EAST IRVINE|EL TORO|SANTA ANA HEIGHTS)$/.exec(
       text,

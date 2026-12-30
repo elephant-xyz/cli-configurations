@@ -20,28 +20,31 @@ function identity(a) {
     issued: date(a.permitissued),
   }
 }
+// An expired or closed permit does not say what became of the work.
+const statuses = {
+  Finaled: 'Completed', Issued: 'Permitted', Void: 'Cancelled', Withdrawn: 'Cancelled',
+  'On Hold': 'OnHold', Expired: null, 'Case Closed': null,
+}
 function detail(data) {
   if (data.error || data.exceededTransferLimit || data.features?.length !== 1)
     throw Error('Expected a single permit')
   const a = data.features[0].attributes
   const key = identity(a)
-  const m = /^(.+) (ANAHEIM), CA (92\d{3})(?:-(\d{4}))?$/.exec(
+  const m = /^(.+) (ANAHEIM), CA(?: (92\d{3})(?:-(\d{4}))?)?$/.exec(
     a.address?.trim().toUpperCase().replace(/\s+/g, ' '),
   )
-  if (!m) throw Error('Missing or ambiguous permit site')
+  // Six digits or more are a number range that lost its dash (10001010).
+  if (!m || /^\d{6}/.test(m[1])) throw Error('Missing or ambiguous permit site')
   const address = street(m[1], m[2], m[3])
   address.plus_four_postal_code = m[4] ?? null
   if (typeof a.parcel !== 'string' || !/^\d{8}$/.test(a.parcel) || /^0+$/.test(a.parcel))
     throw Error('Missing or ambiguous permit parcel')
-  const applied = a.applicationreceived == null ? null : date(a.applicationreceived)
-  const final = a.permitfinalized == null ? null : date(a.permitfinalized)
-  if (
-    (applied && applied > key.issued) ||
-    (final && final < key.issued) ||
-    !['Issued', 'Finaled'].includes(a.casestatus) ||
-    (a.casestatus === 'Finaled') !== Boolean(final)
-  )
-    throw Error('Unconfirmed issuance or inconsistent permit dates')
+  if (!Object.hasOwn(statuses, a.casestatus)) throw Error('Unconfirmed issuance')
+  let applied = a.applicationreceived == null ? null : date(a.applicationreceived)
+  let final = a.permitfinalized == null ? null : date(a.permitfinalized)
+  // The city leaves out most final dates. A date in the wrong order is no fact.
+  if (applied > key.issued) applied = null
+  if (final && final < key.issued) final = null
   return { a, key, address, applied, final }
 }
 function predicate(key) {
@@ -56,9 +59,35 @@ function predicate(key) {
   )
 }
 
+// Many streets have no type (VIA SAMPLE) and many units no mark (SAMPLE ST 5).
+function ending(parts, post, unit) {
+  const types = {
+    STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', DRIVE: 'Dr', COURT: 'Ct', PLACE: 'Pl', LANE: 'Ln',
+    CIRCLE: 'Cir', BOULEVARD: 'Blvd', BND: 'Bnd', RDG: 'Rdg', IS: 'Is',
+  }
+  const at = parts.findLastIndex((p, i) => i > 0 && (types[p] || suffixOf(p)))
+  if (at > 0) {
+    const suffix = types[parts[at]] ?? suffixOf(parts[at])
+    const rest = parts.splice(at).slice(1).join(' ')
+    if (!rest) return { suffix, post, unit }
+    if (!post && !unit && /^(?:NORTH|SOUTH|EAST|WEST)$/.test(rest))
+      return { suffix, post: rest[0], unit }
+    if (!post && !unit && /^(?!9\d{4}$)(?:[A-Z]|(?:[A-Z]-?|[A-DF-MO-RT-VX-Z] )?\d{1,5}[A-Z]?)$/.test(rest))
+      return { suffix, post, unit: rest }
+  } else if (
+    parts.every((p) => /^[A-Z][A-Z'-]*[A-Z]$/.test(p) && /[AEIOUY]/.test(p)) &&
+    !(parts.length === 1 && (suffixOf(parts[0]) || /^(?:VIA|CALLE|AVENIDA|CAMINO|PASEO)$/.test(parts[0])))
+  )
+    return { suffix: null, post, unit }
+  throw Error('Unrecognized street suffix or unmarked unit')
+}
+const suffixOf = (word) =>
+  'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row Walk Park'
+    .split(' ')
+    .find((v) => v.toUpperCase() === word)
 function street(raw, city, zip = null) {
   const line = raw.trim().toUpperCase().replace(/\s+/g, ' ')
-  const match = /^([1-9]\d*) ([A-Z0-9' -]+?)(?: (?:APT |UNIT |STE |# ?)([A-Z0-9-]+))?$/.exec(line)
+  const match = /^([1-9]\d*(?: 1\/2)?) ([A-Z0-9' -]+?)(?: (?:APT |UNIT |STE |# ?)([A-Z0-9-]+))?$/.exec(line)
   if (
     !match ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|SITUS|ADDRESS|PENDING|UNNAMED|UNDETERMINED|NOT ASSIGNED|NO STREET|NO NAME|NA|PO BOX|MULTIPLE|VARIOUS|TEST)\b/.test(
@@ -71,13 +100,11 @@ function street(raw, city, zip = null) {
   const parts = match[2].split(' ')
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
-  const post = parts.length > 2 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
-  const suffix =
-    'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row Walk Park'
-      .split(' ')
-      .find((v) => v.toUpperCase() === parts[parts.length - 1])
+  let post = parts.length > 2 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
+  let suffix = suffixOf(parts[parts.length - 1])
+  let unit = match[3] ?? null
   if (suffix && parts.length > 1) parts.pop()
-  else throw Error('Unrecognized street suffix or unmarked unit')
+  else ({ suffix, post, unit } = ending(parts, post, unit))
   if (parts.some((p) => direction.test(p) || !/[A-Z]/.test(p)))
     throw Error('Ambiguous street or unit')
   return {
@@ -92,7 +119,7 @@ function street(raw, city, zip = null) {
     street_suffix_type: suffix,
     postal_code: zip,
     plus_four_postal_code: null,
-    unit_identifier: match[3] ?? null,
+    unit_identifier: unit,
     route_number: null,
   }
 }
@@ -163,7 +190,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     application_received_date: applied,
     permit_close_date: final,
     completion_date: null,
-    improvement_status: final ? 'Completed' : 'Permitted',
+    improvement_status: statuses[a.casestatus],
     contractor_type: null,
     is_owner_builder: a.ownerbuilder === 'Yes' ? true : a.ownerbuilder === 'No' ? false : null,
     ...work(a),

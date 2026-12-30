@@ -1,0 +1,126 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { runHandler } from './run_handler.mjs'
+
+const root = 'CA/Orange/'
+const id = '123-456-78'
+const ring = [[-117.8, 33.7], [-117.8, 33.71], [-117.79, 33.71], [-117.79, 33.7], [-117.8, 33.7]]
+const layers = {
+  ocgis: ['county_ocgis', 'ASSESSMENT_NO', 'Map_Layers/Parcels/FeatureServer/0', a => ({ SITE_ADDRESS: a })],
+  ocgis_tax: ['tax_ocgis_tax', 'assessment', 'Treasurer_Tax_Collector/TTC/MapServer/0', a => ({
+    situs: a, apn2: '12345678', alv: '100', aiv: '50', tav: '150', ta: '2.50',
+  })],
+}
+
+// Prepare and transform read the page with the same rules: run both, as the node does.
+async function both(source, transform, input, reply) {
+  const { fetch } = await import('../states/' + root + 'sources/' + source + '/prepare/handler.js')
+  const captures = {}
+  const send = (url, query) => {
+    const u = new URL(url)
+    const all = query ?? {}
+    for (const [k, v] of u.searchParams) (all[k] ??= []).push(v)
+    const body = reply(u)
+    return { status: 200, json: () => body, body, request: { method: 'GET', url: u.origin + u.pathname, multiValueQueryString: all } }
+  }
+  await fetch({ input, params: {}, tools: {
+    http: { get: async url => send(url), request: async r => send(r.url, r.multiValueQueryString) },
+    capture: { save: async (name, { request, body }) => { captures[name] = { request, body } } },
+  } })
+  return (await runHandler(root + 'transforms/' + transform, captures)).files
+}
+const parcel = (source, address, fields) => both(source, layers[source][0], { parcel_id: id }, url =>
+  url.pathname.endsWith('/query')
+    ? { spatialReference: { wkid: 4326 }, geometryType: 'esriGeometryPolygon', features: [{
+      attributes: { [layers[source][1]]: id, ...layers[source][3](address), ...fields },
+      geometry: { rings: [ring] }, centroid: { x: -117.795, y: 33.705 },
+    }] }
+    : { id: 0, name: '2025-2026 Secured Property Tax Information', displayField: 'assessment' })
+const day = s => Date.parse(s)
+const permit = fields => {
+  const a = {
+    OBJECTID: 7, casenumber: 'BLD2020-00001', address: '100 E Sample Ave Anaheim, Ca 92805', parcel: '12345678',
+    casestatus: 'Finaled', applicationreceived: day('2020-01-02'), permitissued: day('2020-01-05'), permitfinalized: day('2020-02-01'), ...fields,
+  }
+  return both('services3', 'property_improvement_services3', { request_identifier: '7', permit_number: a.casenumber, issued: '2020-01-05' }, () => ({ features: [{ attributes: a }] }))
+}
+const read = a => [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier]
+
+// The same lines in all three sources, each with its own copy of the rules.
+const good = {
+  '100 E SAMPLE AVE': ['100', 'E', 'SAMPLE', 'Ave', null, null],
+  '100 SAMPLE DR APT 4': ['100', null, 'SAMPLE', 'Dr', null, '4'],
+  '100 VIA SAMPLE': ['100', null, 'VIA SAMPLE', null, null, null],
+  '100 W AVE DE LA SAMPLE': ['100', 'W', 'AVE DE LA SAMPLE', null, null, null],
+  '100 SAMPLEWOOD': ['100', null, 'SAMPLEWOOD', null, null, null],
+  '100 SAMPLE ST 12': ['100', null, 'SAMPLE', 'St', null, '12'],
+  '100 SAMPLE ST A1': ['100', null, 'SAMPLE', 'St', null, 'A1'],
+  '100 SAMPLE ST B': ['100', null, 'SAMPLE', 'St', null, 'B'],
+  '100 SAMPLE DR H 4': ['100', null, 'SAMPLE', 'Dr', null, 'H 4'],
+  '100 1/2 SAMPLE ST': ['100 1/2', null, 'SAMPLE', 'St', null, null],
+  '100 SAMPLE CIR EAST': ['100', null, 'SAMPLE', 'Cir', 'E', null],
+  '100 SAMPLE DRIVE W': ['100', null, 'SAMPLE', 'Dr', 'W', null],
+  '100 SAMPLE PARK ST 4': ['100', null, 'SAMPLE PARK', 'St', null, '4'],
+}
+for (const [word, type] of Object.entries({
+  ST: 'St', STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', DRIVE: 'Dr', COURT: 'Ct', PLACE: 'Pl', LANE: 'Ln', CIRCLE: 'Cir', BOULEVARD: 'Blvd', BND: 'Bnd', RDG: 'Rdg', IS: 'Is',
+})) good['100 SAMPLE ' + word] = ['100', null, 'SAMPLE', type, null, null]
+const bad = [
+  '100 CALLE', '100 AVENIDA', '100 CAMINO', '100 PASEO', '100 SAMPLE ST 4 UNIT 5', '100 SAMPLE ST 4 E', '100 SAMPLE CIR EAST UNIT 5',
+  '100', 'VIA SAMPLE', '100 VIA', '100 AVE', '100 VIA SAMPLE 3', '100 SAMPLE CMN', '100 SAMPLE ST PRO SHOP', '100 SAMPLE ST 92602',
+  '100 SAMPLE ST N 4', '100 SAMPLE ST BLDG 4', '100 ST SAMPLE', '100 SAMPLE W DR 1', '100 UNKNOWN', '100 VIA SAMPLE A',
+]
+const sources = {
+  ocgis: line => parcel('ocgis', line + ' SANTA ANA'),
+  ocgis_tax: line => parcel('ocgis_tax', line + ' SANTA ANA'),
+  services3: line => permit({ address: line + ' Anaheim, Ca 92805' }),
+}
+for (const [source, run] of Object.entries(sources)) {
+  test('Orange CA ' + source + ': reads streets without a type and units without a mark', async () => {
+    for (const [line, expected] of Object.entries(good))
+      assert.deepEqual(read((await run(line)).normalized_address), expected, line)
+    for (const line of bad) await assert.rejects(run(line), /street|situs|unit/, line)
+  })
+}
+
+for (const source of Object.keys(layers)) {
+  test('Orange CA ' + source + ': an address that ends with a space has no city', async () => {
+    const city = async line => (await parcel(source, line)).normalized_address.city_name
+    assert.equal(await city('100 VIA SAMPLE '), null)
+    assert.equal(await city('100 VIA SAMPLE SAN CLEMENTE'), 'SAN CLEMENTE')
+    assert.equal(await city('100 OLD IRVINE '), null)
+    for (const line of ['100 VIA SAMPLE', '100 SAMPLE ST ELSEWHERE', 'ADDRESS NOT AVAILABLE', ' ', '', null])
+      await assert.rejects(parcel(source, line), /situs/, String(line))
+  })
+}
+
+test('Orange CA county_ocgis: a year of zeros is no year', async () => {
+  for (const year of ['0', '0000', '', null])
+    assert.ok(await parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: year }), String(year))
+  for (const year of ['1005', '197', '2999'])
+    await assert.rejects(parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: year }), /year/, year)
+})
+
+test('Orange CA permits: the printed status decides, the final date may be missing', async () => {
+  const seen = async fields => {
+    const { property_improvement: p } = await permit(fields)
+    return [p.improvement_status, p.application_received_date, p.permit_close_date]
+  }
+  assert.deepEqual(await seen({}), ['Completed', '2020-01-02', '2020-02-01'])
+  assert.deepEqual(await seen({ permitfinalized: null }), ['Completed', '2020-01-02', null])
+  assert.deepEqual(await seen({ permitfinalized: day('2020-01-04') }), ['Completed', '2020-01-02', null])
+  assert.deepEqual(await seen({ applicationreceived: day('2020-01-06') }), ['Completed', null, '2020-02-01'])
+  const same = day('2020-01-05')
+  assert.deepEqual(await seen({ applicationreceived: same, permitfinalized: same }), ['Completed', '2020-01-05', '2020-01-05'])
+  for (const [casestatus, expected] of [['Issued', 'Permitted'], ['Void', 'Cancelled'], ['Withdrawn', 'Cancelled'], ['On Hold', 'OnHold'], ['Expired', null], ['Case Closed', null]])
+    assert.deepEqual(await seen({ casestatus, permitfinalized: null }), [expected, '2020-01-02', null], casestatus)
+  for (const casestatus of ['NSF', 'Ready to Issue', 'NULL', null, 'toString'])
+    await assert.rejects(permit({ casestatus }), /issuance/, String(casestatus))
+})
+
+test('Orange CA permits: a missing ZIP is null, a joined number range is an error', async () => {
+  const { normalized_address: a } = await permit({ address: '100 E Sample Ave Anaheim, Ca' })
+  assert.deepEqual([a.city_name, a.postal_code], ['ANAHEIM', null])
+  for (const address of ['100110 E Sample Ave Anaheim, Ca', '100110 E Sample Ave Anaheim, Ca 92805', ' Tract 100 Anaheim, Ca', '100 Sample Ave', '100 Sample Ave Anaheim, Ca 10001'])
+    await assert.rejects(permit({ address }), /site|situs/, address)
+})
