@@ -140,6 +140,8 @@ function extract(input, indexed, barred) {
       const clause = body.slice(match.index + match[0].length, match.index + 360);
       const principal = new RegExp('^[^$]{0,270}?' + MONEY, 'i').exec(clause);
       if (!principal || other.test(clause.slice(0, principal[0].length))) continue;
+      // The cap of a down payment program and a yearly forgiven part are not the principal either.
+      if (/\b(?:not to exceed|forgiven)\b/i.test(clause.slice(0, principal[0].length))) continue;
       const amount = amountOf(principal, indexed);
       if (amount) amounts.push(amount);
     }
@@ -150,7 +152,11 @@ function extract(input, indexed, barred) {
       const values = [];
       for (const source of [String.raw`\bnote amount:\s*` + MONEY,
         String.raw`\bpromissory note\b[^$;]{0,200}?\b(?:in the|with a loan) amount of\s*` + MONEY,
-        MONEY + String.raw`\W{0,4}plus interest\W+(?:Each )?Borrower\b`]) {
+        String.raw`\bpromissory note\b[^$;]{0,200}?\bin the principal amount(?! of)\b[^$;]{0,120}?` + MONEY,
+        String.raw`\bpromises? to pay to the order of \w+ the sum of\b[^$;]{0,200}?` + MONEY,
+        String.raw`\bin particular the sum of\b[^$;]{0,200}?` + MONEY + String.raw`\W{0,3}through the issuance of that certain\b`,
+        String.raw`\bPrincipal Amount of the Note represents\s*(\d{4,6})(?:\.(\d\d))?(?=\s*\(\d)`,
+        MONEY + String.raw`(?:\W{0,4}p?lus interest\W+(?:Each )?Borrower\b|\W{1,4}(?:[a-z]+\W+){0,4}?has promised to pay this debt\b)`]) {
         for (const stated of body.matchAll(new RegExp(source, 'gi'))) {
           const sentence = body.slice(Math.max(0, stated.index - 270), stated.index).split(/(?<!\bmax)\.\s/i).at(-1) + stated[0];
           const after = body.slice(stated.index + stated[0].length, stated.index + stated[0].length + 60).replace(/^\s*\)?\.\s.*/, '');
@@ -481,8 +487,14 @@ function verifyDocument(captures, doc, pages) {
     // Recordings at the counter print the CFN, "Bk b Pgs p-q" and "DATE: d h:m:s", then a
     // "Book b/Page p CFN#n Page 1 of c" footer. Take the date that follows this CFN.
     const counter = new RegExp(String.raw`\b${instrument}\b(?:(?!\bDATE\b|\bPage\b|\b\d{10}\b)[\s\S]){0,250}(?<!PRINT\w*\s*)\bDATE\s*:\s*(\S+)\s+\d{1,2}:\d{2}:\d{2}`, 'i').exec(text);
-    return counter?.[1] === date && [...text.matchAll(/\bBook\s?(\d+)\/Page\s?(\d+)\S{0,4}\s+CFN[^\s\d]?\s?(\d+)\S{0,4}\s+Page 1 of (\d+)\b/gi)]
+    const footer = [...text.matchAll(/\bBook\s?(\d+)\/Page\s?(\d+)\S{0,4}\s+CFN[^\s\d]?\s?(\d+)\S{0,4}\s+Page 1 of (\d+)\b/gi)]
       .some(m => own(m[3], m[1], m[2], m[4]));
+    if (!footer) return false;
+    if (counter?.[1] === date) return true;
+    // That footer also stands under a "Recorded in" line, under "OSCEOLA COUNTY, DATE d", and under a
+    // counter stamp whose own CFN is misread. The Clerk's date must be printed, and no other one.
+    const clerk = [...text.matchAll(/(?:Recorded in Osceola County[^\n]*?|\bOSCEOLA COUNTY,?\s*DATE\s*:?\s*|(?<!PRINT\w*\s*)\bDATE\s*:\s*)(\d{2}\/\d{2}\/\d{4})\s+\d{1,2}:\d{2}:\d{2}/gi)].map(m => m[1]);
+    return clerk.length > 0 && clerk.every(d => d === date);
   })) return 'INVALID_RECORDING_STAMP';
   for (const page of pages.slice(1)) {
     const refs = Object.values(textsOf([page])).flatMap(text =>
@@ -498,23 +510,23 @@ var CITIES = ['KISSIMMEE', 'SAINT CLOUD', 'ST CLOUD', 'DAVENPORT', 'CELEBRATION'
 var CITY_END = new RegExp(String.raw`^(.*?)[\s,.]+(` +
   CITIES.map(c => [...c.replace(' ', '')].join(String.raw`[\s.]*`)).join('|') + ')$', 'i');
 var ZIPS = /^(?:347(?:39|4[1-7]|5[89]|69|7[1-3])|338(?:48|9[67])|34972)/;
-var SITUS = String.raw`[\s:;,.]*(\d[^:;]{5,155}?(?:\s:\s*)?\b(?:[FP]\w{0,2}or\w?da|FL)\b[\s,.]*(?:Osceola\s*)?3\d{4}(?:-\d{4})?)\b`;
+var SITUS = String.raw`[\s:;,.]*(\d[^:;]{5,155}?(?:\s:\s*)?\b(?:[FP]\w{0,2}or\w?da|FL)\b[\s,.:]*(?:Osceola\s*)?3\d{4}(?:-?\d{4})?)\b`;
 // A form names the property once in its own clause. Read the looser wordings
 // only when that clause is absent.
 var SITUS_CLAUSES = [
   [
-    String.raw`\b(?:which\s+(?:currently\s+)?[hb]as the a\w{2,4}[eo]ss of|(?:APN|parcel number):\s*\S+\s+which has the street address of|County, Florida\.\s*which has an address of|subject matter of this Mortgage has the following address(?:\(es\))?|property address\s*[:#]|(?:mortgaged property.{0,400}?|address is )commonly known as)` + SITUS,
-    String.raw`(?:^|\n)\s*(\d[^\n:;]{5,130}?\b(?:Florida|FL\.?)\s+3\d{4}(?:-\d{4})?)\s*\[Property Address\]`,
+    String.raw`\b(?:wh\Sch\s+(?:curr\w{3,6}\s+)?[hbn]as the (?:a\w{2,4}[eo]ss o[f'’]|property address of)|State of Florida:\s*Address\s*:|commonly known and having an address of|(?:APN|parcel number):\s*\S+\s+which has the street address of|County, Florida\.\s*which has an address of|subject matter of this Mortgage has the following address(?:\(es\))?|property address\s*[:#]|(?:mortgaged property.{0,400}?|address is )commonly known as)` + SITUS,
+    String.raw`(?:^|\n)\s*(\d[^\n:;]{5,130}?\b(?:Florida|FL\.?)\s+3\d{4}(?:-?\d{4})?)\s*\[Property Address\]`,
   ],
   [
-    String.raw`\b(?:commonly known(?: and addressed)? as|a\/?k\/?a|(?:property|premises|improvements thereof)["”)]*(?: owned by the Mortgagor)?(?: is)? located(?: in [a-z]+(?: county)?)? at|Osceola, State of Florida at|by this reference, with a physical location of|(?:planned unit development|condominium unit)[a-z()]{0,5}\s*:(?!\W*\d+\w?\W+(?:\w+\W+){0,3}?\d+ [A-Z]))` + SITUS,
+    String.raw`\b(?:commonly known(?: and addressed)? as|a\/?k\/?a|(?:property|premises|improvements thereof)["”)]*(?: owned by the Mortgagor)?(?: is)? located(?: in [a-z]+(?: county)?\.?)? at|Osceola, State of Florida at|by this reference, with a physical location of|(?:planned unit development|condominium unit)[a-z()]{0,5}\s*:(?!\W*\d+\w?\W+(?:\w+\W+){0,3}?\d+ [A-Z]))` + SITUS,
     String.raw`\baddress(?: is)?` + SITUS + String.raw`(?=\W{1,3}this address is the property address)`,
   ],
 ].map(tier => tier.map(source => new RegExp(source, 'gi')));
 function situs(printed) {
-  const tail = /\W+(?:[FP]\w{0,2}or\w?da|FL)[\s,.]*(?:Osceola\s*)?(3\d{4}(?:-\d{4})?)$/i.exec(printed);
+  const tail = /\W+(?:[FP]\w{0,2}or\w?da|FL)[\s,.:]*(?:Osceola\s*)?(3\d{4}(?:-?\d{4})?)$/i.exec(printed);
   if (!tail) return null;
-  const left = printed.slice(0, tail.index).replace(/[›»•„]/g, ',').replace(/\s+/g, ' ').trim()
+  const left = printed.slice(0, tail.index).replace(/^(\d+)([NSEW])\.\s/i, '$1 $2 ').replace(/[›»•„]/g, ',').replace(/\s+/g, ' ').trim()
     .replace(/ IN(?=\s*,)/gi, ' LN').replace(/(?: [IL|])?[, _.]*$/i, '').replace(/[, ]+Osc\w{2}la(?: County)?$/i, '');
   // Several properties, or a stray number before the house number.
   if (/\b(?:and|&)\s*\d|^\d+(?: \d{4,} |\w?\s*,\s*\d)/i.test(left)) return null;
@@ -547,6 +559,8 @@ function collateral(pages) {
     // A state at the end of a page can be followed by the ZIP on the next.
     // Only bridge a stamped footer when that ZIP has the property label.
     const flat = text.replace(/(\b(?:FL|Florida))\s*\n[\s\S]{0,350}?\bCFN[^\s\d]?\s*\d+[^\n]*\n\s*=== PAGE \d+ ===\s*(?=3\d{4}(?:-\d{4})?\s*,?\s*\W{0,4}Property Address)/gi, '$1 ')
+      // The credit union form ends its page after the street and prints the city on the next.
+      .replace(/(\bhas the address of\s+\d[^\n([]{4,80}?)[\s._]*(?:[([][^\n]*)?\n(?:(?!=== PAGE)[\s\S]){0,700}=== PAGE \d+ ===\s*(?=[A-Z][A-Za-z. ]{3,25}[\s_,.]*Florida\s+3\d{4}(?:-?\d{4})?[\s_]*\(?herein\W{1,4}Property Address)/g, '$1 ')
       .replace(STAMPS, ' ')
       // Form captions under the blanks, however the OCR closed the brackets.
       .replace(/[[({|¡]\s*(?:S[tu]\w{0,2}e\w{1,2}|[CI]\w{1,2}y|Municipality|County|State|Address|Zip(?:\s*C\w{2,4})?)(?:l\b)?\s*[\])}|]*|\b(?:City|Zip Code)\s*[\])}!]/gi, ' ')
@@ -580,9 +594,20 @@ function collateral(pages) {
   // Readings must agree on the street and unit, apart from word spacing. A county
   // ZIP or mailing city then settles a misread ZIP or city, unless they favor different readings.
   const same = pick => new Set(sites.map(({ site }) => JSON.stringify(pick(site)).replace(/ /g, ''))).size === 1;
+  // "SAMPLECT" and "100S SAMPLE" lack a space that the other reading has. Keep the one that has it.
+  const parts = a => [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type,
+    a.street_post_directional_text, a.unit_identifier].filter(Boolean);
+  const most = Math.max(...sites.map(({ site }) => parts(site).length));
+  if (new Set(sites.map(({ site }) => parts(site).join('').replace(/ /g, '').toUpperCase())).size === 1) {
+    sites = sites.filter(({ site }) => parts(site).length === most);
+  }
   if (!same(({ city_name, postal_code, plus_four_postal_code, ...street }) => street)) return null;
   for (const good of [site => ZIPS.test(site.postal_code), site => CITIES.includes(site.city_name)]) {
     if (read.some(({ site }) => good(site))) sites = sites.filter(({ site }) => good(site));
+  }
+  // One clause can print the ZIP+4 and another only the ZIP.
+  if (same(({ plus_four_postal_code, ...site }) => site) && sites.some(({ site }) => site.plus_four_postal_code)) {
+    sites = sites.filter(({ site }) => site.plus_four_postal_code);
   }
   if (!same(site => site)) return null;
   // Readings that disagree on the parcel, or a lien on several, support no single parcel.
