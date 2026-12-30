@@ -24,8 +24,9 @@ function formBody(fields) {
     .join('&')
 }
 
-/** @param {MaricopaRecord} item @param {string} capturedAt */
-function indexRow(item, capturedAt) {
+// The node knows a record by its whole row: nothing in it may change between two searches.
+/** @param {MaricopaRecord} item */
+function indexRow(item) {
   if (!/^\d{8,11}[A-Z]?$/.test(String(item.recordingNumber ?? '') + (item.recordingSuffix ?? '')) ||
       !['DEED TRST', 'DEED TRST+'].includes(item.documentCode))
     throw new Error('Invalid Maricopa deed of trust')
@@ -50,7 +51,6 @@ function indexRow(item, capturedAt) {
       vendor: 'maricopa-recorder-api',
       detailUrl: api + encodeURIComponent(instrumentNumber),
       namesFetched: false,
-      capturedAt,
     },
   }
 }
@@ -90,12 +90,11 @@ export async function list({ from, to, params, tools }) {
   const gaps = []
   const seenPages = new Set()
   let consecutiveFailures = 0
-  const capturedAt = new Date().toISOString()
   // The API once answered with another year's recording date: a date outside the search is an error
   // worth retrying, never a record.
   /** @param {MaricopaRecord} item */
   const toRow = (item) => {
-    const row = indexRow(item, capturedAt)
+    const row = indexRow(item)
     if (row.recordDate < from || row.recordDate > to)
       throw new Error('Maricopa returned a recording date outside the search: ' + row.recordDate)
     return row
@@ -143,6 +142,7 @@ export async function fetch({ input: row, params, tools }) {
         'recordDate','book','page','docTypeCode','docType','names','grantors',
         'grantees','legalDescriptions','source'].includes(k)) ||
       row.source?.vendor !== 'maricopa-recorder-api' ||
+      // Rows listed before 2026-12-31 also have the time of their search, capturedAt.
       Object.keys(row.source).some(k => !['vendor', 'detailUrl', 'namesFetched', 'capturedAt'].includes(k)) ||
       row.source.detailUrl !== api + id || row.source.namesFetched !== false ||
       row.county !== 'maricopa' || row.state !== 'AZ' ||

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { fetch, list } from '../states/AZ/Maricopa/sources/recorder/prepare/handler.js'
 import { handler } from '../states/AZ/Maricopa/transforms/mortgage/handler.js'
 
 // Made-up deeds: no real person, address or instrument.
@@ -88,4 +89,21 @@ test('the county printed with wide letters is read, another county is refused', 
   for (const name of ['Mar i cop', 'Mari copa, State of Arizona:', 'Mar icopa:', 'MARICOPA'])
     assert.equal((await run(at(name))).reason, null, name)
   assert.equal((await run(at('Pinal'))).reason, 'CONFLICTING_COLLATERAL_COUNTY')
+})
+
+test('a deed is listed as the same row by every search, and rows with a search time still download', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-07-02T00:00:00Z') })
+  const item = { recordingNumber: ID, recordingSuffix: '', recordingDate: '7-1-2026', documentCode: 'DEED TRST' }
+  const search = async () => ({ status: 200, body: Buffer.from(JSON.stringify({ searchResults: [item] })) })
+  const day = { from: '2026-07-01', to: '2026-07-01', tools: { http: { request: search } } }
+  const first = await list(day)
+  t.mock.timers.tick(86400000)
+  assert.equal(first.rows.length, 1)
+  assert.equal(JSON.stringify((await list(day)).rows), JSON.stringify(first.rows))
+
+  // The row itself passes: what stops the download is the answer of the recorder.
+  const row = first.rows[0]
+  const tools = { http: { get: async () => ({ status: 503 }) }, capture: {} }
+  for (const source of [row.source, { ...row.source, capturedAt: '2026-07-02T00:00:00.000Z' }])
+    await assert.rejects(fetch({ input: { ...row, source }, tools }), /Recorder detail HTTP 503/)
 })
