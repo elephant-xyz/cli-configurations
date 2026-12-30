@@ -1,5 +1,6 @@
 version: 1
 sources:
+  ccweb: {mode: list, host: ccweb.co.fort-bend.tx.us}
   esearch:
     mode: direct
     host: esearch.fbcad.org
@@ -7,6 +8,7 @@ sources:
     mode: list
     host: interactivemaps.sugarlandtx.gov
 datasets:
+  ccweb: {sources: [ccweb]}
   esearch:
     sources:
     - esearch
@@ -14,6 +16,7 @@ datasets:
     sources:
     - interactivemaps
 transforms:
+  mortgage_ccweb: {dataset: ccweb}
   county_esearch:
     dataset: esearch
   sales_history_esearch:
@@ -23,6 +26,7 @@ transforms:
   property_improvement_interactivemaps:
     dataset: interactivemaps
 publications:
+  Mortgage: [mortgage_ccweb]
   County:
   - county_esearch
   Sales History:
@@ -32,4 +36,5 @@ publications:
   Property Improvement:
   - property_improvement_interactivemaps
 publication_identities:
+  Mortgage: [loan_identifier]
   County: [parcel_identifier]
