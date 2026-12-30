@@ -17,6 +17,7 @@ function street(v) {
     EAST: 'E',
     WEST: 'W',
     PARKWAY: 'PKWY',
+    PKY: 'PKWY',
     STREET: 'ST',
     PLACE: 'PL',
     ROAD: 'RD',
@@ -29,11 +30,15 @@ function street(v) {
     TERRACE: 'TER',
     TRAIL: 'TRL',
   };
-  return upper(v)
-    .replace(/\./g, '')
-    .split(' ')
-    .map((s) => words[s] || s)
-    .join(' ');
+  return (
+    upper(v)
+      .replace(/\./g, '')
+      // `VILLAGE CIRE` is Village Circle East.
+      .replace(/\b(BLVD|CIR|CT|DR|PKW?Y)([NSEW])\b/g, '$1 $2')
+      .split(' ')
+      .map((s) => words[s] || s)
+      .join(' ')
+  );
 }
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const requests = new Map();
@@ -111,19 +116,39 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   const parcels = await gis('Parcels'),
     points = await gis('Addresses');
-  if (parcels.length !== 1 || points.length !== 1) throw invalidSourceRecord;
-  const [p] = parcels,
-    [point] = points;
+  if (parcels.length !== 1) throw invalidSourceRecord;
+  const [p] = parcels;
   const line = clean(
     [p.STREETNO, p.STREETDIR, p.STREETNAME, p.STREETSUF, p.STREETPOSTDIR].join(' '),
   );
+  const [suffix, glued] = street(p.STREETSUF).split(' ');
+  // Parcels prints a unit as `#5`, Addresses as `UNIT#5`.
+  const unit = upper(p.STREETALP).match(/^# ?([A-Z0-9-]+)$/)?.[1] ?? null;
+  const address = (v) => street(v).replace(/ (?:UNIT ?)?# ?/, ' #');
+  const full = address(line + (unit ? ' #' + unit : ''));
+  const sameUnit = (a) =>
+    ['', unit ?? ''].includes(upper(a.Unit).replace(/^# ?/, '')) && !clean(a.MH_Space);
+  const listed = points.filter((a) => clean(a.ADDR_FULL));
+  const own = listed.filter(
+    (a) =>
+      address(a.ADDR_FULL) === full &&
+      [
+        ['St_Num', 'STREETNO'],
+        ['St_Dir', 'STREETDIR'],
+        ['St_Name', 'STREETNAME'],
+      ].every(([k, v]) => street(a[k]) === street(p[v])) &&
+      // Addresses has no column for a direction after the street type, only `CIRE`.
+      [street(p.STREETSUF), street(p.STREETSUF + ' ' + clean(p.STREETPOSTDIR))].includes(
+        street(a.St_Type),
+      ) &&
+      sameUnit(a),
+  );
+  // Addresses may be blank or list several, but then the address of the parcel is one of them.
+  // A parcel with several units is a building, not the unit that Parcels prints.
   if (
-    [
-      ['St_Num', 'STREETNO'],
-      ['St_Dir', 'STREETDIR'],
-      ['St_Name', 'STREETNAME'],
-      ['St_Type', 'STREETSUF'],
-    ].some(([a, b]) => upper(point[a]) !== upper(p[b]))
+    (listed.length && !own.length) ||
+    (unit && own.length !== listed.length) ||
+    points.some((a) => !clean(a.ADDR_FULL) && !sameUnit(a))
   )
     throw invalidSourceRecord;
   if (
@@ -137,11 +162,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     (clean(p.CONCATADDR2) &&
       upper(p.CONCATADDR2).replace(/-/g, '') !==
         clean([upper(p.LOCCITY), 'CO', clean(p.LOCZIP).replace(/-/g, '')].join(' '))) ||
-    clean(p.STREETALP) ||
-    clean(point.Unit) ||
-    clean(point.MH_Space) ||
-    street(line) !== street(p.CONCATADDR1) ||
-    street(line) !== street(point.ADDR_FULL)
+    (clean(p.STREETALP) && !unit) ||
+    (glued && clean(p.STREETPOSTDIR)) ||
+    address(p.CONCATADDR1) !== full
   )
     throw invalidSourceRecord;
   const site = {
@@ -154,13 +177,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     street_number: clean(p.STREETNO),
     street_name: upper(p.STREETNAME),
     street_pre_directional_text: upper(p.STREETDIR) || null,
-    street_post_directional_text: upper(p.STREETPOSTDIR) || null,
+    street_post_directional_text: glued || upper(p.STREETPOSTDIR) || null,
     street_suffix_type:
-      clean(p.STREETSUF)
+      suffix
         .toLowerCase()
         .replace(/^lp$/, 'loop')
         .replace(/^./, (x) => x.toUpperCase()) || null,
-    unit_identifier: null,
+    unit_identifier: unit,
     route_number: null,
   };
   await entity('normalized_address', site, 'parcels', 'addresses');
@@ -175,8 +198,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
 
   const legal = upper(p.LEGAL);
-  const { x, y } = point.geometry ?? {};
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !(x >= -106 && x <= -103 && y >= 39 && y <= 41))
+  // Several places for one address, such as the buildings of a farm, leave the point unknown.
+  const places = new Map(
+    (own.length ? own : points).map(({ geometry: g }) => [g?.x + ' ' + g?.y, g]),
+  );
+  const { x, y } = (places.size === 1 && [...places.values()][0]) || { x: null, y: null };
+  if (
+    places.size === 1 &&
+    (!Number.isFinite(x) || !Number.isFinite(y) || !(x >= -106 && x <= -103 && y >= 39 && y <= 41))
+  )
     throw invalidSourceRecord;
   await entity(
     'location',
@@ -266,8 +296,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await attachLocation();
   await entity('parcel', { parcel_identifier: id }, 'parcels');
   await link('property_has_parcel', 'property', 'parcel');
-  await entity('geometry', { latitude: y, longitude: x }, 'addresses');
-  await link('normalized_address_has_geometry', 'normalized_address', 'geometry');
+  if (places.size === 1) {
+    await entity('geometry', { latitude: y, longitude: x }, 'addresses');
+    await link('normalized_address_has_geometry', 'normalized_address', 'geometry');
+  }
   const rings = p.geometry?.rings;
   if (rings?.length === 1) {
     const polygon = rings[0].map(([longitude, latitude]) => ({ longitude, latitude }));
