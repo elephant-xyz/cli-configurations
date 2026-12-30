@@ -60,8 +60,25 @@ test('Pima sales: older deeds are read with a short sequence or without one', as
     assert.equal(files.sales_history.ownership_transfer_date, (fields.RECORDDATE ?? '20200102').replace(/(....)(..)(..)/, '$1-$2-$3'))
   }
   assert.equal((await run('sales', { RECORDDATE: '19930102', SEQ_NUM_D: 92000001 })).reason, 'DEED_YEAR_MISMATCH')
-  for (const fields of [{ SEQ_NUM_D: 12345 }, { RECORDDATE: '19920102', SEQ_NUM_D: null }, { RECORDDATE: '19920102', SEQ_NUM_D: 92000000 }, { SEQ_NUM_D: 0 }, { RECORDDATE: '20920102', SEQ_NUM_D: 92000001 }, { SEQ_NUM_D: null }, { RECORDDATE: '20000102', SEQ_NUM_D: '00000000' }, { RECORDDATE: '19800102', SEQ_NUM_D: 0, DOCKET: '12' }, { RECORDDATE: null, SEQ_NUM_D: 0 }])
+  for (const fields of [{ SEQ_NUM_D: 12345 }, { RECORDDATE: '19920102', SEQ_NUM_D: 92000000 }, { RECORDDATE: '20920102', SEQ_NUM_D: 92000001 }, { RECORDDATE: '20000102', SEQ_NUM_D: '00000000' }, { RECORDDATE: '19800102', SEQ_NUM_D: 0, DOCKET: '12' }])
     assert.equal((await run('sales', fields)).reason, 'INCOMPLETE_DEED', JSON.stringify(fields))
+})
+
+test('Pima sales: a dated transfer without a reference is published, a parcel without any transfer is skipped', async () => {
+  for (const RECORDDATE of ['20200102', '20010102', '19920102'])
+    for (const SEQ_NUM_D of [0, null]) {
+      const { files } = await run('sales', { RECORDDATE, SEQ_NUM_D })
+      assert.equal(files?.file.name, 'Pima County Assessor ownership record', RECORDDATE)
+      assert.deepEqual(files.sales_history, { ownership_transfer_date: RECORDDATE.replace(/(....)(..)(..)/, '$1-$2-$3') })
+    }
+  for (const RECORDDATE of [null, ' '])
+    for (const SEQ_NUM_D of [0, null])
+      assert.deepEqual(await run('sales', { RECORDDATE, SEQ_NUM_D }), { kind: 'skip', reason: 'NO_QUALIFYING_SALE' })
+  // A number without a date, half a reference, a date that cannot be and a missing column are no empty history.
+  for (const fields of [{ RECORDDATE: null }, { RECORDDATE: null, SEQ_NUM_D: 92000001 }, { RECORDDATE: null, SEQ_NUM_D: 0, DOCKET: '12' },
+    { RECORDDATE: null, SEQ_NUM_D: 0, PAGE: 3 }, { SEQ_NUM_D: 0, DOCKET: '12' }, { SEQ_NUM_D: null, PAGE: 3 }, { RECORDDATE: '20920102', SEQ_NUM_D: 0 },
+    { RECORDDATE: '18920102', SEQ_NUM_D: 0 }, { SEQ_NUM_D: undefined }, { RECORDDATE: null, SEQ_NUM_D: undefined }, { RECORDDATE: undefined, SEQ_NUM_D: 0 }])
+    assert.deepEqual(await run('sales', fields), { kind: 'reject', reason: 'INCOMPLETE_DEED' }, JSON.stringify(fields))
 })
 
 test('Pima: a property goes without a deed whose number and date are of different years', async () => {

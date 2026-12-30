@@ -210,15 +210,16 @@ function transfer(row) {
   }
   if (/^[1-9]\d*$/.test(docket) && Number.isSafeInteger(row.PAGE) && row.PAGE > 0)
     return { day, reference: ', docket ' + docket + ', page ' + row.PAGE }
-  // Newer deeds always have an 11-digit sequence.
+  // The feed leaves the reference of some deeds empty (sequence 0 or null). The recording date is still the deed's.
+  if ((sequence === null || String(sequence) === '0') && !docket && !row.PAGE && !raw.startsWith('18') && date <= new Date())
+    return { day, reference: '' }
+  // A deed since 2000 that has a sequence has one of 11 digits.
   if (!raw.startsWith('19')) return null
   // Older deeds have a two-digit year and six digits.
   if (/^\d{2}(?!0{6})\d{6}$/.test(String(sequence))) {
     if (!String(sequence).startsWith(raw.slice(2, 4))) return { reason: 'DEED_YEAR_MISMATCH' }
     return { day, reference: ', sequence ' + sequence }
   }
-  // The feed leaves the reference of many older deeds empty (sequence 0). The recording date is still the deed's.
-  if (String(sequence) === '0' && !docket && !row.PAGE) return { day, reference: '' }
   return null
 }
 
@@ -273,10 +274,11 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   const recorded = transfer(row)
   if (recorded?.reason) return reject(recorded.reason)
   if (!recorded) {
-    // A missing column or a partial deed is not evidence of an empty transfer history.
+    // A missing column or a partial deed is not evidence of an empty transfer history. Sequence 0 is the feed's
+    // empty value: with no date, docket and page either, the county lists no transfer for this parcel.
     const keys = ['RECORDDATE', 'SEQ_NUM_D', 'DOCKET', 'PAGE']
     const blank = (value) => value === null || (typeof value === 'string' && !value.trim())
-    if (keys.every((key) => Object.hasOwn(row, key) && blank(row[key])))
+    if (keys.every((key) => Object.hasOwn(row, key) && (blank(row[key]) || (key === 'SEQ_NUM_D' && row[key] === 0))))
       return skip('NO_QUALIFYING_SALE')
     return reject('INCOMPLETE_DEED')
   }
