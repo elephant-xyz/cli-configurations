@@ -30,3 +30,10 @@ test('other clauses that name the collateral are read, the address of the borrow
   assert.equal(propertyEvidence(page('which has the street address of 100 Sample Dr, Tampa, FL 33602 together with the described property'), {}).reason, 'MISSING_PROPERTY_ADDRESS')
   assert.equal(propertyEvidence(page('Borrower, whose address is 100 Sample Dr, Tampa, FL 33602'), {}).reason, 'MISSING_PROPERTY_ADDRESS')
 })
+
+test('pieces of the clerk\'s stamp inside the clause are not part of the address', () => {
+  assert.deepEqual(lines(LEAD + 'COPY 100 Sample Lake Lane COPY CERTIFIED Tampa, Florida 33602 ("Property Address")'), ['100 Sample Lake Lane Tampa, Florida 33602'])
+  assert.deepEqual(lines(LEAD + '100 S SAMPLE AVE, TAMPA, [Steel! [City] Florida 33602 (Property Address)'), ['100 S SAMPLE AVE, TAMPA, Florida 33602'])
+  // Only capitals are stamp pieces.
+  assert.deepEqual(lines(LEAD + '100 Copy Center Dr, Tampa, Florida 33602 ("Property Address")'), ['100 Copy Center Dr, Tampa, Florida 33602'])
+})

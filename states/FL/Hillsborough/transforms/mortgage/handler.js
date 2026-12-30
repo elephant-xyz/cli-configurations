@@ -2142,7 +2142,9 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   if (stampError) return reject(stampError)
   const texts = Object.values(textsOf(pages)).map((t) => t
     .replace(/\[(?:Type|Name) of Recording Jurisdiction\]/gi, ' ')
-    .replace(/\s+/g, ' '))
+    // "Hillsborough" printed with ones for its l's.
+    .replace(/\bHi[1l]{2} ?[as]?borough\b/gi, 'Hillsborough'))
+    .map((t) => withoutStamp(t).replace(/\s+/g, ' '))
   if (texts.some((t) => /\b(?:mortgage|promissory note|loan) modification agreement\b/i.test(t.slice(0, 1700))) ||
       !texts.some((t) => /\bmortgage\b/i.test(t) &&
         // Also "property (or the leasehold estate …) located in the County of", "land … situate in Hillsborough, Florida",
@@ -2230,9 +2232,14 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
 
 // Restrict addresses to the collateral clause. A street address elsewhere can
 // belong to the lender, preparer, servicer or the borrower's current residence.
+// Pieces of the clerk's "UNCERTIFIED COPY" stamp that land inside a sentence, in capitals only.
+function withoutStamp(text) {
+  return text.replace(/(?<![\w-])(?:UNCERTIFIE[DL]?|[OI]?NCERTIFIE[DL]?|CERTIFIE[DL]|[RT]*TIFIE[DL]?|IFIE[DL]|FIE[DL]|COPY|COPI|COP|OPY|OP)(?![\w-])/g, ' ')
+}
+
 export function collateralAddresses(text) {
   // A Florida ZIP in an explicit situs clause can disambiguate the watermark's EL for FL.
-  const flat = text.replace(/\s+/g, ' ').replace(/\bEL(?=[\s,]+3[234]\d{3}\b)/g, 'FL')
+  const flat = withoutStamp(text).replace(/\s+/g, ' ').replace(/\bEL(?=[\s,]+3[234]\d{3}\b)/g, 'FL')
     // The page ends between the street and the city: "100 SAMPLE CT (Street) © … Instrument #: 2026000001, Pg 2 of 6 TAMPA".
     .replace(/\(Street\)(?:(?!Property Address|\bFlorida\b).){0,190}?Instrument ?#: \d+, Pg \d+ of \d+/gi, ', ')
     // A ZIP code printed with wide letters.
@@ -2242,7 +2249,7 @@ export function collateralAddresses(text) {
     .replace(/\b(?:UNC(?:E|I|ERT|ERTII?|ERTIFIEL?)?|TIFIEL|FIEL)\b|(?<=, )UN(?= [A-Z])/g, ' ')
     // "SAMPLE.DR" is two words.
     .replace(/(?<=\d [A-Z]{3,})\.(?=[A-Z]{2,}\b)/g, ' ')
-    .replace(/[[(](?:s\w{4,5}|ci\w{2}|county|address)[\])]/gi, ' , ')
+    .replace(/[[(](?:s\w{4,5}|ci\w{2}|county|address)[\])!]/gi, ' , ')
     .replace(/\s+/g, ' ')
   const found = []
   const premises = [...text.matchAll(/^\W*Premises:\s*(\d[^\n]{8,150}?\bFL(?:ORIDA)?[\s,]+3[234]\d{3}(?:-\d{4})?)\s*$/gim)]
