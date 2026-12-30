@@ -41,24 +41,31 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const zip = /^(8[01]\d{3})(?:-(\d{4}))?$/.exec(field(p.StreetZip));
   const suffix = 'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv Expy Plz'
     .split(' ').find(s => s.toUpperCase() === field(p.StreetType));
+  const city = field(p.StreetCity);
+  const suite = field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '')
+    .replace(/^(?:(?:UNIT|APT|STE|SUITE)\. ?#?|#)(?=[A-Z0-9])/, '')
+    .replace(/^(?:BLDG|BLD|BUILDING)(?:\. ?| )#?(?=[A-Z0-9]+(?:-[A-Z0-9]+)*$)/, 'BLDG ');
+  // "100 OAK ST [FTN]" names the permit's own town, Fountain, sometimes cut off: "(FOUN".
+  const tag = /^[[(]([A-Z .]+)[\])]?$/.exec(suite)?.[1].replace(/\./g, '');
+  const town = tag && ((tag.length > 2 && city.startsWith(tag)) || tag === city.replace(/\B[A-Z]| /g, '') || (tag === 'FTN' && city === 'FOUNTAIN'));
+  // "1/2" belongs to the house number.
+  const half = suite === '1/2' && p.AddressHigh === p.AddressLow;
   // Some suites repeat another part of the address or say nothing.
-  const suite = field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '');
-  const unit = [field(p.StreetType), zip?.[1], 'CO', 'COLORADO', '0', 'NA', 'SAME'].includes(suite) ? '' : suite;
+  const unit = town || half || [field(p.StreetType), zip?.[1], 'CO', 'COLORADO', '0', 'NA', 'SAME'].includes(suite) ? '' : suite;
   if (!Number.isInteger(p.AddressLow) || p.AddressLow < 1 || !(Number.isInteger(p.AddressHigh) && p.AddressHigh >= p.AddressLow) ||
       !/^[A-Z0-9 .'-]+$/.test(street) || !/[A-Z]/.test(street) ||
       /^(?:N|S|E|W|NE|NW|SE|SW)\b|\b(?:N|S|E|W|NE|NW|SE|SW)$/.test(street) ||
       /\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|NULL|UNASSIGNED|NONE|TBD|NO ADDRESS)\b/.test(street) ||
       (direction && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(direction)) ||
       (field(p.StreetType) && !suffix) ||
-      (unit && (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNKNOWN|TBD|NONE)$/.test(unit))))
+      (unit && (!/^(?:BLDG )?[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNKNOWN|TBD|NONE)$/.test(unit))))
     return reject('INVALID_PERMIT_SITUS');
   // The layer writes the county, or zeros, where it has no city, ZIP or parcel.
-  const city = field(p.StreetCity);
   const normalized = {
     country_code: 'US', state_code: p.StreetState, county_name: 'El Paso',
     city_name: city === 'EL PASO COUNTY' ? null : city || null, postal_code: zip?.[1] || null,
     plus_four_postal_code: zip?.[2] || null,
-    street_number: p.AddressLow + (p.AddressHigh > p.AddressLow ? '-' + p.AddressHigh : ''),
+    street_number: p.AddressLow + (p.AddressHigh > p.AddressLow ? '-' + p.AddressHigh : '') + (half ? ' 1/2' : ''),
     street_name: street, street_pre_directional_text: direction || null,
     street_post_directional_text: null, street_suffix_type: suffix || null,
     unit_identifier: unit || null, route_number: null,
