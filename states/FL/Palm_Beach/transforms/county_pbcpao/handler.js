@@ -234,10 +234,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const b = amount(v.ImprovementValue),
       land = amount(v.LandValue),
       total = amount(v.TotalMarketValue)
-    const unallocated = b === 0 && land === 0 && total > 0
+    // In others, a year's components do not add up to its total: only the total is kept.
+    const unallocated =
+      (b === 0 && land === 0 && total > 0) ||
+      (b !== null && land !== null && total !== null && Math.abs(b + land - total) > 1)
     if (unallocated) tax.property_building_amount = null
-    else if (b !== null && land !== null && total !== null && Math.abs(b + land - total) > 1)
-      throw Error('Conflicting appraisal components')
     const assessed = amount(a.AssessedValue),
       exemption = amount(a.ExemptionAmount),
       taxable = amount(a.TaxableValue)
@@ -266,7 +267,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await emit(name, tax)
     await link('property_has_tax', 'property', name)
   }
-  const parties = new Map()
+  const parties = new Map(),
+    linked = new Set()
   const title = (part) => part.toLowerCase().replace(/(^|[-'])[a-z]/g, (c) => c.toUpperCase())
   const tail = clean(d.AddressLine3).match(/^([A-Z '-]+) ([A-Z]{2}) (\d{5})(?: (\d{4}))?$/)
   let mail
@@ -315,6 +317,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       )
     }
     const name = parties.get(value)
+    // "SAMPLE ANN" and "SAMPLE ANN &" are one owner.
+    const seen = (sale || 'property') + ' ' + name
+    if (linked.has(seen)) return
+    linked.add(seen)
     if (sale) await link('sales_history_has_' + kind, sale, name)
     else {
       await link(kind + '_has_property', name, 'property')
@@ -327,9 +333,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   // The county lists owners alphabetically, so the primary owner can be on any line.
   if (clean(d.OwnerName) && !(model.ownerInfo || []).some((v) => clean(v) === clean(d.OwnerName)))
-    throw Error('Conflicting primary owner')
+    throw invalidSourceRecord;
   for (const raw of new Set(model.ownerInfo)) await party(raw)
   const land = model.landDetails?.length === 1 ? model.landDetails[0] : null
+  // The fields hold whole feet. "27.2" is left out, not rounded.
+  const feet = (v) => (Number.isInteger(amount(v)) && amount(v)) || null
   if (land && amount(land.SqFt) > 0) {
     const lot = {
       ...{
@@ -349,8 +357,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       lot_area_sqft: amount(land.SqFt),
       lot_size_acre: amount(land.Acres) || undefined,
       lot_type: +land.SqFt > 10890 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
-      lot_length_feet: amount(land.Front) || null,
-      lot_width_feet: amount(land.Depth) || null,
+      lot_length_feet: feet(land.Front),
+      lot_width_feet: feet(land.Depth),
     }
     for (const x of model.extraDetails || []) {
       if (x.Description === 'Paving- Asphalt') lot.paving_type = 'Asphalt'
@@ -374,7 +382,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const table = html.split('id="salesTable"')[1]?.split('</table>')[0] || ''
   const printed = [...table.matchAll(/<tr>\s*<td>([\s\S]*?)<\/tr>/g)]
   if (sales.length && printed.length !== sales.length) throw invalidSourceRecord;
-  const instruments = new Set()
+  const instruments = new Map()
   for (const [i, row] of sales.entries()) {
     // The county sometimes lists the same transfer twice, line by line identical.
     if (i && JSON.stringify(row) === JSON.stringify(sales[i - 1])) continue
@@ -394,8 +402,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       throw invalidSourceRecord;
     if (clean(row.Book) && clean(row.Page)) {
       const key = clean(row.Book) + ' / ' + clean(row.Page)
-      if (fields[2] !== key || instruments.has(key)) throw Error('Conflicting transfer book/page')
-      instruments.add(key)
+      if (fields[2] !== key) throw invalidSourceRecord;
+      const first = instruments.get(key)
+      if (first) {
+        // One deed can have a line per buyer, or a second line without its type or dated the first of its month.
+        if (
+          price !== first.price ||
+          (date !== first.date && date !== first.date.slice(0, 8) + '01') ||
+          (clean(row.SaleType) && clean(row.SaleType) !== first.type)
+        )
+          throw invalidSourceRecord;
+        if (row.ConfidentialFlag === 'N') await party(row.OwnerName, first.name)
+        continue
+      }
+      instruments.set(key, { name, date, price, type: clean(row.SaleType) })
     }
     await emit(name, { ownership_transfer_date: date, purchase_price_amount: price ?? undefined })
     await link('property_has_sales_history', 'property', name)
