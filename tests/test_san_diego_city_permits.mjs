@@ -132,9 +132,21 @@ test('San Diego city: addresses', async () => {
   assert.deepEqual(await read('100 Sample Oak Blvd., Unit 5B, La Jolla, CA 92037'), ['100', null, 'SAMPLE OAK', 'Blvd', null, '5B', 'LA JOLLA', '92037'])
   for (const unit of ['SP#93', 'SP. #93', 'SP #93']) assert.equal((await read('100 SAMPLE OAK RD Unit ' + unit))[5], 'SP 93', unit)
   assert.deepEqual(await read('100 CESAR E CHAVEZ E PY'), ['100', null, 'CESAR E CHAVEZ', 'Pkwy', 'E', null, null, null])
-  for (const line of ['100 SAMPLE E OAK E PY', '100 E ST.', '100 OAK ST Unit SP#9&10', '', '  ', '100 OAK ST Unit P9-P11', '100 Oak St, #45/47, San Diego, CA 92109', '77117717 OAK ST', '100 HOA OAK ST', '100 tp1 OAK ST', '5726 7 OAK ST', '100 OAK SUITE H', '100 OAK ST Unit 101-320', '100 OAK ST Unit D1-2', '100 OAK ST Unit A-H', '100 OAK ST Unit A - H', '100 OAK ST Unit Tem Pole', '100 OAK ST Unit 1to4', '100 OAK ST Unit BLG2 A-D', '100 OAK ST Unit SEESCOPE', '100 OAK 104 ST', '100 OAK TP ST',
-    '100 OAK ST Unit No suite', '100 OAK ST Unit 1thru 8', '100 OAK ST Unit Flrs 1', '100 OAK ST Unit 9Units', '100 OAK ST Unit TP2', 'TEXAS 92116', ', San Diego, CA', '1381 PALM (SB) AV', '0 OAK ST', '100 E ST', '100 ST', '100 OAK ST Unit 7 & 8', '100 OAK ST Unit & 102',
-    '100 OAK ST Unit 105/ 106', '100 OAK ST Unit #101,102', '100 OAK ST, SAN DIEGO 92101', '100 OAK ST/ELM ST', '100 OAK ST Unit #', '100 OAK ST Unit', '100 OAK ST Unit 1 thru 4', '100 OAK ST Unit 8-plex', '100 OAK N E ST', '100 OAK ST Unit 7 [Other]', '100 OAK ST, San Diego, NV 92101'])
+  // Remarks are no part of the address; a unit next to one is kept.
+  for (const line of ['100 tp OAK ST', '100 tp1 OAK ST', '100 TPP OAK ST', '100 TMP OAK ST', '100 HOA OAK ST', '100 OAK ST Unit TP', '100 OAK ST Unit TP 2 [Pending]', '100 OAK ST Unit Tem Pole',
+    '100 OAK ST Unit HOA', '100 OAK ST Unit 8-plex', '100 OAK ST Unit - 7-plex'])
+    assert.deepEqual(await read(line), ['100', null, 'OAK', 'St', null, null, null, null], line)
+  assert.deepEqual(await read('100 Oak St, #TP-1, San Diego, CA 92101'), ['100', null, 'OAK', 'St', null, null, 'SAN DIEGO', '92101'])
+  assert.deepEqual(await read('100 HOA Oak St, Unit 5, San Diego, CA'), ['100', null, 'OAK', 'St', null, '5', 'SAN DIEGO', null])
+  assert.deepEqual(await read('100 1/2 TP W OAK ST Unit #A'), ['100 1/2', 'W', 'OAK', 'St', null, 'A', null, null])
+  // A South Bay street can have the name of another one, so it needs its ZIP code.
+  assert.deepEqual(await read('100 Oak (Sb) St, Unit 5, San Diego, CA 92154'), ['100', null, 'OAK', 'St', null, '5', 'SAN DIEGO', '92154'])
+  assert.deepEqual(await read('100 ALCALA PARK (USD)'), ['100', null, 'ALCALA PARK', null, null, null, null, null])
+  assert.deepEqual(await read('100 TOWN & COUNTRY WY'), ['100', null, 'TOWN & COUNTRY', 'Way', null, null, null, null])
+  for (const line of ['100 OAK (SB) ST, San Diego, CA', '100 OAK (SB) ST, San Diego, CA 92101', '100 OAK ST (USD)', '100 TP ST', '100 HOA E ST', '100 OAK & ELM ST', '100 OAK ST Unit HM', '100 OAK ST Unit 8 units', '100 TP OAK ST Unit 1-4',
+    '100 SAMPLE E OAK E PY', '100 E ST.', '100 OAK ST Unit SP#9&10', '', '  ', '100 OAK ST Unit P9-P11', '100 Oak St, #45/47, San Diego, CA 92109', '77117717 OAK ST', '5726 7 OAK ST', '100 OAK SUITE H', '100 OAK ST Unit 101-320', '100 OAK ST Unit D1-2', '100 OAK ST Unit A-H', '100 OAK ST Unit A - H', '100 OAK ST Unit 1to4', '100 OAK ST Unit BLG2 A-D', '100 OAK ST Unit SEESCOPE', '100 OAK 104 ST', '100 OAK TP ST',
+    '100 OAK ST Unit No suite', '100 OAK ST Unit 1thru 8', '100 OAK ST Unit Flrs 1', '100 OAK ST Unit 9Units', 'TEXAS 92116', ', San Diego, CA', '1381 PALM (SB) AV', '0 OAK ST', '100 E ST', '100 ST', '100 OAK ST Unit 7 & 8', '100 OAK ST Unit & 102',
+    '100 OAK ST Unit 105/ 106', '100 OAK ST Unit #101,102', '100 OAK ST, SAN DIEGO 92101', '100 OAK ST/ELM ST', '100 OAK ST Unit #', '100 OAK ST Unit', '100 OAK ST Unit 1 thru 4', '100 OAK N E ST', '100 OAK ST Unit 7 [Other]', '100 OAK ST, San Diego, NV 92101'])
     assert.equal(await read(line), 'INVALID_SITUS_ADDRESS', line)
 })
 
