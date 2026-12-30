@@ -159,12 +159,20 @@ function clause(reading) {
     (upper(m[1]).match(/[A-Z]{4,}/g) ?? []).every((w) => said.includes(w) || OURS.some((v) => oneOff(w, v))))) return null
   return { ...found[0], written: found[0].written + (plus.size === 1 ? '-' + [...plus][0] : '') }
 }
+// "SAMPLE RIDGE XING" is read as "KING", "SING" and "ING" when the watermark crosses the X. If the readings disagree
+// on that letter, it is unreadable, and "Xing" is the only street ending that fits. A street that all read as "King" stays.
+const LOST_X = /(?<=\b\d+ (?:[A-Z]+ )+[A-Z]{3,}),? ([A-Z]?ING)(?=, [A-Z ]{3,25}, Texas 7\d{4}\b)/gi
+function crossings(readings) {
+  const flat = readings.map((r) => text(r).replace(/\s+/g, ' '))
+  const ends = new Set(flat.flatMap((r) => [...r.matchAll(LOST_X)].map((m) => upper(m[1]))))
+  return ends.size > 1 ? flat.map((r) => r.replace(LOST_X, (_, end) => (end === upper(end) ? ' XING' : ' Xing'))) : readings
+}
 // The watermark eats letters and leaves a line that looks complete, and two readings can lose the same letter.
 // So every reading, by two engines at three sizes, has a vote: two that agree are enough when none differs,
 // and otherwise three that outnumber all the others.
 function situs(readings, sizes) {
   const votes = new Map()
-  for (const found of [...readings, ...sizes].map(clause).filter(Boolean)) {
+  for (const found of crossings([...readings, ...sizes]).map(clause).filter(Boolean)) {
     const { plus_four_postal_code: _, ...rest } = found.site
     votes.set(JSON.stringify(rest), [...(votes.get(JSON.stringify(rest)) ?? []), found])
   }
