@@ -319,10 +319,11 @@ export function extract(input) {
     /(?:\bpromissory note|["“]note["”] means|\bnote amount)\b.{0,800}?(?=later than|["“]Riders|$|=== PAGE)/i.exec(
       flat,
     )?.[0]
-  const principal =
-    /\b(?:principal (?:amount|sum)|loan amount|borrower owes)\b[^$]{0,320}\$\s*[\d,. ]+/i.exec(
-      flat,
-    )?.[0]
+  const principal = (
+    /\b(?:principal (?:amount|sum)|loan amount|borrower owes)\b[^$]{0,320}\$\s*[\d,. ]+/i.exec(flat) ??
+    // 'to pay Lender ONE HUNDRED THOUSAND AND NO/100**** Dollars (U.S. $100,000.00) plus interest'
+    /\bto pay Lender\b[^$]{0,320}\bDollars\s*\(\s*U\.?\s?S\.?\s*\$\s*[\d,. ]+(?=\)?\s*plus interest\b)/i.exec(flat)
+  )?.[0]
   function amount(clause) {
     if (
       !clause ||
@@ -1980,6 +1981,13 @@ function applyPrintedRiders(loan, pages) {
     loan.loan_amount = loan.note_amount = null
 }
 
+// The deed itself says that it secures a revolving credit, in its title or in the clause with the limit.
+export function isCreditLine(pages) {
+  return ['vision', 'livetext', 'tesseract'].some((engine) =>
+    /\bCredit Agreement\W{0,3}\s+shall not exceed\b|\b(?:home equity line of credit|revolving (?:line of credit|credit line)|(?:credit line|line of credit|open[- ]end) deed of trust|deed of trust open[- ]end)\b/i.test(
+      pages.map((p) => p[engine] ?? '').join(' ').replace(/\s+/g, ' ')))
+}
+
 export const config = { timeoutMs: 300000 }
 
 // Only explicit evidence defects are terminal. Host, OCR and write errors propagate.
@@ -2062,7 +2070,9 @@ function checkDocument(pages, detail) {
   let stamped = false
   for (const page of pages) {
     for (const e of engineOrder(page)) {
-      const stamp = /^(\d{8,11}[A-Z]?)$/.exec(page[e].trim().split('\n')[0].trim())
+      // An electronic signature's envelope number can stand before the stamp, on the same line.
+      const top = page[e].trim().split('\n')[0].trim()
+      const stamp = /^(\d{8,11}[A-Z]?)$/.exec(top) ?? /^Docusign Envelope ID: \S+ (\d{11})$/i.exec(top)
       if (!stamp) continue
       if (stamp[1] !== detail.instrumentNumber) throw new EvidenceError('INSTRUMENT_STAMP_MISMATCH')
       stamped = true
@@ -2072,6 +2082,17 @@ function checkDocument(pages, detail) {
   const front = Object.values(textsOf(pages.slice(0, pagesToRead))).join('\n')
   if (!/\bdeed\s+of\s+trust\b/i.test(front)) throw new EvidenceError('MISSING_DEED_OF_TRUST')
 }
+
+// Cities that lie in Maricopa County alone. Peoria, Queen Creek and Wickenburg reach into others.
+const CITIES = new Set(
+  ('AVONDALE,BUCKEYE,CAREFREE,CAVE CREEK,CHANDLER,EL MIRAGE,FOUNTAIN HILLS,GILBERT,GLENDALE,GOODYEAR,LAVEEN,' +
+    'LITCHFIELD PARK,MESA,PARADISE VALLEY,PHOENIX,SCOTTSDALE,SUN CITY,SUN CITY WEST,SUN LAKES,SURPRISE,TEMPE,TOLLESON,YOUNGTOWN')
+    .split(','),
+)
+// An address without its spaces: two OCR engines can agree on every letter and split the words differently.
+const letters = (a) =>
+  [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text,
+    a.unit_identifier, a.city_name, a.postal_code].map((part) => part ?? '').join('').toUpperCase().replace(/ /g, '')
 
 // Property clauses and labeled exhibits only. Never substitute a return, trustee,
 // lender, or trustor address. Check every reading, including the final exhibit.
@@ -2090,9 +2111,10 @@ export function collateral(pages) {
     const invalid = new Set()
     for (const engine of engineOrder(page)) {
       const text = unstamped(page[engine])
-      const flat = text.replace(/\s+/g, ' ')
+      // Some deeds are printed with wide letters, and the watermark hides the last one: "Mar i cop".
+      const flat = text.replace(/\s+/g, ' ').replace(/\bMar i cop ?a?(?=[ ,.]|Unof)/gi, 'Maricopa ')
       const legal =
-        /\b(?:legal description|described (?:real )?property|property (?:is )?(?:situated|located)|land referred to herein)\b/i.test(
+        /\b(?:legal description|described (?:real )?property|property (?:is )?(?:situated|located)|land referred to herein|further described as)\b/i.test(
           flat,
         )
       const jurisdiction = /\b(?:county of maricopa|maricopa county)(?!\s+recorder)\b/i.test(flat)
@@ -2122,7 +2144,7 @@ export function collateral(pages) {
       }
       const candidates = []
       for (const m of flat.matchAll(
-        /\b(?:has the (?:property |street )?address of,?|(?:the )?real property or its address is commonly known as|(?:the )?premises located at:?)\s+(.{5,220}?)(?=\s*\(\s*(?:herein\s+)?\W{0,3}Property Address|TO HAVE AND TO HOLD|TOGETHER WITH|Borrower covenants|\bhas the address of|$|\b(?:Arizona|AZ)[ ,]+\d{5}(?:-\d{4})?\b)/gi,
+        /\b(?:has the (?:property |street )?address of[,:]?|(?:the )?real property or its address is commonly known as|(?:the )?premises located at:?)\s+(.{5,220}?)(?=,?\s*\(\s*(?:herein\s+)?\W{0,3}Property Address|TO HAVE AND TO HOLD|TOGETHER WITH|Borrower covenants|\bhas the address of|$|\b(?:Arizona|AZ)[ ,]+\d{5}(?:-\d{4})?\b)/gi,
       )) {
         const before = flat.slice(Math.max(0, m.index - 500), m.index)
         const after = flat.slice(m.index + m[0].length)
@@ -2165,25 +2187,48 @@ export function collateral(pages) {
           !/\b(?:APN|parcel (?:number|id)|legal description)\b/i.test(before)
         )
           continue
-        candidates.push(trimAddress(m[2]))
+        // The city can stand on the next line.
+        const next = /\b\d{5}(?:-\d{4})?\s*$/.test(m[2]) ? null
+          : /^\s*\n\s*([A-Z][A-Z .]{2,30},? (?:Arizona|AZ),? \d{5}(?:-\d{4})?)\s*(?:\n|$)/i.exec(text.slice(m.index + m[0].length))
+        candidates.push(trimAddress(next ? m[2].trim() + ', ' + next[1] : m[2]))
       }
-      for (const raw of candidates) {
-        const written = raw.replace(ADDRESS_LABEL, ' ').replace(/\s+/g, ' ').trim()
+      // 'located at 1 W SAMPLE AVE, AVONDALE, MARICOPA COUNTY, AZ 85000 ("Property Address")': the defined
+      // term says that it is the collateral.
+      for (const m of flat.matchAll(
+        /\blocated at:? (\d[^()]{8,140}?\b(?:Arizona|AZ),? \d{5}(?:-\d{4})?)\s*\(\s*(?:t\b|the\b)?[^\w()]{0,4}(?:the )?(?:Property Address|Premises)\b/gi,
+      ))
+        candidates.push(m[1].replace(/,? MARICOPA COUNTY(?=,)/i, ''))
+      for (const m of flat.matchAll(/\bproperty is located in Maricopa County at:? (\d.{8,140}?\b(?:Arizona|AZ),? \d{5}(?:-\d{4})?)(?=[.,;]? )/gi))
+        candidates.push(m[1])
+      for (const read of candidates) {
+        // OCR reads the street endings "Pl" as "PI" and "Ln" as "In".
+        const raw = read.replace(/(?<=\w) P[I1](?=[ ,]|$)/, ' Pl').replace(/(?<=\w) (?:In(?=[ ,]|$)|IN(?=,))/, ' Ln')
+          // Marks beside the city's blank, and an unreadable end of the ZIP code: "85000-12ł".
+          .replace(/[\s,]+-[\s,]*(?=(?:Arizona|AZ)\b)/i, ', ').replace(/(\b\d{5})-(?!\d{4}$)\S*$/, '$1')
         const result = normalizeAddress(raw.replace(ADDRESS_LABEL, ', '), 'AZ', 'maricopa')
+        // The deed's text without the line of the blank.
+        const written = raw.replace(ADDRESS_LABEL, ' ').replace(/[\s,]*_[\s,_]*/g, ', ').replace(/\s+/g, ' ').trim()
         if (!result.address) {
           unreadable ??= result.reason
           invalid.add(engine)
           continue
         }
         valid.add(engine)
-        if (site && !sameValue(site.address, result.address))
+        if (site && !sameValue(letters(site.address), letters(result.address)))
           throw new EvidenceError('CONFLICTING_COLLATERAL_ADDRESS')
-        site ??= { written, address: result.address }
+        const plus = [site?.address, result.address].map((a) => a?.plus_four_postal_code)
+        if (plus[0] && plus[1] && plus[0] !== plus[1]) throw new EvidenceError('CONFLICTING_COLLATERAL_ADDRESS')
+        // Of "7 W SAMPLE DR" and "7 WSAMPLE DR", the one with its spaces; then the one with the longer ZIP code.
+        const spaces = (a) => (a.street_pre_directional_text ? 2 : 0) + (a.plus_four_postal_code ? 1 : 0)
+        if (!site || spaces(result.address) > spaces(site.address)) site = { written, address: result.address }
       }
     }
     if (unreadable && ![...valid].some((engine) => !invalid.has(engine)))
       throw new EvidenceError('UNSUPPORTED_COLLATERAL_ADDRESS')
   }
+  // The county's name can stand only in an exhibit after the pages read. A parcel number beside the
+  // address, in a city that lies in no other county, says the same.
+  if (site && parcels.size === 1 && CITIES.has(site.address.city_name.toUpperCase())) county = true
   if (!site || !county) throw new EvidenceError('MISSING_ADDRESS_OR_JURISDICTION')
   if (units.size && (units.size !== 1 || !units.has(site.address.unit_identifier)))
     throw new EvidenceError('UNVERIFIED_CONDOMINIUM_UNIT')
@@ -2235,7 +2280,8 @@ export async function handler({
   fields.trustee_name ??= printedTrustee(pages)
   const loan = toLoan({ ...detail, ...fields, property_address: written }, '04013')
   applyPrintedRiders(loan, pages)
-  if (!loan.loan_amount) return reject('MISSING_OR_CONFLICTING_PRINCIPAL')
+  // A credit line has a limit and no principal. Its amount stays empty, and the limit is never written instead.
+  if (!loan.loan_amount && !isCreditLine(pages)) return reject('MISSING_OR_CONFLICTING_PRINCIPAL')
   if (loan.note_amount != null && loan.note_amount !== loan.loan_amount)
     return reject('CONFLICTING_PRINCIPAL')
   if (validateLoan(loan).length) return reject('INVALID_LOAN')
