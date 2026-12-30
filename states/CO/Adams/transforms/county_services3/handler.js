@@ -158,6 +158,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     street_suffix_type:
       clean(p.STREETSUF)
         .toLowerCase()
+        .replace(/^lp$/, 'loop')
         .replace(/^./, (x) => x.toUpperCase()) || null,
     unit_identifier: null,
     route_number: null,
@@ -260,7 +261,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     return name;
   }
 
-  await entity('property', property, 'parcels');
+  // A parcel without a sale still has a sales page. A page that nothing links to is not valid.
+  await entity('property', property, 'parcels', ...(sales.length ? [] : ['property-sales']));
   await attachLocation();
   await entity('parcel', { parcel_identifier: id }, 'parcels');
   await link('property_has_parcel', 'property', 'parcel');

@@ -158,6 +158,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     street_suffix_type:
       clean(p.STREETSUF)
         .toLowerCase()
+        .replace(/^lp$/, 'loop')
         .replace(/^./, (x) => x.toUpperCase()) || null,
     unit_identifier: null,
     route_number: null,
