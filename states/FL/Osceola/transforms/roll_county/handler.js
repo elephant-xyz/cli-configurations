@@ -196,7 +196,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!/^\d{6}[A-Z0-9]{12}$/.test(id) || /^0+$/.test(id) ||
       input.parcel?.parcel_identifier !== id || input.captures.request_identifier !== id)
     return reject('PARCEL_IDENTIFIER_MISMATCH')
-  if (row.Section !== id.slice(0, 2) || row.Twnshp !== id.slice(2, 4) || row.Range !== id.slice(4, 6))
+  // Some rows print section 3 without its leading zero.
+  if (row.Section.padStart(2, '0') !== id.slice(0, 2) || row.Twnshp !== id.slice(2, 4) || row.Range !== id.slice(4, 6))
     return reject('INCONSISTENT_LOCATION')
   const situs = address({ SitusStreet: row.SitusAddr1, situsCity: row.SitusCity, situsZip: row.SitusZip })
   if (!situs || situs.city_name === 'OSCEOLA COUNTY' || situs.city_name === 'SAIINT CLOUD')
@@ -221,7 +222,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('normalized_address', situs)
   await writeJson('location', {
     latitude: null, longitude: null, block: null, lot: null,
-    section: row.Section, township: row.Twnshp, range: row.Range,
+    section: id.slice(0, 2), township: row.Twnshp, range: row.Range,
   })
   await writeJson('structure', {
     number_of_buildings: count(row.NumBldg),

@@ -145,7 +145,7 @@ function address(row) {
   }
   const dirs = { NORTH:'N', SOUTH:'S', EAST:'E', WEST:'W', NORTHEAST:'NE', NORTHWEST:'NW', SOUTHEAST:'SE', SOUTHWEST:'SW' }
   const dir = s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s) ? s : dirs[s]
-  let unit = null
+  let unit = null, post = null
   const marker = parts.findIndex(s => /^(?:APT|APARTMENT|UNIT|STE|SUITE|#|LOT|BLDG|NO)$/.test(s))
   if (marker >= 0) {
     const tail = parts.splice(marker)
@@ -156,15 +156,23 @@ function address(row) {
   } else if (parts.length > 2 && suffixOf(parts.at(-2)) && !dir(parts.at(-1)) &&
              /^(?:[A-Z]|[A-Z]?\d+[A-Z]?(?:-\w+)?)$/.test(parts.at(-1))) {
     unit = parts.pop()
+  } else if (parts.length > 2 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(parts.at(-2)) && /^\d+$/.test(parts.at(-1)) &&
+             /\bUNIT (\d+)\s*$/i.exec(row.Legals || '')?.[1] === parts.at(-1)) {
+    // "100 OAK RD E 205": the legal description ends with the same unit.
+    unit = parts.pop()
+    post = parts.pop()
   }
-  const post = parts.length > 2 && dir(parts.at(-1)) ? dir(parts.pop()) : null
+  if (!post && parts.length > 2 && dir(parts.at(-1))) post = dir(parts.pop())
   const suffix = parts.length > 1 ? suffixOf(parts.at(-1)) : null
   if (suffix) parts.pop()
   const pre = parts.length > 1 && dir(parts[0]) ? dir(parts.shift()) : null
   const name = parts.join(' ')
-  if ((numberless && (!suffix || unit || /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || !/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s)) ||
+  // Whole street names of the parcel itself: "AVENUE B", "PARKWAY WEST", and "SALT N SAND CT", where N means "and".
+  const whole = 'strap' in row && !numberless && /^(?:AVENUE [A-Z]|PARKWAY (?:NORTH|SOUTH|EAST|WEST))$/.test(name)
+  const joined = 'strap' in row && !numberless && suffix && /^[A-Z]{2,} N [A-Z]{2,}$/.test(name)
+  if ((numberless && (!suffix || unit || /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || !/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || (!whole && !joined && parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s))) ||
       /^(?:NA|N A|NO ADDRESS|NOT ASSIGNED|VACANT|UNNAMED)$/.test(name) ||
-      (!suffix && parts.length > 1 && suffixOf(parts.at(-2)) && !/^(?:HWY|HIGHWAY|ROUTE|RTE|ROAD|RD)$/.test(parts.at(-2)))) {
+      (!whole && !suffix && parts.length > 1 && suffixOf(parts.at(-2)) && !/^(?:HWY|HIGHWAY|ROUTE|RTE|ROAD|RD)$/.test(parts.at(-2)))) {
     return null
   }
   return {

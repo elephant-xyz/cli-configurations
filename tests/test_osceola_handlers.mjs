@@ -41,6 +41,45 @@ for (const transform of ['county', 'tax', 'sales_history']) {
   })
 }
 
+for (const transform of ['county', 'tax', 'sales_history']) {
+  test('Osceola ' + transform + ': units after a direction and whole street names', async () => {
+    const read = async fields => {
+      const { reason, files } = await parcel(transform, { dorDesc: 'CONDOMINIUM', numofbuildings: 1, ...fields })
+      const a = files?.normalized_address
+      return reason ?? [a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier].join('|')
+    }
+    assert.equal(await read({ SitusStreet: '100 SAMPLE OAK RD E 205', Legals: 'SAMPLE CONDO BLDG 2 UNIT 205  ' }), 'SAMPLE OAK|Rd|E|205')
+    assert.equal(await read({ SitusStreet: '100 SAMPLEROW W 205', Legals: 'SAMPLE CONDO UNIT 205' }), 'SAMPLEROW||W|205')
+    assert.equal(await read({ SitusStreet: '100 AVENUE B' }), 'AVENUE B|||')
+    assert.equal(await read({ SitusStreet: '100 PARKWAY WEST' }), 'PARKWAY WEST|||')
+    assert.equal(await read({ SitusStreet: '100 SALT N SAND CT' }), 'SALT N SAND|Ct||')
+    for (const fields of [
+      { SitusStreet: '100 SAMPLE OAK RD E 205' }, { SitusStreet: '100 SAMPLE OAK RD E 205', Legals: 'UNIT 206' }, { SitusStreet: '100 SAMPLE OAK RD E 205', Legals: 'UNIT 205 AND PARKING' },
+      { SitusStreet: '100 SAMPLE E OAK CT' }, { SitusStreet: '100 SALT N SAND' }, { SitusStreet: '100 SAMPLE AVE A-G' },
+      { SitusStreet: '0 AVENUE B', dorDesc: 'VACANT', numofbuildings: 0 }, { SitusStreet: '0 SALT N SAND CT', dorDesc: 'VACANT', numofbuildings: 0 },
+    ]) assert.equal(await read(fields), 'INVALID_SITUS', JSON.stringify(fields))
+  })
+}
+
+test('Osceola county: the new street names do not add an owner mailing address', async () => {
+  const mail = async MailAddr_1 => (await parcel('county', { SitusStreet: '100 SAMPLE OAK RD', Owners: 'SAMPLE LLC', MailAddr_1, mailState: 'FL', mailCity: 'KISSIMMEE', mailZip: '34741' })).files.normalized_address_mail
+  assert.equal((await mail('200 EXAMPLE ST')).street_name, 'EXAMPLE')
+  for (const street of ['200 AVENUE B', '200 SALT N SAND CT']) assert.equal(await mail(street), undefined)
+})
+
+test('Osceola roll: a section without its leading zero is the same section', async () => {
+  const strap = '032527000000010010'
+  const read = fields => runHandler('FL/Osceola/transforms/roll_county', { roll: {
+    request: { method: 'GET', url: 'https://files.property-appraiser.org/web/client/pubshares/98FxL5Uqq3SVfbfVhRyost' }, provenance: { member: 'IT/NAL.csv', source_id: 'nal' },
+    body: { CountyNumber: '59', Strap: strap, FileType: 'R', AssessmentYear: '2026', NumBldg: '1', ActYrBlt: '2001', EffYrBlt: '2001', NumResUnits: '1',
+      Section: '03', Twnshp: '25', Range: '27', SitusAddr1: '100 SAMPLE OAK RD', SitusCity: 'KISSIMMEE', SitusZip: '34741', ...fields },
+  } }, { parcel: { parcel_identifier: strap }, captures: { request_identifier: strap } })
+  const { files } = await read({ Section: '3' })
+  assert.equal(files.location.section, '03')
+  assert.deepEqual(files, (await read({})).files)
+  for (const fields of [{ Section: '' }, { Section: '30' }, { Section: '4' }, { Range: '28' }]) assert.equal((await read(fields)).reason, 'INCONSISTENT_LOCATION')
+})
+
 test('Osceola appraiser: requests that can never succeed are finished', async () => {
   const id = '3226323000000A0400'
   const row = { strap: id + '       ', SitusStreet: '100 SAMPLE OAK RD', situsCity: 'KISSIMMEE', situsZip: '34741', dorDesc: 'VACANT', numofbuildings: 0, taxyear: 2026, currTaxable: 1 }
