@@ -46,8 +46,10 @@ function validateRecord(item) {
     throw new Error('Invalid Hillsborough mortgage record')
 }
 
-/** @param {HillsboroughRecord} item @param {string} capturedAt */
-function indexRow(item, capturedAt) {
+// The node knows a record by its whole row: nothing in it may change between two searches.
+// The clerk's ID does, so it stays out.
+/** @param {HillsboroughRecord} item */
+function indexRow(item) {
   validateRecord(item)
   const instrumentNumber = String(item.Instrument)
   const match = /^\(([A-Z0-9]+)\)\s*(.*)$/.exec(item.DocType)
@@ -70,9 +72,7 @@ function indexRow(item, capturedAt) {
     legalDescriptions: item.Legal ? [item.Legal] : [],
     source: {
       vendor: 'hillsclerk-ori',
-      documentKey: item.ID ?? null,
       uuid: item.UUID ?? null,
-      capturedAt,
     },
   }
 }
@@ -108,9 +108,8 @@ export async function list({ from, to, params, tools }) {
   }
   if (!data.Success || !Array.isArray(data.ResultList))
     throw new Error('Hillsborough search failed')
-  const capturedAt = new Date().toISOString()
   const rows = data.ResultList.map((item) => {
-    const row = indexRow(item, capturedAt)
+    const row = indexRow(item)
     if (row.recordDate < from || row.recordDate > to || !DocType.includes(item.DocType))
       throw new Error('Clerk returned an out-of-range record')
     return row
@@ -142,11 +141,12 @@ export async function fetch({ input: row, params, tools }) {
     throw new Error('Expected one clerk result for this instrument')
   const item = data.ResultList[0]
   validateRecord(item)
-  const expected = indexRow(item, row.source.capturedAt)
-  // Only the search-specific document key may differ from the list row.
+  const expected = indexRow(item)
+  // Rows listed by earlier versions of this script also have the ID and the time of their search.
+  const old = Object.hasOwn(row.source, 'documentKey') || Object.hasOwn(row.source, 'capturedAt')
   if (item.Instrument !== number || row.source.uuid !== item.UUID ||
-      typeof row.source.documentKey !== 'string' || !row.source.documentKey ||
-      Object.keys(row.source).some((key) => !Object.hasOwn(expected.source, key)) ||
+      (old && (typeof row.source.documentKey !== 'string' || !row.source.documentKey)) ||
+      Object.keys(row.source).some((key) => !['vendor', 'uuid', 'documentKey', 'capturedAt'].includes(key)) ||
       Object.keys(row).some((key) => !Object.hasOwn(expected, key)) ||
       Object.keys(expected).some((key) => key !== 'source' &&
         JSON.stringify(row[key]) !== JSON.stringify(expected[key])))
