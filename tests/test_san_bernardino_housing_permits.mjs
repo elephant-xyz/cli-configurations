@@ -121,3 +121,34 @@ test('San Bernardino Adelanto permits: a broken space before the number stays in
   assert.ok(JSON.stringify(await read('Â\xa0SAMPLE-2022-1')).includes('Â\xa0SAMPLE-2022-1'))
   await assert.rejects(read('Â SAMPLE-2022-1'))
 })
+
+test('San Bernardino housing table: units, trails and directions of the cities', async () => {
+  const read = async (STREET_ADDRESS, fields) => {
+    const { files, reason } = await run(row({ STREET_ADDRESS, ...fields }))
+    const a = files?.normalized_address
+    return a ? [a.street_number, a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier, a.city_name] : reason
+  }
+  // TR is not read: it can be a trail or a terrace.
+  assert.equal(await read('174 VITA TR, PHELAN, CA 92371'), 'INVALID_SITUS_ADDRESS')
+  assert.deepEqual(await read('174 VITA WAY WEST, PHELAN, CA 92371'), ['174', 'VITA', 'Way', 'W', null, 'PHELAN'])
+  assert.deepEqual(await read('174 VITA RD, 29 PALMS, CA 92277'), ['174', 'VITA', 'Rd', null, null, 'TWENTYNINE PALMS'])
+  assert.deepEqual(await read('174 COVE DR, PHELAN, CA 92371'), ['174', 'COVE', 'Dr', null, null, 'PHELAN'])
+  assert.deepEqual(await read('174 VITA PASEO, SUITE# 12\nPHELAN, CA 92371', { UNIT_CAT: 'SFA' }), ['174', 'VITA PASEO', null, null, '12', 'PHELAN'])
+  assert.deepEqual(await read('174 VITA Unit: RD\nPHELAN, CA 92371'), ['174', 'VITA', 'Rd', null, null, 'PHELAN'])
+  // The second home on a lot.
+  for (const unit of ['2', 'B']) assert.deepEqual(await read('174 VITA AV ' + unit, { UNIT_CAT: 'ADU' }), ['174', 'VITA', 'Ave', null, unit, null])
+  for (const line of ['174 VITA AV 1234567', '174 VITA AV E 2', '174 VITA 2', '174 COUNTY RD 2', '174 VITA AV BLDG# 2', '174 VITA SUITE 2', '174 AVENUE E DR'])
+    assert.equal(await read(line, { UNIT_CAT: 'ADU' }), 'INVALID_SITUS_ADDRESS', line)
+})
+
+test('San Bernardino housing table: a year without the house number or with a parcel number of zeros', async () => {
+  const both = async (first, second) => {
+    const { files, reason } = await run(row(first), row(second))
+    return reason ?? [files.normalized_address.street_number, files.parcel?.parcel_identifier]
+  }
+  assert.deepEqual(await both({ STREET_ADDRESS: 'SAMPLE OAK DR' }, {}), ['100', '040534206'])
+  assert.equal(await both({ STREET_ADDRESS: 'SAMPLE ELM DR' }, {}), 'CONFLICTING_PERMIT_RECORDS')
+  assert.equal(await both({ STREET_ADDRESS: 'SAMPLE OAK DR' }, { STREET_ADDRESS: 'SAMPLE OAK DR' }), 'INVALID_SITUS_ADDRESS')
+  assert.deepEqual(await both({ APN: '0000-000-00' }, {}), ['100', '040534206'])
+  assert.equal(await both({ APN: '0405-342-07' }, {}), 'CONFLICTING_PERMIT_RECORDS')
+})
