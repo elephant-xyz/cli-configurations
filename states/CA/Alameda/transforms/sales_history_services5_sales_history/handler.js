@@ -79,7 +79,7 @@ function address(row) {
   }
 }
 
-function propertyFor(id, use) {
+function propertyFor(id, use, unit) {
   const value = {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -89,7 +89,8 @@ function propertyFor(id, use) {
   if (['1100', '2200', '7300'].includes(use)) {
     value.property_usage_type = 'Residential'
     if (use === '2200') value.structure_form = 'Duplex'
-    if (use === '7300') value.property_type = 'Unit'
+    // The lexicon takes a Unit only with its number, which the table leaves out of some condos.
+    if (use === '7300' && unit) value.property_type = 'Unit'
   }
   return value
 }
@@ -141,7 +142,9 @@ function history(entries) {
         SitusZip_4: r.zip_plus_4,
       }),
     )
-    const prefix = text(r.doc_prefix),
+    // Some transfers have no recording year, only a running number of the assessor.
+    const prefix = text(r.doc_prefix) || '0000',
+      unrecorded = prefix === '0000',
       series = text(r.doc_series)
     if (
       !/^\d{4}$/.test(prefix) ||
@@ -153,7 +156,11 @@ function history(entries) {
     const instrument = prefix + series.padStart(6, '0')
     const date = new Date(r.transfer_dt).toISOString().slice(0, 10)
     const recorded = new Date(r.doc_dt).toISOString().slice(0, 10)
-    if (+series === 0 || +prefix < 1853 || date < '1853-01-01' || !recorded.startsWith(prefix))
+    if (
+      +series === 0 ||
+      date < '1853-01-01' ||
+      (unrecorded ? text(r.doc_prefix) : +prefix < 1853 || !recorded.startsWith(prefix))
+    )
       throw Error('Recording year mismatch')
     const sale = { ownership_transfer_date: date }
     // Assessor's transfer-tax indication, only for a single parcel.
@@ -169,6 +176,7 @@ function history(entries) {
       price,
       count: text(r.doc_parcel_count),
       series,
+      unrecorded,
     }
     if (records.has(instrument) && JSON.stringify(records.get(instrument)) !== JSON.stringify(item))
       throw Error('Conflicting transfer rows')
@@ -240,26 +248,36 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const use = sales[0].use
 
   await emit('normalized_address', site, 'sales')
-  await emit('property', propertyFor(entries[0].attributes.apn.trim(), use), 'sales')
+  await emit(
+    'property',
+    propertyFor(entries[0].attributes.apn.trim(), use, site.unit_identifier),
+    'sales',
+  )
   // Required relationship. The table provides neither coordinates nor a legal location.
   await emit('location', { block: null, section: null, township: null, range: null }, 'sales')
   await link('property_has_location', 'property', 'location')
   await link('property_has_address', 'property', 'normalized_address')
-  for (const [i, { instrument, recorded, sale, series }] of sales.entries()) {
+  for (const [i, { instrument, recorded, sale, series, unrecorded }] of sales.entries()) {
     const name = 'sales_history_' + instrument,
       file = 'file_' + instrument
     await emit(name, sale, 'sales', 'sales_history')
     await emit(
       file,
       {
-        name: 'Alameda ownership transfer ' + instrument + ' recorded ' + recorded,
+        name: unrecorded
+          ? 'Alameda ownership transfer ' +
+            series +
+            ' of ' +
+            recorded +
+            ', without a recording year'
+          : 'Alameda ownership transfer ' + instrument + ' recorded ' + recorded,
         original_url:
           transfers +
           '?where=apn%3D%27' +
           id +
-          '%27%20AND%20doc_prefix%3D%27' +
-          instrument.slice(0, 4) +
-          '%27%20AND%20doc_series%3D%27' +
+          '%27%20AND%20doc_prefix' +
+          (unrecorded ? '%20IS%20NULL' : '%3D%27' + instrument.slice(0, 4) + '%27') +
+          '%20AND%20doc_series%3D%27' +
           series +
           '%27&outFields=%2A&f=json',
       },
