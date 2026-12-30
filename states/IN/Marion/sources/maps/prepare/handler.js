@@ -9,8 +9,13 @@ async function acquireParcel({ input, tools }) {
   const home = 'https://maps.indy.gov/AssessorPropertyCards/';
   async function download(name, kind) {
     const url = home + 'handler/proxy.ashx?https://maps.indy.gov/AssessorPropertyCards.Reports.Service/Service.svc/' + kind + '/' + input.parcel_id;
-    const pdf = await tools.http.request({ url, headers: { Referer: home } });
-    // The proxy can return transient 404s or an error page with HTTP 200.
+    let pdf = await tools.http.request({ url, headers: { Referer: home } });
+    // The proxy can return transient 404s or an error page with HTTP 200, at
+    // random: the same card comes a few seconds later. Not after a refusal.
+    for (let n = 1; n < 3 && (pdf.status === 404 || (pdf.status === 200 && pdf.type !== 'application/pdf')); n++) {
+      await new Promise((resolve) => setTimeout(resolve, 5000 * n));
+      pdf = await tools.http.request({ url, headers: { Referer: home } });
+    }
     // Both desktop reports use a classic cross-reference table. Check its
     // byte offset before capturing the response or requesting another report.
     if (pdf.status !== 200 || pdf.type !== 'application/pdf') {
