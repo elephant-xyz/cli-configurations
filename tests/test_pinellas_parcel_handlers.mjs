@@ -33,6 +33,22 @@ for (const [transform, group] of groups) {
       { situs: '0 SAMPLE AVE' }, { situs: 'SAMPLE AND OAK ST' }, { situs: 'N SIDE 4TH ST N' }, { situs: 'NEC 4TH ST N' }, { situs: 'ADJ 100 SAMPLE AVE' }, { situs: 'SAMPLE AVE X OAK ST' }, { situs: 'NORTH SIDE SAMPLE AVE' }, { situs: 'NORTHWEST CORNER SAMPLE AVE' }, { situs: '4TH ST THRU 6TH ST N' }, { use: 'Marina - Boat Slips' },
     ]) assert.equal(found(run(transform, group, { situs: 'SAMPLE OAK AVE', ...fields })), 'INVALID_PROPERTY_SITUS', JSON.stringify(fields))
   })
+  test('Pinellas ' + transform + ': clear streets of further types and half house numbers', () => {
+    const read = fields => {
+      const { files, reason } = run(transform, group, fields)
+      const a = files?.normalized_address
+      return reason ?? [a.street_number, a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier]
+    }
+    for (const [situs, expected] of [
+      ['SAMPLE PT', [null, 'SAMPLE', 'Pt', null, null]], ['105TH SQ', [null, '105TH', 'Sq', null, null]], ['SAMPLE OAK CSWY N', [null, 'SAMPLE OAK', 'Cswy', 'N', null]],
+      ['CLEARWATER-LARGO RD', [null, 'CLEARWATER-LARGO', 'Rd', null, null]], ['GULF TO BAY BLVD', [null, 'GULF TO BAY', 'Blvd', null, null]],
+      ['100 1/2 SAMPLE AVE N', ['100 1/2', 'SAMPLE', 'Ave', 'N', null]], ['100 1/2 SAMPLE AVE # 5', ['100 1/2', 'SAMPLE', 'Ave', null, '5']],
+      ['100 SAMPLE PT', ['100', 'SAMPLE PT', null, null, null]],
+    ]) assert.deepEqual(read({ situs }), expected, situs)
+    for (const fields of [{ situs: 'SAMPLE PT', buildings: 1 }, { situs: 'SAMPLE PT', use: '9546 Marina Condo - Wet Slip (Individually Owned)' }, { situs: 'SAMPLE PT # 5' }, { situs: 'SAMPLE PASS' }, { situs: 'THE SAMPLE' },
+      { situs: 'SAMPLE-OAK RD' }, { situs: 'SAMPLE TO OAK BLVD' }, { situs: 'SAMPLE SIDE PT' }, { situs: '1/2 SAMPLE AVE' }, { situs: '100 1/3 SAMPLE AVE' }, { situs: '100 SAMPLE AVE # 1/2' }, { situs: '100 SAMPLE AVE # 11/21' }])
+      assert.equal(read(fields), 'INVALID_PROPERTY_SITUS', JSON.stringify(fields))
+  })
   test('Pinellas ' + transform + ': a condominium villa with its own house number has no unit', () => {
     const villa = { situs: '100 SAMPLE OAK AVE', use: '0430 Condominium', buildings: 1 }
     assert.deepEqual(found(run(transform, group, villa)), ['100', 'SAMPLE OAK', null, 'Building', undefined])
@@ -76,20 +92,26 @@ test('Pinellas roll: condominium villas and names with an apostrophe', async () 
   const highway = { PARCEL_TYPE: 'Commercial', PROPERTY_USE: '1120 Store', STR_NAME: 'SAMPLE HIGHWAY 7' }
   assert.deepEqual(await roll({ ...highway, STR_SFX: 'N' }), ['100', 'SAMPLE HIGHWAY 7', null, 'Building', undefined])
   assert.equal(await roll({ ...highway, STR_SFX: 'NORTH' }), 'INVALID_PROPERTY_SITUS')
+  assert.deepEqual(await roll({ ...highway, STR_NAME: 'US HIGHWAY 7 N', STR_SFX: '' }), ['100', 'US HIGHWAY 7', null, 'Building', undefined])
+  assert.deepEqual(await roll({ STR_ZIP: '33755-1234', SITE_CITYZIP: 'CLEARWATER, FL 33755-1234' }), ['100', 'SAMPLE', null, 'Building', undefined])
 })
 
 test('Pinellas catalog_permit: names with an apostrophe and a direction in the street type column', async () => {
   const post = table => ({ method: 'POST', url: 'https://www.pcpao.gov/dal/databasefile/downloadDatabaseFile', body: 'hdn_tbl_name=' + table + '&hdn_ftype=csv' })
-  const address = async fields => {
+  const permit = async (fields, closed = '') => {
     const row = { STRAP, PARCEL_NUMBER: LOCAL, VISIBLE_YN: 'Y', STATUS: '', PARCEL_TYPE: 'Residential',
       STR_NUM: '100', STR_NUM_SFX: '', STR_PFX: '', STR_NAME: 'SAMPLE', STR_SFX: 'CT', STR_SFX_DIR: '', STR_UNIT: '', STR_CITY: 'CLEARWATER', STR_ZIP: '33755',
-      SITE_CITYZIP: 'CLEARWATER, FL 33755', ...fields }
-    row.SITE_ADDRESS = [row.STR_NUM, row.STR_NAME, row.STR_SFX, row.STR_SFX_DIR].filter(Boolean).join(' ')
-    const { files, reason } = await runHandler('FL/Pinellas/transforms/catalog_permit', {
-      permit: { body: [STRAP, LOCAL, 'SAMPLE-1', '1', 'ROOF', '01', 'County', '2020-01-02 00:00:00', '', '1', '2020'], request: post('RP_PERMITS'), provenance: { member: 'RP_PERMITS.csv', source_id: 'catalog' } },
+      ...fields }
+    row.SITE_CITYZIP = row.STR_CITY + ', FL ' + row.STR_ZIP
+    row.SITE_ADDRESS = [row.STR_NUM, row.STR_NAME, row.STR_SFX, row.STR_SFX_DIR, row.STR_UNIT].filter(Boolean).join(' ')
+    return runHandler('FL/Pinellas/transforms/catalog_permit', {
+      permit: { body: [STRAP, LOCAL, 'SAMPLE-1', '1', 'ROOF', '01', 'County', '2020-01-02 00:00:00', closed, '1', '2020'], request: post('RP_PERMITS'), provenance: { member: 'RP_PERMITS.csv', source_id: 'catalog' } },
       property: { body: row, request: post('RP_PROPERTY_INFO'), provenance: { member: 'RP_PROPERTY_INFO.csv', source_id: 'catalog' } },
       release: { body: { date: '2025-01-01' }, request: { method: 'GET', url: 'https://www.pcpao.gov/tools-data/data-downloads/raw-database-files' }, provenance: { source_id: 'permit_release' } }
     }, { captures: { request_identifier: 'SAMPLE-1' }, parcel: { parcel_identifier: STRAP } })
+  }
+  const address = async fields => {
+    const { files, reason } = await permit(fields)
     const a = files?.normalized_address
     return a ? [a.street_name, a.street_suffix_type, a.street_post_directional_text] : reason
   }
@@ -98,4 +120,23 @@ test('Pinellas catalog_permit: names with an apostrophe and a direction in the s
   assert.deepEqual(await address({ STR_NAME: "SAMPLE'S RIDGE" }), ["SAMPLE'S RIDGE", 'Ct', null])
   assert.deepEqual(await address({ STR_NAME: 'SAMPLE HIGHWAY 7', STR_SFX: 'N' }), ['SAMPLE HIGHWAY 7', null, 'N'])
   assert.equal(await address({ STR_NAME: 'S SAMPLE' }), 'INVALID_PROPERTY_SITUS')
+  assert.deepEqual(await address({ STR_NAME: 'US HIGHWAY 7 N', STR_SFX: '' }), ['US HIGHWAY 7', null, 'N'])
+  assert.equal(await address({ STR_NAME: 'SAMPLE AVE N', STR_SFX: '' }), 'INVALID_PROPERTY_SITUS')
+  // ZIP+4 and a written suite.
+  const place = async fields => {
+    const { files, reason } = await permit(fields)
+    const a = files?.normalized_address
+    return a ? [a.postal_code, a.plus_four_postal_code, a.unit_identifier] : reason
+  }
+  assert.deepEqual(await place({}), ['33755', null, null])
+  assert.deepEqual(await place({ STR_ZIP: '33755-1234' }), ['33755', '1234', null])
+  assert.deepEqual(await place({ STR_UNIT: 'STE. #5' }), ['33755', null, '5'])
+  assert.deepEqual(await place({ STR_UNIT: 'STE 5' }), ['33755', null, 'STE 5'])
+  for (const fields of [{ STR_ZIP: '33755--123' }, { STR_ZIP: '00000-1234' }, { STR_UNIT: 'BS# 5' }, { STR_UNIT: '# A & B' }]) assert.equal(await place(fields), 'INVALID_PROPERTY_SITUS', JSON.stringify(fields))
+  // The zero date of a spreadsheet is an empty cell. Any other date before the issue date is a contradiction.
+  const closing = async closed => { const { files, reason } = await permit({}, closed); return reason ?? files.property_improvement.permit_close_date }
+  assert.equal(await closing(''), undefined)
+  assert.equal(await closing('1899-12-30 00:00:00'), undefined)
+  assert.equal(await closing('2020-02-03 00:00:00'), '2020-02-03')
+  for (const closed of ['2019-12-31 00:00:00', '1899-12-31 00:00:00', '1960-01-02 00:00:00']) assert.equal(await closing(closed), 'INVALID_PERMIT_DATE', closed)
 })
