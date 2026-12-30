@@ -340,3 +340,66 @@ test('a dollar sign read as 3 or 5 does not contradict the other reading', async
   const both = page({ owes: OWES.replace('$215,000.00', '357,403.29') })
   assert.match((await run(both, undefined, { consid_1: 57403.29 })).rejected, /_PRINCIPAL$/)
 })
+
+const HOUSE = '100 SAMPLE OAK DR, KISSIMMEE'
+for (const [name, printed, situs = OK.situs] of [
+  ['a ZIP+4 without its hyphen', `which currently has the address of ${HOUSE}, FL 347461234 ("Property Address")`],
+  ['a colon after the state', `which currently has the address of ${HOUSE}, Florida: 34746 ("Property Address")`],
+  ['"which" and "currently" misread', `whlch currertly nas the address of ${HOUSE}, Florida 34746 ("Property Address")`],
+  ['"of" misread', `which currently has the address o' ${HOUSE}, Florida 34746 ("Property Address")`],
+  ['a "property address of" clause', `which currently has the property address of ${HOUSE}, FL 34746.`],
+  ['an address after the state of the land', `State of Florida: Address: ${HOUSE}, FL 34746 Parcel`],
+  ['an address the property is known by', `commonly known and having an address of ${HOUSE}, FL 34746.`],
+  ['a county abbreviated before "at"', `property located in Osceola County. at ${HOUSE}, FL 34746.`],
+  ['a direction joined to the house number', 'property located at 110n. Sample Ave, Kissimmee, Florida 34741, hereinafter the "Property"', '110 SAMPLE Ave KISSIMMEE 34741'],
+]) test(`reads a property address with ${name}`, async () => assert.deepEqual(await run(page({ situs: printed })), { ...OK, situs }))
+
+test('joins readings that differ only by a missing space', async () => {
+  const joined = page({ situs: SITUS.replace('OAK DR', 'OAKDR') })
+  assert.deepEqual(await run(page(), joined), OK)
+  assert.deepEqual(await run(joined, page()), OK)
+})
+test('a clause with the ZIP+4 agrees with one without it, but not with another ZIP+4', async () => {
+  const plus = four => `${SITUS.replace('34746', '34746-' + four)}`
+  assert.deepEqual(await run(page({ situs: plus('1234') + ' ' + SITUS })), OK)
+  assert.equal((await run(page({ situs: plus('1234') + ' ' + plus('5678') }))).rejected, 'MISSING_OR_AMBIGUOUS_COLLATERAL')
+})
+test('reads the credit union address printed over a page break', async () => {
+  const first = [OWES, 'which currently has the address of 100 SAMPLE OAK DR', '(Street)', E_STAMP.replace('OF 1', 'OF 2')].join('\n')
+  const next = tail => 'Kissimmee, Florida 34746 (herein "Property Address");\n' + tail
+  const stamp2 = `CFN# ${CFN} BK 6900 PG 101 PAGE 2 OF 2`
+  const got = await run([first, next(stamp2)], undefined, { doc_pages: 2 })
+  assert.equal(got.rejected, null)
+  assert.equal(got.situs, OK.situs)
+})
+
+for (const [name, owes] of [
+  ['a promise to a holder', 'MAKERS promise to pay to the order of HOLDER the sum of TWO HUNDRED FIFTEEN THOUSAND ($215,000.00) in lawful money'],
+  ['a principal amount without "of"', 'that certain Promissory Note of even date in the principal amount TWO HUNDRED FIFTEEN THOUSAND ($215,000.00), which Note'],
+  ['a sum paid by issuing a note', 'consideration and in particular the sum of TWO HUNDRED FIFTEEN THOUSAND ($215,000.00) through the issuance of that certain Mortgage Promissory Note in said amount'],
+  ['a share of the total loan', 'The Principal Amount of the Note represents 215000 (5%) of the Total Loan Amount (not to exceed $350,000).'],
+  ['"plus interest" misread', '(U.S. $215,000.00) pIus lnterest. Borrower has promised to pay this debt'],
+]) test(`reads the principal of ${name}`, async () => assert.deepEqual(await run(page({ owes })), OK))
+for (const [name, owes, index] of [
+  ['a cap', 'The principal amount of the assistance is not to exceed $215,000.00.'],
+  ['a yearly forgiven part', 'The principal sum of the loan shall be forgiven each year by $215,000.00.'],
+  ['a share the Clerk does not confirm', 'The Principal Amount of the Note represents 215000 (5%) of the Total Loan Amount.', { consid_1: 251000 }],
+  ['a maximum in a note recital', 'Promissory Note in the principal amount, up to a maximum, ($215,000.00)'],
+]) test(`never reads the principal over ${name}`, async () =>
+  assert.match((await run(page({ owes }), undefined, index)).rejected, /_PRINCIPAL$/))
+
+const FOOTER = `Book6900/Page100 CFN#${CFN} Page 1 of 1`
+test('accepts the counter footer under other lines of the Clerk', async () => {
+  for (const line of ['Recorded in Osceola County, FL 02/09/2026 11:29:44 AM', 'OSCEOLA COUNTY, DATE 02/09/2026 11:29:44',
+    'CFN 2026O00OO1\nDATE: 02/09/2026 11:29:44 AM']) {
+    assert.deepEqual(await run(page({ stamp: line + '\n' + FOOTER })), OK)
+  }
+})
+test('rejects that footer without the date, with another date, or for another recording', async () => {
+  const line = 'Recorded in Osceola County, FL 02/09/2026 11:29:44 AM\n'
+  for (const stamp of [FOOTER, 'PRINT DATE: 02/09/2026 11:29:44 AM\n' + FOOTER, line.replace('02/09', '02/10') + FOOTER,
+    line + line.replace('02/09', '02/10') + FOOTER, line + FOOTER.replace('Page100', 'Page101'),
+    line + FOOTER.replace('of 1', 'of 2'), line + FOOTER.replace(CFN, '2026000002')]) {
+    assert.equal((await run(page({ stamp }))).rejected, 'INVALID_RECORDING_STAMP', stamp)
+  }
+})
