@@ -41,7 +41,7 @@ function transfers(entries, id) {
   const rows = []
   let last = 0
   if (!Array.isArray(entries)) throw invalidSourceRecord
-  for (const { parcel, fields, ordinal } of entries) {
+  for (const [at, { parcel, fields, ordinal }] of entries.entries()) {
     if (parcel !== id || !Number.isSafeInteger(ordinal) || ordinal <= last ||
         !Array.isArray(fields) || fields.length < 7 || fields.length > 10 || fields.some(v => typeof v !== 'string'))
       throw invalidSourceRecord
@@ -55,7 +55,7 @@ function transfers(entries, id) {
     const iso = when[3] + '-' + when[1].padStart(2, '0') + '-' + when[2].padStart(2, '0')
     if (!Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString().slice(0, 10) !== iso) throw invalidSourceRecord;
     if (rows.length && rows[0].situs !== situs) throw invalidSourceRecord;
-    rows.push({ parcel, situs, date: iso, price: Number(price.slice(1).replace(/,/g, '')), use, year, heated })
+    rows.push({ at, cells: fields.length, parcel, situs, date: iso, price: Number(price.slice(1).replace(/,/g, '')), use, year, heated })
   }
   if (!rows.length) throw invalidSourceRecord;
   rows.sort((a, b) => b.date.localeCompare(a.date))
@@ -104,6 +104,17 @@ async function mapPreparedRecord(helpers) {
     property.build_status = 'Improved'
   }
   if (/^[1-9]\d+$/.test(current.heated)) property.area_under_air = current.heated
+  // Record which report cell fed each written field. Call it only for written fields: a mapped field missing from its
+  // output fails the transform. Building facts sit in cells 6-9 of a full ten-cell row.
+  const from = (row, cell, entity, ...fields) => {
+    for (const field of fields) helpers.map('sales', [row.at, ...(cell === 'parcel' ? ['parcel'] : ['fields', cell])], { entity, field })
+  }
+  from(current, 'parcel', 'property', 'parcel_identifier')
+  if (property.property_usage_type) from(current, 6, 'property', 'property_usage_type')
+  if (property.property_structure_built_year) from(current, 8, 'property', 'property_structure_built_year', 'build_status')
+  if (property.area_under_air) from(current, 9, 'property', 'area_under_air')
+  from(current, 0, 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+    'street_post_directional_text', 'unit_identifier'].filter(field => address[field]))
   const { link, cite } = await evidence(helpers, capture)
   await writeJson('property', property)
   await writeJson('normalized_address', address)
@@ -113,11 +124,14 @@ async function mapPreparedRecord(helpers) {
   await writeJson('location', { township: null, range: null, section: null, block: null })
   await link('property_has_location', 'property', 'location')
   await link('property_has_file', 'property', 'file')
-  for (const name of ['property', 'normalized_address', 'file', 'location']) await cite(name)
+  // The location holds no value from the report: the group requires it, but nothing in the report evidences it.
+  for (const name of ['property', 'normalized_address', 'file']) await cite(name)
   // Both direct relationships are singular. Earlier sales remain linked
   // to the same assessor source request and its embedded report.
   for (const [i, row] of rows.entries()) {
     const name = 'sales_history_' + (i + 1)
+    from(row, 1, name, 'ownership_transfer_date')
+    from(row, 2, name, 'purchase_price_amount')
     await helpers.writeJson(name, { ownership_transfer_date: row.date, purchase_price_amount: row.price })
     if (!i) {
       await link('property_has_sales_history', 'property', name)
