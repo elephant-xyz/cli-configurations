@@ -1,3 +1,8 @@
+// Street types that the assessor writes in another way than the lexicon.
+// TR is not read: it can be a terrace or a trail.
+const streetTypes = { TRLS: 'Trl', LP: 'Loop', WY: 'Way', LANE: 'Ln', ROAD: 'Rd', COVE: 'Cv', PKY: 'Pkwy',
+  WLK: 'Walk', RT: 'Rte', GLEN: 'Gln', HILL: 'Hl', VIEW: 'Vw' }
+
 function address(row) {
   const fields = [
     'Situs_st_name', 'Situs_Community', 'Situs_unit_nbr', 'Situs_zip',
@@ -17,6 +22,7 @@ function address(row) {
   if ((pre && !direction.test(pre)) || (post && !direction.test(post)))
     return { reason: 'INVALID_SITUS_DIRECTION' }
   const suffix = clean(row.Situs_st_type)
+  const fraction = clean(row.Situs_fraction)
   const placeholder =
     /^(?:UNKNOWN|NONE|NULL|N\/?A|VACANT|NO (?:SITUS|ADDRESS)|UNASSIGNED|UNNAMED|TBD|0+)$/i
   if (
@@ -30,7 +36,7 @@ function address(row) {
     (city && !/^[A-Z][A-Z '-]*$/.test(city)) ||
     placeholder.test(city) ||
     (postal && !/^9[12]/.test(zip?.[1])) ||
-    clean(row.Situs_fraction) ||
+    (fraction && !/^[1-3]\/[24]$/.test(fraction)) ||
     (unit && placeholder.test(unit))
   )
     return { reason: 'INVALID_SITUS_ADDRESS' }
@@ -39,11 +45,11 @@ function address(row) {
     county_name: 'San Diego',
     country_code: 'US',
     city_name: city || null,
-    street_number: String(row.Situs_st_nbr),
+    street_number: row.Situs_st_nbr + (fraction && ' ' + fraction),
     street_name: street,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    street_suffix_type: suffix ? streetTypes[suffix] ?? suffix[0] + suffix.slice(1).toLowerCase() : null,
     unit_identifier: unit || null,
     route_number: null,
     postal_code: zip?.[1] ?? null,

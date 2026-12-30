@@ -36,6 +36,11 @@ function parcelProperty(row) {
   return property
 }
 
+// Street types that the assessor writes in another way than the lexicon.
+// TR is not read: it can be a terrace or a trail.
+const streetTypes = { TRLS: 'Trl', LP: 'Loop', WY: 'Way', LANE: 'Ln', ROAD: 'Rd', COVE: 'Cv', PKY: 'Pkwy',
+  WLK: 'Walk', RT: 'Rte', GLEN: 'Gln', HILL: 'Hl', VIEW: 'Vw' }
+
 function address(row) {
   const fields = [
     'situs_street', 'situs_community', 'situs_suite', 'situs_zip',
@@ -48,13 +53,14 @@ function address(row) {
     city = clean(row.situs_community),
     unit = clean(row.situs_suite)
   const postal = clean(row.situs_zip)
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(postal)
+  const zip = /^(\d{5})(?:[- ](\d{4}))?$/.exec(postal)
   const pre = clean(row.situs_pre_dir) || null
   const post = clean(row.situs_post_dir) || null
   const direction = /^(N|NE|E|SE|S|SW|W|NW)$/
   if ((pre && !direction.test(pre)) || (post && !direction.test(post)))
     return { reason: 'INVALID_SITUS_DIRECTION' }
   const suffix = clean(row.situs_suffix)
+  const fraction = clean(row.situs_fraction)
   const placeholder =
     /^(?:UNKNOWN|NONE|NULL|N\/?A|VACANT|NO (?:SITUS|ADDRESS)|UNASSIGNED|UNNAMED|TBD|0+)$/i
   // 0 is no house number. The lexicon accepts that for a LandParcel without a building only.
@@ -72,7 +78,8 @@ function address(row) {
     (city && !/^[A-Z][A-Z '-]*$/.test(city)) ||
     placeholder.test(city) ||
     (postal && !/^9[12]/.test(zip?.[1])) ||
-    clean(row.situs_fraction) ||
+    // The fraction of a range could belong to either end.
+    (fraction && (numberless || thru > row.situs_address || !/^[1-3]\/[24]$/.test(fraction))) ||
     clean(row.situs_building) ||
     clean(row.nucleus_situs_thru_fractn) ||
     (row.nucleus_situs_from_nbr && row.nucleus_situs_from_nbr !== row.situs_address) ||
@@ -85,11 +92,11 @@ function address(row) {
     county_name: 'San Diego',
     country_code: 'US',
     city_name: city || null,
-    street_number: numberless ? null : row.situs_address + (thru > row.situs_address ? '-' + thru : ''),
+    street_number: numberless ? null : row.situs_address + (fraction && ' ' + fraction) + (thru > row.situs_address ? '-' + thru : ''),
     street_name: street,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    street_suffix_type: suffix ? streetTypes[suffix] ?? suffix[0] + suffix.slice(1).toLowerCase() : null,
     unit_identifier: unit || null,
     route_number: null,
     postal_code: zip?.[1] ?? null,
