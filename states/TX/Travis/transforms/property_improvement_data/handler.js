@@ -129,7 +129,7 @@ function legalLot(legalText, lotField, blockField) {
   return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: subdivisionOf(legal) }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
   const query = request?.multiValueQueryString
@@ -188,6 +188,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (applied > issue) applied = null
   if (closed && closed < issue) closed = null
 
+  // Record that column `key` of the permit fed the written, non-null `fields` of `entity`. A mapped field missing
+  // from its output fails the transform.
+  const from = (key, entity, value, ...fields) => {
+    for (const field of fields) if (value[field] != null) map('permit', [0, key], { entity, field })
+  }
+  // Number, street, unit and building all come from the address column.
+  from('original_address1', 'normalized_address', situs, 'street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'unit_identifier')
+  from('original_city', 'normalized_address', situs, 'city_name')
+  from('original_zip', 'normalized_address', situs, 'postal_code', 'plus_four_postal_code')
+  from('tcad_id', 'parcel', { parcel_identifier: p.tcad_id }, 'parcel_identifier')
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const ref = 'source_http_request_permit'
   await writeJson(ref, request)
@@ -216,6 +227,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     p.certificate_of_occupancy === 'Yes' &&
     /Single Family Houses|single.family (?:residence|home)/i.test([p.permit_class, p.description].join(' '))
   if (home && Number(p.housing_units) > 0) property.number_of_units = Number(p.housing_units)
+  from('tcad_id', 'property', property, 'parcel_identifier')
+  if (property.property_type !== 'LandParcel') from('original_address1', 'property', property, 'property_type')
+  from('legal_description', 'property', property, 'property_legal_description_text', 'subdivision')
+  from('permit_class_mapped', 'property', property, 'property_usage_type')
+  from('housing_units', 'property', property, 'number_of_units')
   await emit('property', property)
 
   let type = { EP: 'Electrical', PP: 'Plumbing', MP: 'MechanicalHVAC', DS: 'DrivewayPermit' }[p.permittype]
@@ -270,6 +286,22 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   // completed_date denotes permit closure. statusdate can also change on expiry updates.
   const key = 'property_improvement'
+  from('permit_number', key, improvement, 'permit_number')
+  from('applieddate', key, improvement, 'application_received_date')
+  from('issue_date', key, improvement, 'permit_issue_date')
+  // The columns that decided the improvement type and action.
+  const typeKeys = {
+    Solar: ['description'], LandscapeIrrigation: ['work_class'], ExteriorOpeningsAndFinishes: ['permittype', 'description'],
+    ResidentialConstruction: ['permittype', 'work_class', 'permit_class_mapped'],
+    CommercialConstruction: ['permittype', 'work_class', 'permit_class_mapped'],
+    Demolition: ['permittype', 'work_class'], BuildingAddition: ['permittype', 'work_class'], GeneralBuilding: ['permittype', 'work_class'],
+  }[improvement.improvement_type] ?? ['permittype']
+  for (const column of typeKeys) from(column, key, improvement, 'improvement_type')
+  const described = p.permittype === 'BP' && /^(?:replace windows|repair\b)/i.test(description)
+  from(described ? 'description' : 'work_class', key, improvement, 'improvement_action')
+  from('status_current', key, improvement, 'improvement_status')
+  from('completed_date', key, improvement, 'permit_close_date')
+  from('contractor_trade', key, improvement, 'contractor_type')
   await emit(key, improvement)
   await link('property_has_property_improvement', 'property', key)
   await link('parcel_has_property_improvement', 'parcel', key)
@@ -283,6 +315,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   const company = p.contractor_company_name?.replace(/\s*(?:\(DO NOT USE\)|\(MAIN\)|\*MAIN\*)$/i, '').trim()
   if (company && !/^(?:N\/?A|UNKNOWN|NONE|OWNER|HOMEOWNER|SELF)$/i.test(company)) {
+    from('contractor_company_name', 'company', { name: company }, 'name')
     await emit('company', { name: company, sunbiz_document_number: null })
     await link('property_improvement_has_contractor', key, 'company')
   }
@@ -335,7 +368,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       structural_damage_indicators: null,
       number_of_stories: Number(p.number_of_floors) > 0 ? Number(p.number_of_floors) : null,
     }
-    await emit('structure', structure)
+    from('number_of_floors', 'structure', structure, 'number_of_stories')
+    // Cite the permit for the structure and the layout only when they hold a value read from it.
+    if (structure.number_of_stories != null) await emit('structure', structure)
+    else await writeJson('structure', structure)
     const layout = {
       flooring_material_type: null,
       has_windows: null,
@@ -369,7 +405,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       is_exterior: false,
       size_square_feet: Number(p.total_new_add_sqft) > 0 ? Number(p.total_new_add_sqft) : null,
     }
-    await emit('layout', layout)
+    from('total_new_add_sqft', 'layout', layout, 'size_square_feet')
+    if (layout.size_square_feet != null) await emit('layout', layout)
+    else await writeJson('layout', layout)
     await link('property_improvement_has_structure', key, 'structure')
     await link('property_improvement_has_layout', key, 'layout')
   }
@@ -395,6 +433,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
