@@ -12,7 +12,7 @@ function parseAddress(line, city, postal, unit) {
   if (typeof line !== 'string') return null
   const town = clean(city)?.toUpperCase()
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
-  const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
+  const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A(?! ST$)|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
   const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
   const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
@@ -20,7 +20,8 @@ function parseAddress(line, city, postal, unit) {
   const identifier = separate ?? secondary?.[1] ?? null
   if (secondary) street = street.slice(0, secondary.index)
   if ((town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) || (clean(postal) && !zip) ||
-      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
+      // Two streets have a & in their name.
+      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street.replace(/ (?:TOWN & COUNTRY(?= DR$)|C ?& ?D(?= BLVD$))/, ' X')) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
       (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
     return null
@@ -35,7 +36,10 @@ function parseAddress(line, city, postal, unit) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+  // Numbered streets: "47 AVE", "12 ST" and "AVE 44".
+  const numbered = /^(?:St|Ave)$/.test(suffix) && /^[1-9]\d?$/.test(name)
+  if (!(numbered || /[A-Z]/.test(name)) || tokens.some(s => direction.test(s)) || /\b(?:ST|(?<!^)AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name) ||
+      (/^AVE \d/.test(name) && (suffix || !/^AVE \d\d(?:TH)?$/.test(name))))
     return null
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
@@ -72,9 +76,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (clean(row.STREET_SUFFIX)) return reject('UNSUPPORTED_HOUSE_NUMBER_FRACTION')
   // RivCoView gives no city or ZIP. Leave them out so that every group of a
   // parcel links the same address.
-  const address = parseAddress(row.SITUS_STREET)
+  // Some units are written with a label of their own, "##3" and "#NO 5", and some only in the line.
+  const address = parseAddress(clean(row.SITUS_STREET)?.replace(/#(?:#|NO )(?=[A-Z0-9]+$)/i, '#'))
+  const unit = clean(row.UNIT_NUMBER)?.toUpperCase().replace(/^(?:#|NO )(?=[A-Z0-9]+$)/, '')
   if (!address || address.street_number !== clean(row.STREET_NUMBER)?.toUpperCase() ||
-      address.unit_identifier !== (clean(row.UNIT_NUMBER)?.toUpperCase() ?? null))
+      (unit && address.unit_identifier !== unit))
     return reject('INVALID_SITUS_ADDRESS')
 
   const link = (type, from, to) => writeRelationship({ type, name: from + '_has_' + to, from, to })

@@ -2,12 +2,22 @@ const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
 const suffixes = { ST: 'St', STREET: 'St', AVE: 'Ave', AV: 'Ave', AVENUE: 'Ave', RD: 'Rd', ROAD: 'Rd', BLVD: 'Blvd', BLV: 'Blvd', BL: 'Blvd', BOULEVARD: 'Blvd',
   DR: 'Dr', DRIVE: 'Dr', PL: 'Pl', PLACE: 'Pl', CT: 'Ct', COURT: 'Ct', LN: 'Ln', LANE: 'Ln', CIR: 'Cir', CI: 'Cir', CIRCLE: 'Cir', WAY: 'Way', WY: 'Way', WA: 'Way',
   TER: 'Ter', TERRACE: 'Ter', TRL: 'Trl', TRAIL: 'Trl', PKWY: 'Pkwy', PARKWAY: 'Pkwy', HWY: 'Hwy', HIGHWAY: 'Hwy', LOOP: 'Loop', LP: 'Loop', CV: 'Cv', COVE: 'Cv' }
+const compass = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' }
+// Rows of the unincorporated county print the town behind the street type without a comma.
+const towns = 'AGUANGA|ANZA|BANNING|BEAUMONT|BLYTHE|CABAZON|COACHELLA|CORONA|DESERT HOT SPRINGS|HEMET|HOMELAND|IDYLLWILD|INDIO|LA QUINTA|LAKE ELSINORE|MECCA|MENIFEE|MORENO VALLEY|MOUNTAIN CENTER|MURRIETA|NORCO|NUEVO|PALM DESERT|PALM SPRINGS|PERRIS|RIVERSIDE|ROMOLAND|SAN JACINTO|TEMECULA|THERMAL|THOUSAND PALMS|WHITEWATER|WILDOMAR|WINCHESTER'
+const typed = '(?<=^\\d+[A-Z]? .*[A-Z0-9](?<! [NSEW]| 1/2) (?:' + Object.keys(suffixes).join('|') + ')) +'
+const behindType = { town: new RegExp(typed + '(' + towns + ')$'), zip: new RegExp(typed + '(?=(?:CA ?)?(?:9[0-6]\\d{3})?$)') }
 
 // "30286 CHAMONIX CIR\nMENIFEE, CA 92585", "17174 VITA WAY   RIVERSIDE 92503" or "45666 CORTE LINDO TR 37341-4:17".
 function parseAddress(row) {
   const lots = /,? #?(?:UNIT:? )?LOT:? ?(?:LOT )?\d+\b| (?:TR|PM|TM) ?\d{4}[\d-]*(?:[:;]\d+)?| [\d-]*:\d+/g
   const city = new RegExp(' +(?=' + row.JURIS_NAME + '(?:,? CA)?(?:,? 9\\d{4}(?:-\\d{4})?)?[ ,]*$)')
-  const [first, ...rest] = String(row.STREET_ADDRESS ?? '').toUpperCase().replace(lots, ',').replace(city, ', ').split(/\s*[\n,]\s*|\s{3,}/)
+  let whole = String(row.STREET_ADDRESS ?? '').toUpperCase()
+    // A house with its own lot: the building is that of the tract, not a unit.
+    .replace(/ UNIT: BLDG \d+ LOT \d+\b/, ',').replace(lots, ',').replace(city, ', ')
+  if (row.JURIS_NAME === 'RIVERSIDE COUNTY') whole = whole.replace(behindType.town, ', $1 CA')
+  whole = whole.replace(behindType.zip, ', ')
+  const [first, ...rest] = whole.split(/\s*[\n,]\s*|\s{3,}/)
     .map((part) => part.replace(/\s+/g, ' ').replace(/\.$/, '').trim()).filter(Boolean)
   if (!first) return null
   const [, street, inline] = /^(.*?)(?: (?:(?:UNIT:?|APT|#) ?)+(.*))?$/.exec(first)
@@ -22,11 +32,11 @@ function parseAddress(row) {
     complete ||= Boolean(state || five)
   }
   if (unit !== null && !/^(?:\d+[A-Z]?|[A-Z]\d*)$/.test(unit)) return null
-  const [, number, line] = /^([1-9]\d{0,4}[A-Z]?(?: 1\/2)?|1\d{5}) ([A-Z0-9 .'-]+)$/.exec(street) ?? []
-  if (!number || number === '99999') return null
+  const [, number = null, line] = /^(?:([1-9]\d{0,4}[A-Z]?(?: 1\/2)?|1\d{5}) )?([A-Z0-9 .'-]+)$/.exec(street) ?? []
+  if (!line || number === '99999') return null
   const words = line.replaceAll('.', ' ').trim().split(/ +/)
   const end = () => (words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null)
-  let post = end()
+  let post = words.length > 2 && Object.hasOwn(suffixes, words.at(-2)) && Object.hasOwn(compass, words.at(-1)) && !direction.test(words.at(-3)) ? compass[words.pop()] : end()
   const suffix = words.length > 1 && Object.hasOwn(suffixes, words.at(-1)) ? suffixes[words.pop()] : null
   post ??= end()
   const pre = words.length > 1 && direction.test(words[0]) ? words.shift() : null
@@ -34,7 +44,7 @@ function parseAddress(row) {
   // A second number, a tract, a unit or a remark behind the street is not part of its name.
   if (!/^(?:\d+(?:ST|ND|RD|TH)|[A-Z][A-Z'-]*)(?: [A-Z][A-Z'-]*)*$/.test(name) || words.some((word) => direction.test(word)) ||
       /\b(?:TR|TRACT|LOT|BLDG|BUILDING|UNIT|APT|PHASE|ADU|JADU|SFR|SEE|TBD|UNKNOWN|UNASSIGNED|VACANT)\b| [A-Z]$/.test(name) ||
-      Object.hasOwn(suffixes, name) || words.slice(1, -1).some((word) => Object.hasOwn(suffixes, word))) return null
+      (Object.hasOwn(suffixes, name) && !(suffix && !post && /^(?:CIRCLE|COURT|COVE|LANE|LOOP|TERRACE|TRAIL)$/.test(name))) || words.slice(1, -1).some((word) => Object.hasOwn(suffixes, word))) return null
   return {
     street_number: number, street_pre_directional_text: pre, street_name: name, street_suffix_type: suffix,
     street_post_directional_text: post, route_number: null, city_name: complete && town?.length > 2 ? town : null,
@@ -47,7 +57,15 @@ function parseAddress(row) {
 // Several parcel numbers in one row give "123456789,123456780", which is compared but not published.
 function parcelNumber(value) {
   const parts = String(value ?? '').split(/,|\band\b/i).map((part) => part.trim())
+  // Jurupa Valley writes 000-000-002 for a parcel that has no number yet.
+  if (parts.every((part) => /^000/.test(part))) return null
   return parts.every((part) => /^\d{3}([- ]?)\d{3}\1\d{3}$/.test(part)) ? [...new Set(parts.map((part) => part.replace(/\D/g, '')))].join() : null
+}
+
+// "234-092039-" or "502600-001" is used only when no year writes the number well.
+function misplacedHyphens(value) {
+  const text = String(value ?? '').trim()
+  return /^(?!000)\d{3}-*\d{3}-*\d{3}-*$/.test(text) ? text.replaceAll('-', '') : null
 }
 
 // The value that all rows agree on. Rows of different years can leave some of them empty.
@@ -70,7 +88,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (rows.some((row) => row.CNTY_NAME !== 'Riverside' || row.JURIS_NAME !== city || !numbers(row.JURS_TRACKING_ID).includes(number.replaceAll('-', '')))) return reject('PERMIT_NUMBER_MISMATCH')
   // Another year's row can lack the address.
   const addresses = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim())).map(parseAddress)
-  if (!addresses.length || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
+  // A year without the house number must agree with the year that has it.
+  if (!addresses.some((entry) => entry?.street_number) || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
   const issues = rows.filter((row) => row.BP_ISSUE_DT1)
   // More units than one can stand for several permits.
   if (issues.some((row) => row.NO_BUILDING_PERMITS !== 1)) return reject('SEVERAL_UNITS')
@@ -79,7 +98,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     address = Object.fromEntries(Object.keys(addresses[0]).map((key) => [key, agreed(addresses.map((entry) => entry[key]))]))
     issued = agreed(issues.map((row) => row.BP_ISSUE_DT1))
     completed = agreed(rows.map((row) => row.CO_ISSUE_DT1 || null))
-    apn = agreed(rows.map((row) => parcelNumber(row.APN)))
+    apn = agreed(rows.map((row) => parcelNumber(row.APN))) ?? agreed(rows.map((row) => misplacedHyphens(row.APN)))
   } catch (error) {
     if (error instanceof RangeError) return reject('CONFLICTING_PERMIT_RECORDS')
     throw error
