@@ -11,21 +11,26 @@ function addressOf(situs, city) {
 
   const placeholder =
     /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|PENDING|UNNAMED|VACANT|NO ADDRESS|NOT ASSIGNED|NO SITUS|NO LOCATION|UNINCORPORATED|N A|NA|UNIT|APT|SUITE|STE|LOT|SPACE|BOX)\b/;
-  const parts = clean(situs).split(' ');
+  const [line, unit = null] = clean(situs).split(/ UNIT (?=[A-Z0-9]+(?:-[A-Z0-9]+)*$)/);
+  const parts = line.split(' ');
   const number = parts.shift();
   const dir = /^(?:N|E|W|S|NE|NW|SE|SW)$/.test(parts[0]) ? parts.shift() : null;
   const suffixFor = (code) => suffixes.find((s) => s.toUpperCase() === code);
   const town = clean(city);
 
-  const suffix = suffixFor(parts.pop());
+  // A numbered road has no type: COUNTY ROAD 18 1/2, HIGHWAY 52.
+  const route = /^(?:COUNTY ROAD|HIGHWAY) (\d+[A-Z]?(?: [13]\/[24])?)$/.exec(parts.join(' '))?.[1];
+  const post =
+    !route && /^[NEWS]$/.test(parts.at(-1)) && suffixFor(parts.at(-2)) ? parts.pop() : null;
+  const suffix = route ? null : suffixFor(parts.pop());
   const name = parts.join(' ');
   if (
     !/^[1-9]\d*$/.test(number) ||
-    !suffix ||
-    !/^[A-Z0-9][A-Z0-9' -]*$/.test(name) ||
-    !/^[A-Z][A-Z' -]+$/.test(town) ||
+    (!route && (!suffix || !/^[A-Z0-9][A-Z0-9' -]*$/.test(name))) ||
+    (town && !/^[A-Z][A-Z' -]+$/.test(town)) ||
     placeholder.test(name) ||
     placeholder.test(town) ||
+    /^(?:0+|UNKNOWN|TBD|NONE|NA)$/.test(unit ?? '') ||
     /^(?:N|E|W|S|NE|NW|SE|SW)\b/.test(town)
   )
     throw Error('Missing or ambiguous property situs');
@@ -33,17 +38,42 @@ function addressOf(situs, city) {
     country_code: 'US',
     state_code: 'CO',
     county_name: 'Weld',
-    city_name: town,
+    // The county prints WELD for land outside any town.
+    city_name: town === 'WELD' ? null : town || null,
     street_number: number,
     street_pre_directional_text: dir || null,
     street_name: name,
     street_suffix_type: suffix,
-    street_post_directional_text: null,
-    unit_identifier: null,
-    route_number: null,
+    street_post_directional_text: post,
+    unit_identifier: unit,
+    route_number: route ?? null,
     postal_code: null,
     plus_four_postal_code: null,
   };
+}
+// The parcel table prints CR 44 and 100 SAMPLE ST B, the account table COUNTY ROAD 44 and
+// 100 SAMPLE ST UNIT B. Both must name the same place; the account of land without a building may be blank.
+function situsOf(p, a) {
+  const street = clean([p.STREETNO, p.STREETDIR, p.STREETNAME, p.STREETSUF].join(' '));
+  const town = clean(p.LOCCITY);
+  const unit = clean(p.STREETALP);
+  const post = ['', 'N', 'E', 'W', 'S'].find(
+    (d) => clean(p.SITUS) === clean([street, d, unit, town].join(' ')),
+  );
+  const line = clean([street, post, unit && 'UNIT ' + unit].join(' '))
+    .replace(/ CR (?=\d)/, ' COUNTY ROAD ')
+    .replace(/ HWY (?=\d)/, ' HIGHWAY ');
+  const account = [a.PROPERTYADDRESS, a.PROPERTYCITY].map(clean);
+  if (
+    !clean(p.STREETNO) ||
+    !clean(p.STREETNAME) ||
+    post === undefined ||
+    /[A-Z1-9]/.test(clean(p.MHSPACE)) ||
+    clean(p.AddressPre) ||
+    ((account.join('') || a.IMPCOUNT !== 0) && (account[0] !== line || account[1] !== town))
+  )
+    throw Error('Missing or ambiguous situs');
+  return addressOf(line, town);
 }
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures;
@@ -72,7 +102,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const data = JSON.parse(await readCapture(name));
     const rows = data.features?.map((f) => f.attributes);
     if (
-      !rows?.length ||
+      !rows ||
+      (!rows.length && name !== 'inventory') ||
       req?.method !== 'GET' ||
       req.multiValueQueryString?.outFields?.join() !== '*' ||
       data.error ||
@@ -94,11 +125,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return rows;
   }
   const parcels = await layer('parcel', 'Parcels_open_data/FeatureServer/0', 'PARCEL');
-  const accounts = await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO');
   const [p] = parcels,
-    [a] = accounts,
     id = p.PARCEL;
-  const street = clean([p.STREETNO, p.STREETDIR, p.STREETNAME, p.STREETSUF].join(' '));
+  // A mobile home on the parcel has an account of its own (M...).
+  const points = await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO');
+  const accounts = points.filter((a) => !/^M\d+$/.test(a.ACCOUNTNO));
+  const [a] = accounts;
+  // The tables write no block as NONE or blank, and lot 5 as 5 or 05.
+  const plain = (s) => clean(s).replace(/^(?:NONE$|0+(?=\d))/, '');
   if (
     parcels.length !== 1 ||
     accounts.length !== 1 ||
@@ -109,27 +143,51 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     ) ||
     a.PARCELNO !== id ||
     a.ACCOUNTNO !== p.ACCOUNTNO ||
-    clean(a.PROPERTYADDRESS) !== street ||
-    clean(a.PROPERTYCITY) !== clean(p.LOCCITY) ||
-    clean(p.SITUS) !== street + ' ' + clean(p.LOCCITY) ||
-    clean(p.STREETALP) ||
-    clean(p.MHSPACE) ||
-    clean(p.AddressPre) ||
-    clean(a.LOT) !== clean(p.LOT) ||
-    (clean(a.BLOCK) || 'NONE') !== (clean(p.BLOCK) || 'NONE')
+    plain(a.LOT) !== plain(p.LOT) ||
+    plain(a.BLOCK) !== plain(p.BLOCK)
   )
     throw Error('Parcel, account or situs mismatch');
 
-  const address = addressOf(street, clean(p.LOCCITY));
+  const address = situsOf(p, a);
   if (
     !/^R\d+$/.test(p.ACCOUNTNO) ||
-    address.street_name !== clean(p.STREETNAME) ||
-    address.street_number !== clean(p.STREETNO) ||
-    clean(a.SUBDIVISIONNAME) !== clean(p.SUBNAME) ||
+    plain(a.SUBDIVISIONNAME) !== plain(p.SUBNAME) ||
     ['TOWNSHIP', 'RANGE', 'SECTION'].some((k) => Number(a[k]) !== Number(p[k]))
   )
     throw Error('Conflicting parcel description');
   await add('normalized_address', 'normalized_address', address, 'parcel', 'account');
+  // The account gives one set of building facts. Publish the year only if the inventory lists the
+  // same single building, sheds aside, and the rest only if that building is a home. A garage, a
+  // paved lot (Parking Lot *Code) or a mobile home next to it does not tell the age of the property.
+  const inventory = await layer('inventory', 'Imps_CurrentInvntry/FeatureServer/14', 'ACCOUNTNO');
+  const request = captures.find((c) => c.name === 'inventory').request;
+  if (request.multiValueQueryString.where[0] !== "ACCOUNTNO='" + p.ACCOUNTNO + "'")
+    throw Error('Inventory of another account');
+  const main = inventory.filter((r) => r.PROPTYPE !== 'Out Building');
+  const [b] = main;
+  const building =
+    points.length === 1 &&
+    main.length === 1 &&
+    !/\*CODE$|Detached Garage/i.test(b.OCCUPANCY) &&
+    inventory.length === a.IMPCOUNT &&
+    inventory.every((r) => r.MULTIBLTASFLAG === 'NO') &&
+    Number(b.YRBLT) === a.BLTASYEARBUILT;
+  const dwelling =
+    building &&
+    b.SF === a.GLA &&
+    b.BEDROOMS === a.BEDROOMCOUNT &&
+    b.BATHS === a.BATHCOUNT &&
+    b.EXTERIOR === a.IMPEXTERIOR &&
+    b.OCCUPANCY === a.OCCCODEDESCRIPTION1 &&
+    b.BLTASDESC === a.BLTASDESCRIPTION &&
+    ['Single Family Residential', 'Townhouse'].includes(b.OCCUPANCY) &&
+    ['Residential', 'Townhouse', 'Manufactured Hm'].includes(a.PROPERTYTYPE) &&
+    Number.isInteger(a.BEDROOMCOUNT) &&
+    a.BEDROOMCOUNT >= 0 &&
+    Number.isInteger(a.BLTASYEARBUILT) &&
+    a.BLTASYEARBUILT >= 1000 &&
+    Number.isInteger(a.GLA) &&
+    a.GLA > 0;
   const property = {
     parcel_identifier: id,
     property_legal_description_text: clean(p.LEGAL) || null,
@@ -137,7 +195,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   };
   if (clean(p.SUBNAME)) property.subdivision = clean(p.SUBNAME);
   if (a.AcctType === 'Residential') property.property_usage_type = 'Residential';
-  if (a.IMPCOUNT === 1 && a.BLTASYEARBUILT > 0) {
+  if (building && a.BLTASYEARBUILT > 0) {
     property.property_structure_built_year = a.BLTASYEARBUILT;
     property.build_status = 'Improved';
   }
@@ -159,95 +217,71 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   );
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
-  // A single account-point row gives aggregates. Do not spread them over several structures.
-  const single =
-    a.OCCCODEDESCRIPTION1 === 'Single Family Residential' && !a.OCCCODE2 && a.IMPCOUNT === 1;
-  const inventory = await layer('inventory', 'Imps_CurrentInvntry/FeatureServer/14', 'ACCOUNTNO');
-  const [b] = inventory;
-  if (
-    inventory.length !== 1 ||
-    b.ACCOUNTNO !== p.ACCOUNTNO ||
-    Number(b.YRBLT) !== a.BLTASYEARBUILT ||
-    b.SF !== a.GLA ||
-    b.BEDROOMS !== a.BEDROOMCOUNT ||
-    b.BATHS !== a.BATHCOUNT ||
-    b.EXTERIOR !== a.IMPEXTERIOR ||
-    b.OCCUPANCY !== a.OCCCODEDESCRIPTION1 ||
-    b.BLTASDESC !== a.BLTASDESCRIPTION ||
-    b.MULTIBLTASFLAG !== 'NO'
-  )
-    throw Error('Building inventory mismatch');
-  if (
-    !single ||
-    !Number.isInteger(a.BEDROOMCOUNT) ||
-    a.BEDROOMCOUNT < 0 ||
-    a.PROPERTYTYPE !== 'Residential' ||
-    !Number.isInteger(a.BLTASYEARBUILT) ||
-    a.BLTASYEARBUILT < 1000 ||
-    !Number.isInteger(a.GLA) ||
-    a.GLA <= 0
-  )
-    throw Error('Expected one assessed single-family dwelling');
-  const structure = {
-    architectural_style_type: null,
-    attachment_type: null,
-    exterior_wall_material_primary: null,
-    exterior_wall_material_secondary: null,
-    exterior_wall_condition: null,
-    exterior_wall_insulation_type: null,
-    flooring_material_primary: null,
-    flooring_material_secondary: null,
-    subfloor_material: null,
-    flooring_condition: null,
-    interior_wall_structure_material: null,
-    interior_wall_surface_material_primary: null,
-    interior_wall_surface_material_secondary: null,
-    interior_wall_finish_primary: null,
-    interior_wall_finish_secondary: null,
-    interior_wall_condition: null,
-    roof_covering_material: null,
-    roof_underlayment_type: null,
-    roof_structure_material: null,
-    roof_design_type: null,
-    roof_condition: null,
-    roof_age_years: null,
-    gutters_material: null,
-    gutters_condition: null,
-    roof_material_type: null,
-    foundation_type: null,
-    foundation_material: null,
-    foundation_waterproofing: null,
-    foundation_condition: null,
-    ceiling_structure_material: null,
-    ceiling_surface_material: null,
-    ceiling_insulation_type: null,
-    ceiling_height_average: null,
-    ceiling_condition: null,
-    exterior_door_material: null,
-    interior_door_material: null,
-    window_frame_material: null,
-    window_glazing_type: null,
-    window_operation_type: null,
-    window_screen_material: null,
-    primary_framing_material: null,
-    secondary_framing_material: null,
-    structural_damage_indicators: null,
-  };
-  structure.number_of_buildings = a.IMPCOUNT;
-  if (/^Ranch\b/i.test(a.BLTASDESCRIPTION)) structure.architectural_style_type = 'Ranch';
-  if (b.ROOFCOVER === 'Composition Shingle') structure.roof_material_type = 'Composition';
-  if (b.INTERIOR === 'Drywall') structure.interior_wall_surface_material_primary = 'Drywall';
-  if (b.STORIES > 0) {
-    structure.number_of_stories = b.STORIES;
-    if (structure.number_of_stories === 1) structure.finished_base_area = a.GLA;
+  if (!dwelling) await link('property_has_source_http_request', 'property', requests.inventory);
+  if (dwelling) {
+    const structure = {
+      architectural_style_type: null,
+      attachment_type: null,
+      exterior_wall_material_primary: null,
+      exterior_wall_material_secondary: null,
+      exterior_wall_condition: null,
+      exterior_wall_insulation_type: null,
+      flooring_material_primary: null,
+      flooring_material_secondary: null,
+      subfloor_material: null,
+      flooring_condition: null,
+      interior_wall_structure_material: null,
+      interior_wall_surface_material_primary: null,
+      interior_wall_surface_material_secondary: null,
+      interior_wall_finish_primary: null,
+      interior_wall_finish_secondary: null,
+      interior_wall_condition: null,
+      roof_covering_material: null,
+      roof_underlayment_type: null,
+      roof_structure_material: null,
+      roof_design_type: null,
+      roof_condition: null,
+      roof_age_years: null,
+      gutters_material: null,
+      gutters_condition: null,
+      roof_material_type: null,
+      foundation_type: null,
+      foundation_material: null,
+      foundation_waterproofing: null,
+      foundation_condition: null,
+      ceiling_structure_material: null,
+      ceiling_surface_material: null,
+      ceiling_insulation_type: null,
+      ceiling_height_average: null,
+      ceiling_condition: null,
+      exterior_door_material: null,
+      interior_door_material: null,
+      window_frame_material: null,
+      window_glazing_type: null,
+      window_operation_type: null,
+      window_screen_material: null,
+      primary_framing_material: null,
+      secondary_framing_material: null,
+      structural_damage_indicators: null,
+    };
+    structure.number_of_buildings = a.IMPCOUNT;
+    if (/^Ranch\b/i.test(a.BLTASDESCRIPTION)) structure.architectural_style_type = 'Ranch';
+    if (b.ROOFCOVER === 'Composition Shingle') structure.roof_material_type = 'Composition';
+    if (b.INTERIOR === 'Drywall') structure.interior_wall_surface_material_primary = 'Drywall';
+    // Many homes described as two-story or split-level are listed with 1 story.
+    const taller = /\b(?:2|Two|1 1\/2) Story|\b(?:Split|Bi|Tri)[ -]Level/i.test(b.BLTASDESC);
+    if (b.STORIES > 0 && !(b.STORIES === 1 && taller)) {
+      structure.number_of_stories = b.STORIES;
+      if (structure.number_of_stories === 1) structure.finished_base_area = a.GLA;
+    }
+    if (Number.isInteger(a.BasementSF) && Number.isInteger(a.BasementFinRes)) {
+      if (a.BasementFinRes < 0 || a.BasementFinRes > a.BasementSF)
+        throw Error('Invalid basement areas');
+      structure.finished_basement_area = a.BasementFinRes;
+      structure.unfinished_basement_area = a.BasementSF - a.BasementFinRes;
+    }
+    await add('structure', 'structure', structure, 'account', 'inventory');
   }
-  if (Number.isInteger(a.BasementSF) && Number.isInteger(a.BasementFinRes)) {
-    if (a.BasementFinRes < 0 || a.BasementFinRes > a.BasementSF)
-      throw Error('Invalid basement areas');
-    structure.finished_basement_area = a.BasementFinRes;
-    structure.unfinished_basement_area = a.BasementSF - a.BasementFinRes;
-  }
-  await add('structure', 'structure', structure, 'account', 'inventory');
   function layout(type, index, area, finished) {
     const space = {
       space_type: null,
@@ -291,36 +325,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     });
     return space;
   }
-  const building = layout('Building', 1, null, true);
-  if (Number.isInteger(b.BLDGID) && b.BLDGID > 0) building.building_number = b.BLDGID;
-  building.built_year = a.BLTASYEARBUILT;
-  building.livable_area_sq_ft = a.GLA;
-  await add('layout', 'layout', building, 'account', 'inventory');
-  if (['Forced Air', 'Central Air to Air'].includes(b.HEATTYPE)) {
-    const utility = {
-      cooling_system_type: null,
-      heating_system_type: null,
-      public_utility_type: null,
-      sewer_type: null,
-      water_source_type: null,
-      plumbing_system_type: null,
-      plumbing_system_type_other_description: null,
-      electrical_panel_capacity: null,
-      electrical_wiring_type: null,
-      hvac_condensing_unit_present: null,
-      electrical_wiring_type_other_description: null,
-      solar_panel_type: null,
-      solar_panel_type_other_description: null,
-      smart_home_features: null,
-      smart_home_features_other_description: null,
-      hvac_unit_condition: null,
-      hvac_unit_issues: null,
-    };
-    // HEATTYPE does not specify the fuel or a separate cooling system.
-    utility.heating_system_type = 'Central';
-    await add('utility', 'utility', utility, 'inventory');
-    await link('layout_has_utility', 'layout', 'utility');
-    await link('property_has_utility', 'property', 'utility');
+  if (dwelling) {
+    const space = layout('Building', 1, null, true);
+    if (Number.isInteger(b.BLDGID) && b.BLDGID > 0) space.building_number = b.BLDGID;
+    space.built_year = a.BLTASYEARBUILT;
+    space.livable_area_sq_ft = a.GLA;
+    await add('layout', 'layout', space, 'account', 'inventory');
+    if (['Forced Air', 'Central Air to Air'].includes(b.HEATTYPE)) {
+      const utility = {
+        cooling_system_type: null,
+        heating_system_type: null,
+        public_utility_type: null,
+        sewer_type: null,
+        water_source_type: null,
+        plumbing_system_type: null,
+        plumbing_system_type_other_description: null,
+        electrical_panel_capacity: null,
+        electrical_wiring_type: null,
+        hvac_condensing_unit_present: null,
+        electrical_wiring_type_other_description: null,
+        solar_panel_type: null,
+        solar_panel_type_other_description: null,
+        smart_home_features: null,
+        smart_home_features_other_description: null,
+        hvac_unit_condition: null,
+        hvac_unit_issues: null,
+      };
+      // HEATTYPE does not specify the fuel or a separate cooling system.
+      utility.heating_system_type = 'Central';
+      await add('utility', 'utility', utility, 'inventory');
+      await link('layout_has_utility', 'layout', 'utility');
+      await link('property_has_utility', 'property', 'utility');
+    }
   }
   await add('parcel', 'parcel', { parcel_identifier: id }, 'parcel');
 
@@ -385,28 +421,33 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await add(type, name, data, source);
     return { type, name };
   }
-  const owners = await layer('owners', 'Mobile_Parcel_View/FeatureServer/0', 'PARCEL');
+  const owners = (await layer('owners', 'Mobile_Parcel_View/FeatureServer/0', 'PARCEL')).filter(
+    (o) => o.accountno === p.ACCOUNTNO,
+  );
+  const short = (s) =>
+    clean(s)
+      .replace(/ COUNTY ROAD (?=\d)/, ' CR ')
+      .replace(/ HIGHWAY (?=\d)/, ' HWY ');
   const primary = owners.filter((o) => o.primaryowner === 1);
   if (
     primary.length !== 1 ||
     !/^(19|20)\d{2}$/.test(primary[0].Taxyear) ||
     new Set(owners.map((o) => clean(o.ownername1))).size !== owners.length ||
-    clean(primary[0].ownername1) !== clean(p.NAME) ||
     owners.some(
       (o) =>
         o.PARCEL !== id ||
-        o.accountno !== p.ACCOUNTNO ||
-        clean(o.SITUS) !== clean(p.SITUS) ||
+        (clean(o.SITUS) && short(o.SITUS) !== short(p.SITUS)) ||
         o.Taxyear !== primary[0].Taxyear ||
         o.Assessedval !== primary[0].Assessedval ||
         o.Actualval !== primary[0].Actualval ||
         o.Totalmilllevy !== primary[0].Totalmilllevy ||
-        clean(o.Legal) !== clean(p.LEGAL) ||
-        o.Taxarea !== p.AREAID,
+        clean(o.Legal) !== clean(p.LEGAL),
     )
   )
     throw Error('Conflicting ownership snapshot');
-  for (const owner of owners) {
+  // After a sale the two tables can name different owners. Publish none of them then.
+  const current = clean(primary[0].ownername1) === clean(p.NAME);
+  for (const owner of current ? owners : []) {
     const party = await identify(clean(owner.ownername1), 'owners');
     if (!party) continue;
     await link(party.type + '_has_property', party.name, 'property');
@@ -414,6 +455,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // Owner mailing and property situs are separate records even if the street matches.
     if (
       !clean(owner.mailaddress1) ||
+      !clean(owner.mailcity) ||
       clean(owner.mailaddress2) ||
       clean(owner.mailstate) !== 'CO' ||
       !/^\d{5}(?:\d{4})?$/.test(owner.mailzipcode)
@@ -434,26 +476,31 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link(party.type + '_has_mailing_address', party.name, key);
   }
   const o = primary[0];
-  // Use the explicitly dated roll. The live parcel feed may already show
-  // the next year's assessed values, even if actual values are unchanged.
-  const tax = {
-    tax_year: Number(o.Taxyear),
-    millage_rate: o.Totalmilllevy,
-    property_assessed_value_amount: o.Assessedval,
-    property_market_value_amount: o.Actualval,
-    property_building_amount: null,
-    monthly_tax_amount: null,
-    period_start_date: null,
-    period_end_date: null,
-  };
-  const sources = ['owners'];
-  if (o.Actualval === p.TOTALACT && p.LANDACT + p.IMPACT === p.TOTALACT) {
-    tax.property_land_amount = p.LANDACT;
-    tax.property_building_amount = p.IMPACT;
-    sources.push('parcel');
+  // The roll gives some parcels, such as new ones, no value.
+  if (o.Actualval !== 0) {
+    // Use the explicitly dated roll. The live parcel feed may already show
+    // the next year's assessed values, even if actual values are unchanged.
+    const tax = {
+      tax_year: Number(o.Taxyear),
+      millage_rate: o.Totalmilllevy,
+      property_assessed_value_amount: o.Assessedval,
+      property_market_value_amount: o.Actualval,
+      property_building_amount: null,
+      monthly_tax_amount: null,
+      period_start_date: null,
+      period_end_date: null,
+    };
+    const sources = ['owners'];
+    if (o.Actualval === p.TOTALACT && p.LANDACT + p.IMPACT === p.TOTALACT) {
+      tax.property_land_amount = p.LANDACT;
+      tax.property_building_amount = p.IMPACT;
+      sources.push('parcel');
+    }
+    await add('tax', 'tax', tax, ...sources);
+    await link('property_has_tax', 'property', 'tax');
+  } else {
+    await link('property_has_source_http_request', 'property', requests.owners);
   }
-  await add('tax', 'tax', tax, ...sources);
-  await link('property_has_tax', 'property', 'tax');
   const lot = {
     lot_type: null,
     lot_length_feet: null,
@@ -473,8 +520,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   lot.lot_area_sqft =
     Number.isFinite(a.LANDNETSF) && a.LANDNETSF > 0 ? Math.round(a.LANDNETSF) : a.LANDNETSF;
   await add('lot', 'lot', lot, 'account');
-  for (const key of ['parcel', 'layout', 'structure', 'lot'])
+  for (const key of dwelling ? ['parcel', 'layout', 'structure', 'lot'] : ['parcel', 'lot'])
     await link('property_has_' + key, 'property', key);
+  if (!dwelling) return;
   await link('layout_has_structure', 'layout', 'structure');
   async function room(type, index, size, finished) {
     const key = 'layout_' + ++serial;
