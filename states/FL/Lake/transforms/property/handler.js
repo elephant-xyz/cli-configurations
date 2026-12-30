@@ -135,7 +135,10 @@ function readSitus($) {
   const number = numberless ? null : tokens.shift();
   const marker = /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/;
   const unitAt = tokens.findIndex((t, i) => i > 0 && marker.test(t));
-  let unit = unitAt > 0 ? tokens.splice(unitAt).slice(1).join(' ') : null;
+  const tail = unitAt > 0 ? tokens.splice(unitAt).slice(1) : [];
+  // The county repeats the sign: "# # 101", "# UNIT 101".
+  while (tail.length > 1 && marker.test(tail[0])) tail.shift();
+  let unit = unitAt > 0 ? tail.join(' ') : null;
   // Only use a bare trailing identifier when the legal description corroborates it.
   const legal = $('td.property_field')
     .filter((_, el) => $(el).text().trim() === 'Property Description:')
@@ -145,7 +148,17 @@ function readSitus($) {
   const condo = /\b(?:CONDO|CONDOMINIUM)\b/.test(legal);
   const units = [...legal.matchAll(/\bUNIT\s+(?:NO\.?\s+|#\s*)?([A-Z0-9-]*\d[A-Z0-9-]*)\b/g)];
   if (condo && units.length) {
-    if (!unit && tokens.at(-1) === units[0][1]) unit = tokens.pop();
+    const own = units[0][1];
+    // The address may write unit D-112 as 112D, and 4-A as 04-A.
+    const plain = (u) => u.replace(/-/g, '').replace(/^([A-Z]*)0*(\d+)([A-Z]*)$/, (all, a, n, b) => (a && b ? all : a + b + n));
+    const street = /^(?:AVE|BLVD|CIR|CT|DR|LN|LOOP|PL|RD|ST|TER|TRL|WAY)$/;
+    if (!unit && (tokens.at(-1) === own || (street.test(tokens.at(-2)) && plain(tokens.at(-1)) === plain(own)))) {
+      tokens.pop();
+      unit = own;
+    } else if (unit && plain(unit) === plain(own)) unit = own;
+    // Without a unit in the address, the description has it. In a condominium with blocks or buildings
+    // several homes have the same unit and address, so these stay rejected.
+    else if (!unit && street.test(tokens.at(-1)) && !/\b(?:BLK|BLOCK|BLDG|BUILDING)\b/.test(legal)) unit = own;
     if (units.some((m) => m[1] !== unit)) return { reason: 'CONFLICTING_PROPERTY_UNIT' };
   }
   const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/;
@@ -165,7 +178,8 @@ function readSitus($) {
     return { reason: 'AMBIGUOUS_PROPERTY_UNIT' };
   const suffix = suffixes.find((s) => tokens.length > 1 && s.toUpperCase() === tokens.at(-1));
   if (suffix) tokens.pop();
-  const street = tokens.join(' ');
+  // The lexicon reads the S of FISHERMAN'S as the direction South.
+  const street = tokens.join(' ').replace(/'S$/, 'S');
   // Without a number, a unit label, another number, a placeholder, a cut route name, an intersection or a relative place is not a street name.
   if (
     !(numberless
