@@ -9,7 +9,8 @@ function address(row) {
   const street = clean(row.Situs_st_name),
     city = clean(row.Situs_Community),
     unit = clean(row.Situs_unit_nbr)
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(clean(row.Situs_zip))
+  const postal = clean(row.Situs_zip)
+  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(postal)
   const pre = clean(row.Situs_prfx_dir) || null
   const post = clean(row.Situs_sffx_dir) || null
   const direction = /^(N|NE|E|SE|S|SW|W|NW)$/
@@ -25,10 +26,10 @@ function address(row) {
     !/[A-Z]/i.test(street) ||
     placeholder.test(street) ||
     /\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ||
-    !/^[A-Z][A-Z '-]*$/.test(city) ||
+    // The roll leaves city and ZIP of many parcels blank. The County script publishes these without them too.
+    (city && !/^[A-Z][A-Z '-]*$/.test(city)) ||
     placeholder.test(city) ||
-    !zip ||
-    !/^9[12]/.test(zip[1]) ||
+    (postal && !/^9[12]/.test(zip?.[1])) ||
     clean(row.Situs_fraction) ||
     (unit && placeholder.test(unit))
   )
@@ -37,7 +38,7 @@ function address(row) {
     state_code: 'CA',
     county_name: 'San Diego',
     country_code: 'US',
-    city_name: city,
+    city_name: city || null,
     street_number: String(row.Situs_st_nbr),
     street_name: street,
     street_pre_directional_text: pre,
@@ -45,8 +46,8 @@ function address(row) {
     street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
     unit_identifier: unit || null,
     route_number: null,
-    postal_code: zip[1],
-    plus_four_postal_code: zip[2] || null,
+    postal_code: zip?.[1] ?? null,
+    plus_four_postal_code: zip?.[2] || null,
   }
 }
 
@@ -78,7 +79,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const [assessment] = rows
   if (
     typeof assessment.Situs_state !== 'string' ||
-    assessment.Situs_state.trim() !== 'CA' ||
+    !/^(?:CA)?$/.test(assessment.Situs_state.trim()) ||
     !/^(19|20)\d{2}$/.test(assessment.Assessment_year) ||
     Number(assessment.Assessment_year) > new Date().getUTCFullYear() + 1 ||
     !Number.isFinite(assessment.Total_assessed_value) ||

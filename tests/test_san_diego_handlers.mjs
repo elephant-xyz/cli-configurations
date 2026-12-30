@@ -101,6 +101,21 @@ test('San Diego tax: comes from the assessor alone', async () => {
   assert.ok(links.includes('normalized_address > source_http_request_assessment'))
 })
 
+test('San Diego tax: a blank city, state or ZIP is left out as in County, a wrong one is rejected', async () => {
+  const blank = { Situs_state: '  ', Situs_Community: ' ', Situs_zip: '' }
+  for (const [fields, city, zip] of [
+    [blank, null, null], [{ Situs_state: ' ' }, 'VISTA', '92083'], [{ Situs_Community: '' }, null, '92083'], [{ Situs_zip: ' ' }, 'VISTA', null],
+  ]) {
+    const { normalized_address: address } = (await tax([{ ...assessment, ...fields }])).files
+    assert.deepEqual([address.street_number, address.street_name, address.city_name, address.postal_code, address.state_code], ['100', 'SAMPLE OAK', city, zip, 'CA'])
+  }
+  for (const [fields, reason] of [
+    [{ Situs_state: 'AZ' }, 'INVALID_ASSESSMENT'], [{ Situs_state: null }, 'INVALID_ASSESSMENT'], [{ Situs_zip: '85001' }, 'INVALID_SITUS_ADDRESS'],
+    [{ Situs_zip: '9208' }, 'INVALID_SITUS_ADDRESS'], [{ Situs_Community: 'UNKNOWN' }, 'INVALID_SITUS_ADDRESS'],
+    [{ ...blank, Situs_st_nbr: 0 }, 'INVALID_SITUS_ADDRESS'], [{ ...blank, Situs_st_name: ' ' }, 'INVALID_SITUS_ADDRESS'],
+  ]) assert.deepEqual(await tax([{ ...assessment, ...fields }]), { kind: 'reject', reason }, JSON.stringify(fields))
+})
+
 test('San Diego tax: a parcel without a secured assessment is skipped, several are rejected', async () => {
   assert.deepEqual(await tax([]), { kind: 'skip', reason: 'NO_SECURED_ASSESSMENT' })
   assert.deepEqual(await tax([assessment, { ...assessment, Assessment_year: '2025' }]), { kind: 'reject', reason: 'SEVERAL_ASSESSMENTS' })
