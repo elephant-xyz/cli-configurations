@@ -19,7 +19,7 @@ const bulk = ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', u
     } }] },
   } }, { captures: { request_identifier: APN }, parcel: { parcel_identifier: APN } })
 
-const report = transform => ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', use = '000', value = '0', unit = '', city = 'BARSTOW' }) => {
+const report = transform => ({ number = 100, name = 'SAMPLE OAK', type = 'RD', zip = '92311', use = '000', value = '0', unit = '', legal = '', city = 'BARSTOW' }) => {
   const apn = APN + '0000'
   const year = (rvh_RollYear, rvh_ImprovementValue) => ({ rvh_ParcelNumber: apn, rvh_Supplement: 'NO', rvh_RollYear, rvh_ImprovementValue, rvh_TotalValue: '9', rvh_NetValue: '9' })
   return runHandler('CA/San_Bernardino/transforms/' + transform, { report: {
@@ -27,8 +27,8 @@ const report = transform => ({ number = 100, name = 'SAMPLE OAK', type = 'RD', z
     body: {
       parcelMainData: [{
         f_PARCEL_NBR: apn, f_ADDR_TYPE: 'ST', f_STATE: 'CA', f_STREET_NBR: String(number || ''), f_STREET_NAME: name, f_STREET_SUFF: type ?? '',
-        f_STREET_QUAL: unit, f_CITY: city, f_ZIP_CODE: zip === '00000' ? '' : zip, p_LEGL_LOT: '1',
-        p_USE_CODE: use === '000' ? '0000 | VACANT' : '0510 | SFR',
+        f_STREET_QUAL: unit, f_CITY: city, f_ZIP_CODE: zip === '00000' ? '' : zip, p_LEGL_LOT: '1', p_LEGL_UNIT: legal,
+        p_USE_CODE: { '000': '0000 | VACANT', '530': '0530 | CONDO', '536': '0536 | DET CONDO' }[use] ?? '0510 | SFR',
       }],
       // A building in any roll year is no proof of vacant land.
       rollValueHistoryList: [year('2020', '0'), year('2026', value)],
@@ -72,7 +72,20 @@ for (const [group, run] of [['property_bulk', bulk], ['sales', report('sales')],
   })
 }
 
-test('San Bernardino sales, taxes: a unit stays rejected, the county file does not show it', async () => {
-  for (const group of ['sales', 'taxes'])
-    assert.equal((await report(group)({ unit: 'UNIT 5' })).reason, 'UNSUPPORTED_SITUS_OR_UNIT')
+test('San Bernardino sales, taxes: the unit of the address, not of the condominium plan', async () => {
+  for (const group of ['sales', 'taxes']) {
+    const run = fields => report(group)({ use: '530', value: '5', ...fields })
+    for (const [unit, expected, legal] of [
+      ['UNIT 5', '5'], ['# 5', '5'], ['#5-B', '5-B'], ['UNIT# 5', '5'], ['STE 102', '102'], ['U-9', '9'], ['U12', '12', '12'], ['NO. 7', '7'], ['UNIT E5', 'E5'],
+      ['204', '204', '21'], ['F', 'F', '18'], ['UNIT E', 'E'], ['', null],
+    ]) {
+      const at = (await run({ unit, legal })).files?.normalized_address
+      assert.deepEqual([at?.street_number, at?.street_name, at?.unit_identifier], ['100', 'SAMPLE OAK', expected], unit)
+    }
+    assert.equal((await run({ use: '536', legal: '10' })).files?.normalized_address.unit_identifier, null)
+    for (const fields of [
+      { legal: '10' }, { unit: 'DR' }, { unit: 'ST' }, { unit: 'E' }, { unit: 'N 22' }, { unit: 'WEST' }, { unit: 'A & B' }, { unit: 'B9 #9' }, { unit: 'BLDG A' }, { unit: 'LOT 9' }, { unit: 'REAR' }, { unit: '0' }, { unit: 'UNIT 0' },
+    ]) assert.equal((await run(fields)).reason, 'UNSUPPORTED_SITUS_OR_UNIT', JSON.stringify(fields))
+    assert.equal((await report(group)({ number: 0, unit: 'UNIT 5' })).reason, 'MISSING_OR_AMBIGUOUS_SITUS')
+  }
 })
