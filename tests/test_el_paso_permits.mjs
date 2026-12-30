@@ -121,6 +121,17 @@ test('El Paso: leaves out placeholders and keeps an initial inside a street name
     assert.equal((await read({ ProjectDesc: 'INTERIOR REMODEL (TEST)' })).reason, 'TEST_PERMIT')
     for (const [StreetName, StreetType, suffix] of [['MILTON E PROBY', 'PKWY', 'Pkwy'], ['SAMPLE', 'EXPY', 'Expy'], ['SAMPLE', 'PLZ', 'Plz']])
       assert.equal((await read({ StreetName, StreetType })).files.normalized_address.street_suffix_type, suffix)
+    const place = async (AddressSuite, StreetCity = 'COLORADO SPRINGS', AddressHigh = 100) => {
+      const { files, reason } = await read({ AddressSuite, StreetCity, AddressHigh })
+      return files ? [files.normalized_address.street_number, files.normalized_address.unit_identifier] : reason
+    }
+    for (const [tag, town] of [['[FTN]', 'FOUNTAIN'], ['(FOUN', 'FOUNTAIN'], ['(M.S.)', 'MANITOU SPRINGS'], ['[MANITOU]', 'MANITOU SPRINGS'], ['(MON)', 'MONUMENT'], ['[GMF]', 'GREEN MOUNTAIN FALLS']])
+      assert.deepEqual(await place(tag, town), ['100', null], tag)
+    assert.deepEqual(await place('1/2'), ['100 1/2', null])
+    for (const [suite, unit] of [['BLDG 3', 'BLDG 3'], ['BLD. A', 'BLDG A'], ['BUILDING #12', 'BLDG 12'], ['APT. #9', '9'], ['SUITE #9-B', '9-B'], ['BLDG3', 'BLDG3']])
+      assert.deepEqual(await place(suite), ['100', unit], suite)
+    for (const args of [['[FTN]', 'COLORADO SPRINGS'], ['(REAR)'], ['(CO)'], ['1/2', 'COLORADO SPRINGS', 104], ['1/2 UNIT 3'], ['101/102'], ['A & B'], ['1ST FLR'], ['LOT 5'], ['BLDG 2/3'], ['BLDG A & B']])
+      assert.equal(await place(...args), 'INVALID_PERMIT_SITUS', args.join())
     for (const StreetName of ['N SAMPLE', 'SAMPLE E']) assert.equal((await read({ StreetName })).reason, 'INVALID_PERMIT_SITUS')
   }
 })
