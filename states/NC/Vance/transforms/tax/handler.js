@@ -212,6 +212,11 @@ export async function handler(ctx) {
     property_type: 'LandParcel',
     property_legal_description_text: null,
   };
+  // PARUSECD2 names manufactured homes; all else is land. Vance condos carry no
+  // unit identifier, which a Unit requires, so they stay land parcels.
+  const form = clean(a.parusecd2);
+  if (['DOUBLEWIDE', 'SINGLEWIDE'].includes(form))
+    property.property_type = 'ManufacturedHome';
   const structure = clean(a.struct),
     year = a.structyear;
   if (!['Y', 'N', 'U', ''].includes(structure))
@@ -242,7 +247,6 @@ export async function handler(ctx) {
     property.build_status = 'VacantLand';
   if (structure === 'Y' && status === 'IMP') {
     property.build_status = 'Improved';
-    const form = clean(a.parusecd2);
     // STRUCTYEAR is the primary building's year. The target is dwelling-specific.
     if (
       use === 'RESIDENTIAL' &&
@@ -307,6 +311,7 @@ export async function handler(ctx) {
     ctx.input.capture_documents.parcel,
   );
   trace('parno', 'property', 'parcel_identifier');
+  trace('parusecd2', 'property', 'property_type');
   if (property.property_structure_built_year)
     trace('structyear', 'property', 'property_structure_built_year');
   if (property.property_usage_type)
