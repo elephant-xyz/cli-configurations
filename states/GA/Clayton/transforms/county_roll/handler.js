@@ -64,7 +64,7 @@ function street(line) {
 }
 
 // The GIS PIN and assessor PIN contain a literal space. Do not trim or compact it.
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const { captures, assembly, request_identifier: id } = input.captures
   const [parcel] = captures
   if (captures.length !== 1 || parcel.name !== 'parcel' ||
@@ -135,6 +135,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     property.build_status = 'Improved'
   }
   const lotNumber = /^LOT ([0-9]+[A-Z]?)$/.exec(upper(p.LOT))?.[1]
+  // Record which parcel attribute fed each written field. Call it only for written fields: a mapped field missing
+  // from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings'] : ['features', 0, 'attributes', key]
+    for (const field of fields) map('parcel', selector, { entity, field })
+  }
+  from('PARCELID', 'property', 'parcel_identifier')
+  if (property.zoning) from('ZONE', 'property', 'zoning')
+  if (property.property_usage_type) from('LANDUSED', 'property', 'property_usage_type')
+  if (property.property_structure_built_year)
+    from('YEARBUILT', 'property', 'property_structure_built_year', 'build_status')
+  // SITEADDRES holds the whole situs street; county, state and country are constants.
+  from('SITEADDRES', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'].filter((field) => address[field] != null))
+  if (address.city_name) from('SITECITY', 'normalized_address', 'city_name')
+  if (address.postal_code) from('SITEZIP5', 'normalized_address', 'postal_code')
+  if (lotNumber) from('LOT', 'location', 'lot')
+  from('PARCELID', 'parcel', 'parcel_identifier')
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const key = 'source_http_request_parcel'
@@ -148,7 +166,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await entity('property', property)
   await entity('normalized_address', address)
   await link('property_has_address', 'property', 'normalized_address')
-  await entity('location', { lot: lotNumber ?? null, block: null, section: null, township: null, range: null })
+  // The group requires a location. Cite the layer only when the location holds its lot number.
+  const location = { lot: lotNumber ?? null, block: null, section: null, township: null, range: null }
+  if (lotNumber) await entity('location', location)
+  else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   await entity('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
@@ -170,6 +191,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       lot_length_feet: null,
       lot_width_feet: null,
     }
+    from('ACERAGE', 'lot', 'lot_type', 'lot_size_acre', 'lot_area_sqft')
     await entity('lot', lot)
     await link('property_has_lot', 'property', 'lot')
   }
@@ -183,6 +205,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         polygon.some(({ longitude, latitude }) => !Number.isFinite(longitude) || !Number.isFinite(latitude) ||
           Math.abs(longitude) > 180 || Math.abs(latitude) > 90))
       throw invalidSourceRecord
+    from('rings', 'geometry', 'polygon')
     await entity('geometry', { polygon })
     await link('parcel_has_geometry', 'parcel', 'geometry')
   }
@@ -202,15 +225,18 @@ export async function handler(context) {
 
   // Validate the complete record before any host writes. Host failures propagate.
   const pending = []
+  const mapped = []
   try {
     await mapPreparedRecord({
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { mapped.push(args) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
     throw error
   }
   for (const [method, args] of pending) await context[method](...args)
+  for (const args of mapped) await context.map(...args)
 }
