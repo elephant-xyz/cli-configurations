@@ -342,18 +342,25 @@ async function parcelRow(input, readCapture) {
   if (!document) throw new Refused('Need the embedded WCAD ' + name + ' capture');
   const rows = JSON.parse(await readCapture(name));
   let row = rows?.[0];
+  // The column of the capture's row that each field of the parcel row comes from.
+  let columns = { parcelid: 'parcelid', siteaddress: 'siteaddress', usecd: 'usecd', cnvyname: 'cnvyname', geometry: 'geometry' };
   if (!layered && row) {
     if (row.propertytypekey !== 'RP' || row.propertystatuscode !== 'A') throw new Refused('WCAD account is not active real property');
     row = { parcelid: row.quickrefid, propertyid: row.propertyid, siteaddress: row.situsaddress,
       cnvyname: row.propertylegaltype === 'S' ? row.legallocationdesc : null };
+    columns = { parcelid: 'quickrefid', siteaddress: 'situsaddress', cnvyname: 'legallocationdesc' };
   }
   if (!Array.isArray(rows) || rows.length !== 1 || row?.parcelid !== id ||
       (input.captures.request_identifier != null && input.captures.request_identifier !== row.parcelid))
     throw new Refused('Missing, ambiguous or mismatched WCAD ' + name);
-  return { request, document, row, parts: layered ? polygons(row.geometry) : null };
+  return { request, document, row, parts: layered ? polygons(row.geometry) : null, capture: name, columns };
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Fields of the address that the situs line states; county, state and country are constants.
+const STATED = ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type',
+  'street_post_directional_text', 'unit_identifier', 'city_name', 'postal_code', 'plus_four_postal_code'];
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   // Most accounts without a sale have no transfer entry at all.
   if (!(input.captures?.captures ?? []).some((each) => each.name === 'sales')) throw new NoSale();
   const sales = pageOf(input, 'sales', 'https://data.wcad.org/resource/pvyy-mm8r.json', 'quickrefid');
@@ -371,8 +378,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   // The sale date is the deed's date when the district states a readable one, otherwise the district's sale date.
   // The lexicon sale holds a date only, so deeds of one day are one sale; each keeps its own file.
-  const byDay = new Map();
-  for (const entry of entries) {
+  const byDay = new Map(), dated = new Map();
+  for (const [at, entry] of entries.entries()) {
     const kind = DEEDS[clean(entry.instrumenttype) ?? ''];
     const date = day(entry.deeddate) ?? day(entry.saledate);
     // The district notes on a deed that it was cancelled. Such a deed transferred nothing.
@@ -380,8 +387,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const reference = clean(entry.instrumentnumber) ? 'instrument ' + clean(entry.instrumentnumber)
       : clean(entry.book) && clean(entry.page) ? 'book ' + clean(entry.book) + ' page ' + clean(entry.page) : null;
     const label = [kind, reference].filter(Boolean).join(', ');
-    if (!byDay.has(date)) byDay.set(date, new Set());
+    if (!byDay.has(date)) { byDay.set(date, new Set()); dated.set(date, []); }
     byDay.get(date).add(label);
+    // The entry and the column its date was read from.
+    dated.get(date).push([at, day(entry.deeddate) ? 'deeddate' : 'saledate']);
   }
   if (!byDay.size) throw new NoSale();
 
@@ -398,20 +407,33 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('source_http_request_has_source_document', sources.sales, documents.sales);
   const cite = (kind, name, source) => link(kind + '_has_source_http_request', name, sources[source]);
 
+  // Record that a column of the parcel row fed the written fields of an entity; null fields are left out. Returns how many.
+  const from = (column, entity, record, ...fields) => {
+    const written = fields.filter((field) => record[field] != null);
+    for (const field of written) map(parcel.capture, [0, parcel.columns[column]], { entity, field });
+    return written.length;
+  };
   const subdivision = /^S\d{3,6} - (\S.*)$/.exec(clean(row.cnvyname) ?? '')?.[1] ?? null;
-  await writeJson('property', {
+  const property = {
     parcel_identifier: row.parcelid,
     property_type: 'LandParcel',
     property_legal_description_text: null,
     subdivision,
     property_usage_type: USAGE[clean(row.usecd)] ?? null,
-  });
+  };
+  from('parcelid', 'property', property, 'parcel_identifier');
+  from('cnvyname', 'property', property, 'subdivision');
+  from('usecd', 'property', property, 'property_usage_type');
+  await writeJson('property', property);
   await cite('property', 'property', 'parcel');
   await writeJson('normalized_address', address);
-  await cite('normalized_address', 'normalized_address', 'parcel');
+  // An address that states nothing but constants cites no source.
+  if (from('siteaddress', 'normalized_address', address, ...STATED)) await cite('normalized_address', 'normalized_address', 'parcel');
   await link('property_has_address', 'property', 'normalized_address');
-  await writeJson('location', { ...point, township: null, range: null, section: null, block: null });
-  await cite('location', 'location', 'parcel');
+  const location = { ...point, township: null, range: null, section: null, block: null };
+  await writeJson('location', location);
+  // The group requires a location. Cite the row only when the location holds the point read from its boundary.
+  if (from('geometry', 'location', location, 'latitude', 'longitude')) await cite('location', 'location', 'parcel');
   await link('property_has_location', 'property', 'location');
 
   // The group links one sale to the property: the latest dated conveyance deed, with its file. Earlier deeds
@@ -420,6 +442,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   let file = 0;
   for (const [index, date] of [...byDay.keys()].sort().reverse().entries()) {
     const saleName = index ? 'sales_history_' + (index + 1) : 'sales_history';
+    for (const [at, column] of dated.get(date)) map('sales', [at, column], { entity: saleName, field: 'ownership_transfer_date' });
     await writeJson(saleName, { ownership_transfer_date: date });
     await cite('sales_history', saleName, 'sales');
     if (!index) await link('property_has_sales_history', 'property', saleName);
@@ -455,6 +478,7 @@ export async function handler(context) {
       ...context,
       writeJson: (...args) => { pending.push(['writeJson', args]); },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]); },
+      map: (...args) => { pending.push(['map', args]); },
     });
   } catch (error) {
     if (error instanceof NoSale) return context.skip('NO_QUALIFYING_SALE');
