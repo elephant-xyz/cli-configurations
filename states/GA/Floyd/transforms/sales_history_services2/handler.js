@@ -206,7 +206,7 @@ function coverage(d) {
     throw Error('Unverified Floyd consideration')
   return d.count
 }
-async function mapPreparedRecord({ input, writeJson, writeRelationship, readCaptureBytes }) {
+async function mapPreparedRecord({ input, writeJson, writeRelationship, readCaptureBytes, map }) {
   const captures = input.captures.captures
   const selector = captures.find((c) => c.name === 'parcel')?.request?.multiValueQueryString
     ?.where?.[0]
@@ -247,6 +247,12 @@ async function mapPreparedRecord({ input, writeJson, writeRelationship, readCapt
     await link(type + '_has_source_http_request', name, source('parcel'))
     return name
   }
+  // Record which feature attribute (or centroid/ring) fed each written field. Map only written fields.
+  const trace = (key, record, type, index, fields, row = 0) => {
+    const selector = ['features', row, ...(Array.isArray(key) ? key : ['attributes', key])]
+    for (const field of fields)
+      if (record[field] != null) map('parcel', selector, { entity: type + index, field, class: type })
+  }
   const data = await read('parcel', query(id))
   const { a, site, legal, centroid, rows } = unpack(data, id)
   const condo = /\b(?:CONDOS?|CONDOMINIUMS?)\b/.test(legal)
@@ -286,7 +292,17 @@ async function mapPreparedRecord({ input, writeJson, writeRelationship, readCapt
   if (type && Number.isSafeInteger(a.HEATEDAREA) && a.HEATEDAREA >= 10)
     property.area_under_air = String(a.HEATEDAREA)
 
+  trace('PARCEL_NO', property, 'property', '', ['parcel_identifier'])
+  if (condo) trace('LEGAL_DESC', property, 'property', '', ['property_type'])
+  else if (type) trace('OCCUPANCY', property, 'property', '', ['property_type'])
+  trace('LEGAL_DESC', property, 'property', '', ['property_legal_description_text', 'subdivision'])
+  trace('DIGCLASS', property, 'property', '', ['property_usage_type'])
+  trace('YR_BUILT', property, 'property', '', ['property_structure_built_year', 'build_status'])
+  trace('OCCUPANCY', property, 'property', '', ['build_status'])
+  trace('HEATEDAREA', property, 'property', '', ['area_under_air'])
   await entity('property', property)
+  trace('LOCATION', site, 'normalized_address', '', ['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier'])
   await link('property_has_address', 'property', await entity('normalized_address', site))
   const loc = {
     longitude: centroid.x,
@@ -297,6 +313,8 @@ async function mapPreparedRecord({ input, writeJson, writeRelationship, readCapt
     range: null,
     township: null,
   }
+  trace(['centroid'], loc, 'location', '', ['longitude', 'latitude'])
+  trace('LEGAL_DESC', loc, 'location', '', ['lot', 'block'])
   await link('property_has_location', 'property', await entity('location', loc))
   const original_url =
     url +
@@ -328,6 +346,12 @@ async function mapPreparedRecord({ input, writeJson, writeRelationship, readCapt
         facts.purchase_price_amount = t.price
     }
     const ref = '_' + t.row.OBJECTID
+    const row = rows.indexOf(t.row)
+    trace('SALEDATE', facts, 'sales_history', ref, ['ownership_transfer_date'], row)
+    trace('SALEPRICE', facts, 'sales_history', ref, ['purchase_price_amount'], row)
+    // The same-layer count decides whether the price is written.
+    if (facts.purchase_price_amount != null)
+      map(t.name, ['count'], { entity: 'sales_history' + ref, field: 'purchase_price_amount', class: 'sales_history' })
     const sale = await entity('sales_history', facts, ref)
     if (t === history[0]) await link('property_has_sales_history', 'property', sale)
     if (t.check) await link('sales_history_has_source_http_request', sale, source(t.name))
@@ -356,6 +380,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
