@@ -96,6 +96,16 @@ function unitOf(p) {
   return unit && !/^0+$/.test(unit) ? unit : undefined
 }
 
+// Read an Assessor use code (0530, 530 or "0530 | CONDO"): 0530 condominium and 0536 detached condominium are
+// units when the situs names the unit; 0520, 0525 and 0526 are mobile homes (on fee land, in a subdivision,
+// affixed under H&S Code 18551). Everything else, and a condominium without a unit, is the parcel.
+function propertyType(code, unit) {
+  const use = /^0?(\d{3})(?:\s*\|.*)?$/.exec(text(code) ?? '')?.[1]
+  if (!use) return null
+  if (['530', '536'].includes(use) && unit) return 'Unit'
+  return ['520', '525', '526'].includes(use) ? 'ManufacturedHome' : 'LandParcel'
+}
+
 export async function handler({ input, map, readCapture, writeJson, writeRelationship, skip, reject }) {
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
@@ -215,6 +225,9 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   main('f_PARCEL_NBR', 'property', 'parcel_identifier')
   if (publicText(p.p_LEGL_LEGAL_DESC)) main('p_LEGL_LEGAL_DESC', 'property', 'property_legal_description_text')
   if (residential) main('p_USE_CODE', 'property', 'property_usage_type')
+  const propertyKind = propertyType(p.p_USE_CODE, situs.unit_identifier)
+  if (propertyKind) main('p_USE_CODE', 'property', 'property_type')
+  if (propertyKind === 'Unit') main(text(p.f_STREET_QUAL) ? 'f_STREET_QUAL' : 'f_STREET_NAME', 'property', 'property_type')
   if (home && Number(home.sfr_SFRS_SIZE) > 0) from('sfrCharacteristicsList', home, 'sfr_SFRS_SIZE', 'property', 'build_status')
   if (/^(?:18|19|20)\d{2}$/.test(year))
     from('sfrCharacteristicsList', home, 'sfr_SFRS_CONST_YEAR', 'property', 'property_structure_built_year')
@@ -244,7 +257,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   await link('source_http_request_has_source_document', req, input.capture_documents.report)
   await writeJson('property', {
     parcel_identifier,
-    property_type: 'LandParcel',
+    property_type: propertyKind ?? 'LandParcel',
     property_legal_description_text: publicText(p.p_LEGL_LEGAL_DESC),
     ...(residential && { property_usage_type: 'Residential' }),
     ...(home && Number(home.sfr_SFRS_SIZE) > 0 && { build_status: 'Improved' }),

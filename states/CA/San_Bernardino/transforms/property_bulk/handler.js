@@ -84,6 +84,16 @@ function address(number, direction, name, suffix, city, zip, vacant) {
 const parcels =
   'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Internal_SB_County_Parcels_ForPublicView/FeatureServer/0/query'
 
+// Read an Assessor use code (0530, 530 or "0530 | CONDO"): 0530 condominium and 0536 detached condominium are
+// units when the situs names the unit; 0520, 0525 and 0526 are mobile homes (on fee land, in a subdivision,
+// affixed under H&S Code 18551). Everything else, and a condominium without a unit, is the parcel.
+function propertyType(code, unit) {
+  const use = /^0?(\d{3})(?:\s*\|.*)?$/.exec(text(code) ?? '')?.[1]
+  if (!use) return null
+  if (['530', '536'].includes(use) && unit) return 'Unit'
+  return ['520', '525', '526'].includes(use) ? 'ManufacturedHome' : 'LandParcel'
+}
+
 export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
@@ -230,13 +240,16 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   const land = amount(p.LAND_VALUE)
   const building = amount(p.IMPR_VALUE)
   const exemption = amount(p.EXEM_VALUE)
+  const propertyKind = propertyType(p.TYPEUSE, situs.unit_identifier)
+  if (propertyKind) from('TYPEUSE', 'property', 'property_type')
+  if (propertyKind === 'Unit') from('SITUS_NAME', 'property', 'property_type')
   if (residential) {
     from('TYPEUSE', 'property', 'property_usage_type')
     if (building > 0) for (const key of ['TYPEUSE', 'IMPR_VALUE']) from(key, 'property', 'build_status')
   }
   await writeJson('property', {
     parcel_identifier: apn,
-    property_type: 'LandParcel',
+    property_type: propertyKind ?? 'LandParcel',
     ...(residential && { property_usage_type: 'Residential' }),
     ...(residential && building > 0 && { build_status: 'Improved' }),
     property_legal_description_text: null,
