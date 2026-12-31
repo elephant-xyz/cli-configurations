@@ -170,10 +170,8 @@ async function collect(id, read) {
     check(
       h?.ain === id &&
         h.pin === pin &&
-        h.uniquePropertyId === key &&
-        clean(h.propertyAddress) === clean(card.propertyAddress) &&
-        clean(h.propertyCityStateZip).replace(/-\d{4}$/, '') ===
-          clean(card.propertyCityStateZip).replace(/-\d{4}$/, ''),
+        // An earlier year may have an earlier address: VACANT LAND before the house was built.
+        h.uniquePropertyId === key,
       'History property conflict',
     );
   }
@@ -183,7 +181,10 @@ async function collect(id, read) {
   check(
     Number.isFinite(charges?.fullOriginalBill) &&
       charges.fullOriginalBill >= 0 &&
-      charges.tagShortDescription === row.tagShortDescription,
+      Number.isFinite(charges.fullAbatement) &&
+      // The bill keeps its tax district when the parcel moves to another one later. The transform
+      // compares the district with the statement.
+      /^\d+$/.test(charges.tagShortDescription),
     'Invalid tax bill or district',
   );
   const allocation = (await api('allocation', 'taxAllocation/' + key)).taxAllocationDetailsList;
@@ -215,7 +216,7 @@ async function collect(id, read) {
       undefined,
       true,
     );
-    bills.push({ year, amount, name, pdf, source });
+    bills.push({ year, amount, name, pdf, payments, source });
   }
   const payments = await api('payments', 'taxPayment/' + key);
   await addBill(current, charges.fullOriginalBill, payments, 'payments');
