@@ -1,5 +1,6 @@
 version: 1
 sources:
+  prism_hoa: {mode: bulk, host: ipfs.filebase.io}
   wcad:
     mode: bulk
     host: data.wcad.org
@@ -13,6 +14,7 @@ sources:
     mode: list
     host: williamsoncountytx-web.tylerhost.net
 datasets:
+  hoa_homes: {sources: [prism_hoa], assemble: hoa_by_parcel}
   wcad:
     sources:
     - wcad
@@ -31,6 +33,7 @@ datasets:
     sources:
     - clerk
 transforms:
+  hoa: {dataset: hoa_homes}
   county_wcad:
     dataset: wcad
   tax_wcad:
@@ -44,6 +47,7 @@ transforms:
   mortgage_clerk:
     dataset: clerk
 publications:
+  HOA: [hoa]
   County:
   - county_wcad
   Tax:
@@ -56,6 +60,7 @@ publications:
   Mortgage:
   - mortgage_clerk
 publication_identities:
+  HOA: [parcel_identifier]
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
