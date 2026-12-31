@@ -69,16 +69,19 @@ function amount(s) {
 }
 // Address fields read from the page, without the constants.
 const present = (value, ...names) => names.filter((n) => value[n] != null);
+// Without a bill last year, such as for an exempt parcel, that page has all its labels and prints
+// only the PIN it was asked for. PaidTotal is its last label.
+const noBill = (html) =>
+  ['Payable', 'AIN', 'TaxRate', 'OrigTaxAmt', 'PaidTotal'].every(
+    (k) => html('#ContentPlaceHolder1_lbl' + k).length === 1,
+  ) &&
+  html('[id^=ContentPlaceHolder1_lbl]')
+    .toArray()
+    .every((e) => /_lblPIN$/.test(html(e).attr('id')) || !clean(html(e).text()));
 export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
-  // Without a bill last year, such as for an exempt parcel, that page prints only the PIN.
-  const prior = cheerio.load(
-    captures.some((c) => c.name === 'prior') ? await readCapture('prior') : '',
-  );
-  const labels = prior('[id^=ContentPlaceHolder1_lbl]').toArray();
   const noPrior =
-    labels.length > 1 &&
-    labels.every((e) => /_lblPIN$/.test(prior(e).attr('id')) || !clean(prior(e).text()));
+    captures.some((c) => c.name === 'prior') && noBill(cheerio.load(await readCapture('prior')));
   const requests = new Map();
   let seq = 0;
   async function link(type, from, to) {

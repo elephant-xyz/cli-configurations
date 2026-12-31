@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runCli } from './run_cli.mjs'
+import { fetch as fetchTax } from '../states/CO/Arapahoe/sources/taxsearch/prepare/handler.js'
 
 const ID = '1234-56-7-89-012'
 const PIN = '030000001'
@@ -99,22 +100,52 @@ test('Arapahoe Tax: a blank tax is unknown, and a small tax has no installments'
   assert.throws(() => bill({ tax: '' }), /installments disagree/)
 })
 
+const taxField = (k, v) => span('ContentPlaceHolder1_lbl' + k, v)
+const taxBill = (tax = '$0.00', half = '$0.00') => Object.entries({ Payable: 'Property Taxes for 2025 Payable 2026', PIN, AIN: ID, Address: '100 S SAMPLE ST', City: 'SAMPLEVILLE', OrigTaxAmt: tax, Milllevy: '0.1', TaxableValue: '$1,000', FirstAssmtTax: half, SecondAssmtTax: half }).map(([k, v]) => taxField(k, v)).join('')
+const taxPrior = change => Object.entries({ Payable: '', PIN, AIN: '', TaxRate: '', OrigTaxAmt: '', PaidTotal: '', ...change }).filter(([, v]) => v != null).map(([k, v]) => taxField(k, v)).join('')
+const LAST_YEAR = { Payable: 'Property Taxes for 2024 Payable 2025', AIN: ID, TaxRate: '0.09', OrigTaxAmt: '$90.00', PaidTotal: '$90.00' }
+const NOT_EMPTY = [{ PIN: '030000009' }, { PIN: '' }, { AIN: ID }, { OrigTaxAmt: '$90.00' }, { ...LAST_YEAR, AIN: '1234-56-7-89-099' }, { PaidTotal: null }, { Payable: null, AIN: null, TaxRate: null, OrigTaxAmt: null, PaidTotal: null }]
+
 test('Arapahoe Tax: without a bill last year only the bill of this year is published', () => {
-  const field = (k, v) => span('ContentPlaceHolder1_lbl' + k, v)
   const page = (name, body) => ({ request: { method: 'GET', url: 'https://taxsearch.arapahoegov.com/' + name, multiValueQueryString: { PIN: [PIN] } }, body: '<html><body>' + body + '</body></html>' })
-  const bill = prior => runCli('CO/Arapahoe/transforms/tax_taxsearch', 'Tax', {
-    bill: page('ReReport.aspx', field('AIN', ID) + field('PIN', PIN) + field('Payable', 'Property Taxes for 2025 Payable 2026') + field('Address', '100 S SAMPLE ST') + field('City', 'SAMPLEVILLE') + field('OrigTaxAmt', '$0.00') + field('Milllevy', '0.1') + field('TaxableValue', '$0') + field('FirstAssmtTax', '$0.00') + field('SecondAssmtTax', '$0.00')),
-    ...(prior && { prior: page('PrevYear.aspx', prior) }),
-  })
-  const empty = ({ pin = PIN, ain = '', tax = '' } = {}) => field('Payable', '') + field('PIN', pin) + field('AIN', ain) + field('TaxRate', '') + field('OrigTaxAmt', tax)
-  const { files } = bill(empty())
-  assert.deepEqual(Object.keys(files).filter(name => /^(?:tax|file)_\d+$/.test(name)).sort(), ['file_2025', 'tax_2025'])
-  assert.deepEqual([files.tax_2025.yearly_tax_amount, files.tax_2025.property_taxable_value_amount, files.tax_2025.millage_rate], [0, 0, 100])
-  // Another bill, a half empty page and a page that is no bill page are refused.
-  for (const prior of [empty({ pin: '030000009' }), empty({ pin: '' }), empty({ ain: ID }), empty({ tax: '$90.00' }), field('PIN', PIN), 'Sorry, try again later',
-    field('PIN', PIN) + field('AIN', '1234-56-7-89-099') + field('Payable', 'Property Taxes for 2024 Payable 2025') + field('OrigTaxAmt', '$90.00') + field('TaxRate', '0.09')])
-    assert.throws(() => bill(prior), /Treasurer parcel or year mismatch/, prior)
-  assert.throws(() => bill(), /Expected current and prior tax detail/)
+  const publish = (prior, bill = taxBill()) => runCli('CO/Arapahoe/transforms/tax_taxsearch', 'Tax', { bill: page('ReReport.aspx', bill), ...(prior && { prior: page('PrevYear.aspx', prior) }) }).files
+  const kinds = files => Object.keys(files).filter(name => /^(?:tax|file)_\d+$/.test(name)).sort()
+  const files = publish(taxPrior())
+  assert.deepEqual(kinds(files), ['file_2025', 'tax_2025'])
+  assert.deepEqual([files.tax_2025.yearly_tax_amount, files.tax_2025.millage_rate], [0, 100])
+  // A new parcel can owe tax this year without a bill last year.
+  assert.equal(publish(taxPrior(), taxBill('$80.00', '$40.00')).tax_2025.yearly_tax_amount, 80)
+  assert.deepEqual(kinds(publish(taxPrior(LAST_YEAR))), ['file_2024', 'file_2025', 'tax_2024', 'tax_2025'])
+  assert.throws(() => publish(taxPrior({ ...LAST_YEAR, Payable: 'Property Taxes for 2023 Payable 2024' })), /Nonconsecutive tax bills/)
+  for (const change of NOT_EMPTY) assert.throws(() => publish(taxPrior(change)), /Treasurer parcel or year mismatch/, JSON.stringify(change))
+  assert.throws(() => publish('Sorry, try again later'), /Treasurer parcel or year mismatch/)
+  assert.throws(() => publish(), /Expected current and prior tax detail/)
+})
+
+// Enough of cheerio for pages made of spans.
+const load = html => {
+  const all = [...html.matchAll(/<span id="([^"]*)">([^<]*)<\/span>/g)].map(([, id, text]) => ({ id, text }))
+  const wrap = list => ({ length: list.length, text: () => list.map(e => e.text).join(''), attr: () => list[0].id, toArray: () => list, each: () => {} })
+  return q => wrap(typeof q !== 'string' ? [q] : q[0] === '#' ? all.filter(e => e.id === q.slice(1)) : q.startsWith('[id^=') ? all.filter(e => e.id.startsWith(q.slice(5, -1))) : [])
+}
+test('Arapahoe Tax download: an empty page of last year counts only if it is empty twice', async () => {
+  const download = async (...priors) => {
+    const saved = {}
+    let asked = 0
+    const page = text => ({ status: 200, headers: {}, text: () => text })
+    await fetchTax({ input: { parcel_id: ID }, tools: { cheerio: { load }, capture: { save: async (name, r) => { saved[name] = r.text() } }, http: {
+      get: async () => page(''),
+      request: async ({ method, url }) => method === 'POST' ? { status: 302, headers: { location: '/ReReport.aspx?PIN=' + PIN } }
+        : page(url.endsWith('ReReport.aspx') ? taxBill() : priors[Math.min(asked++, priors.length - 1)]),
+    } } })
+    return [saved.prior, asked]
+  }
+  const empty = taxPrior(), full = taxPrior(LAST_YEAR)
+  assert.deepEqual(await download(empty), [empty, 2])
+  assert.deepEqual(await download(full), [full, 1])
+  assert.deepEqual(await download(empty, full), [full, 2])
+  for (const change of NOT_EMPTY.filter(c => c.AIN !== ID)) await assert.rejects(download(taxPrior(change)), /Treasurer parcel or address mismatch/, JSON.stringify(change))
+  await assert.rejects(download('Sorry, try again later'), /Treasurer parcel or address mismatch/)
 })
 
 test('Aurora permits: the last letter or number after the street type is the unit', () => {
