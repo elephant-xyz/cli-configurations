@@ -229,9 +229,10 @@ function unpack(data, id) {
     throw Error('Wrong Utah parcel');
   const site = siteOf({ street: a.PARCEL_ADD, city: a.PARCEL_CITY });
   // UGRC publishes year-end tax rolls. Pin the specific Utah 2026 release
-  // listed at https://gis.utah.gov/products/sgid/cadastre/parcels/ .
+  // listed at https://gis.utah.gov/products/sgid/cadastre/parcels/ : the
+  // 2026-12-22 year-end roll, which replaced the 2026-09-30 snapshot.
   // An arbitrary CURRENT_ASOF is not sufficient to date a new assessment.
-  if (a.CURRENT_ASOF !== 1790748000000)
+  if (a.CURRENT_ASOF !== 1797922800000)
     throw Error('Unverified Utah LIR release');
   const values = a.TOTAL_MKT_VALUE == null && a.LAND_MKT_VALUE == null
     ? [] : [[2026, a.TOTAL_MKT_VALUE, a.LAND_MKT_VALUE]];

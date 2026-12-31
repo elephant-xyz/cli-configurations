@@ -229,9 +229,10 @@ function unpack(data, id) {
     throw invalidSourceRecord;
   const site = siteOf({ street: a.PARCEL_ADD, city: a.PARCEL_CITY });
   // UGRC publishes year-end tax rolls. Pin the specific Utah 2026 release
-  // listed at https://gis.utah.gov/products/sgid/cadastre/parcels/ .
+  // listed at https://gis.utah.gov/products/sgid/cadastre/parcels/ : the
+  // 2026-12-22 year-end roll, which replaced the 2026-09-30 snapshot.
   // An arbitrary CURRENT_ASOF is not sufficient to date a new assessment.
-  if (a.CURRENT_ASOF !== 1790748000000)
+  if (a.CURRENT_ASOF !== 1797922800000)
     throw invalidSourceRecord;
   const values = a.TOTAL_MKT_VALUE == null && a.LAND_MKT_VALUE == null
     ? [] : [[2026, a.TOTAL_MKT_VALUE, a.LAND_MKT_VALUE]];
@@ -294,6 +295,21 @@ function unpack(data, id) {
 }
 
 async function mapPreparedRecord(ctx) {
+  // Record which parcel attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {};
+  const { writeJson: write, map } = ctx;
+  ctx = {
+    ...ctx,
+    writeJson: (key, value) => {
+      written[key] = value;
+      return write(key, value);
+    },
+  };
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null) map('parcel', path, { entity, field });
+  };
+  const attr = (key, ...rest) => trace(['features', 0, 'attributes', key], ...rest);
   const [c, ...extra] = ctx.input.captures.captures;
   const req = c?.request,
     q = req?.multiValueQueryString;
@@ -331,7 +347,12 @@ async function mapPreparedRecord(ctx) {
   async function entity(type, value, index = '') {
     const name = type + index;
     await ctx.writeJson(name, value);
-    await link(type + '_has_source_http_request', name, source);
+    // Cite only entities holding a source value. The county authority is fixed by the layer.
+    if (
+      !['tax_jurisdiction', 'tax_authority'].includes(type) &&
+      Object.values(value).some((v) => v != null)
+    )
+      await link(type + '_has_source_http_request', name, source);
     return name;
   }
   await ctx.writeJson(source, req);
@@ -402,6 +423,34 @@ async function mapPreparedRecord(ctx) {
     if (tax_year === values[0][0])
       await link('tax_has_authority', tax, 'tax_authority');
   }
+  attr('PARCEL_ID', 'property', 'parcel_identifier');
+  attr('PROP_CLASS', 'property', 'property_usage_type');
+  attr('BUILT_YR', 'property', 'property_structure_built_year');
+  attr('BLDG_SQFT', 'property', 'total_area');
+  attr('EFFBUILT_YR', 'property', 'property_effective_built_year');
+  attr('HOUSE_CNT', 'property', 'number_of_units');
+  attr('SUBDIV_NAME', 'property', 'subdivision');
+  attr('PARCEL_ADD', 'normalized_address', 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier', 'route_number');
+  attr('PARCEL_CITY', 'normalized_address', 'city_name');
+  trace(['features', 0, 'centroid', 'y'], 'location', 'latitude');
+  trace(['features', 0, 'centroid', 'x'], 'location', 'longitude');
+  attr('PARCEL_ID', 'parcel', 'parcel_identifier');
+  // Geometries follow the distinct single-ring features in order.
+  const shapes = new Set();
+  for (const [i, feature] of features.entries()) {
+    const rings = JSON.stringify(feature.geometry.rings);
+    if (feature.geometry.rings.length !== 1 || shapes.has(rings)) continue;
+    shapes.add(rings);
+    trace(['features', i, 'geometry', 'rings', 0], 'geometry_' + shapes.size, 'polygon');
+  }
+  attr('PARCEL_ACRES', 'lot', 'lot_size_acre');
+  attr('FLOORS_CNT', 'structure', 'number_of_stories');
+  for (const [tax_year] of values) {
+    attr('CURRENT_ASOF', 'tax_' + tax_year, 'tax_year');
+    attr('TOTAL_MKT_VALUE', 'tax_' + tax_year, 'property_market_value_amount');
+    attr('LAND_MKT_VALUE', 'tax_' + tax_year, 'property_land_amount');
+  }
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -424,6 +473,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
