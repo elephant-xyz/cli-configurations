@@ -90,7 +90,7 @@ function record(data, id) {
   if (!/^324\d\d$/.test(site.postal_code)) throw invalidSourceRecord;
   return { r, site: { ...site, county_name: 'Bay' } }
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const data = JSON.parse(await readCapture('roll')),
     id = data.features?.[0]?.attributes?.PARCEL_ID
   const request = input.captures.captures[0]?.request,
@@ -116,17 +116,49 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const { r, site } = record(data, id)
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
-  const emit = async (type, value, name = type) => {
-    await writeJson(name, value)
-    await link(type + '_has_source_http_request', name, 'source_http_request')
+  // Record that roll attribute `key` fed `field` of `name`. Skip unwritten fields and blank attributes.
+  const from = (type, name, value, pairs) => {
+    for (const [key, field] of pairs)
+      if (value[field] != null && clean(r[key]) !== '')
+        map('roll', ['features', 0, 'attributes', key], {
+          entity: name,
+          field,
+          ...(name.replace(/_\d+$/, '') === type ? {} : { class: type }),
+        })
   }
+  // Write an entity, map its fields, and cite the roll unless the entity holds no source value.
+  const emit = async (type, value, name = type, pairs = [], cite = true) => {
+    await writeJson(name, value)
+    from(type, name, value, pairs)
+    if (cite) await link(type + '_has_source_http_request', name, 'source_http_request')
+  }
+  // Name the attribute behind each address field. A unit comes from the second line when that line is filled.
+  const addressPairs = (line, extra, city, zip, state) => [
+    ...[
+      'street_number',
+      'street_pre_directional_text',
+      'street_name',
+      'street_suffix_type',
+      'street_post_directional_text',
+      'route_number',
+    ].map((field) => [line, field]),
+    [clean(r[extra]) ? extra : line, 'unit_identifier'],
+    [city, 'city_name'],
+    [zip, 'postal_code'],
+    ...(state ? [[state, 'state_code']] : []),
+  ]
   await writeJson('source_http_request', request)
   await link(
     'source_http_request_has_source_document',
     'source_http_request',
     input.capture_documents.roll,
   )
-  await emit('normalized_address', site)
+  await emit(
+    'normalized_address',
+    site,
+    'normalized_address',
+    addressPairs('PHY_ADDR1', 'PHY_ADDR2', 'PHY_CITY', 'PHY_ZIPCD'),
+  )
 
   const legal = clean(r.S_LEGAL) || null
   const use = clean(r.DOR_UC)
@@ -162,7 +194,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const units = Number.isInteger(r.NO_RES_UNT) && r.NO_RES_UNT > 0 ? r.NO_RES_UNT : undefined
   // The shortened legal field can stop in the middle of a word. Only take a complete plat prefix.
   const subdivision = /^([A-Z0-9][A-Z0-9 '&.-]+) PB [A-Z0-9]/.exec(legal || '')?.[1]
-  await emit('property', {
+  const property = {
     parcel_identifier: id,
     property_type: propertyType,
     ownership_estate_type:
@@ -177,15 +209,44 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     number_of_units: units,
     number_of_units_type: [undefined, 'One', 'Two', 'Three', 'Four'][units],
     build_status: built ? 'Improved' : use === '000' ? 'VacantLand' : undefined,
-  })
+  }
+  await emit('property', property, 'property', [
+    ['PARCEL_ID', 'parcel_identifier'],
+    ...(residential[use] ? [['DOR_UC', 'property_type']] : []),
+    ['S_LEGAL', 'property_legal_description_text'],
+    ['DOR_UC', 'property_usage_type'],
+    ['DOR_UC', 'ownership_estate_type'],
+    ['S_LEGAL', 'subdivision'],
+    ['ACT_YR_BLT', 'property_structure_built_year'],
+    ['EFF_YR_BLT', 'property_effective_built_year'],
+    ['DOR_UC', 'structure_form'],
+    ['NO_RES_UNT', 'number_of_units'],
+    ['NO_RES_UNT', 'number_of_units_type'],
+    ['ACT_YR_BLT', 'build_status'],
+    ...(built ? [] : [['DOR_UC', 'build_status']]),
+  ])
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', {
+  const location = {
     township: /^\d{1,2}[NS]$/.test(clean(r.TWN)) ? clean(r.TWN) : null,
     range: /^\d{1,2}[EW]$/.test(clean(r.RNG)) ? clean(r.RNG) : null,
     section: /^(?:0?[1-9]|[12]\d|3[0-6])$/.test(clean(r.SEC)) ? clean(r.SEC) : null,
     lot: /\b(?:LT|LOT) ([A-Z0-9]+) (?:OR|BLK|BLOCK|PB)\b/i.exec(legal || '')?.[1] || null,
     block: /\b(?:BLK|BLOCK) ([A-Z0-9]+) (?:OR|LT|LOT|PB)\b/i.exec(legal || '')?.[1] || null,
-  })
+  }
+  // The group requires a location. Cite the roll only when the location holds a value read from it.
+  await emit(
+    'location',
+    location,
+    'location',
+    [
+      ['TWN', 'township'],
+      ['RNG', 'range'],
+      ['SEC', 'section'],
+      ['S_LEGAL', 'lot'],
+      ['S_LEGAL', 'block'],
+    ],
+    Object.values(location).some((v) => v !== null),
+  )
   await link('property_has_location', 'property', 'location')
   await emit('file', {
     name: 'Bay assessment roll ' + r.ASMNT_YR + ' ' + id,
@@ -195,7 +256,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const amounts = [r.JV, r.AV_NSD, r.TV_NSD, r.LND_VAL, r.TV_SD, r.AV_SD]
   if (amounts.some((x) => !Number.isFinite(x) || x < 0) || r.TV_NSD > r.AV_NSD || r.TV_SD > r.AV_SD)
     throw Error('Missing or contradictory assessments')
-  await emit('tax', {
+  const tax = {
     tax_year: r.ASMNT_YR,
     property_building_amount: null,
     monthly_tax_amount: null,
@@ -213,7 +274,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       r.JV_HMSTD > 0 && r.AV_HMSTD > 0 && r.JV_HMSTD >= r.AV_HMSTD
         ? r.JV_HMSTD - r.AV_HMSTD
         : undefined,
-  })
+  }
+  await emit('tax', tax, 'tax', [
+    ['ASMNT_YR', 'tax_year'],
+    ['AV_NSD', 'property_assessed_value_amount'],
+    ['TV_NSD', 'property_taxable_value_amount'],
+    ['LND_VAL', 'property_land_amount'],
+    ['JV', 'property_market_value_amount'],
+    ['TV_SD', 'school_taxable_value_amount'],
+    ['AV_NSD', 'property_exemption_amount'],
+    ['TV_NSD', 'property_exemption_amount'],
+    ['AV_CLASS_U', 'agricultural_valuation_amount'],
+    ['JV_HMSTD', 'homestead_cap_loss_amount'],
+    ['AV_HMSTD', 'homestead_cap_loss_amount'],
+  ])
   await link('property_has_tax', 'property', 'tax')
   await link('tax_has_file', 'tax', 'file')
 }
@@ -238,6 +312,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
