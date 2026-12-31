@@ -55,3 +55,20 @@ for (const group of ['county_services1', 'sales_history_services1', 'tax_service
     for (const change of [{ SITUS_CITY: 'DENV' }, { SITUS_CITY: 'SAMPLEVILLE' }, { SITUS_STATE: 'AZ' }, { SITUS_CITY: null, SITUS_ADDR_NBR: null }])
       await assert.rejects(run(group, change), /Incomplete Denver situs/, JSON.stringify(change))
   })
+
+test('Denver county_services1: the owner is linked to the parcel address only when both are the same', async () => {
+  const owner = { OWNER_NAME: 'SAMPLE HOLDINGS LLC', OWNER_ADDRESS_LINE1: '100 N SAMPLE ST', OWNER_CITY: 'DENVER', OWNER_STATE: 'CO', OWNER_ZIP: '80200-1234' }
+  const rear = { SITUS_ADDRESS_LINE1: '100 N SAMPLE ST REAR', SITUS_UNIT_TYPE: 'REAR' }
+  for (const [change, own] of [
+    [{}, null],
+    [{ SITUS_CITY: 'DENVE' }, null],
+    [{ ...rear, OWNER_ADDRESS_LINE1: '100 N SAMPLE ST REAR' }, null],
+    [{ SITUS_CITY: null }, ['DENVER', '80200', '1234', null]],
+    [{ SITUS_ZIP: '80200-12' }, ['DENVER', '80200', '1234', null]],
+    [rear, ['DENVER', '80200', '1234', null]],
+  ]) {
+    const { files: { normalized_address_mailing: a }, links } = await run('county_services1', { ...owner, ...change })
+    assert.deepEqual(a ? [a.city_name, a.postal_code, a.plus_four_postal_code, a.unit_identifier] : null, own, JSON.stringify(change))
+    assert.ok(links.includes('company > ' + (own ? 'normalized_address_mailing' : 'normalized_address')), JSON.stringify(links))
+  }
+})
