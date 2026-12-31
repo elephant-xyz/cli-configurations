@@ -525,7 +525,9 @@ async function mapPreparedRecord(ctx) {
     await link('property_has_tax', 'property', tax);
     await link('tax_has_tax_jurisdiction', tax, 'tax_jurisdiction');
   }
-  attr('PARCEL_ID', 'property', 'parcel_identifier');
+  // Every feature of the parcel layer is a land parcel: the parcel it identifies is the source of
+  // property_type, as CURRENT_ASOF is of tax_year.
+  attr('PARCEL_ID', 'property', 'parcel_identifier', 'property_type');
   attr('PROP_CLASS', 'property', 'property_usage_type');
   attr('BUILT_YR', 'property', 'property_structure_built_year');
   attr('BLDG_SQFT', 'property', 'total_area');
