@@ -110,7 +110,7 @@ function originalUrl(filters) {
     encodeURIComponent(value).replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29')).join('&')
 }
 
-export async function handler({input, readCapture, writeJson, writeRelationship, block, reject, skip}) {
+export async function handler({input, map, readCapture, writeJson, writeRelationship, block, reject, skip}) {
   const archive = input?.captures
   if (!Array.isArray(archive?.captures)) return block('UNSUPPORTED_CAPTURE_FORMAT')
   if (archive.captures.length !== 1 || archive.captures[0]?.name !== 'assessment' ||
@@ -167,6 +167,38 @@ export async function handler({input, readCapture, writeJson, writeRelationship,
   if (absent) return skip('NO_LAST_SALE')
   links.push(['sales_history_has_file', 'sales_history', 'file'])
 
+  // Record which assessment attribute fed each written field. Call it only for written fields: a mapped field missing
+  // from its output fails the transform.
+  const base = clean(a.ADDR_NUM) + ' ' + clean(a.FULL_STR)
+  const unitFrom = [clean(a.SITE_ADDR).slice(base.length).trim() && 'SITE_ADDR', clean(a.LOCATION) && 'LOCATION']
+  const street = ['FULL_STR']
+  const sources = {
+    property: {
+      parcel_identifier: ['LOC_ID'], property_type: ['USE_CODE'], ownership_estate_type: ['USE_CODE'],
+      property_usage_type: ['USE_CODE'], property_structure_built_year: ['YEAR_BUILT'], number_of_units: ['UNITS'],
+      zoning: ['ZONING'], structure_form: ['STYLE'],
+    },
+    normalized_address: {
+      city_name: ['CITY'], postal_code: ['ZIP'], plus_four_postal_code: ['ZIP'], street_number: ['ADDR_NUM'],
+      street_name: street, street_suffix_type: street, street_pre_directional_text: street,
+      street_post_directional_text: street, unit_identifier: unitFrom.filter(Boolean),
+    },
+    sales_history: {ownership_transfer_date: ['LS_DATE']},
+    tax: {
+      tax_year: ['FY'], property_assessed_value_amount: ['TOTAL_VAL'], property_building_amount: ['BLDG_VAL'],
+      property_land_amount: ['LAND_VAL'],
+    },
+    parcel: {parcel_identifier: ['LOC_ID']},
+    lot: {lot_size_acre: ['LOT_SIZE'], lot_area_sqft: ['LOT_SIZE']},
+    structure: {architectural_style_type: ['STYLE'], number_of_stories: ['STORIES']},
+    deed: {book: ['LS_BOOK'], page: ['LS_PAGE']},
+  }
+  for (const [entity, fields] of Object.entries(sources))
+    for (const [field, keys] of Object.entries(fields))
+      if (entities[entity]?.[field] != null)
+        for (const key of keys) map('assessment', ['features', 0, 'attributes', key], {entity, field})
+  if (entities.geometry) map('assessment', ['features', 0, 'geometry', 'rings', 0], {entity: 'geometry', field: 'polygon'})
+
   // All evidence decisions precede the first write.
   async function link(type, from, to) {
     await writeRelationship({type, name: 'rel_' + from + '_' + to, from, to})
@@ -175,7 +207,8 @@ export async function handler({input, readCapture, writeJson, writeRelationship,
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.assessment)
   for (const [key, value] of Object.entries(entities)) {
     await writeJson(key, value)
-    await link(key + '_has_source_http_request', key, 'source_http_request')
+    // The location holds only nulls: the group requires it, but nothing in the assessment evidences it.
+    if (key !== 'location') await link(key + '_has_source_http_request', key, 'source_http_request')
   }
   for (const args of links) await link(...args)
 }
