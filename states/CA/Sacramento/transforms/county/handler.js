@@ -49,6 +49,15 @@ function address(line, city, postal, unit, vacant) {
   return Object.defineProperty(site, 'unitFromColumn', { value: identifier != null && !secondary })
 }
 
+// Read the Assessor land use code: A1F is a single-family condominium and B?X a retail condominium (Unit),
+// AT a mobile home. PUDs, row houses, condo common areas and mobile home parks stay LandParcel.
+function propertyType(code) {
+  const value = clean(code)?.toUpperCase()
+  if (!value || !/^[A-Z][A-Z0-9]{3,6}$/.test(value)) return null
+  if (/^(?:A1F|B[A-F]X)/.test(value)) return 'Unit'
+  return value.startsWith('AT') ? 'ManufacturedHome' : 'LandParcel'
+}
+
 // Return the names of the fields of `object` that are written (not null).
 const present = (object, ...fields) => fields.filter(field => object[field] != null)
 
@@ -57,6 +66,7 @@ function mapParcel(from, parcel, site, location) {
   from('APN', 'property', 'parcel_identifier')
   if (clean(parcel.LongLegalDescription)) from('LongLegalDescription', 'property', 'property_legal_description_text')
   if (clean(parcel.SubdivisionName)) from('SubdivisionName', 'property', 'subdivision')
+  if (propertyType(parcel.LandUseCode)) from('LandUseCode', 'property', 'property_type')
   from('SitusAddress1', 'normalized_address', ...present(site, 'street_number', 'street_pre_directional_text',
     'street_post_directional_text', 'street_name', 'street_suffix_type'))
   if (site.unit_identifier != null) from(site.unitFromColumn ? 'Unit' : 'SitusAddress1', 'normalized_address', 'unit_identifier')
@@ -138,7 +148,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (!location.block && !location.lot && location.latitude == null) return reject('MISSING_PARCEL_LOCATION')
   await writeJson('property', {
-    parcel_identifier: id, property_type: 'LandParcel',
+    parcel_identifier: id, property_type: propertyType(parcel.LandUseCode) ?? 'LandParcel',
     property_legal_description_text: clean(parcel.LongLegalDescription),
     subdivision: clean(parcel.SubdivisionName),
   })
