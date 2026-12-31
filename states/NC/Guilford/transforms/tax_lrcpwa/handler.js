@@ -20,7 +20,7 @@ const clean = (s) =>
     .toUpperCase()
 const title = (s) => (s ? s.toLowerCase().replace(/(^|[ '-])[a-z]/g, (c) => c.toUpperCase()) : null)
 
-async function context({ input, readCapture, writeJson, writeRelationship }) {
+async function context({ input, map, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   const captures = input.captures.captures
   const request = (name) => captures.find((c) => c.name === name).request
@@ -30,10 +30,23 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     await writeJson(key(name), request)
     await link('source_http_request_has_source_document', key(name), input.capture_documents[name])
   }
-  async function entity(type, data, name = type, source = 'parcel') {
+  // Write an entity, cite `source` unless it is null, and record which card keys fed its fields.
+  async function entity(type, data, name = type, sources = {}, source = 'parcel') {
     await writeJson(name, data)
-    await link(type + '_has_source_http_request', name, key(source))
+    if (source) await link(type + '_has_source_http_request', name, key(source))
+    from(type, name, data, sources)
     return name
+  }
+  // Map each written field of `name` to the land card keys listed for it. Null fields and empty keys map nothing.
+  function from(type, name, data, sources) {
+    for (const [field, paths] of Object.entries(sources)) {
+      if (data[field] == null) continue
+      for (const path of paths) {
+        const keys = [path].flat()
+        const value = keys.reduce((o, k) => o?.[k], p)
+        if (value != null && value !== '') map('parcel', keys, { entity: name, field, class: type })
+      }
+    }
   }
 
   if (!captures.some(c => c.name === 'parcel')) throw invalidSourceRecord
@@ -121,10 +134,25 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     postal_code: placed && /^(?!00000)\d{5}$/.test(p.physicalAddressZip) ? p.physicalAddressZip : null,
     plus_four_postal_code: placed && /^\d{4}$/.test(p.physicalAddressPlus) ? p.physicalAddressPlus : null,
   }
-  await entity('normalized_address', address)
+  const situs = situsFrom(p)
+  await entity('normalized_address', address, 'normalized_address', situs)
   if (legacy) await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
-  return { p, id, address, baseStreet, entity, link, request, captures, json, key }
+  return { p, id, address, situs, baseStreet, entity, link, request, captures, json, key }
 }
+
+// The land card keys each situs address field comes from.
+const situsFrom = (p) => ({
+  street_number: ['physicalAddressStreetNumber'],
+  street_name: ['physicalAddressStreetName'],
+  // A compass token split from the street name comes from the name.
+  street_pre_directional_text: [p.physicalAddressDirectionPrefix ? 'physicalAddressDirectionPrefix' : 'physicalAddressStreetName'],
+  street_post_directional_text: ['physicalAddressDirectionSuffix'],
+  street_suffix_type: ['physicalAddressStreetType'],
+  unit_identifier: ['physicalAddressStreetMisc'],
+  city_name: ['physicalAddressCity'],
+  postal_code: ['physicalAddressZip'],
+  plus_four_postal_code: ['physicalAddressPlus'],
+})
 
 async function property({ p, id, entity, link, request }) {
   const b = p.buildings.length === 1 ? p.buildings[0] : null
@@ -142,10 +170,22 @@ async function property({ p, id, entity, link, request }) {
     if (Number(b.percentComplete) === 100) data.build_status = 'Improved'
     if (/TOWNHOME/.test(b.description)) data.structure_form = 'TownhouseRowhouse'
   }
-  await entity('property', data)
+  const cards = p.buildings.length ? 'buildings' : 'sectionBuildings'
+  await entity('property', data, 'property', {
+    parcel_identifier: ['pin', 'pinExt'],
+    property_legal_description_text: ['propertyDescription'],
+    property_type: [[cards, 0, 'buildingCardNumber']],
+    zoning: ['zoning'],
+    property_usage_type: ['landClass'],
+    number_of_units: [['buildings', 0, 'units']],
+    property_structure_built_year: [['buildings', 0, 'yearBuilt']],
+    property_effective_built_year: [['buildings', 0, 'effectiveYear']],
+    build_status: [['buildings', 0, 'percentComplete']],
+    structure_form: [['buildings', 0, 'description']],
+  })
   await link('property_has_address', 'property', 'normalized_address')
   // NC civil townships and plat sections are not PLSS coordinates.
-  await entity('location', {
+  const location = {
     township: null,
     range: null,
     section: null,
@@ -154,7 +194,10 @@ async function property({ p, id, entity, link, request }) {
       /\b(?:LO:|LOT ) *([A-Z0-9-]+)/.exec(p.propertyDescription)?.[1] ??
       /^(\d+) (?:S\d|PB ?\d|B\d)/.exec(p.propertyDescription)?.[1] ??
       null,
-  })
+  }
+  // The group requires a location. Cite the card only when the location holds a value read from it.
+  const legal = { block: ['propertyDescription'], lot: ['propertyDescription'] }
+  await entity('location', location, 'location', legal, location.block || location.lot ? 'parcel' : null)
   await link('property_has_location', 'property', 'location')
   await entity('file', {
     name: 'Guilford NCPTS land record ' + id,
@@ -174,6 +217,19 @@ function buildingValue(p) {
       misc < 0 || gross < misc) return null
   return gross - misc
 }
+
+// The land card keys each tax field comes from.
+const assessedFrom = (p) => ({
+  tax_year: ['taxYear'],
+  property_assessed_value_amount: ['totalPropertyValue', ...(p.otherExempt ? ['otherExempt'] : [])],
+  property_land_amount: [p.totalDeferredValue ? 'landUseValue' : 'totalLandValueAssessed'],
+  property_building_amount: ['totalBuildingValueAssessed',
+    ...(p.totalMiscImprovementValueAssessed ? ['totalMiscImprovementValueAssessed'] : [])],
+  property_exemption_amount: ['otherExempt'],
+  property_taxable_value_amount: ['totalPropertyValue'],
+  building_depreciated_value_amount: [['buildings', 0, 'totalDepreciatedValue']],
+  building_replacement_cost_amount: [['buildings', 0, 'totalAdjustedReplacementValue']],
+})
 
 // The total value of the card is what is left after the use-value or historic
 // deferral and the exemption. Farm land is assessed at its use value.
@@ -216,7 +272,7 @@ async function mapPreparedRecord(helpers) {
     monthly_tax_amount: null,
     period_start_date: null,
     period_end_date: null,
-  })
+  }, 'tax', assessedFrom(p))
   await link('property_has_tax', 'property', 'tax')
   await link('tax_has_file', 'tax', 'file')
 }
@@ -241,6 +297,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
