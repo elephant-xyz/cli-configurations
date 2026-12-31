@@ -39,6 +39,10 @@ test('Orange CA permits: number ranges, buildings and streets without a type', a
     '100 Sample Rd 7-12': ['100', null, 'SAMPLE', 'Rd', '7-12'],
     '100 Sample Rd B231-34': ['100', null, 'SAMPLE', 'Rd', 'B231-34'],
     '100 W Sample Mnr': ['100', 'W', 'SAMPLE', 'Mnr', null],
+    '100 W Sample Manor': ['100', 'W', 'SAMPLE', 'Mnr', null],
+    '100 N Manor St': ['100', 'N', 'MANOR', 'St', null],
+    '100110 E Broadway 5': ['100-110', 'E', 'BROADWAY', null, '5'],
+    '100110 Sample Ave 111': ['100-110', null, 'SAMPLE', 'Ave', '111'],
     '100 W Broadway': ['100', 'W', 'BROADWAY', null, null],
     '100 W Broadway 18a': ['100', 'W', 'BROADWAY', null, '18A'],
     '100 W Broadway A': ['100', 'W', 'BROADWAY', null, 'A'],
@@ -54,7 +58,7 @@ test('Orange CA permits: number ranges, buildings and streets without a type', a
 
 test('Orange CA permits: an address that can be read in two ways is refused', async () => {
   for (const line of [
-    '110100 Sample Ave', '100100 Sample Ave', '100111 Sample Ave', '100000 Sample Ave', '1001102 Sample Ave', '100110 110 Sample Ave',
+    '110100 Sample Ave', '100100 Sample Ave', '100111 Sample Ave', '100000 Sample Ave', '1001102 Sample Ave', '100110 110 Sample Ave', '100110 1/2 Sample Ave', '100110 Sample Ave 100', '100110 Sample Ave 104', '100110 Sample Ave 110',
     '100 110 Sample Ave', '100 -110 Sample Ave', '100 Sample Rd Bldg', '100 Sample Rd Bldg 0', '100 Sample Rd Bldg Maint', '100 Sample Rd Bldg 4 Unit 5',
     '100 Bldg 4', '100 Sample Rd Lot 4', '100 Sample Rd 0-5', '100 Sample Rd 7-', '100 Sample Rd 1-2-3', '100 W Broadway 5 Unit 6',
     '100 Via Sample 4', '100 Broadway E', '100 Broadway 5 N', '100 Broadway 0', '100 Sample Blvd Original P',

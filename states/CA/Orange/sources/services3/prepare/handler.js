@@ -46,7 +46,13 @@ function detail(data) {
   if (!m) throw Error('Missing or ambiguous permit site')
   const range = joined(m[1])
   const address = street(m[1], m[2], m[3])
-  if (range) address.street_number = range.join('-')
+  if (range) {
+    // 1/2 can belong to either end, and in 100110 SAMPLE AVE 104 the last number is no unit.
+    const unit = +address.unit_identifier
+    if (address.street_number !== range.join('') || (unit >= +range[0] && unit <= +range[1]))
+      throw Error('Missing or ambiguous permit site')
+    address.street_number = range.join('-')
+  }
   address.plus_four_postal_code = m[4] ?? null
   if (typeof a.parcel !== 'string' || !/^\d{8}$/.test(a.parcel) || /^0+$/.test(a.parcel))
     throw Error('Missing or ambiguous permit parcel')
@@ -80,7 +86,7 @@ function ending(parts, post, unit) {
   }
   const types = {
     STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', DRIVE: 'Dr', COURT: 'Ct', PLACE: 'Pl', LANE: 'Ln',
-    CIRCLE: 'Cir', BOULEVARD: 'Blvd', BND: 'Bnd', RDG: 'Rdg', IS: 'Is', MNR: 'Mnr',
+    CIRCLE: 'Cir', BOULEVARD: 'Blvd', BND: 'Bnd', RDG: 'Rdg', IS: 'Is', MNR: 'Mnr', MANOR: 'Mnr',
   }
   const at = parts.findLastIndex((p, i) => i > 0 && (types[p] || suffixOf(p)))
   if (at > 0) {
@@ -89,7 +95,7 @@ function ending(parts, post, unit) {
     if (!rest) return { suffix, post, unit }
     if (!post && !unit && /^(?:NORTH|SOUTH|EAST|WEST)$/.test(rest))
       return { suffix, post: rest[0], unit }
-    // A range of units (7-12) or a building.
+    // Two joined unit numbers (7-12) or a building.
     if (!post && !unit && /^(?:[A-Z]?[1-9]\d{0,3}-\d{1,4}|BLDG (?:[A-Z]|[A-Z]?[1-9]\d{0,3}[A-Z]?))$/.test(rest))
       return { suffix, post, unit: rest }
     if (!post && !unit && /^(?!9\d{4}$)(?:[A-Z]|(?:[A-Z]-?|[A-DF-MO-RT-VX-Z] )?\d{1,5}[A-Z]?)$/.test(rest))
