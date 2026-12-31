@@ -6,7 +6,7 @@ const layers = {
 };
 
 // The city prints some numbers with an A before the count, and one with a long year:
-// 2014-RESCON-A0466991, 222017-RESCON-0000692.
+// 2014-RESCON-A0000001, 222017-RESCON-0000003.
 const permitNumber = /^\d{4,6}-(RESCON|COMMCON|DEMO)-A?\d+$/;
 const DAY = 86400000;
 
