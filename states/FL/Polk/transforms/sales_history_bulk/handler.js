@@ -110,9 +110,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     for (const [field, key] of [['ownership_transfer_date', 'SALEDT'], ['purchase_price_amount', 'PRICE']])
       map(transfer.capture, ['features', transfer.index, 'attributes', key], { entity: sale, field })
     await link('sales_history_has_source_http_request', sale, transfer.source)
+    await link('property_has_sales_history', 'property', sale)
+    await link('sales_history_has_file', sale, 'file')
   }
-  await link('property_has_sales_history', 'property', 'sales_history')
-  await link('sales_history_has_file', 'sales_history', 'file')
 }
 
 // Record in the work ledger which parcel attribute fed each written property, address and location field.
