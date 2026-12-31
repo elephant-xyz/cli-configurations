@@ -59,23 +59,25 @@ function streetOf(row) {
   const post = /^PKY([NS])$/.exec(type)?.[1] ?? null;
   if (post) type = 'PKWY';
   const [, text, numbered, plain] =
-    /^(.+?)(?: ?# ?([A-Z0-9]+(?:-[A-Z0-9]+)*)| (\d+-\d+))?$/.exec(upper(row.StreetName)) ?? [];
+    /^(.+?)(?: ?# ?([A-Z0-9]+(?:-[A-Z0-9]+)*)| (\d+-\d+|[A-Z]\d{3}))?$/.exec(
+      upper(row.StreetName),
+    ) ?? [];
   if (!text) return;
   const words = text
     .replace(/^([NSEW])\. ?/, '$1 ')
     .replace(/\.(?= |$)/g, '')
     .split(' ');
-  const first = directions[words[0]];
-  // `E St` is a street with the name E.
-  if (first && words.length > (type ? 1 : 2)) {
-    if (direction && direction !== first) return;
-    direction = first;
-    words.shift();
-  }
   const last = types[words.at(-1)];
   if (last && words.length > 1 && (!type || type === last)) {
     type = last;
     words.pop();
+  }
+  // `East St` is a street with the name East.
+  const first = directions[words[0]];
+  if (first && words.length > 1) {
+    if (direction && direction !== first) return;
+    direction = first;
+    words.shift();
   }
   // `1st Ave` with the type `St` is neither.
   if (words.length > 1 && types[words.at(-1)] === 'AVE') return;
@@ -164,7 +166,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // M0000001 is the account of a mobile home, not a parcel.
   const parcel = upper(row.Parcel_);
   if (parcel && !/^(?:M\d{7}|N\/?A|TBD)$/.test(parcel)) {
-    if (!/^(?!0{13})[A-Z0-9]{13}$/.test(parcel)) throw Error('Invalid permit parcel');
+    if (typeof row.Parcel_ !== 'string' || !/^(?!0{13})[A-Z0-9]{13}$/.test(parcel))
+      throw Error('Invalid permit parcel');
     await entity('parcel', { parcel_identifier: parcel });
     await link('parcel_has_property_improvement', 'parcel', item);
     const property = {

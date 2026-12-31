@@ -28,14 +28,14 @@ test('keeps a street that has its own columns', async () => {
   // Only the last word is a type, and `Lane Street` is a street with the name Lane.
   assert.deepEqual(await street(null, 'Sample Lane', 'ST'), [null, 'SAMPLE LANE', 'St', null, null])
   assert.deepEqual(await street(null, 'Court', 'CT'), [null, 'COURT', 'Ct', null, null])
-  assert.deepEqual(await street(null, 'E', 'ST'), [null, 'E', 'St', null, null])
+  assert.deepEqual(await street(null, 'East', 'ST'), [null, 'EAST', 'St', null, null])
 })
 
 test('reads the direction and the type inside the street name', async () => {
   assert.deepEqual(await street(null, 'E 1st Ave', null), ['E', '1ST', 'Ave', null, null])
   assert.deepEqual(await street(null, 'west 1st place', null), ['W', '1ST', 'Pl', null, null])
   assert.deepEqual(await street('N', '1ST COURT', ' '), ['N', '1ST', 'Ct', null, null])
-  assert.deepEqual(await street(null, 'E St', null), [null, 'E', 'St', null, null])
+  assert.deepEqual(await street(null, 'East St', null), [null, 'EAST', 'St', null, null])
   const types = { AV: 'Ave', AVE: 'Ave', AVENUE: 'Ave', BLVD: 'Blvd', BOULEVARD: 'Blvd', CIR: 'Cir', CIRCLE: 'Cir', COURT: 'Ct', CRT: 'Ct', CT: 'Ct', DR: 'Dr', DRIVE: 'Dr', LANE: 'Ln', LN: 'Ln', PKWY: 'Pkwy', PL: 'Pl', PLACE: 'Pl', RD: 'Rd', ROAD: 'Rd', ST: 'St', STREET: 'St', WAY: 'Way' }
   for (const [type, suffix] of Object.entries(types)) assert.deepEqual(await street(null, 'Sample ' + type, null), [null, 'SAMPLE', suffix, null, null], type)
   for (const [word, direction] of [['N', 'N'], ['North', 'N'], ['S', 'S'], ['South', 'S'], ['East', 'E'], ['W', 'W']]) assert.deepEqual(await street(null, word + ' Sample Rd', null), [direction, 'SAMPLE', 'Rd', null, null], word)
@@ -52,6 +52,8 @@ test('writes a direction or a type that is printed twice once', async () => {
   assert.deepEqual(await street('W', 'W 1ST AVENUE', 'AVE'), ['W', '1ST', 'Ave', null, null])
   assert.deepEqual(await street('W', 'West 1st', 'AVE'), ['W', '1ST', 'Ave', null, null])
   assert.deepEqual(await street(null, 'Sample Ct.', 'CT'), [null, 'SAMPLE', 'Ct', null, null])
+  assert.deepEqual(await street(null, 'East Street', 'ST'), [null, 'EAST', 'St', null, null])
+  assert.deepEqual(await street(null, 'North Way', 'WAY'), [null, 'NORTH', 'Way', null, null])
   await refused('E', 'W 1st Ave', 'AVE')
   await refused('SE', 'E 1st Ave', 'AVE')
   await refused(null, 'W 1st Avenue', 'ST')
@@ -66,6 +68,7 @@ test('reads the unit in the street name', async () => {
   assert.deepEqual(await street('W', 'W 1ST AVE # 1-303', 'AVE'), ['W', '1ST', 'Ave', null, '1-303'])
   assert.deepEqual(await street('W', '1ST #1-303', 'AVE'), ['W', '1ST', 'Ave', null, '1-303'])
   assert.deepEqual(await street('W', 'W 1ST AVE 1-303', 'AVE'), ['W', '1ST', 'Ave', null, '1-303'])
+  assert.deepEqual(await street(null, 'Sample St A108', 'ST'), [null, 'SAMPLE', 'St', null, 'A108'])
   assert.deepEqual(await street(null, 'Sample Way #5E', null), [null, 'SAMPLE', 'Way', null, '5E'])
   for (const name of ['Sample #1 #2', 'Sample #1 & 2', 'Sample unit 4', 'Sample, suite 140', 'Sample suite 140', 'Sample Building H', 'Sample Bldg I', 'Sample St lot 37']) await refused(null, name, 'ST')
 })
@@ -76,6 +79,7 @@ test('knows the streets without a type', async () => {
 })
 
 test('refuses a street without a name, a number or the same whole address', async () => {
+  for (const name of ['Unknown', 'Unassigned', 'Unavailable', 'Vacant', 'None', 'Null', 'TBD', 'No Address', 'Unnamed', 'Not Assigned', 'Sample Apt 1', 'Sample Ste 1', 'Sample Space 1']) await refused(null, name, 'ST')
   for (const name of ['1', null, '(7) Sample', '1/2 Sample']) await refused(null, name, 'ST')
   await refused(null, 'Sample St', null, { HouseNumber: 0, CombinedAddress: '0 Sample St' })
   await refused(null, 'Sample St', null, { CombinedAddress: '100 Sample Rd' })
@@ -90,5 +94,5 @@ test('reads a parcel number with spaces, and a blank one', async () => {
     assert.deepEqual([parcel.parcel_identifier, property.parcel_identifier], [id, id], Parcel_)
   }
   for (const Parcel_ of ['N/A', 'na', 'TBD', ' ', null, 'M0000001']) assert.equal((await permit(null, 'Sample', 'ST', { Parcel_ })).parcel, undefined, Parcel_)
-  for (const Parcel_ of ['1', '80000', 'R0000001', '0000000000000', '1000-00-0-00-001', 'lot 1', 'Sample Ranch']) await assert.rejects(permit(null, 'Sample', 'ST', { Parcel_ }), /Invalid permit parcel/, Parcel_)
+  for (const Parcel_ of ['1', '80000', 'R0000001', '0000000000000', '1000-00-0-00-001', 'lot 1', 'Sample Ranch', 1000000000001]) await assert.rejects(permit(null, 'Sample', 'ST', { Parcel_ }), /Invalid permit parcel/, Parcel_)
 })
