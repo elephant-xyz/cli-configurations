@@ -217,8 +217,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('source_http_request_sales', capture.request);
   await writeJson('source_http_request', request);
   await writeJson('property', property);
-  // Only the latest unique transfer can be selected by this parcel-only workflow.
-  // Only it can have a property and file link. All rows share the table request.
+  // All rows share the table request and its file.
+  await writeJson('file', {
+    name: 'El Paso County sales of schedule ' + property.parcel_identifier,
+    original_url: capture.request.url,
+  });
   let index = 0;
   for (const row of transfers) {
     const entity = { ownership_transfer_date: row.date };
@@ -239,31 +242,31 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       from: name,
       to: 'source_http_request_sales',
     });
+    await writeRelationship({
+      type: 'property_has_sales_history',
+      name: 'rel_sale_' + name,
+      from: 'property',
+      to: name,
+    });
+    await writeRelationship({
+      type: 'sales_history_has_file',
+      name: 'rel_file_' + name,
+      from: name,
+      to: 'file',
+    });
   }
-  await writeJson('file', {
-    name: 'El Paso County sale ' + sale.key,
-    original_url: capture.request.url,
-  });
-  await writeRelationship({
-    type: 'property_has_sales_history',
-    name: 'rel_sale',
-    from: 'property',
-    to: 'sales_history',
-  });
   await writeRelationship({
     type: 'property_has_source_http_request',
     name: 'rel_property_source',
     from: 'property',
     to: 'source_http_request',
   });
-  for (const from of ['sales_history', 'property']) {
-    await writeRelationship({
-      type: from + '_has_file',
-      name: 'rel_file_' + from,
-      from,
-      to: 'file',
-    });
-  }
+  await writeRelationship({
+    type: 'property_has_file',
+    name: 'rel_file_property',
+    from: 'property',
+    to: 'file',
+  });
   await writeRelationship({
     type: 'file_has_source_http_request',
     name: 'rel_source_file',
