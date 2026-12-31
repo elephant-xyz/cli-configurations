@@ -1,6 +1,7 @@
 const url = 'https://services.arcgis.com/S5A11uZvQ48OH97O/arcgis/rest/services/Parcels_County/FeatureServer/0/query'
 const clean = value => String(value ?? '').trim().replace(/\s+/g, ' ')
-const validId = id => typeof id === 'string' && /^\d{11}$/.test(id) && !/^0+$/.test(id)
+// Eleven digits; a letter can stand for the eighth, follow the last, or both: 0123456A001, 01234560001A.
+const validId = id => typeof id === 'string' && /^\d{7}[A-Z\d]\d{3}[A-Z]?$/.test(id) && !/^0+$/.test(id)
 
 function parcel(data, id) {
   const row = data.features?.[0]
@@ -22,26 +23,48 @@ const expanded = {
 const suffix = s => expanded[s] || suffixes.find(x => x.toUpperCase() === s)
 const placeholder = /\b(UNKNOWN|UNK|UNKN|TBD|TBA|NULL|NONE|N A|NA|UNNAMED|NO NAME|NONAME|NO STREET|NO ADDRESS|NOT AVAILABLE|NOT ASSIGNED|VACANT|UNASSIGNED|PENDING|UNAVAILABLE|UNADDRESSED|UNDEFINED|UNDETERMINED|X+|T\.B\.D|N\.A|UNLISTED|NOT APPLICABLE|NOT KNOWN|NOT PROVIDED|UNKNOWN STREET|UNDEVELOPED|ADDRESS PENDING)\b/
 
+// One spelling for a comparison: "100 Sample Trail" and "100* SAMPLE TRL" are the same. The roll seems to
+// mark parcels that have more addresses with an asterisk.
+const short = {
+  HILL: 'HL', COVE: 'CV', TRACE: 'TRCE', VALLEY: 'VLY', POINTE: 'PTE', HOLLOW: 'HOLW', VISTA: 'VIS',
+  INDUSTRIAL: 'IND', HAVEN: 'HAVN',
+}
+const plain = s => clean(s).toUpperCase().replace(/[.',*#]/g, '').split(' ').filter(Boolean)
+  .map(w => (short[w] || expanded[w] || w).toUpperCase()).join(' ')
+const matches = (roll, ...addresses) => addresses.some(parts => plain(parts.join(' ')) === plain(roll))
+// Street types the county spells out. Only for the type column: mailing addresses are read as before.
+const spelled = { BRANCH: 'Br', COMMONS: 'Cmns', VIEW: 'Vw', HAVN: 'Hvn' }
+const streetType = s => spelled[s] || suffix(s)
+
 function address(a) {
-  const [number, pre, prefix, street, type, post, unitType, unit, city, zip] =
+  const [number, pre, prefix, street, printed, post, unitType, unit, city, zip] =
     ['HOUSENUM','PREDIR','PRETYPE','NAME','SUFTYPE','SUFDIR','UNIT','UNITNUM','CITY','ZIPCODE'].map(k => clean(a[k]))
-  const line = [number, pre, prefix, street, type, post, unitType, unit].filter(Boolean).join(' ')
+  const road = [pre, prefix, street, printed, post].filter(Boolean).join(' ')
+  const line = [number, road, unitType, unit].filter(Boolean).join(' ')
   // Some streets have their direction in the type column: "S" + "SAMPLE" + "DR".
   const early = !pre && /^[NSEW]$/.test(prefix)
-  const name = [early ? null : prefix, street].filter(Boolean).join(' ')
-  if (clean(a.ADDRESS) !== line || (clean(a.ADDRESS_WG) && clean(a.ADDRESS_WG) !== line) || clean(a.OTHER) ||
-      !/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(street) ||
-      !/[A-Z]/.test(street) || placeholder.test([prefix, street].join(' ').trim()) || /\b(LOT|UNIT|APT|SUITE|STE|BLDG)\b/.test(name) ||
-      !suffix(type) || ![pre,post].every(v => !v || /^(?:N|S|W|E|NE|NW|SE|SW)$/.test(v)) ||
-      (unitType && !/^(?:APT|UNIT|SUITE|STE|#)$/.test(unitType)) || (unitType && !unit) ||
+  // A word that is no street type, such as TURN, belongs to the name. Without a type the name can end with it.
+  const words = [early ? null : prefix, street, streetType(printed) ? null : printed].filter(Boolean).join(' ').split(' ')
+  const type = printed ? streetType(printed) : words.length > 1 ? suffix(words.at(-1)) : undefined
+  const name = (type && !printed ? words.slice(0, -1) : words).join(' ')
+  // The tax roll can leave out the unit's mark, or have the number 0. Without the unit it means the whole
+  // building, and the unit here is only one of many.
+  const roll = clean(a.ADDRESS_WG)
+  const whole = roll && matches(roll, [number, road], ['0', road])
+  if (clean(a.ADDRESS) !== line || clean(a.OTHER) ||
+      (roll && !whole && !matches(roll, [number, road, unitType, unit], [number, road, unit])) ||
+      !/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(street.replace(/^(\d+) & (?=\d+$)/, '$1 ')) ||
+      !/[A-Z]/.test(name) || placeholder.test([prefix, street, printed].join(' ').trim()) || /\b(LOT|UNIT|APT|SUITE|STE|BLDG)\b/.test(name) ||
+      !/^[A-Z]*$/.test(printed) || ![pre,post].every(v => !v || /^(?:N|S|W|E|NE|NW|SE|SW)$/.test(v)) ||
+      (unitType && !/^(?:APT|UNIT|SUITE|STE|BLDG|#)$/.test(unitType)) || (unitType && !unit) ||
       (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || placeholder.test(unit) || /^0+$/.test(unit))) ||
       clean(a.STATE) !== 'GA' || !/^[A-Z][A-Z '-]+$/.test(city) || placeholder.test(city) || !/^3\d{4}$/.test(zip))
     throw invalidSourceRecord;
   return {
     // A possessive reads as the direction S. The Postal Service leaves the apostrophe out.
-    street_number: number, street_name: name.replace(/'S\b/g, 'S'), street_suffix_type: suffix(type),
+    street_number: number, street_name: name.replace(/'S\b/g, 'S'), street_suffix_type: type || null,
     street_pre_directional_text: pre || (early ? prefix : null), street_post_directional_text: post || null,
-    unit_identifier: unit || null, city_name: city, postal_code: zip, plus_four_postal_code: null,
+    unit_identifier: whole ? null : unitType === 'BLDG' ? 'BLDG ' + unit : unit || null, city_name: city, postal_code: zip, plus_four_postal_code: null,
     county_name: 'Douglas', state_code: 'GA', country_code: 'US', route_number: null,
   }
 }
@@ -85,7 +108,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (extra || capture?.name !== 'parcel' || capture.request.url !== url || where?.length !== 1)
     throw invalidSourceRecord;
   const data = JSON.parse(await readCapture('parcel'))
-  const row = parcel(data, /^PIN='(\d{11})'$/.exec(where[0])?.[1])
+  const row = parcel(data, /^PIN='(\w+)'$/.exec(where[0])?.[1])
   const a = row.attributes
   const site = address(a)
   const rings = row.geometry?.rings
@@ -126,10 +149,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   trace('HOUSENUM', site, 'normalized_address', 'street_number')
   if (clean(a.PRETYPE))
     trace('PRETYPE', site, 'normalized_address', !clean(a.PREDIR) && site.street_pre_directional_text === clean(a.PRETYPE) ? 'street_pre_directional_text' : 'street_name')
-  trace('NAME', site, 'normalized_address', 'street_name')
-  trace('SUFTYPE', site, 'normalized_address', 'street_suffix_type')
+  // "LAKE" + "DR" without a type: the name column holds only the type.
+  if (clean(a.SUFTYPE) || !suffix(clean(a.NAME)) || !clean(a.PRETYPE)) trace('NAME', site, 'normalized_address', 'street_name')
+  // The type column feeds the name when it holds no street type; the name feeds the type when that column is blank.
+  trace(clean(a.SUFTYPE) ? 'SUFTYPE' : 'NAME', site, 'normalized_address',
+    clean(a.SUFTYPE) && !streetType(clean(a.SUFTYPE)) ? 'street_name' : 'street_suffix_type')
   if (clean(a.PREDIR)) trace('PREDIR', site, 'normalized_address', 'street_pre_directional_text')
   trace('SUFDIR', site, 'normalized_address', 'street_post_directional_text')
+  if (clean(a.UNIT) === 'BLDG') trace('UNIT', site, 'normalized_address', 'unit_identifier')
   trace('UNITNUM', site, 'normalized_address', 'unit_identifier')
   trace('CITY', site, 'normalized_address', 'city_name')
   trace('ZIPCODE', site, 'normalized_address', 'postal_code')
