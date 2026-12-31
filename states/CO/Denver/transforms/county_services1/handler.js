@@ -252,12 +252,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       // after the first name. A suffix is not a name: DOE,JANE JR or DOE JR,JANE.
       const line = name.replace(/\s+/g, ' ');
       const person = line.match(/^([A-Z]+(?:[ '-][A-Z]+)*),\s*([A-Z]+)((?: [A-Z]+)*)$/);
-      if (!person || /\b(?:TRUST|ESTATE|TRUSTEE|TRS|ET AL|AND)\b/.test(line)) return;
+      if (!person || /\b(?:TRUST|ESTATE|TRUSTEE|TTEE|TR|TRS|TRST|ET AL|ETAL|AND)\b/.test(line)) return;
       const isSuffix = (word) => /^(?:JR|SR|II|III|IV)$/.test(word);
       const words = [person[1], person[3].trim()].map((part) => part.split(' '));
       const suffixes = words.flat().filter(isSuffix);
       const [lastName, middleName] = words.map((part) => part.filter((w) => !isSuffix(w)).join(' '));
-      if (!lastName || suffixes.length > 1) return;
+      // A suffix inside the last name or in place of the first name is unclear.
+      if (!lastName || suffixes.length > 1 || isSuffix(person[2])) return;
+      if (words[0].slice(0, -1).some(isSuffix)) return;
       const title = (s) => s?.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()) || null;
       const suffix = suffixes[0] || null;
       data = {

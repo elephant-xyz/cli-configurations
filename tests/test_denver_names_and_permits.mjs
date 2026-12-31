@@ -64,6 +64,8 @@ test('Denver permits: names that are fine stay as they are', async () => {
     [['100 S SAMPLE PARK ST', 'S', 'SAMPLE PARK', 'ST'], ['S', 'SAMPLE PARK', 'St', null]],
     [['100 N CIRCLE DRIVE DR', 'N', 'CIRCLE DRIVE', 'DR'], ['N', 'CIRCLE', 'Dr', null]],
     [['100 W SAMPLE TRAIL DR DR', 'W', 'SAMPLE TRAIL DR', 'DR'], ['W', 'SAMPLE TRAIL', 'Dr', null]],
+    [['100 S GAR WAY WAY', 'S', 'GAR WAY', 'WAY'], ['S', 'GAR', 'Way', null]],
+    [['100 E 6TH AVENUE PKWY PKWY', 'E', '6TH AVENUE PKWY', 'PKWY'], ['E', '6TH AVENUE', 'Pkwy', null]],
     [['100 E COURT PL PL', 'E', 'COURT PL', 'PL'], ['E', 'COURT', 'Pl', null]],
     [['100 E 6TH AVE PKWY PKWY', 'E', '6TH AVE PKWY', 'PKWY'], ['E', '6TH AVE', 'Pkwy', null]],
     [['100 S SAMPLE CRES', 'S', 'SAMPLE', 'CRES'], ['S', 'SAMPLE', 'Cres', null]],
@@ -99,10 +101,20 @@ test('Denver permits: an address that contradicts itself is refused', async () =
     ['100 N UNKNOWN ST', 'N', 'UNKNOWN', 'ST'],
     ['100 N SAMPLE ST UNKNOWN', 'N', 'SAMPLE', 'ST', '', 'UNKNOWN'],
     ['100 E ST', '', 'E ST', ''],
+    ['100 S SAMPLE STREET CT', '', 'S SAMPLE STREET CT', ''],
+    ['100 S SAMPLE STREET ST', '', 'S SAMPLE STREET ST', ''],
+    ['100 S SAMPLE STREET ST ST', 'S', 'SAMPLE STREET ST', 'ST'],
+    ['100 S STREET ST', '', 'S STREET ST', ''],
+    ['100 S CIRCLE CIR', '', 'S CIRCLE CIR', ''],
+    ['100 S CIRCLE', '', 'S CIRCLE', ''],
+    ['100 S 17TH 200', '', 'S 17TH 200', ''],
+    ['100 S SAMPLE LOT 5A', '', 'S SAMPLE LOT 5A', ''],
+    ['100 S SAMPLE GAR', '', 'S SAMPLE GAR', ''],
+    ['100 S UNKNOWN TRAIL DR', '', 'S UNKNOWN TRAIL DR', ''],
     ['100 S SAMPLE ST ANNEX ST', '', 'S SAMPLE ST ANNEX ST', ''],
     ['100 S SAMPLE STREET ANNEX', '', 'S SAMPLE STREET ANNEX', ''],
     ['100 S South ST', 'S', 'South Street', 'ST'],
-    ['100 S SAMPLE SUITE 200', '', 'S SAMPLE SUITE 200', ''],
+    ['100 S SAMPLE SUITE B', '', 'S SAMPLE SUITE B', ''],
     ['100 S SAMPLE #20', '', 'S SAMPLE #20', ''],
     ['100 S SAMPLE REAR', '', 'S SAMPLE REAR', ''],
     ['100 S SAMPLE TER ST', '', 'S SAMPLE TER', 'ST'],
@@ -164,6 +176,6 @@ test('Denver County: spaces and suffixes after the first name', async () => {
   assert.deepEqual(await owner('SAMPLE,JANE  JR'), ['Sample', 'Jane', null, 'Jr.'])
   assert.deepEqual(await owner('SAMPLE JR,JOHN'), ['Sample', 'John', null, 'Jr.'])
   assert.deepEqual(await owner('SAMPLE,JANE JR Q'), ['Sample', 'Jane', 'Q', 'Jr.'])
-  for (const other of ['SAMPLE,JANE  ET  AL', 'SAMPLE,JANE TRS', 'SAMPLE JR,JOHN III', 'JR,JOHN', 'JOHN SAMPLE']) assert.equal(await owner(other), undefined, other)
+  for (const other of ['SAMPLE,JANE  ET  AL', 'SAMPLE,JANE TRS', 'SAMPLE,JANE TTEE', 'SAMPLE,JANE ETAL', 'SAMPLE,JR JANE', 'SAMPLE JR TEST,JOHN', 'SAMPLE JR,JOHN III', 'JR,JOHN', 'JOHN SAMPLE']) assert.equal(await owner(other), undefined, other)
   assert.deepEqual(await owner('SAMPLE,JANE  ANNA IV'), ['Sample', 'Jane', 'Anna', 'IV'])
 })

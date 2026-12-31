@@ -49,13 +49,20 @@ function split(dir, name, suffix) {
     suffix ||= typed;
   }
   const street = words.join(' ');
-  // Anything left over is not a street name. Before the type a name can have a saint (ST SAMPLE),
-  // the avenue of a parkway (6TH AVE), or a type in full (CIRCLE, WAGON TRAIL).
-  const plain = street.replace(typed === 'PKWY' ? /^ST (?=.)| AVE$/ : /^ST (?=.)/, '');
-  const rest = /^(?:[NSEW]|[NS][EW]|APPRX|BLDG|UNIT|APT|STE|SUITE|REAR|GAR|GARAGE|FL|FLR|FLOOR)$/;
-  const fine = (word) =>
-    /^[A-Z0-9'-]+$/.test(word) && !rest.test(word) && !(typed ? types[word] : typeOf(word));
-  return named(street) && plain.split(' ').every(fine) ? [dir, street, suffix] : null;
+  // Anything left over is not a street name. Before its own type a name can have a saint (ST SAMPLE),
+  // the avenue of a parkway (6TH AVE), or another type in full (CIRCLE, WAGON TRAIL).
+  const inner = typed === 'PKWY' ? / AVE(?:NUE)?$/ : /^(?:COURT|CIRCLE)$| TRAIL$/;
+  const plain = street
+    .replace(/^ST (?=.)/, '')
+    .replace(typed ? inner : /$^/, (word) => (typeOf(word.trim()) === typed ? word : ''));
+  const rest =
+    /^(?:[NSEW]|[NS][EW]|APPRX|APPROX|BLDG|UNIT|APT|STE|SUITE|LOT|REAR|LOWR|UPPR|GAR|GARAGE|FL|FLR|FLOOR|\d+)$/;
+  // Gar Way is a street.
+  const fine = (word, i) =>
+    /^[A-Z0-9'-]*$/.test(word) && !typeOf(word) && (!rest.test(word) || (i === 0 && word === 'GAR'));
+  return named(plain || street) && plain.split(' ').every(fine)
+    ? [dir, street, suffix]
+    : null;
 }
 function address(r) {
   const clean = (s) => s?.trim().replace(/\s+/g, ' ') || null;
