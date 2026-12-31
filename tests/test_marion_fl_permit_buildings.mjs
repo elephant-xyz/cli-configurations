@@ -19,6 +19,7 @@ const parts = a => [a.street_number, a.street_pre_directional_text, a.street_nam
 test('Marion permits: a building with a number or a letter is the unit', async () => {
   for (const [line, expected] of [
     ['100 NE SAMPLE RD BLDG 3', ['100', 'NE', 'SAMPLE', 'Rd', null, 'BLDG 3']],
+    ['100 NE SAMPLE RD BLDG 1200', ['100', 'NE', 'SAMPLE', 'Rd', null, 'BLDG 1200']],
     ['100 SAMPLE AVE Bldg 12A', ['100', null, 'SAMPLE', 'Ave', null, 'BLDG 12A']],
     ['100 SW SAMPLE RD BLDG C', ['100', 'SW', 'SAMPLE', 'Rd', null, 'BLDG C']],
     ['100 SAMPLE LN BLDG A1', ['100', null, 'SAMPLE', 'Ln', null, 'BLDG A1']],
