@@ -135,9 +135,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(sale, value);
     cite(transfer.cells.date, sale, value, 'ownership_transfer_date');
     cite(transfer.cells.price, sale, value, 'purchase_price_amount');
-    // The property relationship is singular. Preserve the other rows and source references.
-    if (index === 0) await link('property_has_sales_history', 'property', sale);
-    if (index === 0 && transfer.file) await link('sales_history_has_file', sale, transfer.file);
+    await link('property_has_sales_history', 'property', sale);
+    if (transfer.file) await link('sales_history_has_file', sale, transfer.file);
     await link('sales_history_has_source_http_request', sale, request);
   }
 }

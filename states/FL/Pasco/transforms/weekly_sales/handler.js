@@ -123,17 +123,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const row of sales) {
     const signature = row.date + ':' + row.price;
     if (written.has(signature)) continue;
-    const i = written.size;
     written.add(signature);
-    const stem = 'sales_history_' + (i + 1);
+    const stem = 'sales_history_' + written.size;
     const value = { ownership_transfer_date: row.date, purchase_price_amount: row.price };
     await writeJson(stem, value);
     cite('sales', row.row, 'Sale_Date', stem, value, 'ownership_transfer_date');
     cite('sales', row.row, 'Sale_Price', stem, value, 'purchase_price_amount');
-    if (i === 0) {
-      await link('property_has_sales_history', 'property', stem);
-      await link('sales_history_has_file', stem, 'file');
-    }
+    await link('property_has_sales_history', 'property', stem);
+    await link('sales_history_has_file', stem, 'file');
     await evidence('sales_history', stem, 'sales');
   }
 }
