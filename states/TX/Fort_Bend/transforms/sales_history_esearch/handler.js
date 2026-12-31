@@ -211,12 +211,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   for (const [i, { iso, dateNode }] of transfers.entries()) {
     const sale = await entity('sales_history', { ownership_transfer_date: iso }, 'sales_history_' + (i + 1))
     cite(dateNode, sale, 'ownership_transfer_date')
-    // These two Sales History relationships are singular. All prior dates
-    // have their own source_http_request relationship in the same parcel.
-    if (!i) {
-      await link('property_has_sales_history', 'property', sale)
-      await link('sales_history_has_file', sale, 'file')
-    }
+    await link('property_has_sales_history', 'property', sale)
+    await link('sales_history_has_file', sale, 'file')
   }
 }
 
