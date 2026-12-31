@@ -168,7 +168,7 @@ function count(data) {
     throw Error('Cannot verify transaction coverage')
   return data.count
 }
-async function mapPreparedRecord({ input, writeRelationship, writeJson, readCaptureBytes }) {
+async function mapPreparedRecord({ input, writeRelationship, writeJson, readCaptureBytes, map }) {
   const captures = input.captures.captures
   const id = /^PARID='([^']+)'$/.exec(
     captures.find((c) => c.name === 'parcel')?.request?.multiValueQueryString?.where?.[0],
@@ -198,11 +198,17 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
     if (doc) await link('source_http_request_has_source_document', source(name), doc)
     return JSON.parse(readCaptureBytes(name).toString())
   }
-  async function entity(type, value, suffix = '') {
+  async function entity(type, value, suffix = '', cite = true) {
     const name = type + suffix
     await writeJson(name, value)
-    await link(type + '_has_source_http_request', name, source('parcel'))
+    if (cite) await link(type + '_has_source_http_request', name, source('parcel'))
     return name
+  }
+  // Record which parcel attribute (or centroid/ring) fed each written field. Map only written fields.
+  const trace = (key, value, type, suffix, ...fields) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])]
+    for (const field of fields)
+      if (value[field] != null) map('parcel', selector, { entity: type + suffix, field, class: type })
   }
   const data = await read('parcel', parcelQuery(id))
   const feature = unpack(data, id),
@@ -229,7 +235,23 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
   const usage = { R: 'Residential', C: 'Commercial', I: 'Industrial', A: 'Agricultural' }
   if (/^[RCIA]\d$/.test(a.BLDG_CODE) && a.BLDG_CODE[0] === a.LAND_CODE?.[0])
     property.property_usage_type = usage[a.BLDG_CODE[0]]
+  trace('PARID', property, 'property', '', 'parcel_identifier')
+  if (site.unit_identifier) trace('UNITNO', property, 'property', '', 'property_type')
+  trace('PROP_LOC', property, 'property', '', 'property_legal_description_text')
+  trace('SUBDIVISION', property, 'property', '', 'subdivision')
+  trace('ZONING', property, 'property', '', 'zoning')
+  trace('YRBLT', property, 'property', '', 'property_structure_built_year', 'build_status')
+  trace('BLDG_TOTAL', property, 'property', '', 'build_status')
+  trace('BLDG_CODE', property, 'property', '', 'property_usage_type')
+  trace('LAND_CODE', property, 'property', '', 'property_usage_type')
   await entity('property', property)
+  trace('ADRNO', site, 'normalized_address', '', 'street_number')
+  if (clean(a.ADRADD)) trace('ADRADD', site, 'normalized_address', '', 'street_number')
+  trace('ADRSTR', site, 'normalized_address', '', 'street_name')
+  trace('ADRSUF', site, 'normalized_address', '', 'street_suffix_type')
+  trace('ADRDIR', site, 'normalized_address', '', 'street_pre_directional_text')
+  trace('ADRSUF2', site, 'normalized_address', '', 'street_post_directional_text')
+  trace('UNITNO', site, 'normalized_address', '', 'unit_identifier')
   await link('property_has_address', 'property', await entity('normalized_address', site))
   const original_url =
     url +
@@ -255,6 +277,8 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
     latitude > 33.6
   )
     throw invalidSourceRecord;
+  trace(['centroid'], { longitude, latitude }, 'location', '', 'longitude', 'latitude')
+  trace('PROP_LOC', { lot, block }, 'location', '', 'lot', 'block')
   await link(
     'property_has_location',
     'property',
@@ -285,6 +309,11 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
       )
         facts.purchase_price_amount = t.price
     }
+    trace(t.field + '_SALE_DATE', facts, 'sales_history', '_' + key, 'ownership_transfer_date')
+    trace(t.field + '_SALE_PRICE', facts, 'sales_history', '_' + key, 'purchase_price_amount')
+    // The same-layer count decides whether the price is written.
+    if (facts.purchase_price_amount != null)
+      map(key, ['count'], { entity: 'sales_history_' + key, field: 'purchase_price_amount', class: 'sales_history' })
     const sale = await entity('sales_history', facts, '_' + key)
     if (t.query) await link('sales_history_has_source_http_request', sale, source(key))
     if (!i) {
@@ -316,6 +345,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
