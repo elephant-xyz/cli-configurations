@@ -348,6 +348,10 @@ async function mapPreparedRecord({ input, map, readCaptureBytes, writeJson, writ
       if (/^(?:1[6789]|20)\d\d$/.test(b.year_built)) layout.built_year = Number(b.year_built);
       const building = await entity('layout', layout, '_building_' + i);
       from(['imprv', i, 'living_area'], building, 'livable_area_sq_ft');
+      // A finished interior Building layout is written for a residential or bedroomed living area of building i.
+      from(['imprv', i, 'living_area'], building, 'space_type', 'is_finished', 'is_exterior');
+      from(['imprv', i, b.DIGCLASS === 'R' ? 'DIGCLASS' : 'bedrooms'], building, 'space_type', 'is_finished', 'is_exterior');
+      from(['imprv', i, 'REALKEY'], building, 'building_number');
       if (layout.built_year) from(['imprv', i, 'year_built'], building, 'built_year');
       await link('property_has_layout', 'property', building);
       if (d.imprv.length > 1 && Object.keys(attributes).length) {
@@ -373,7 +377,8 @@ async function mapPreparedRecord({ input, map, readCaptureBytes, writeJson, writ
         for (let n = 1; n <= Number(b[key]); n++) {
           const room = await entity('layout', space(type, n), '_' + key + '_' + i + '_' + n);
           // The room count names the room type and numbers each room.
-          from(['imprv', i, key], room, 'space_type', 'space_type_index');
+          from(['imprv', i, key], room, 'space_type', 'space_type_index', 'is_finished', 'is_exterior');
+          from(['imprv', i, 'REALKEY'], room, 'building_number');
           await link('layout_has_layout', building, room);
         }
       }
