@@ -41,9 +41,18 @@ function property(row) {
     subdivision: plat(description, lotOf(row))?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
     zoning: row.CURZONE_OL?.trim() || null,
     property_legal_description_text: description,
-    // Regional Parcels describes the parcel itself and does not establish a building type.
-    property_type: 'LandParcel',
+    // Regional Parcels describes the parcel; only its use code can name a manufactured home on it.
+    property_type: MANUFACTURED_HOME_USES.has(useCode(row)) ? 'ManufacturedHome' : 'LandParcel',
   }
+}
+
+// Pima Assessor use codes (UCODES) whose parcel carries an affixed manufactured home as its residence.
+// CONDO/TWNHM/ROW/PATIO codes mix condominium units with fee-simple townhomes, so they stay LandParcel.
+const MANUFACTURED_HOME_USES = new Set(['0139', '0819', '0821', '0829', '0831', '0839'])
+
+// Return the parcel's four-digit use code, or null when the layer leaves it blank.
+function useCode(row) {
+  return typeof row.PARCEL_USE === 'string' && /^\d{4}$/.test(row.PARCEL_USE) ? row.PARCEL_USE : null
 }
 
 // The jurisdiction is a municipal boundary overlay, not a postal city. Never copy
@@ -178,6 +187,7 @@ function attributeParcel(map, row, written) {
   from('PARCEL', 'property', 'parcel_identifier')
   from(legal, 'property', 'subdivision', 'property_legal_description_text')
   from('CURZONE_OL', 'property', 'zoning')
+  if (useCode(row)) from('PARCEL_USE', 'property', 'property_type')
   from('ADDRESS_OL', 'normalized_address', 'street_number', 'street_name', 'street_pre_directional_text',
     'street_post_directional_text', 'street_suffix_type', 'unit_identifier')
   from('JURIS_OL', 'normalized_address', 'municipality_name')
