@@ -122,6 +122,13 @@ function parcel(data, id) {
   return { p, site: { ...site, county_name: 'Davidson' } }
 }
 
+// The parcel uses that plainly name a condominium unit or a manufactured home. Any other use is land.
+const kinds = {
+  CONDOMINIUM: 'Unit',
+  'MOBILE HOME': 'ManufacturedHome',
+  'MANUFACTURED HOME (MULTI-SECTIONAL)': 'ManufacturedHome',
+}
+
 // Record that parcel attribute `key` (or a feature path such as ['centroid', 'x']) fed `entity.field` in the work
 // ledger. Call it only for written fields: a mapped field missing from its output fails the transform.
 const attribution = (map) => (key, entity, ...fields) => {
@@ -165,21 +172,25 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
   from('siteadd', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
     'street_pre_directional_text', 'street_post_directional_text'].filter((field) => site[field]))
   // The unit comes from sunit, from a secondary designator in siteadd, or from both when they agree.
+  const unitKeys = []
   if (site.unit_identifier) {
-    if (clean(p.sunit)) from('sunit', 'normalized_address', 'unit_identifier')
+    if (clean(p.sunit)) unitKeys.push('sunit')
     if (/ (?:SUITE |STE |APT |UNIT |#)\s*[A-Z0-9-]+$/.test(clean(p.siteadd).replace(/ 2[78]\d{3}(?:-\d{4})?$/, '').replace(/\./g, '')))
-      from('siteadd', 'normalized_address', 'unit_identifier')
+      unitKeys.push('siteadd')
   }
+  for (const key of unitKeys) from(key, 'normalized_address', 'unit_identifier')
   if (site.city_name) from('scity', 'normalized_address', 'city_name')
   from('sstate', 'normalized_address', 'state_code')
   const zipKey = p.szip ? 'szip' : 'siteadd'
   if (site.postal_code) from(zipKey, 'normalized_address', 'postal_code')
   if (site.plus_four_postal_code) from(zipKey, 'normalized_address', 'plus_four_postal_code')
   await put('normalized_address', site)
+  // A condominium without a unit number in its address stays land: a unit needs one.
+  const kind = kinds[clean(p.parusedesc)]
   const property = {
     parcel_identifier: p.parno,
     property_legal_description_text: clean(p.legdecfull) || null,
-    property_type: 'LandParcel',
+    property_type: kind && (kind !== 'Unit' || site.unit_identifier) ? kind : 'LandParcel',
   }
   // Do not assume the improvement value identifies a building.
   // Preserve the labeled year without inferring a building count or current status.
@@ -192,6 +203,8 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
   if (p.struct === 'Y' && p.improvval > 0) property.build_status = 'Improved'
   if (clean(p.subdivisio)) property.subdivision = clean(p.subdivisio)
   from('parno', 'property', 'parcel_identifier')
+  if (clean(p.parusedesc)) from('parusedesc', 'property', 'property_type')
+  if (property.property_type === 'Unit') for (const key of unitKeys) from(key, 'property', 'property_type')
   if (property.property_legal_description_text) from('legdecfull', 'property', 'property_legal_description_text')
   if (property.property_structure_built_year) from('structyear', 'property', 'property_structure_built_year')
   if (property.property_usage_type)
