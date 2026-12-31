@@ -352,10 +352,7 @@ export async function handler({
     from(transfer.field, name, 'ownership_transfer_date')
     await emit('sales_history', { ownership_transfer_date: transfer.date }, name)
 
-    // Both relationships are singular in Sales History. Every date links to its source.
-    if (transfer === transfers[0]) {
-      await link('property_has_sales_history', 'property', name)
-      await link('sales_history_has_file', name, 'file')
-    }
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
   }
 }
