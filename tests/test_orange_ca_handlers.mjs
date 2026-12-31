@@ -96,6 +96,7 @@ for (const source of Object.keys(layers)) {
     assert.deepEqual(await at('100 SAMPLE ST BLDG 4 ANAHEIM'), ['100', null, 'SAMPLE', 'St', null, 'BLDG 4', 'ANAHEIM'])
     assert.deepEqual(await at('100 SAMPLE CIR BLDG C ANAHEIM'), ['100', null, 'SAMPLE', 'Cir', null, 'BLDG C', 'ANAHEIM'])
     assert.deepEqual(await at('100 SAMPLE ST BLDG E ANAHEIM'), ['100', null, 'SAMPLE', 'St', null, 'BLDG E', 'ANAHEIM'])
+    assert.deepEqual(await at('100 SAMPLE CIR W BLDG 2 ANAHEIM'), ['100', null, 'SAMPLE', 'Cir', 'W', 'BLDG 2', 'ANAHEIM'])
     assert.deepEqual(await at('100 N VIA SAMPLE BLDG 12A ANAHEIM'), ['100', 'N', 'VIA SAMPLE', null, null, 'BLDG 12A', 'ANAHEIM'])
     assert.deepEqual(await at('100 MODJESKA RD MODJESKA'), ['100', null, 'MODJESKA', 'Rd', null, null, 'MODJESKA'])
     for (const line of ['100 ST OF THE SAMPLE', '100 ST', '100 BR SAMPLE', '100 SAMPLE ST BLDG', '100 SAMPLE ST BLDG 0', '100 SAMPLE ST BLDG SHOP', '100 SAMPLE ST BLDG 4 UNIT 5', '100 BLDG 4', '100 SAMPLE ST UNIT 5 BLDG 4'])
