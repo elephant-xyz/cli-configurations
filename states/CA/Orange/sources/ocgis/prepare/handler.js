@@ -15,7 +15,8 @@ function ending(parts, post, unit) {
     if (!post && !unit && /^(?!9\d{4}$)(?:[A-Z]|(?:[A-Z]-?|[A-DF-MO-RT-VX-Z] )?\d{1,5}[A-Z]?)$/.test(rest))
       return { suffix, post, unit: rest }
   } else if (
-    parts.every((p) => /^[A-Z][A-Z'-]*[A-Z]$/.test(p) && /[AEIOUY]/.test(p)) &&
+    // ST SAMPLE is a saint. ST OF THE SAMPLE is a cut name.
+    parts.every((p) => /^[A-Z][A-Z'-]*[A-Z]$/.test(p) && (/[AEIOUY]/.test(p) || (p === 'ST' && parts[1] !== 'OF'))) &&
     !(parts.length === 1 && (suffixOf(parts[0]) || /^(?:VIA|CALLE|AVENIDA|CAMINO|PASEO)$/.test(parts[0])))
   )
     return { suffix: null, post, unit }
@@ -27,7 +28,7 @@ const suffixOf = (word) =>
     .find((v) => v.toUpperCase() === word)
 function street(raw, city, zip = null) {
   const line = raw.trim().toUpperCase().replace(/\s+/g, ' ')
-  const match = /^([1-9]\d*(?: 1\/2)?) ([A-Z0-9' -]+?)(?: (?:APT |UNIT |STE |# ?)([A-Z0-9-]+))?$/.exec(line)
+  const match = /^([1-9]\d*(?: 1\/2)?) ([A-Z0-9' -]+?)(?: (?:(?:APT |UNIT |STE |# ?)([A-Z0-9-]+)|(BLDG (?:[A-Z]|[A-Z]?[1-9]\d{0,3}[A-Z]?))))?$/.exec(line)
   if (
     !match ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|SITUS|ADDRESS|PENDING|UNNAMED|UNDETERMINED|NOT ASSIGNED|NO STREET|NO NAME|NA|PO BOX|MULTIPLE|VARIOUS|TEST)\b/.test(
@@ -42,7 +43,7 @@ function street(raw, city, zip = null) {
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
   let post = parts.length > 2 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
   let suffix = suffixOf(parts[parts.length - 1])
-  let unit = match[3] ?? null
+  let unit = match[3] ?? match[4] ?? null
   if (suffix && parts.length > 1) parts.pop()
   else ({ suffix, post, unit } = ending(parts, post, unit))
   if (parts.some((p) => direction.test(p) || !/[A-Z]/.test(p)))
@@ -70,7 +71,7 @@ function situs(value) {
   const text = value?.trim().toUpperCase().replace(/\s+/g, ' ')
   if (/\S $/.test(value)) return street(text, null)
   const city =
-    / (ALISO VIEJO|ANAHEIM|BREA|BUENA PARK|COSTA MESA|CYPRESS|DANA POINT|FOUNTAIN VALLEY|FULLERTON|GARDEN GROVE|HUNTINGTON BEACH|IRVINE|LA HABRA|LA PALMA|LAGUNA BEACH|LAGUNA HILLS|LAGUNA NIGUEL|LAGUNA WOODS|LAKE FOREST|LOS ALAMITOS|MISSION VIEJO|NEWPORT BEACH|ORANGE|PLACENTIA|RANCHO SANTA MARGARITA|SAN CLEMENTE|SAN JUAN CAPISTRANO|SANTA ANA|SEAL BEACH|STANTON|TUSTIN|VILLA PARK|WESTMINSTER|YORBA LINDA|ROSSMOOR|LADERA RANCH|MIDWAY CITY|TRABUCO CANYON|SILVERADO|NORTH TUSTIN|COTO DE CAZA|RANCHO MISSION VIEJO|NEWPORT COAST|CORONA DEL MAR|CAPISTRANO BEACH|SUNSET BEACH|FOOTHILL RANCH|PORTOLA HILLS|EAST IRVINE|EL TORO|SANTA ANA HEIGHTS)$/.exec(
+    / (ALISO VIEJO|ANAHEIM|BREA|BUENA PARK|COSTA MESA|CYPRESS|DANA POINT|FOUNTAIN VALLEY|FULLERTON|GARDEN GROVE|HUNTINGTON BEACH|IRVINE|LA HABRA|LA PALMA|LAGUNA BEACH|LAGUNA HILLS|LAGUNA NIGUEL|LAGUNA WOODS|LAKE FOREST|LOS ALAMITOS|MISSION VIEJO|MODJESKA|NEWPORT BEACH|ORANGE|PLACENTIA|RANCHO SANTA MARGARITA|SAN CLEMENTE|SAN JUAN CAPISTRANO|SANTA ANA|SEAL BEACH|STANTON|TUSTIN|VILLA PARK|WESTMINSTER|YORBA LINDA|ROSSMOOR|LADERA RANCH|MIDWAY CITY|TRABUCO CANYON|SILVERADO|NORTH TUSTIN|COTO DE CAZA|RANCHO MISSION VIEJO|NEWPORT COAST|CORONA DEL MAR|CAPISTRANO BEACH|SUNSET BEACH|FOOTHILL RANCH|PORTOLA HILLS|EAST IRVINE|EL TORO|SANTA ANA HEIGHTS)$/.exec(
       text,
     )
   if (!city) throw Error('Missing or unknown situs city')

@@ -74,7 +74,7 @@ for (const [word, type] of Object.entries({
 const bad = [
   '100 CALLE', '100 AVENIDA', '100 CAMINO', '100 PASEO', '100 SAMPLE ST 4 UNIT 5', '100 SAMPLE ST 4 E', '100 SAMPLE CIR EAST UNIT 5',
   '100', 'VIA SAMPLE', '100 VIA', '100 AVE', '100 VIA SAMPLE 3', '100 SAMPLE CMN', '100 SAMPLE ST PRO SHOP', '100 SAMPLE ST 92602',
-  '100 SAMPLE ST N 4', '100 SAMPLE ST BLDG 4', '100 ST SAMPLE', '100 SAMPLE W DR 1', '100 UNKNOWN', '100 VIA SAMPLE A',
+  '100 SAMPLE ST N 4', '100 SAMPLE W DR 1', '100 UNKNOWN', '100 VIA SAMPLE A',
 ]
 const sources = {
   ocgis: line => parcel('ocgis', line + ' SANTA ANA'),
@@ -90,6 +90,17 @@ for (const [source, run] of Object.entries(sources)) {
 }
 
 for (const source of Object.keys(layers)) {
+  test('Orange CA ' + source + ': saints, buildings and Modjeska', async () => {
+    const at = async line => { const { normalized_address: a } = await parcel(source, line); return [...read(a), a.city_name] }
+    assert.deepEqual(await at('100 ST SAMPLE LAGUNA NIGUEL'), ['100', null, 'ST SAMPLE', null, null, null, 'LAGUNA NIGUEL'])
+    assert.deepEqual(await at('100 SAMPLE ST BLDG 4 ANAHEIM'), ['100', null, 'SAMPLE', 'St', null, 'BLDG 4', 'ANAHEIM'])
+    assert.deepEqual(await at('100 SAMPLE CIR BLDG C ANAHEIM'), ['100', null, 'SAMPLE', 'Cir', null, 'BLDG C', 'ANAHEIM'])
+    assert.deepEqual(await at('100 SAMPLE ST BLDG E ANAHEIM'), ['100', null, 'SAMPLE', 'St', null, 'BLDG E', 'ANAHEIM'])
+    assert.deepEqual(await at('100 N VIA SAMPLE BLDG 12A ANAHEIM'), ['100', 'N', 'VIA SAMPLE', null, null, 'BLDG 12A', 'ANAHEIM'])
+    assert.deepEqual(await at('100 MODJESKA RD MODJESKA'), ['100', null, 'MODJESKA', 'Rd', null, null, 'MODJESKA'])
+    for (const line of ['100 ST OF THE SAMPLE', '100 ST', '100 BR SAMPLE', '100 SAMPLE ST BLDG', '100 SAMPLE ST BLDG 0', '100 SAMPLE ST BLDG SHOP', '100 SAMPLE ST BLDG 4 UNIT 5', '100 BLDG 4', '100 SAMPLE ST UNIT 5 BLDG 4'])
+      await assert.rejects(parcel(source, line + ' ANAHEIM'), /street|situs|unit/, line)
+  })
   test('Orange CA ' + source + ': an address that ends with a space has no city', async () => {
     const city = async line => (await parcel(source, line)).normalized_address.city_name
     assert.equal(await city('100 VIA SAMPLE '), null)
