@@ -70,6 +70,7 @@ async function runPolkMortgage(ocrPages, indexRows = makeMortgageIndex(), reques
       written[key] = data
     },
     writeRelationship: async () => {},
+    map: () => {},
     reject: (reason) => {
       outcome = { kind: 'reject', reason }
     },

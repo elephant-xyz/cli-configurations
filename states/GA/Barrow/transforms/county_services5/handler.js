@@ -177,7 +177,13 @@ function squareFeet(ring) {
   }
   return (Math.abs(sum) * 6378137 ** 2 * (1 - e2)) / 0.3048 ** 2
 }
-async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship, map }) {
+  // Record which attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (capture, key, entity, fields, cls) => {
+    const selector = ['features', 0, ...(key === 'rings' ? ['geometry', 'rings', 0] : ['attributes', key])]
+    for (const field of [].concat(fields))
+      map(capture, selector, { entity, field, ...(cls && { class: cls }) })
+  }
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
   async function source(name) {
@@ -270,15 +276,34 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   // The layer gives a municipality instead of a zoning code in incorporated areas.
   if (clean(a.Inc_Muni) === 'UNINCORPORATED' && clean(zone.Zone) && !placeholder.test(clean(zone.Zone)))
     property.zoning = zone.Zone.trim()
+  trace('situs', 'Parcel_ID', 'property', 'parcel_identifier')
+  trace('parcel', 'Parcel_no', 'property', 'parcel_identifier')
+  if (property.property_usage_type) trace('situs', 'Place_Type', 'property', 'property_usage_type')
+  if (property.zoning) trace('zoning', 'Zone', 'property', 'zoning')
   await entity('property', property, boundary)
   await link('property_has_source_http_request', 'property', gis)
   if (property.zoning)
     await link('property_has_source_http_request', 'property', 'source_http_request_zoning')
+  const siteFields = {
+    Country: 'country_code', County: 'county_name', State: 'state_code', Post_Comm: 'city_name',
+    Post_Code: 'postal_code', Add_Number: 'street_number', St_PreTyp: 'street_name', St_Name: 'street_name',
+    St_PosTyp: 'street_suffix_type', St_PreDir: 'street_pre_directional_text',
+    St_PosDir: 'street_post_directional_text', Unit: 'unit_identifier', Inc_Muni: 'municipality_name',
+  }
+  for (const [key, field] of Object.entries(siteFields))
+    if (addr[field] != null && (field !== 'street_name' || clean(a[key])))
+      trace('situs', key, 'normalized_address', field)
   await entity('normalized_address', addr, gis)
+  trace('parcel', 'Parcel_no', 'parcel', 'parcel_identifier')
   await entity('parcel', { parcel_identifier }, boundary)
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_parcel', 'property', 'parcel')
   const loc = { latitude: a.Lat, longitude: a.Long }
+  for (const [entityName, cls] of [['location'], ['geometry_point', 'geometry']]) {
+    trace('situs', 'Lat', entityName, 'latitude', cls)
+    trace('situs', 'Long', entityName, 'longitude', cls)
+  }
+  trace('parcel', 'rings', 'geometry', 'polygon')
   await entity(
     'location',
     { ...loc, lot: null, block: null, section: null, township: null, range: null },
@@ -295,6 +320,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   await link('parcel_has_geometry', 'parcel', 'geometry')
   const area = squareFeet(ring)
   if (!(area > 0)) throw invalidSourceRecord;
+  trace('parcel', 'rings', 'lot', ['lot_area_sqft', 'lot_size_acre'])
   await entity(
     'lot',
     {
@@ -318,7 +344,13 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   // In this layer the second owner can continue in the first mailing line.
   let names = o.LASTNAME?.trim()
   const lines = [o.ADDRESS1, o.ADDRESS2, o.ADDRESS3].map(clean).filter((v) => v && v !== 'NULL')
-  if (/ AND$/.test(names) && lines.length > 1 && !/^\d/.test(lines[0])) names += ' ' + lines.shift()
+  // Keep the attribute name of each mailing line alongside the cleaned lines.
+  const lineKeys = ['ADDRESS1', 'ADDRESS2', 'ADDRESS3'].filter((k) => clean(o[k]) && clean(o[k]) !== 'NULL')
+  const nameKeys = ['LASTNAME']
+  if (/ AND$/.test(names) && lines.length > 1 && !/^\d/.test(lines[0])) {
+    names += ' ' + lines.shift()
+    nameKeys.push(lineKeys.shift())
+  }
   if (names && !placeholder.test(clean(names))) {
     const org = /\b(?:LLC|INC|CORP|LP|LTD)\b/.test(names)
     if (org && /\bAND\b| & /.test(names)) return
@@ -329,6 +361,18 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
           .split(/ AND | & /)
           .map(person)
           .filter(Boolean)
+    // Attribute each owner to the attribute its part of the joined names came from.
+    const split = org ? [names] : names.split(/ AND | & /)
+    let at = 0
+    const ownerKeys = split
+      .map((part) => {
+        const start = names.indexOf(part, at)
+        at = start + part.length
+        if (org) return [true, nameKeys]
+        return [person(part), [start >= o.LASTNAME.trim().length ? nameKeys.at(-1) : 'LASTNAME']]
+      })
+      .filter(([v]) => v)
+      .map(([, keys]) => keys)
     let mailing
     if (
       owners.length &&
@@ -350,9 +394,21 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
         m.postal_code === addr.postal_code
       )
         mailing = 'normalized_address'
-      else mailing = await entity('normalized_address', m, owner, '_mail')
+      else {
+        const mail = (key, fields) => fields.filter((f) => m[f] != null).forEach((f) =>
+          trace('parcel', key, 'normalized_address_mail', f, 'normalized_address'))
+        mail(lineKeys[0], ['street_number', 'street_name', 'street_suffix_type',
+          'street_pre_directional_text', 'street_post_directional_text'])
+        mail('CITY', ['city_name'])
+        mail('STATE', ['state_code'])
+        mail('ZIP', ['postal_code', 'plus_four_postal_code'])
+        mailing = await entity('normalized_address', m, owner, '_mail')
+      }
     }
     for (const [i, v] of owners.entries()) {
+      for (const key of ownerKeys[i])
+        for (const field of org ? ['name'] : ['first_name', 'last_name', 'middle_name'])
+          if (v[field] != null) trace('parcel', key, type + '_' + i, field)
       const key = await entity(type, v, owner, '_' + i)
       await link(type + '_has_property', key, 'property')
       if (mailing) await link(type + '_has_mailing_address', key, mailing)
@@ -380,6 +436,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

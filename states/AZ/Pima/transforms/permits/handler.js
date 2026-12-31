@@ -115,7 +115,7 @@ const endpoints = [
   root + 'Commercial_HFL/FeatureServer/81/query',
 ]
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const captures = input.captures?.captures
   const capture = captures?.[0]
   if (
@@ -205,6 +205,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     completion_date: status === 'complete' ? date(row.COMPLETEDATE) : null,
     contractor_type: null,
   }
+  // Record which permit attribute fed each written field. Call it only for written fields: a mapped field missing
+  // from its output fails the transform.
+  const from = (keys, entity, value, ...fields) => {
+    for (const field of fields)
+      if (value[field] != null) for (const key of [keys].flat()) map('permit', [key], { entity, field })
+  }
+  // ADDRESS holds the street; UNITORSUITE the unit when the street prints none; county, state and country are constants.
+  from('ADDRESS', 'normalized_address', address, 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type')
+  from(normalize(row.ADDRESS)?.unit_identifier ? 'ADDRESS' : 'UNITORSUITE', 'normalized_address', address, 'unit_identifier')
+  from('CITY', 'normalized_address', address, 'city_name')
+  from('POSTALCODE', 'normalized_address', address, 'postal_code', 'plus_four_postal_code')
+  from('NUMBER', 'property_improvement', improvement, 'permit_number')
+  from(['TYPE', 'WORKCLASS'], 'property_improvement', improvement, 'improvement_type', 'improvement_action')
+  from('APPLYDATE', 'property_improvement', improvement, 'application_received_date')
+  from('ISSUEDATE', 'property_improvement', improvement, 'permit_issue_date')
+  from('STATUS', 'property_improvement', improvement, 'improvement_status')
+  from(['COMPLETEDATE', 'STATUS'], 'property_improvement', improvement, 'completion_date')
   await writeJson('normalized_address', address)
 
   await writeJson('property_improvement', improvement)
@@ -234,6 +252,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (typeof row.PARCEL !== 'string' || !/^\d{8}[A-Z0-9]$/.test(row.PARCEL)) return
   await writeJson('parcel', { parcel_identifier: row.PARCEL })
+  map('permit', ['PARCEL'], { entity: 'parcel', field: 'parcel_identifier' })
   await cite('parcel')
   await writeRelationship({
     type: 'parcel_has_property_improvement',

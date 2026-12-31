@@ -81,7 +81,7 @@ function parcel(data, id) {
   return {a, address, centroid, rings: geometry.rings}
 }
 
-async function mapPreparedRecord({input, readCapture, writeJson, writeRelationship}) {
+async function mapPreparedRecord({input, readCapture, writeJson, writeRelationship, map}) {
   const data = JSON.parse(await readCapture('source'))
   const id = data.features?.[0]?.attributes?.LocalParcelID
   const {a, address, centroid, rings} = parcel(data, id)
@@ -105,6 +105,10 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
   }
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.source)
+  // Record which feature value fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields) map('source', ['features', 0, ...path], {entity, field})
+  }
   const use = a.StateLUC || ''
   const usage = {Res: 'Residential', Com: 'Commercial', Ind: 'Industrial', Agr: 'Agricultural'}
   const category = /^\d{3}: (Res|Com|Ind|Agr)-/.exec(use)?.[1]
@@ -114,21 +118,33 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
     number_of_units: use === '510: Res-Single Family' ? 1 : undefined,
     build_status: use === '500: Res-Vacant Land' ? 'VacantLand' : undefined
   })
+  trace(['attributes', 'LocalParcelID'], 'property', 'parcel_identifier')
+  if (usage[category]) trace(['attributes', 'StateLUC'], 'property', 'property_usage_type')
+  if (use === '510: Res-Single Family') trace(['attributes', 'StateLUC'], 'property', 'number_of_units')
+  if (use === '500: Res-Vacant Land') trace(['attributes', 'StateLUC'], 'property', 'build_status')
+  trace(['attributes', 'LocalParcelID'], 'parcel', 'parcel_identifier')
   await emit('parcel', {parcel_identifier: id})
   await link('property_has_parcel', 'property', 'parcel')
+  trace(['attributes', 'SitusAddressAll'], 'normalized_address',
+    ...['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type', 'street_post_directional_text',
+      'unit_identifier', 'city_name', 'postal_code', 'plus_four_postal_code'].filter(field => address[field]))
   await emit('normalized_address', address)
+  trace(['centroid', 'x'], 'location', 'longitude')
+  trace(['centroid', 'y'], 'location', 'latitude')
   await link('property_has_address', 'property', 'normalized_address')
   await emit('location', {longitude: centroid.x, latitude: centroid.y,
     township: null, range: null, section: null, block: null})
   await link('property_has_location', 'property', 'location')
   // The schema cannot distinguish holes and disconnected rings.
   if (rings.length === 1) {
+    trace(['geometry', 'rings', 0], 'geometry', 'polygon')
     await emit('geometry', {polygon: rings[0].map(([longitude, latitude]) => ({longitude, latitude}))})
     await link('parcel_has_geometry', 'parcel', 'geometry')
   }
   // OGRIP's native layer uses Ohio North feet. Shape area is mapped area,
   // not deed acreage or an individual condo owner's share.
   if (!/^550:|\bCONDO/i.test(use) && a.Shape__Area >= 1) {
+    trace(['attributes', 'Shape__Area'], 'lot', 'lot_area_sqft', 'lot_type')
     await emit('lot', {
       lot_area_sqft: Math.round(a.Shape__Area),
       lot_type: a.Shape__Area > 10890 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
@@ -169,6 +185,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

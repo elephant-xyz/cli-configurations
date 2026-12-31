@@ -122,7 +122,15 @@ function parcel(data, id) {
   return { p, site: { ...site, county_name: 'Davidson' } }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that parcel attribute `key` (or a feature path such as ['centroid', 'x']) fed `entity.field` in the work
+// ledger. Call it only for written fields: a mapped field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = Array.isArray(key) ? ['features', 0, ...key] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('parcel', selector, { entity, field })
+}
+
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
+  const from = attribution(map)
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'parcel') throw invalidSourceRecord;
   const request = captures[0].request
@@ -154,6 +162,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     return name
   }
   await writeJson('source_http_request', request)
+  from('siteadd', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'].filter((field) => site[field]))
+  // The unit comes from sunit, from a secondary designator in siteadd, or from both when they agree.
+  if (site.unit_identifier) {
+    if (clean(p.sunit)) from('sunit', 'normalized_address', 'unit_identifier')
+    if (/ (?:SUITE |STE |APT |UNIT |#)\s*[A-Z0-9-]+$/.test(clean(p.siteadd).replace(/ 2[78]\d{3}(?:-\d{4})?$/, '').replace(/\./g, '')))
+      from('siteadd', 'normalized_address', 'unit_identifier')
+  }
+  if (site.city_name) from('scity', 'normalized_address', 'city_name')
+  from('sstate', 'normalized_address', 'state_code')
+  const zipKey = p.szip ? 'szip' : 'siteadd'
+  if (site.postal_code) from(zipKey, 'normalized_address', 'postal_code')
+  if (site.plus_four_postal_code) from(zipKey, 'normalized_address', 'plus_four_postal_code')
   await put('normalized_address', site)
   const property = {
     parcel_identifier: p.parno,
@@ -170,6 +191,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   if (p.struct === 'Y' && p.improvval > 0) property.build_status = 'Improved'
   if (clean(p.subdivisio)) property.subdivision = clean(p.subdivisio)
+  from('parno', 'property', 'parcel_identifier')
+  if (property.property_legal_description_text) from('legdecfull', 'property', 'property_legal_description_text')
+  if (property.property_structure_built_year) from('structyear', 'property', 'property_structure_built_year')
+  if (property.property_usage_type)
+    for (const key of ['parusedesc', 'parusedsc2'])
+      if (clean(p[key]) === 'SINGLE FAMILY RESIDENTIAL') from(key, 'property', 'property_usage_type')
+  if (property.build_status) for (const key of ['struct', 'improvval']) from(key, 'property', 'build_status')
+  if (property.subdivision) from('subdivisio', 'property', 'subdivision')
   await put('property', property)
   await link('property_has_address', 'property', 'normalized_address')
   const point = data.features[0].centroid
@@ -181,7 +210,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     Math.abs(point.y) > 90
   )
     throw Error('Invalid parcel centroid')
-  await put('location', {
+  const location = {
     longitude: point.x,
     latitude: point.y,
     block: null,
@@ -189,8 +218,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     range: null,
     section: /\bS[- ]([A-Z0-9]+)\b/.exec(clean(p.legdecfull))?.[1] || null,
     township: null,
-  })
+  }
+  from(['centroid', 'x'], 'location', 'longitude')
+  from(['centroid', 'y'], 'location', 'latitude')
+  from('legdecfull', 'location', ...['lot', 'section'].filter((field) => location[field]))
+  await put('location', location)
   await link('property_has_location', 'property', 'location')
+  from('parno', 'parcel', 'parcel_identifier')
   await put('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   const rings = data.features[0].geometry?.rings
@@ -209,6 +243,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       )
     )
       throw Error('Invalid parcel boundary')
+    from(['geometry', 'rings'], 'geometry', 'polygon')
     await put('geometry', {
       polygon: points.map(([longitude, latitude]) => ({ longitude, latitude })),
     })
@@ -217,6 +252,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const sqft = Math.round(p.Shape__Area)
   const acres = p.gisacres
   if (acres > 0 || sqft > 0) {
+    if (acres > 0) from('gisacres', 'lot', 'lot_size_acre', 'lot_type')
+    if (sqft > 0) from('Shape__Area', 'lot', 'lot_area_sqft')
     await put('lot', {
       lot_length_feet: null,
       lot_width_feet: null,
@@ -242,8 +279,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const title = (s) => s.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase())
   let index = 0
   for (const owner of new Set([p.ownname, p.ownname2])) {
+    const source = owner === p.ownname ? 'ownname' : 'ownname2'
     const name = clean(owner).replace(/ (?:ETUX|ETVIR|ETALS|ET AL|AND)$/, '')
     if (/\b(?:LLC|INC|CORP|LTD|LLP|LP|COMPANY|ASSOCIATION)$/.test(name)) {
+      from(source, 'company_' + (index + 1), 'name')
       const key = await put('company', { name, sunbiz_document_number: null }, 'company_' + ++index)
       await link('company_has_property', key, 'property')
       continue
@@ -256,6 +295,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       )
     )
       continue
+    from(source, 'person_' + (index + 1), 'first_name', 'last_name', ...(m[3] ? ['middle_name'] : []))
     const key = await put(
       'person',
       {
@@ -294,6 +334,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

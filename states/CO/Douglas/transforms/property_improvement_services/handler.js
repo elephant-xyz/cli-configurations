@@ -182,7 +182,7 @@ function validate(p) {
     zip: clean(p.ORIGINAL_ZIP).replace(/^(\d{5})-(\d{4})$/, '$1$2'),
   });
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const json = async (name) => JSON.parse(await readCapture(name));
   let seq = 0;
@@ -268,10 +268,43 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_status: status,
     contractor_type: null,
   };
+  // Record which permit attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, fields) => {
+    for (const field of [].concat(fields))
+      map('permit', ['features', 0, 'attributes', key], { entity, field });
+  };
+  for (const field of [
+    'street_number',
+    'street_pre_directional_text',
+    'street_name',
+    'street_suffix_type',
+    'street_post_directional_text',
+  ])
+    if (address[field] != null) trace('ORIGINAL_ADDRESS_1', 'normalized_address', field);
+  // The unit is printed on the first line, the second, or both.
+  if (address.unit_identifier) {
+    if (clean(p.ORIGINAL_ADDRESS_2)) trace('ORIGINAL_ADDRESS_2', 'normalized_address', 'unit_identifier');
+    if (/ (?:UNIT |APT |STE |SUITE |#)/.test(clean(p.ORIGINAL_ADDRESS_1)))
+      trace('ORIGINAL_ADDRESS_1', 'normalized_address', 'unit_identifier');
+  }
+  trace('ORIGINAL_CITY', 'normalized_address', 'city_name');
+  trace('ORIGINAL_ZIP', 'normalized_address', 'postal_code');
+  if (address.plus_four_postal_code) trace('ORIGINAL_ZIP', 'normalized_address', 'plus_four_postal_code');
   await save('normalized_address', 'normalized_address', address, 'permit');
+  trace('PERMIT_NUMBER', 'property_improvement', 'permit_number');
+  if (record.application_received_date)
+    trace('APPLIED_DATE', 'property_improvement', 'application_received_date');
+  trace('ISSUED_DATE', 'property_improvement', 'permit_issue_date');
+  if (completed) trace('COMPLETED_DATE', 'property_improvement', ['permit_close_date', 'completion_date']);
+  trace('PERMIT_JOB_TYPE', 'property_improvement', 'improvement_type');
+  if (job === 'Building') trace('CONSTRUCTION_CATEGORY', 'property_improvement', 'improvement_type');
+  if (job === 'Mechanical') trace('DESCRIPTION', 'property_improvement', 'improvement_type');
+  if (record.improvement_action) trace('SCOPE_OF_WORK', 'property_improvement', 'improvement_action');
+  if (status) trace('STATUS_CURRENT', 'property_improvement', 'improvement_status');
   await save('property_improvement', 'property_improvement', record, 'permit');
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address');
   if (type === 'Roofing' && p.DESCRIPTION === 'Composition') {
+    trace('DESCRIPTION', 'structure', 'roof_material_type');
     await save(
       'structure',
       'structure',

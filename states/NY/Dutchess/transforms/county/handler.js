@@ -195,6 +195,7 @@ export async function handler({
   readCaptureBytes,
   writeJson,
   writeRelationship,
+  map,
   reject,
   block,
 }) {
@@ -255,9 +256,9 @@ export async function handler({
   const source = 'source_http_request_assessment'
   await writeJson(source, req)
   await link('source_http_request_has_source_document', source, doc)
-  async function emit(type, name, entity, edge) {
+  async function emit(type, name, entity, edge, cite = true) {
     await writeJson(name, entity)
-    await link(type + '_has_source_http_request', name, source)
+    if (cite) await link(type + '_has_source_http_request', name, source)
     if (edge) await link('property_has_' + edge, 'property', name)
   }
   await emit('property', 'property', record.prop)
@@ -271,6 +272,7 @@ export async function handler({
     'location',
   )
   await publish(record, emit, link)
+  attribute(record, map)
 }
 
 function identifier(data) {
@@ -449,7 +451,56 @@ async function publish({ prop, point, tax, lot, style, heat, fuel, town, school 
   ]) {
     if (!label) continue
     const name = 'tax_jurisdiction_' + category.replace(' ', '_').toLowerCase()
-    await emit('tax_jurisdiction', name, { jurisdiction_name: label, jurisdiction_type: category })
+    // The county jurisdiction is a constant: the layer evidences none of its values, so it cites no source.
+    await emit('tax_jurisdiction', name, { jurisdiction_name: label, jurisdiction_type: category }, null, category !== 'County')
     await link('tax_has_tax_jurisdiction', 'tax', name)
   }
+}
+
+// Record which centroid attribute fed each written field in the work ledger. Call it only for written fields.
+function attribute({ site, prop, tax, lot, style, heat, fuel, town, school }, map) {
+  const from = (path, entity, ...fields) => {
+    for (const field of fields) map('assessment', ['features', 0, ...path], { entity, field })
+  }
+  const attr = (key, entity, ...fields) => from(['attributes', key], entity, ...fields)
+  attr('SWIS_SBL_ID', 'property', 'parcel_identifier')
+  attr('PROP_CLASS', 'property', 'property_type', ...(prop.property_usage_type ? ['property_usage_type'] : []))
+  if (prop.property_structure_built_year) attr('YR_BLT', 'property', 'property_structure_built_year')
+  if (prop.livable_floor_area) attr('SQFT_LIVING', 'property', 'livable_floor_area')
+  attr('LOC_ST_NBR', 'normalized_address', 'street_number')
+  attr('LOC_STREET', 'normalized_address', ...['street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'].filter((k) => site[k]))
+  if (site.unit_identifier) attr('LOC_UNIT', 'normalized_address', 'unit_identifier')
+  attr('MUNI_NAME', 'normalized_address', 'municipality_name')
+  attr('LOC_ZIP', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((k) => site[k]))
+  attr('SWIS_SBL_ID', 'location', 'lot')
+  for (const entity of ['location', 'geometry']) {
+    from(['geometry', 'x'], entity, 'longitude')
+    from(['geometry', 'y'], entity, 'latitude')
+  }
+  attr('SWIS_SBL_ID', 'parcel', 'parcel_identifier')
+  if (lot) {
+    if (lot.lot_length_feet) attr('DEPTH', 'lot', 'lot_length_feet')
+    if (lot.lot_width_feet) attr('FRONT', 'lot', 'lot_width_feet')
+    if (lot.lot_area_sqft) attr('SQ_FT', 'lot', 'lot_area_sqft')
+    if (lot.lot_size_acre) attr('ACRES', 'lot', 'lot_size_acre')
+    if (lot.lot_type) attr(lot.lot_size_acre ? 'ACRES' : 'SQ_FT', 'lot', 'lot_type')
+  }
+  if (style) attr('BLDG_STYLE_DESC', 'structure', 'architectural_style_type')
+  if (heat) attr('HEAT_TYPE_DESC', 'utility', 'heating_system_type')
+  if (fuel) attr('FUEL_TYPE_DESC', 'utility', 'heating_fuel_type')
+  attr('ROLL_YR', 'tax', 'tax_year')
+  attr('LAND_AV', 'tax', 'property_land_amount')
+  attr('TOTAL_AV', 'tax', 'property_assessed_value_amount')
+  if (tax.property_market_value_amount) attr('FULL_MARKET_VAL', 'tax', 'property_market_value_amount')
+  for (const [key, label, entity] of [
+    ['CITYTOWN_NAME', town, 'tax_jurisdiction_municipal'],
+    ['SCHOOL_NAME', school, 'tax_jurisdiction_school_district'],
+  ])
+    if (label)
+      map('assessment', ['features', 0, 'attributes', key], {
+        entity,
+        field: 'jurisdiction_name',
+        class: 'tax_jurisdiction',
+      })
 }

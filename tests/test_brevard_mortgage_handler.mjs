@@ -21,6 +21,7 @@ const save = () => {
     out,
     writeJson: async (name, data) => { out.files[name] = data },
     writeRelationship: async (link) => { out.links.push(link) },
+    map: () => {},
     reject: (reason) => { out.reason = reason },
   }
 }

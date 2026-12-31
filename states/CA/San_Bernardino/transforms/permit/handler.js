@@ -40,7 +40,7 @@ function address(a) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const captures = input.captures?.captures
   const request = captures?.[0]?.request
   const id = input.captures?.request_identifier
@@ -74,6 +74,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!site) return reject('AMBIGUOUS_PERMIT_ADDRESS')
   if (!['SFA', 'SFD', 'ADU', '5+'].includes(a.UNIT_CAT)) return reject('UNKNOWN_UNIT_CATEGORY')
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
+  // Record that attribute `key` of the permit fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (key, entity, field, kind) =>
+    map('permit', ['features', 0, 'attributes', key], { entity, field, ...(kind && { class: kind }) })
+  // Both street fields must agree on the street; the city and ZIP come from the standardized one.
+  for (const field of ['street_number', 'street_name', 'street_suffix_type'])
+    for (const key of ['STD_ADDRESS', 'STREET_ADDRESS']) from(key, 'address', field, 'normalized_address')
+  for (const field of ['city_name', 'postal_code', ...(site.plus_four_postal_code ? ['plus_four_postal_code'] : [])])
+    from('STD_ADDRESS', 'address', field, 'normalized_address')
+  from('CNTY_NAME', 'address', 'county_name', 'normalized_address')
+  from('JURS_TRACKING_ID', 'property_improvement', 'permit_number')
+  from('BP_ISSUE_DT1', 'property_improvement', 'permit_issue_date')
+  from('BP_ISSUE_DT1', 'property_improvement', 'improvement_status')
   await writeJson('address', site)
   await writeJson('property_improvement', {
     // Four rows begin with a broken space.
@@ -83,6 +95,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await writeJson('source_http_request', request)
   if (typeof a.APN === 'string' && /^\d{9}$/.test(a.APN) && a.APN !== '000000000') {
+    from('APN', 'parcel', 'parcel_identifier')
     await writeJson('parcel', { parcel_identifier: a.APN })
     await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   }

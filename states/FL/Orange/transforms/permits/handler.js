@@ -69,7 +69,7 @@ function issuedPermit(rows, id) {
     return { reason: 'INVALID_PERMIT_EVIDENCE' };
   return { row };
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures;
   const source = captures.find((c) => c.name === 'permit')?.request;
   const id = source?.multiValueQueryString?.permit_number;
@@ -148,6 +148,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('parcel', { parcel_identifier: row.parcel_number });
   await writeJson('normalized_address', situs);
   await writeJson('property_improvement', permit);
+  // Each field comes from the one permit row's column.
+  const cell = (column, entity, field) => map('permit', [0, column], { entity, field });
+  cell('parcel_number', 'parcel', 'parcel_identifier');
+  for (const [field, value] of Object.entries(situs))
+    if (value != null && (field.startsWith('street_') || field === 'unit_identifier'))
+      cell('permit_address', 'normalized_address', field);
+  cell('permit_number', 'property_improvement', 'permit_number');
+  cell('issue_permit_date', 'property_improvement', 'permit_issue_date');
+  cell('application_type', 'property_improvement', 'improvement_type');
+  if (type === 'GeneralBuilding' && building[row.worktype])
+    cell('worktype', 'property_improvement', 'improvement_type');
+  if (permit.improvement_action) cell('worktype', 'property_improvement', 'improvement_action');
+  if (permit.improvement_status)
+    cell('application_status', 'property_improvement', 'improvement_status');
   for (const from of ['parcel', 'normalized_address']) {
     const type = from + '_has_source_http_request';
     await writeRelationship({ type, name: type, from, to: 'source_http_request' });

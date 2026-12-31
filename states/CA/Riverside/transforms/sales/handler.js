@@ -43,7 +43,7 @@ function parseAddress(line, city, postal, unit) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject, skip }) {
   const request = input.captures.captures.find((entry) => entry.name === 'assessment')?.request
   if (request?.method !== 'POST' || request.url !== 'https://rivcoview.rivcoacr.org/data/ajaxcalls/db/getData.php' ||
       typeof request.body !== 'string' || !/^qtype=assessment_info&field=mv_Location%3APIN&value=\d{9}$/.test(request.body))
@@ -73,7 +73,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const selected = row.sales
   if (!Array.isArray(selected)) return reject('INVALID_SALES_HISTORY')
   const sales = new Map()
-  for (const sale of selected) {
+  for (const [at, sale] of selected.entries()) {
     if (sale?.id !== id) return reject('SALE_PARCEL_MISMATCH')
     const parts = /^(\d{2})-(\d{2})-(\d{4})$/.exec(sale.saledate)
     if (!parts) return reject('INVALID_SALE_DATE')
@@ -85,11 +85,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const entity = { ownership_transfer_date: date }
     if (price !== null && price > 0) entity.purchase_price_amount = price
     const instrument = sale.DocNumber
-    sales.set(JSON.stringify([date, price, instrument]), { date, entity, instrument })
+    sales.set(JSON.stringify([date, price, instrument]), { date, entity, instrument, at })
   }
 
   if (!sales.size) return skip('NO_QUALIFYING_SALE')
 
+  // Record that the assessment value at `path` fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (path, entity, ...fields) => {
+    for (const field of fields) map('assessment', [0, ...path], { entity, field })
+  }
   const link = (type, from, to) => writeRelationship({ type, name: from + '_has_' + to, from, to })
   await writeJson('source_http_request', request)
   if (input.capture_documents) {
@@ -121,6 +125,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const matches = building.details.filter((item) => item.label === label)
     return matches.length === 1 ? matches[0].value : null
   }
+  // Locate the value of a detail that detail() returned.
+  const detailPath = (label) =>
+    ['imprv', buildings.indexOf(building), 'details', building.details.findIndex((item) => item.label === label), 'value']
   const built = detail('Year Built')
   const type = detail('Building Type')
   const manufactured = /Manufactured Home/i.test(type)
@@ -141,9 +148,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       property.build_status = 'Improved'
     }
   }
+  from(['Account'], 'property', 'parcel_identifier')
+  if (legal) from(['LegalDescription'], 'property', 'property_legal_description_text')
+  if (plat) from(['LegalDescription'], 'property', 'subdivision')
+  if (dwelling) {
+    from(detailPath('Building Type'), 'property', 'property_type', 'property_usage_type')
+    if (property.structure_form) from(detailPath('Building Type'), 'property', 'structure_form')
+    if (property.property_structure_built_year)
+      from(detailPath('Year Built'), 'property', 'property_structure_built_year', 'build_status')
+  }
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
 
+  const street = ['street_number', 'street_pre_directional_text', 'street_post_directional_text', 'street_name',
+    'street_suffix_type', 'unit_identifier']
+  from(['address'], 'normalized_address', ...street.filter((field) => address[field] != null))
   await writeJson('normalized_address', address)
   await link(
     'normalized_address_has_source_http_request',
@@ -151,6 +170,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     'source_http_request',
   )
   await link('property_has_address', 'property', 'normalized_address')
+  from(['lat'], 'location', 'latitude')
+  from(['lng'], 'location', 'longitude')
+  if (plat) from(['LegalDescription'], 'location', 'lot')
   await writeJson('location', {
     latitude: lat,
     longitude: lon,
@@ -176,6 +198,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
   for (const [index, sale] of ordered.entries()) {
     const name = index ? 'sales_history_' + (index + 1) : 'sales_history'
+    from(['sales', sale.at, 'saledate'], name, 'ownership_transfer_date')
+    if (sale.entity.purchase_price_amount) from(['sales', sale.at, 'SalePrice'], name, 'purchase_price_amount')
     await writeJson(name, sale.entity)
     await link('sales_history_has_source_http_request', name, 'source_http_request')
   }

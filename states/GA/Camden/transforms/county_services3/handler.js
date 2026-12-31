@@ -120,6 +120,21 @@ async function mapPreparedRecord(ctx) {
     await link(type + '_has_source_http_request', name, req);
     return name;
   }
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (path, entity, ...fields) => {
+    const selector = ['features', 0, ...(typeof path === 'number' ? ['geometry', 'rings', path] : ['attributes', path])];
+    for (const field of fields) ctx.map('parcel', selector, { entity, field });
+  };
+  trace('Name', 'property', 'parcel_identifier');
+  if (property.property_usage_type) trace('DIGCLASS', 'property', 'property_usage_type');
+  if (property.property_structure_built_year) trace('YR_BUILT', 'property', 'property_structure_built_year');
+  if (property.area_under_air) trace('HEATEDAREA', 'property', 'area_under_air');
+  trace('Name', 'parcel', 'parcel_identifier');
+  trace('HOUSE_NO', 'normalized_address', 'street_number');
+  trace('STREET_NAM', 'normalized_address', 'street_name');
+  trace(0, 'location', 'latitude', 'longitude');
+  trace('Calculated', 'lot', 'lot_type', 'lot_size_acre', 'lot_area_sqft');
+  for (const i of polygons.keys()) trace(i, 'geometry_' + i, 'polygon');
   await ctx.writeJson(req, request);
   await link('source_http_request_has_source_document', req, doc);
   await write('property', property);
@@ -164,6 +179,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

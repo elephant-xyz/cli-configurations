@@ -76,7 +76,7 @@ function transfer(a) {
   return sale
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const [capture, extra] = input.captures.captures
   const where = capture?.request?.multiValueQueryString?.where
   if (extra || capture?.name !== 'parcel' || capture.request.url !== url || where?.length !== 1)
@@ -91,9 +91,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       rings[0][0].join() !== rings[0].at(-1).join()) throw invalidSourceRecord;
   const ring = rings[0]
   const location = { lot: clean(a.LOT) || null, township: null, range: null, section: null, block: null, ...centroid(ring) }
-  const zoning = [['ZONING_COD','Parcel'],['ZONING_GIS','County GIS'],['DV_ZONING_','Douglasville'],['DV_ZONING1','Douglasville description']]
+  const zoningParts = [['ZONING_COD','Parcel'],['ZONING_GIS','County GIS'],['DV_ZONING_','Douglasville'],['DV_ZONING1','Douglasville description']]
     .filter(([k]) => clean(a[k]) && !/^city$/i.test(clean(a[k])))
-    .map(([k,label]) => label + ': ' + clean(a[k])).join(' / ')
+  const zoningKeys = zoningParts.map(([k]) => k)
+  const zoning = zoningParts.map(([k,label]) => label + ': ' + clean(a[k])).join(' / ')
   const property = {
     parcel_identifier: a.PIN, property_type: 'LandParcel',
     property_legal_description_text: clean(a.LEGAL_DESC) || null,
@@ -108,6 +109,32 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await writeJson('source_http_request', capture.request)
   if (input.capture_documents)
     await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents[capture.name])
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (key, data, entity, ...fields) => {
+    const selector = ['features', 0, ...(key === 0 ? ['geometry', 'rings', 0] : ['attributes', key])]
+    const cls = entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}
+    for (const field of fields)
+      if (data[field] != null) map('parcel', selector, { entity, field, ...cls })
+  }
+  trace('PIN', property, 'property', 'parcel_identifier')
+  trace('LEGAL_DESC', property, 'property', 'property_legal_description_text')
+  trace('SUBDIVISIO', property, 'property', 'subdivision')
+  for (const key of zoningKeys) trace(key, property, 'property', 'zoning')
+  trace('HOUSENUM', site, 'normalized_address', 'street_number')
+  if (clean(a.PRETYPE)) trace('PRETYPE', site, 'normalized_address', 'street_name')
+  trace('NAME', site, 'normalized_address', 'street_name')
+  trace('SUFTYPE', site, 'normalized_address', 'street_suffix_type')
+  trace('PREDIR', site, 'normalized_address', 'street_pre_directional_text')
+  trace('SUFDIR', site, 'normalized_address', 'street_post_directional_text')
+  trace('UNITNUM', site, 'normalized_address', 'unit_identifier')
+  trace('CITY', site, 'normalized_address', 'city_name')
+  trace('ZIPCODE', site, 'normalized_address', 'postal_code')
+  trace('LOT', location, 'location', 'lot')
+  trace(0, location, 'location', 'latitude', 'longitude')
+  if (sale) {
+    trace('DEED_DATE', sale, 'sales_history', 'ownership_transfer_date')
+    trace('SALEPRICE', sale, 'sales_history', 'purchase_price_amount')
+  }
   await entity('property', property)
   await entity('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
@@ -143,6 +170,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')

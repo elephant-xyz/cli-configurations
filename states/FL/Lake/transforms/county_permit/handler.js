@@ -90,7 +90,7 @@ function day(text) {
   return parts ? [parts[3], parts[1].padStart(2, '0'), parts[2].padStart(2, '0')].join('-') : null
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
   if (captures.length !== 1 || captures[0].name !== 'permit' || request?.method !== 'POST' || request.url !== url ||
@@ -108,8 +108,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const status = find(statuses, row.STATUS.trim())
   const [applied, issued, final] = [row.APPL_DATE, row.ISSD_DATE, row.FINL_DATE].map(day)
   await writeJson('address', site(row.ADDR))
+  // Attribute each written field to the permit columns that supplied it.
+  const cite = (entity, value, keys) => {
+    for (const [field, from] of Object.entries(keys))
+      if (value[field] != null) for (const k of [].concat(from)) map('permit', [k], { entity, field })
+  }
   await writeJson('parcel', { parcel_identifier: folio })
-  await writeJson('property_improvement', {
+  cite('parcel', { parcel_identifier: folio }, { parcel_identifier: folio === row.FOLIO_NBR.trim().replace(/-/g, '') ? 'FOLIO_NBR' : ['FOLIO_NBR', 'SECTION'] })
+  const kind = row.MASTER_PLAN ? 'MASTER_PLAN' : 'TYPE'
+  const improvement = {
     permit_number: row.PERMIT_NBR,
     // An application after the issue date contradicts itself.
     application_received_date: issued && issued < applied ? null : applied,
@@ -122,6 +129,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     contractor_type: null,
     // Some applications of owners name a contractor, see the assembler for DBA.
     is_owner_builder: (row.APPL_TYPE === 'OW' && row.DBA === '') || null,
+  }
+  await writeJson('property_improvement', improvement)
+  cite('property_improvement', improvement, {
+    permit_number: 'PERMIT_NBR', application_received_date: 'APPL_DATE', permit_issue_date: 'ISSD_DATE',
+    completion_date: ['FINL_DATE', 'STATUS'], improvement_type: kind, improvement_status: 'STATUS', improvement_action: kind,
+    is_owner_builder: ['APPL_TYPE', 'DBA'],
   })
   // The state fields of the form, 30 kB long, stay in the prepared archive.
   await writeJson('source_http_request', {
@@ -134,6 +147,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permit)
   if (row.DBA) {
     await writeJson('company', { name: row.DBA.trim(), sunbiz_document_number: null })
+    cite('company', { name: row.DBA }, { name: 'DBA' })
     await link('property_improvement_has_contractor', 'property_improvement', 'company')
   }
 }

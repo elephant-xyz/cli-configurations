@@ -26,6 +26,7 @@ async function run(vision, livetext = vision) {
     ocr: () => vision.map((v, i) => ({ vision: v, livetext: livetext[i] })),
     writeJson: async (name, value) => { out.files[name] = value },
     writeRelationship: async () => {},
+    map: () => {},
     reject: (reason) => { out.reason = reason },
   })
   return out

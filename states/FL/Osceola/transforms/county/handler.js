@@ -243,7 +243,40 @@ async function isGone(parcel, { captures }, readCapture) {
   return typeof next === 'string' && next.trim() > id
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+// Record that key `key` of row `index` in capture `name` fed each written field of `entity` in the work ledger. Call
+// it only for written fields: a mapped field missing from its output fails the transform.
+function attribution(map, name) {
+  return (key, entity, fields, index = 0, type) => {
+    for (const field of fields) map(name, ['value', index, key], type ? { entity, field, class: type } : { entity, field })
+  }
+}
+
+// Attribute the property, situs and location fields that every parcel group writes.
+function attributeParcel(attribute, row, situs, type) {
+  const use = /^(?:VacantLand|Timeshare|Condominium|Townhouse|SingleFamily|MobileHome|Duplex)$/.test(type) ? 'dorDesc' : 'numofbuildings'
+  attribute('strap', 'property', ['parcel_identifier'])
+  attribute(use, 'property', ['property_type'])
+  if (!situs.street_number) attribute('SitusStreet', 'property', ['property_type'])
+  if (type === 'VacantLand' && row.numofbuildings === 0) {
+    attribute('dorDesc', 'property', ['build_status'])
+    attribute('numofbuildings', 'property', ['build_status'])
+  }
+  if (row.Legals?.trim()) attribute('Legals', 'property', ['property_legal_description_text'])
+  if (row.subName?.trim()) attribute('subName', 'property', ['subdivision'])
+  if (row.ayb) attribute('ayb', 'property', ['property_structure_built_year'])
+  if (row.eyb) attribute('eyb', 'property', ['property_effective_built_year'])
+  if (Number.isInteger(row.livunits)) attribute('livunits', 'property', ['number_of_units'])
+  attribute('SitusStreet', 'normalized_address', ['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier'].filter(field => situs[field]))
+  attribute('situsCity', 'normalized_address', ['city_name'])
+  attribute('situsZip', 'normalized_address', ['postal_code', ...(situs.plus_four_postal_code ? ['plus_four_postal_code'] : [])])
+  if (row.lat) attribute('lat', 'location', ['latitude'])
+  if (row.lon) attribute('lon', 'location', ['longitude'])
+  if (/\bLOT\s+([A-Z0-9-]+)\s*$/i.exec(row.Legals || '')?.[1]) attribute('Legals', 'location', ['lot'])
+  attribute('strap', 'location', ['section', 'township', 'range'])
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const parcel = parseCapture(await readCapture('parcel'))
   if (await isGone(parcel, input.captures, readCapture)) return skip('PARCEL_NOT_FOUND')
   if (!parcel || parcel['@odata.nextLink'] || !Array.isArray(parcel.value) || parcel.value.length !== 1) {
@@ -284,7 +317,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const type = propertyType(row)
   if (!type) return reject('UNSUPPORTED_PROPERTY_CLASSIFICATION')
   if (row.Owners != null && typeof row.Owners !== 'string') return reject('INVALID_OWNER_LIST')
+  const attribute = attribution(map, 'parcel')
+  attributeParcel(attribute, row, situs, type)
   await writeJson('source_http_request', request)
+  attribute('strap', 'parcel', ['parcel_identifier'])
   await writeJson('parcel', { parcel_identifier: id })
   await writeJson('property', {
     parcel_identifier: id,
@@ -319,6 +355,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
   }
   if (Number.isFinite(row.totalAcres) && row.totalAcres > 0) {
+    attribute('totalAcres', 'lot', ['lot_size_acre', 'lot_type'])
     await attach('lot', {
       lot_size_acre: row.totalAcres,
       lot_type: row.totalAcres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
@@ -328,6 +365,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
   }
   if (Number.isInteger(row.numofbuildings) && row.numofbuildings >= 0) {
+    attribute('numofbuildings', 'structure', ['number_of_buildings'])
     await attach('structure', {
       number_of_buildings: row.numofbuildings,
       architectural_style_type: null, attachment_type: null, exterior_wall_material_primary: null,
@@ -351,6 +389,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // ParcelMarket's current roll can be newer than the certified PropertyValues history.
   if (Number.isInteger(row.taxyear) && row.taxyear >= 1901 && row.taxyear <= 9999 &&
       Number.isFinite(row.currTaxable) && row.currTaxable >= 0) {
+    attribute('taxyear', 'tax', ['tax_year'])
+    attribute('currTaxable', 'tax', ['property_taxable_value_amount'])
+    if (row.tot_bld_val != null) attribute('tot_bld_val', 'tax', ['property_building_amount'])
+    if (row.tot_lnd_val != null) attribute('tot_lnd_val', 'tax', ['property_land_amount'])
+    if (Number.isFinite(row.currassessedvalue)) attribute('currassessedvalue', 'tax', ['property_assessed_value_amount'])
+    if (Number.isFinite(row.currJustValue)) attribute('currJustValue', 'tax', ['property_market_value_amount'])
     await attach('tax', {
       tax_year: row.taxyear, property_taxable_value_amount: row.currTaxable,
       property_building_amount: row.tot_bld_val ?? null, property_land_amount: row.tot_lnd_val ?? null,
@@ -361,6 +405,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (Number.isInteger(row.taxyear) && row.taxyear > 1901 && row.taxyear <= 9999 &&
       [row.prevAssessed, row.prevJust, row.prevTaxable].every(v => Number.isFinite(v) && v >= 0)) {
+    attribute('taxyear', 'tax_previous', ['tax_year'], 0, 'tax')
+    attribute('prevTaxable', 'tax_previous', ['property_taxable_value_amount'], 0, 'tax')
+    attribute('prevAssessed', 'tax_previous', ['property_assessed_value_amount'], 0, 'tax')
+    attribute('prevJust', 'tax_previous', ['property_market_value_amount'], 0, 'tax')
     await attach('tax_previous', {
       tax_year: row.taxyear - 1, property_taxable_value_amount: row.prevTaxable,
       property_assessed_value_amount: row.prevAssessed, property_market_value_amount: row.prevJust,
@@ -369,6 +417,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   const date = typeof row.dos === 'string' && row.dos.slice(0, 10)
   if (date && validDate(row.dos) && Number.isFinite(row.price) && row.price >= 0) {
+    attribute('dos', 'sales_history', ['ownership_transfer_date'])
+    attribute('price', 'sales_history', ['purchase_price_amount'])
     await attach('sales_history', { ownership_transfer_date: date, purchase_price_amount: row.price })
   }
   const owners = [...new Set((row.Owners || '').split(';').map(name => name.trim()))].map(indexedParty).filter(Boolean)
@@ -381,6 +431,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         // A mailing address can be outside Osceola even when the situs is local.
         delete mail.county_name
         mailing = 'normalized_address_mail'
+        attribute('MailAddr_1', mailing, ['street_number', 'street_name', 'street_pre_directional_text',
+          'street_post_directional_text', 'street_suffix_type', 'unit_identifier'].filter(field => mail[field]), 0, 'normalized_address')
+        attribute('mailCity', mailing, ['city_name'], 0, 'normalized_address')
+        attribute('mailZip', mailing, ['postal_code', ...(mail.plus_four_postal_code ? ['plus_four_postal_code'] : [])], 0,
+          'normalized_address')
         await writeJson(mailing, mail)
         await writeRelationship({
           type: 'normalized_address_has_source_http_request', name: 'rel_source_mail', from: mailing, to: 'source_http_request',
@@ -390,6 +445,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   for (const [index, [type, data]] of owners.entries()) {
     const from = type + '_' + (index + 1)
+    attribute('Owners', from, Object.keys(data).filter(field => data[field] != null))
     await writeJson(from, data)
     await writeRelationship({ type: type + '_has_property', name: 'rel_' + from, from, to: 'property' })
     await writeRelationship({

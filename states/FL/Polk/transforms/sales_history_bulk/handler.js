@@ -1,4 +1,4 @@
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, skip, reject }) {
   const request = input.captures.captures.find(c => c.name === 'parcel')?.request
   const assembly = input.captures.assembly
   const parcel = JSON.parse(await readCapture('parcel'))
@@ -35,7 +35,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         request.multiValueQueryString?.['https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/3/query?f']?.[0] !== 'json' ||
         result?.error || result?.exceededTransferLimit || !Array.isArray(result?.features))
       return reject('INVALID_SALES_RESULT')
-    for (const feature of result.features) {
+    for (const [index, feature] of result.features.entries()) {
       const sale = feature?.attributes
       if (sale?.PARCEL_ID !== id) return reject('SALES_PARCEL_MISMATCH')
       if (typeof sale.TRNS_DSCR !== 'string' || !sale.TRNS_DSCR.trim()) {
@@ -50,7 +50,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       const date = new Date(sale.SALEDT)
       if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 1800 || date.getUTCFullYear() > 2100)
         return reject('INVALID_SALE_DATE')
-      deeds.push({ ...sale, source: 'source_http_request_' + name })
+      deeds.push({ ...sale, source: 'source_http_request_' + name, capture: name, index })
     }
   }
   const latest = Math.max(...deeds.map(d => d.SALEDT))
@@ -76,11 +76,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
   await writeJson('address', physical)
-  await writeJson('location', {
+  const location = {
     range: id.slice(0, 2), township: id.slice(2, 4), section: id.slice(4, 6),
     lot: /\bLOT\s+([A-Z0-9-]+)\b/i.exec(legal)?.[1] || null,
     block: /\bBLK\s+([A-Z0-9]+)\b/i.exec(legal)?.[1] || null,
-  })
+  }
+  await writeJson('location', location)
+  attribute(map, property, physical, location)
   await link('property_has_address', 'property', 'address')
   await link('property_has_location', 'property', 'location')
   const query = request.multiValueQueryString
@@ -105,10 +107,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const sale = seen.size ? 'sales_history_' + (seen.size + 1) : 'sales_history'
     seen.add(key)
     await writeJson(sale, { ownership_transfer_date: date, purchase_price_amount: transfer.PRICE })
+    for (const [field, key] of [['ownership_transfer_date', 'SALEDT'], ['purchase_price_amount', 'PRICE']])
+      map(transfer.capture, ['features', transfer.index, 'attributes', key], { entity: sale, field })
     await link('sales_history_has_source_http_request', sale, transfer.source)
   }
   await link('property_has_sales_history', 'property', 'sales_history')
   await link('sales_history_has_file', 'sales_history', 'file')
+}
+
+// Record in the work ledger which parcel attribute fed each written property, address and location field.
+function attribute(map, property, address, location) {
+  // The output `address` holds the parts of a normalized address.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('parcel', ['features', 0, 'attributes', key],
+      { entity, field, ...(entity === 'address' && { class: 'normalized_address' }) })
+  }
+  const written = (record, fields) => fields.filter(field => record[field] != null)
+  from('PARCELID', 'property', 'parcel_identifier')
+  from('SHORT_DESC', 'property', ...written(property, ['property_legal_description_text', 'subdivision']))
+  from('DOR_USECD', 'property', ...written(property, ['property_usage_type']))
+  from('PROP_LOCATION', 'address', ...written(address, Object.keys(address)
+    .filter(field => !['county_name', 'state_code', 'country_code'].includes(field))))
+  from('PARCELID', 'location', 'range', 'township', 'section')
+  from('SHORT_DESC', 'location', ...written(location, ['lot', 'block']))
 }
 
 // Each handler is shipped alone. Preserve street directionals and explicit unit identifiers.
