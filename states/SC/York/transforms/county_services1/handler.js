@@ -272,6 +272,7 @@ async function mapPreparedRecord({
     throw Error('Conflicting parcel unit')
   fromAddress(p, 'PropertyAddress', 'normalized_address', a, [...streetParts, 'unit_identifier'])
   if (legalUnit && !a.unit_identifier) from(p, 'LegalDescription', 'normalized_address', 'normalized_address', 'unit_identifier')
+  const unitFrom = a.unit_identifier ? 'PropertyAddress' : legalUnit ? 'LegalDescription' : null
   if (legalUnit) a.unit_identifier ??= legalUnit
   if (
     /^RESIDENTIAL/.test(p.LandUseDesc) &&
@@ -313,6 +314,13 @@ async function mapPreparedRecord({
     property_legal_description_text: p.LegalDescription?.trim() || null,
     property_type: 'LandParcel',
   }
+  // BldgTypeDesc names condo units and manufactured homes; all else is land.
+  // A Unit needs a unit identifier, so a condo without one stays LandParcel.
+  if (/CONDO/.test(p.BldgTypeDesc) && unitFrom) property.property_type = 'Unit'
+  if (/^(?:Attached )?Manufactured Home$/.test(p.BldgTypeDesc))
+    property.property_type = 'ManufacturedHome'
+  if (p.BldgTypeDesc?.trim()) from(p, 'BldgTypeDesc', 'property', 'property', 'property_type')
+  if (property.property_type === 'Unit') from(p, unitFrom, 'property', 'property', 'property_type')
   from(p, 'TAXMAPID', 'property', 'property', 'parcel_identifier')
   if (property.property_legal_description_text)
     from(p, 'LegalDescription', 'property', 'property', 'property_legal_description_text')
@@ -590,7 +598,8 @@ async function mapPreparedRecord({
       'buildings',
       extra,
     )
-    from(b, 'grossarea', key, 'layout', 'size_square_feet')
+    // A building row with gross area is what makes this layout an interior Building.
+    from(b, 'grossarea', key, 'layout', 'size_square_feet', 'space_type', 'is_exterior')
     from(b, 'finishedarea', key, 'layout', 'is_finished')
     for (const [flag, field] of areaFields) {
       from(b, 'finishedarea', key, 'layout', field)
