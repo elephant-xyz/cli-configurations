@@ -27,6 +27,30 @@ for (const group of ['county_services1', 'sales_history_services1', 'tax_service
     const zip = a => [a.postal_code, a.plus_four_postal_code, a.street_number, a.street_name, a.city_name]
     assert.deepEqual(zip((await run(group)).files.normalized_address), ['80200', '1234', '100', 'SAMPLE', 'DENVER'])
     for (const empty of [null, '', ' ']) assert.deepEqual(zip((await run(group, { SITUS_ZIP: empty })).files.normalized_address), [null, null, '100', 'SAMPLE', 'DENVER'])
-    for (const change of [{ SITUS_ZIP: '00000' }, { SITUS_ZIP: '802' }, { SITUS_ZIP: 'UNKNOWN' }, { SITUS_ZIP: null, SITUS_CITY: null }, { SITUS_ZIP: null, SITUS_ADDR_NBR: '0' }])
+    for (const change of [{ SITUS_ZIP: '00000' }, { SITUS_ZIP: '802' }, { SITUS_ZIP: 'UNKNOWN' }, { SITUS_ZIP: 'CO 802' }, { SITUS_ZIP: 'AZ' }, { SITUS_ZIP: null, SITUS_ADDR_NBR: '0' }])
+      await assert.rejects(run(group, change), /Incomplete Denver situs/, JSON.stringify(change))
+  })
+
+for (const group of ['county_services1', 'sales_history_services1', 'tax_services1'])
+  test('Denver ' + group + ': an empty city or state is left out, a unit without a number is kept', async () => {
+    const read = async change => {
+      const { files: { normalized_address: a }, mapped } = await run(group, change)
+      const from = field => mapped.filter(m => m.entity === 'normalized_address' && m.field === field).map(m => m.selector.at(-1))
+      return [a.city_name, a.state_code, a.postal_code, a.unit_identifier, from('city_name'), from('unit_identifier')]
+    }
+    const plain = ['DENVER', 'CO', '80200', null, ['SITUS_CITY'], []]
+    assert.deepEqual(await read(), plain)
+    for (const empty of [null, '', ' ']) {
+      assert.deepEqual(await read({ SITUS_CITY: empty }), [null, 'CO', '80200', null, [], []])
+      assert.deepEqual(await read({ SITUS_STATE: empty }), plain)
+    }
+    assert.deepEqual(await read({ SITUS_CITY: 'DENVE' }), plain)
+    for (const zip of ['CO', 'CO 80-11']) assert.deepEqual(await read({ SITUS_ZIP: zip }), ['DENVER', 'CO', null, null, ['SITUS_CITY'], []])
+    for (const word of ['REAR', 'Rear', 'UPPER', 'LOWER', 'GAR', 'PRK'])
+      assert.deepEqual(await read({ SITUS_ADDRESS_LINE1: '100 N SAMPLE ST ' + word, SITUS_UNIT_TYPE: word }), ['DENVER', 'CO', '80200', word, ['SITUS_CITY'], ['SITUS_UNIT_TYPE']])
+    assert.deepEqual(await read({ SITUS_ADDRESS_LINE1: '100 N SAMPLE ST UNIT 5', SITUS_UNIT_TYPE: 'UNIT', SITUS_UNIT_IDENT: '5' }), ['DENVER', 'CO', '80200', '5', ['SITUS_CITY'], ['SITUS_UNIT_IDENT']])
+    for (const word of ['UNIT', 'STE', '#', 'MS'])
+      await assert.rejects(run(group, { SITUS_ADDRESS_LINE1: '100 N SAMPLE ST ' + word, SITUS_UNIT_TYPE: word }), /Incomplete Denver situs/, word)
+    for (const change of [{ SITUS_CITY: 'DENV' }, { SITUS_CITY: 'SAMPLEVILLE' }, { SITUS_STATE: 'AZ' }, { SITUS_CITY: null, SITUS_ADDR_NBR: null }])
       await assert.rejects(run(group, change), /Incomplete Denver situs/, JSON.stringify(change))
   })
