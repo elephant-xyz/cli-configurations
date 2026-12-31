@@ -259,11 +259,8 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     map('owner', [i, 'ownerDate'], { entity: name, field: 'ownership_transfer_date' })
     if (sale.purchase_price_amount) map('owner', [i, 'saleAmount'], { entity: name, field: 'purchase_price_amount' })
     await entity('sales_history', name, sale, 'owner')
-    // Sales History allows a single direct link. All prior transfers retain their source links.
-    if (current) {
-      await link('property_has_sales_history', 'property', name)
-      await link('sales_history_has_file', name, 'file')
-    }
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
   }
 }
 
