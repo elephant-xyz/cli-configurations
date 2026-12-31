@@ -89,7 +89,21 @@ function parseSitus(raw) {
   };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+// Build a host selector for a node: the nearest unique id, then nth-child steps.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1) {
+      return ['#' + id, ...steps].join(' > ');
+    }
+    if (el.name === 'html') return ['html', ...steps].join(' > ');
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, map: mapSource, skip, reject }) {
   function rejectWith(reason) {
     if (!REJECT_REASONS.has(reason)) {
       throw Error('Unexpected Pinal rejection reason');
@@ -220,6 +234,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       existing.push(values[1]);
       itemsByImp.set(values[0], existing);
       items.push({
+        cells: cells.toArray(),
         item: values[1],
         year: values[2],
       });
@@ -306,6 +321,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(entityName, data);
     await link(type + '_has_source_http_request', entityName, 'source_http_request');
   }
+  // Record the page element that supplied each written field.
+  const cite = (source, entityName, ...fields) => {
+    const selector = selectorOf($, source.nodes ? source.nodes[0] : source);
+    for (const field of fields) mapSource(name, selector, { entity: entityName, field });
+  };
+  // Cite the parcel, situs and survey fields read from the page; the address codes are constants.
+  function citeParcel() {
+    cite(parcelField, 'property', 'parcel_identifier');
+    if (property.property_legal_description_text) cite(propDescField, 'property', 'property_legal_description_text');
+    if (property.subdivision) cite(subdivisionField, 'property', 'subdivision');
+    if (building) cite(building.cells[1], 'property', 'property_type');
+    if (property.property_structure_built_year) cite(building.cells[2], 'property', 'property_structure_built_year');
+    if (property.property_usage_type) cite(building.cells[1], 'property', 'property_usage_type');
+    cite(situsField, 'normalized_address', ...Object.keys(address)
+      .filter(field => address[field] !== null && !['county_name', 'country_code', 'state_code'].includes(field)));
+    if (survey) cite(strField, 'location', 'section', 'township', 'range');
+    if (location.block) cite(blockField, 'location', 'block');
+    if (location.lot) cite(lotField, 'location', 'lot');
+  }
   await writeJson('source_http_request', request);
   await link('source_http_request_has_source_document', 'source_http_request', document);
   await entity('property', property);
@@ -313,6 +347,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_address', 'property', 'normalized_address');
   await entity('location', location);
   await link('property_has_location', 'property', 'location');
+  citeParcel();
 
   await entity('file', {
     name: 'Pinal County Assessor parcel details ' + apn,
@@ -322,12 +357,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   await entity('tax', tax);
   await link('property_has_tax', 'property', 'tax');
+  cite(selected[0], 'tax', 'tax_year');
+  if (market !== null) cite(fcvField, 'tax', 'property_market_value_amount');
+  if (assessed !== null) cite(assessedField, 'tax', 'property_assessed_value_amount');
   await link('tax_has_file', 'tax', 'file');
 
   // The linked collector is identified by the parcel-specific Treasurer URL.
   // The tax area code identifies a geographic area, not an authority account.
   if (taxInfoField.nodes.attr('href') === 'https://treasurer.pinal.gov/ParcelInquiry?parcelnumber=' + apn) {
-    await entity('tax_authority', {
+    // Every authority value is a constant, so the page is not cited for it.
+    await writeJson('tax_authority', {
       authority_name: 'Pinal County',
       authority_category: 'County',
       authority_account_identifier: null,
