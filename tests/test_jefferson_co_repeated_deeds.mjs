@@ -125,5 +125,9 @@ test('Jefferson County: a lot area is written in whole square feet', async () =>
   assert.deepEqual(await lot({ landSquareFeet: 1542459.6, landAcres: 35.41 }), [1542460, 35.41, 'GreaterThanOneQuarterAcre', true])
   assert.deepEqual(await lot({ landSquareFeet: 8000, landAcres: 0.184 }), [8000, 0.184, 'LessThanOrEqualToOneQuarterAcre', true])
   for (const landSquareFeet of [0, 0.4, null, undefined]) assert.deepEqual(await lot({ landSquareFeet, landAcres: 1 }), [null, 1, 'GreaterThanOneQuarterAcre', false])
+  // A quarter acre is 10,890 square feet.
+  const size = async land => (await lot(land))[2].startsWith('Greater')
+  assert.deepEqual([await size({ landSquareFeet: 10890, landAcres: 0.25 }), await size({ landSquareFeet: 10891, landAcres: 0.25 })], [false, true])
+  assert.deepEqual([await size({ landSquareFeet: null, landAcres: 0.25 }), await size({ landSquareFeet: null, landAcres: 0.26 })], [false, true])
   assert.equal(await lot({ landSquareFeet: 0, landAcres: 0 }), undefined)
 })
