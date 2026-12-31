@@ -1,0 +1,11 @@
+version: 1
+sources:
+  tax_layers: {mode: bulk, host: services1.arcgis.com}
+datasets:
+  tax_histories: {sources: [tax_layers], assemble: by_parcel}
+transforms:
+  tax: {dataset: tax_histories}
+publications:
+  Tax: [tax]
+publication_identities:
+  Tax: [parcel_identifier]
