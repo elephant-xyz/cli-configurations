@@ -3,10 +3,22 @@ sources:
   jeffersonexpress:
     mode: direct
     host: jeffersonexpress.capturecama.com
+  landmarkweb:
+    mode: list
+    host: landmarkweb.jccal.org
+  cityofhomewoodal_energovweb:
+    mode: list
+    host: cityofhomewoodal-energovweb.tylerhost.net
 datasets:
   jeffersonexpress:
     sources:
     - jeffersonexpress
+  landmarkweb:
+    sources:
+    - landmarkweb
+  cityofhomewoodal_energovweb:
+    sources:
+    - cityofhomewoodal_energovweb
 transforms:
   county_jeffersonexpress:
     dataset: jeffersonexpress
@@ -14,6 +26,10 @@ transforms:
     dataset: jeffersonexpress
   tax_jeffersonexpress_tax:
     dataset: jeffersonexpress
+  mortgage_landmarkweb:
+    dataset: landmarkweb
+  property_improvement_cityofhomewoodal_energovweb:
+    dataset: cityofhomewoodal_energovweb
 publications:
   County:
   - county_jeffersonexpress
@@ -21,6 +37,12 @@ publications:
   - sales_history_jeffersonexpress
   Tax:
   - tax_jeffersonexpress_tax
+  Mortgage:
+  - mortgage_landmarkweb
+  Property Improvement:
+  - property_improvement_cityofhomewoodal_energovweb
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
+  Mortgage: [loan_identifier]
+  Property Improvement: [permit_number]

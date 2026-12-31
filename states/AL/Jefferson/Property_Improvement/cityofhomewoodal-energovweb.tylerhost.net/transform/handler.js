@@ -368,7 +368,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const improvement = 'property_improvement'
   await emit(improvement, improvement, {
     permit_number: clean(r.PermitNumber),
-    fee: TotalFee,
+    fee: Math.round(TotalFee * 100) / 100,
     ...(finals.length ? { final_inspection_date: finals.at(-1) } : {}),
     permit_issue_date: issued,
     ...(applied ? { application_received_date: applied } : {}),
