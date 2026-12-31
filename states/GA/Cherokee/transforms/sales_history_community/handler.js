@@ -207,11 +207,8 @@ async function mapPreparedRecord({ input, map, readCaptureBytes, writeJson, writ
     const name = await entity('sales_history', sale, '_' + (i + 1));
     from(['saleshistory', saleIndex.get(sale), 'Sale_Date'], name, 'ownership_transfer_date');
     if ('purchase_price_amount' in sale) from(['saleshistory', saleIndex.get(sale), 'SalePrice'], name, 'purchase_price_amount');
-    // The Sales History group permits just one property-to-sale and one sale-to-file edge.
-    if (!i) {
-      await link('property_has_sales_history', 'property', name);
-      await link('sales_history_has_file', name, file);
-    }
+    await link('property_has_sales_history', 'property', name);
+    await link('sales_history_has_file', name, file);
   }
 }
 
