@@ -71,6 +71,14 @@ function amount(s) {
 const present = (value, ...names) => names.filter((n) => value[n] != null);
 export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
+  // Without a bill last year, such as for an exempt parcel, that page prints only the PIN.
+  const prior = cheerio.load(
+    captures.some((c) => c.name === 'prior') ? await readCapture('prior') : '',
+  );
+  const labels = prior('[id^=ContentPlaceHolder1_lbl]').toArray();
+  const noPrior =
+    labels.length > 1 &&
+    labels.every((e) => /_lblPIN$/.test(prior(e).attr('id')) || !clean(prior(e).text()));
   const requests = new Map();
   let seq = 0;
   async function link(type, from, to) {
@@ -78,6 +86,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   for (const c of captures) {
     if (requests.has(c.name)) throw Error('Duplicate source');
+    if (c.name === 'prior' && noPrior) continue;
     const key = 'source_http_request_' + requests.size;
     await writeJson(key, c.request);
     requests.set(c.name, key);
@@ -118,20 +127,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       id = field('AIN');
       pin = field('PIN');
     }
+    const empty = key === 'prior' && noPrior;
     const title = field('Payable').match(/^Property Taxes for (\d{4}) Payable (\d{4})$/);
     if (
-      !title ||
-      +title[2] !== +title[1] + 1 ||
+      (!empty && (!title || +title[2] !== +title[1] + 1 || field('AIN') !== id)) ||
       !/^\d{4}-\d{2}-\d-\d{2}-\d{3}$/.test(id) ||
       !/^03\d{7}$/.test(pin) ||
       req?.url !== 'https://taxsearch.arapahoegov.com/' + page ||
       req.method !== 'GET' ||
       req.multiValueQueryString?.PIN?.length !== 1 ||
       req.multiValueQueryString.PIN[0] !== pin ||
-      field('PIN') !== pin ||
-      field('AIN') !== id
+      field('PIN') !== pin
     )
       throw Error('Treasurer parcel or year mismatch');
+    if (empty) continue;
     if (key === 'bill') {
       const site = address(field('Address'), field('City'));
       await entity('normalized_address', 'normalized_address', site, key);
@@ -222,5 +231,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_file', 'property', file);
     await link('tax_has_file', name, file);
   }
-  if (years[0] !== years[1] + 1) throw Error('Nonconsecutive tax bills');
+  if (years.length === 2 && years[0] !== years[1] + 1) throw Error('Nonconsecutive tax bills');
 }

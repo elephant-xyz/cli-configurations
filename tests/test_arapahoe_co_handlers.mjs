@@ -99,6 +99,24 @@ test('Arapahoe Tax: a blank tax is unknown, and a small tax has no installments'
   assert.throws(() => bill({ tax: '' }), /installments disagree/)
 })
 
+test('Arapahoe Tax: without a bill last year only the bill of this year is published', () => {
+  const field = (k, v) => span('ContentPlaceHolder1_lbl' + k, v)
+  const page = (name, body) => ({ request: { method: 'GET', url: 'https://taxsearch.arapahoegov.com/' + name, multiValueQueryString: { PIN: [PIN] } }, body: '<html><body>' + body + '</body></html>' })
+  const bill = prior => runCli('CO/Arapahoe/transforms/tax_taxsearch', 'Tax', {
+    bill: page('ReReport.aspx', field('AIN', ID) + field('PIN', PIN) + field('Payable', 'Property Taxes for 2025 Payable 2026') + field('Address', '100 S SAMPLE ST') + field('City', 'SAMPLEVILLE') + field('OrigTaxAmt', '$0.00') + field('Milllevy', '0.1') + field('TaxableValue', '$0') + field('FirstAssmtTax', '$0.00') + field('SecondAssmtTax', '$0.00')),
+    ...(prior && { prior: page('PrevYear.aspx', prior) }),
+  })
+  const empty = ({ pin = PIN, ain = '', tax = '' } = {}) => field('Payable', '') + field('PIN', pin) + field('AIN', ain) + field('TaxRate', '') + field('OrigTaxAmt', tax)
+  const { files } = bill(empty())
+  assert.deepEqual(Object.keys(files).filter(name => /^(?:tax|file)_\d+$/.test(name)).sort(), ['file_2025', 'tax_2025'])
+  assert.deepEqual([files.tax_2025.yearly_tax_amount, files.tax_2025.property_taxable_value_amount, files.tax_2025.millage_rate], [0, 0, 100])
+  // Another bill, a half empty page and a page that is no bill page are refused.
+  for (const prior of [empty({ pin: '030000009' }), empty({ pin: '' }), empty({ ain: ID }), empty({ tax: '$90.00' }), field('PIN', PIN), 'Sorry, try again later',
+    field('PIN', PIN) + field('AIN', '1234-56-7-89-099') + field('Payable', 'Property Taxes for 2024 Payable 2025') + field('OrigTaxAmt', '$90.00') + field('TaxRate', '0.09')])
+    assert.throws(() => bill(prior), /Treasurer parcel or year mismatch/, prior)
+  assert.throws(() => bill(), /Expected current and prior tax detail/)
+})
+
 test('Aurora permits: the last letter or number after the street type is the unit', () => {
   const issued = Date.parse('2024-01-02T00:00:00Z')
   const permit = Address => {

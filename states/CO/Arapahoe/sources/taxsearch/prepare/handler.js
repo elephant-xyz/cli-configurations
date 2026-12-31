@@ -62,8 +62,14 @@ export async function fetch({ input, params = {}, tools }) {
       if (node.length > 1) throw Error('Duplicate ' + k);
       return clean(node.text());
     };
+    // Without a bill last year, such as for an exempt parcel, that page prints only the PIN.
+    const blank =
+      key === 'prior' &&
+      html('[id^=ContentPlaceHolder1_lbl]')
+        .toArray()
+        .every((e) => /_lblPIN$/.test(html(e).attr('id')) || !clean(html(e).text()));
     if (
-      field('AIN') !== id ||
+      (!blank && field('AIN') !== id) ||
       field('PIN') !== pin ||
       (key === 'bill' && !validSite(street(field('Address')), field('City')))
     )
