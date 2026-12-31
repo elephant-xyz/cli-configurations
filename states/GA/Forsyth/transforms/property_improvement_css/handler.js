@@ -11,6 +11,8 @@ const clean = (s) =>
     .trim()
     .replace(/\s+/g, ' ')
 const upper = (s) => clean(s).toUpperCase()
+// The permit key that supplied each field of a value built here, keyed by the returned object.
+const keysOf = new WeakMap()
 const title = (s) => s.toLowerCase().replace(/(^|[-' ])[a-z]/g, (v) => v.toUpperCase())
 // EnerGov detail uses UTC. Forsyth observes US Eastern time.
 function localDay(value) {
@@ -82,7 +84,7 @@ function address(r) {
   if (/\b(?:APT|STE|SUITE|UNIT)\b|#/.test(words.join(' '))) throw invalidSourceRecord;
   const [postal_code, plus] = clean(a.PostalCode).split('-')
   const unit = upper(a.UnitOrSuite)
-  return {
+  const site = {
     street_number: upper(a.AddressLine1),
     street_name: words.join(' '),
     street_suffix_type: suffix,
@@ -98,6 +100,19 @@ function address(r) {
     county_name: 'Forsyth',
     country_code: 'US',
   }
+  keysOf.set(site, {
+    street_number: 'AddressLine1',
+    street_name: 'AddressLine2',
+    street_suffix_type: clean(a.StreetType) ? 'StreetType' : 'AddressLine2',
+    street_pre_directional_text: upper(a.PreDirection) ? 'PreDirection' : 'AddressLine2',
+    street_post_directional_text: upper(a.PostDirection) ? 'PostDirection' : 'AddressLine2',
+    city_name: 'City',
+    state_code: 'State',
+    postal_code: 'PostalCode',
+    plus_four_postal_code: 'PostalCode',
+    unit_identifier: 'UnitOrSuite',
+  })
+  return site
 }
 function classification(r) {
   const type = upper(r.PermitType),
@@ -129,7 +144,22 @@ function classification(r) {
         : /^NEW /.test(work)
           ? 'New'
           : null
-  return { improvement_type, improvement_action }
+  const result = { improvement_type, improvement_action }
+  keysOf.set(result, {
+    improvement_type: /\b(PV PANELS|SOLAR PANELS|PHOTOVOLTAIC)\b/.test(desc)
+      ? 'Description'
+      : work === 'ADDITION'
+        ? 'WorkClassName'
+        : 'PermitType',
+    improvement_action: /\b(?:REPLACE|REPLACEMENT|CHANGE OUT)\b/.test(desc)
+      ? 'Description'
+      : /RENOVATION|ALTERATION/.test(work)
+        ? 'WorkClassName'
+        : /\bUPGRADE\b/.test(desc) || /\bADDITIONAL\b/.test(desc)
+          ? 'Description'
+          : 'WorkClassName',
+  })
+  return result
 }
 function hasInspection(row) {
   return Boolean(
@@ -140,12 +170,21 @@ function hasInspection(row) {
       row.ActualDate,
   )
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   async function emit(type, name, value, source = 'permit') {
     await writeJson(name, value)
     await link(type + '_has_source_http_request', name, 'source_http_request_' + source)
+  }
+  // Record which key of a capture's Result supplied each written field. Call it only for written fields.
+  const from = (capture, path, entity, ...names) => {
+    for (const field of names) map(capture, ['Result', ...path], { entity, field })
+  }
+  // Map each written field of value to the permit key that keysOf names for it.
+  const fromKeys = (value, entity, prefix = []) => {
+    for (const [field, key] of Object.entries(keysOf.get(value)))
+      if (value[field] != null) from('permit', [...prefix, key], entity, field)
   }
   const data = {}
   let id
@@ -216,26 +255,37 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       CANCELLED: 'Cancelled',
       'ON HOLD': 'OnHold',
     }[upper(r.PermitStatus)] || null
-  await emit(improvement, improvement, {
+  const classes = classification(r)
+  const work = {
     permit_number: r.PermitNumber,
     permit_issue_date: issued,
     ...(applied && applied <= issued ? { application_received_date: applied } : {}),
     ...(closed && closed >= issued ? { permit_close_date: closed } : {}),
-    ...classification(r),
+    ...classes,
     improvement_status: status,
     contractor_type: null,
     completion_date: null,
-  })
+  }
+  await emit(improvement, improvement, work)
+  from('permit', ['PermitNumber'], improvement, 'permit_number')
+  from('permit', ['IssueDate'], improvement, 'permit_issue_date')
+  if (work.application_received_date) from('permit', ['ApplyDate'], improvement, 'application_received_date')
+  if (work.permit_close_date) from('permit', ['FinalizeDate'], improvement, 'permit_close_date')
+  fromKeys(classes, improvement)
+  if (status) from('permit', ['PermitStatus'], improvement, 'improvement_status')
   await emit('normalized_address', 'normalized_address', site)
+  fromKeys(site, 'normalized_address', ['MainAddressInfo'])
   await link('property_improvement_has_address', improvement, 'normalized_address')
   if (pin) {
     await emit('parcel', 'parcel', { parcel_identifier: pin })
+    from('permit', ['MainParcelNumber'], 'parcel', 'parcel_identifier')
     await link('parcel_has_property_improvement', 'parcel', improvement)
     await emit('property', 'property', {
       parcel_identifier: pin,
       property_type: 'LandParcel',
       property_legal_description_text: null,
     })
+    from('permit', ['MainParcelNumber'], 'property', 'parcel_identifier')
     await link('property_has_property_improvement', 'property', improvement)
   }
   await emit('file', 'file', {
@@ -261,6 +311,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       item.inspection_status = row.InspectionStatus
     if (Object.keys(item).length === 1) throw Error('Unsupported inspection')
     await emit('inspection', name, item, 'inspections')
+    // The permit number is the row's own EntityNumber, checked equal above.
+    from('inspections', [i, 'EntityNumber'], name, 'permit_number')
+    for (const [field, key] of [['inspection_number', 'InspectionNumber'], ['requested_date', 'RequestedDate'],
+      ['scheduled_date', 'ScheduledStartDate'], ['completed_date', 'ActualDate'], ['inspection_status', 'InspectionStatus']])
+      if (item[field]) from('inspections', [i, key], name, field)
     await link('property_improvement_has_inspection', improvement, name)
   }
 }
@@ -286,6 +341,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

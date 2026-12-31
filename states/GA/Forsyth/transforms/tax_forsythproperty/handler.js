@@ -65,7 +65,7 @@ function address(line) {
 }
 
 async function context(ctx) {
-  const { input, readCapture, writeJson, writeRelationship } = ctx
+  const { input, map, readCapture, writeJson, writeRelationship } = ctx
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const requests = {}
   for (const { name, request } of input.captures.captures) {
@@ -78,6 +78,11 @@ async function context(ctx) {
     await writeJson(key, value)
     for (const src of sources) if (requests[src]) await link(type + '_has_source_http_request', key, requests[src])
   }
+  // Record which Summary cell supplied each written field. Call it only for written fields.
+  const from = ($, node, entity, ...names) => {
+    const selector = selectorOf($, node)
+    for (const field of names) map('summary', selector, { entity, field })
+  }
 
   const request = (name) => input.captures.captures.find((c) => c.name === name)?.request
   // A parcel found by a wide search has no search page. Its Summary names the parcel.
@@ -85,7 +90,7 @@ async function context(ctx) {
     ? decodeURIComponent(request('history').body.split('SearchCriteria.Criteria1=')[1])
     : /<th[^>]*>\s*PARCEL\s*<\/th>\s*<td[^>]*>\s*([^<]*?)\s*<\/td>/.exec(await readCapture('summary'))?.[1]
   if (!/^[A-Z0-9]{3,5} +[A-Z0-9]{3,6}$/.test(id)) throw invalidSourceRecord;
-  return { put, link, id, request }
+  return { put, link, id, request, from }
 }
 import { load } from 'cheerio'
 
@@ -93,12 +98,28 @@ function table($, selector) {
   const result = []
   $(selector).each((_, row) => {
     const cells = []
+    // Keep each row's cells, so a value can be attributed to the cell it came from.
+    cells.nodes = $(row).children('th,td').toArray()
     $(row)
       .children('th,td')
       .each((_, el) => cells.push(text($(el).text())))
     if (cells.length) result.push(cells)
   })
   return result
+}
+
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    const index = (el.parent?.children || []).filter((c) => c.type === 'tag').indexOf(el) + 1
+    steps.unshift(el.name + ':nth-child(' + index + ')')
+  }
+  return ['html', ...steps].join(' > ')
 }
 
 // The Summary's own year selector lists every bill with its ids. The opened bill must be its newest one,
@@ -143,7 +164,9 @@ function summaryRecords(html, summary, history, facts, c) {
 async function assessment(ctx, c) {
   const html = await ctx.readCapture('summary')
   const summary = load(html)
-  const facts = Object.fromEntries(table(summary, '#collapseParcelInfo tr'))
+  const factRows = table(summary, '#collapseParcelInfo tr')
+  const facts = Object.fromEntries(factRows)
+  const cells = Object.fromEntries(factRows.map((r) => [r[0], r.nodes[1]]))
   const history = table(summary, '#collapseTaxHistory tr').filter((r) => /^\d{4}$/.test(r[0]))
 
   const searched = !!c.request('history')
@@ -220,6 +243,9 @@ async function assessment(ctx, c) {
     searched,
     credit,
     history,
+    $: summary,
+    cells,
+    taxes: searched ? null : table(summary, '#collapseTaxInfo tbody tr')[0],
   }
 }
 async function mapPreparedRecord(ctx) {
@@ -227,10 +253,11 @@ async function mapPreparedRecord(ctx) {
   const bill = await assessment(ctx, c)
   const { put, link, id } = c
   const current = bill.records[0]
+  const situs = address(current.PhysAddress)
   await put(
     'normalized_address',
     'normalized_address',
-    address(current.PhysAddress),
+    situs,
     'history',
     ...bill.sources,
   )
@@ -240,12 +267,18 @@ async function mapPreparedRecord(ctx) {
     { parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: bill.legal },
     ...bill.sources,
   )
+  c.from(bill.$, bill.cells['PROPERTY ADDRESS'], 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'].filter((field) => situs[field] != null))
+  c.from(bill.$, bill.cells.PARCEL, 'property', 'parcel_identifier')
+  c.from(bill.$, bill.cells['LEGAL DESCRIPTION'], 'property', 'property_legal_description_text')
+  // Without a lot the location holds no value from the page, so it cites no source.
   await put(
     'location',
     'location',
     { township: null, range: null, section: null, block: null, lot: bill.lot },
-    'summary',
+    ...(bill.lot !== null ? ['summary'] : []),
   )
+  if (bill.lot !== null) c.from(bill.$, bill.cells['LEGAL DESCRIPTION'], 'location', 'lot')
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_location', 'property', 'location')
   await taxes(c, bill)
@@ -338,6 +371,7 @@ async function taxes(c, b) {
     'summary',
     'history',
   )
+  if (!b.searched) c.from(b.$, b.cells['ACCOUNT NUMBER'], 'tax_authority', 'authority_account_identifier')
   await c.link('property_has_tax_authority', 'property', 'tax_authority')
   for (const record of b.records) {
     const year = record.tyYEAR
@@ -367,6 +401,13 @@ async function taxes(c, b) {
       'summary',
       ...(record === current && b.hasBill ? ['taxbill'] : []),
     )
+    if (!b.searched) {
+      c.from(b.$, row.nodes[0], name, 'tax_year')
+      if (appraised !== null) c.from(b.$, row.nodes[4], name, 'property_market_value_amount')
+      if (assessed !== null) c.from(b.$, row.nodes[5], name, 'property_assessed_value_amount')
+      // The newest year's tax is the TAXES cell of its bill.
+      if (record === current) c.from(b.$, b.taxes.nodes[3], name, 'yearly_tax_amount')
+    }
     await c.link('property_has_tax', 'property', name)
     if (record === current) {
       await c.link('tax_has_authority', 'tax', 'tax_authority')
@@ -416,6 +457,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
