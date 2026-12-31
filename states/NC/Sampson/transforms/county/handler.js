@@ -240,6 +240,9 @@ export async function handler(ctx) {
         property.structure_form = 'ManufacturedHousingMultiWide';
     }
   }
+  // A mobile or double-wide home as the primary building makes the parcel a manufactured home.
+  if (['DOUBLE WIDE MOHO', 'MOBILE HOME'].includes(clean(a.parusedsc2).split('|')[0]))
+    property.property_type = 'ManufacturedHome';
   const location = {
     longitude: centroid.x,
     latitude: centroid.y,
@@ -302,6 +305,7 @@ export async function handler(ctx) {
     ctx.input.capture_documents.parcel,
   );
   trace('parno', 'property', 'parcel_identifier');
+  if (clean(a.parusedsc2)) trace('parusedsc2', 'property', 'property_type');
   if (property.property_structure_built_year)
     trace('structyear', 'property', 'property_structure_built_year');
   if (property.property_usage_type)
