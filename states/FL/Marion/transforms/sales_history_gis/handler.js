@@ -87,6 +87,12 @@ function situs(line, second = '', city = '', zip = '') {
     country_code: 'US',
   }
 }
+// Type a parcel by its Florida DOR use code: 02 mobile home, 04 condominium and 05 cooperative units, else land.
+// A Unit must carry its unit number, so a unit whose situs has none stays LandParcel.
+function typeOf(code, address) {
+  const type = { 2: 'ManufacturedHome', 4: 'Unit', 5: 'Unit' }[Number(code)] || 'LandParcel'
+  return type === 'Unit' && !address.unit_identifier ? 'LandParcel' : type
+}
 const url = 'https://gis.marionfl.org/public/rest/services/General/ParcelsAndSubdivisions/MapServer/0/query'
 const where = (id) => "PARCEL='" + id + "'"
 function one(data) {
@@ -141,13 +147,14 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   const built = home && g.YRBLT1 >= 1700 && g.YRBLT1 < 3000 ? g.YRBLT1 : undefined
   const zones = [...new Set([g.ZONE1, g.ZONE2, g.ZONE3].map(clean).filter(Boolean))]
   from('PARCEL', 'property', 'parcel_identifier')
+  if (clean(g.PC)) from('PC', 'property', 'property_type')
   if (built) from('YRBLT1', 'property', 'property_structure_built_year')
   if (home) for (const k of ['TYPE1', 'RESBLDS', 'BLDS']) from(k, 'property', 'property_usage_type')
   if (g.BLDS > 0) from('BLDS', 'property', 'build_status')
   for (const k of ['ZONE1', 'ZONE2', 'ZONE3']) if (clean(g[k])) from(k, 'property', 'zoning')
   await emit('property', {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: typeOf(clean(g.PC), address),
     property_legal_description_text: null,
     property_structure_built_year: built,
     property_usage_type: home ? 'Residential' : undefined,
