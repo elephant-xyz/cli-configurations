@@ -37,7 +37,8 @@ function situs(p) {
     .join(' ');
   if (street !== p.SITUS_ADDRESS_LINE1?.trim().replace(/\s+/g, ' '))
     throw Error('Inconsistent parcel address components');
-  const suffix = p.SITUS_STR_NAME_POST_TYPE;
+  // A few avenues are written AV instead of AVE.
+  const suffix = p.SITUS_STR_NAME_POST_TYPE === 'AV' ? 'AVE' : p.SITUS_STR_NAME_POST_TYPE;
   return {
     country_code: 'US',
     state_code: 'CO',

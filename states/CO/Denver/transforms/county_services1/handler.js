@@ -37,7 +37,8 @@ function situs(p) {
     .join(' ');
   if (street !== p.SITUS_ADDRESS_LINE1?.trim().replace(/\s+/g, ' '))
     throw Error('Inconsistent parcel address components');
-  const suffix = p.SITUS_STR_NAME_POST_TYPE;
+  // A few avenues are written AV instead of AVE.
+  const suffix = p.SITUS_STR_NAME_POST_TYPE === 'AV' ? 'AVE' : p.SITUS_STR_NAME_POST_TYPE;
   return {
     country_code: 'US',
     state_code: 'CO',
@@ -247,10 +248,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       type = 'company';
       data = { name, sunbiz_document_number: null };
     } else {
-      // A single comma is Denver's explicit last,first separator.
-      const person = name.match(
-        /^([A-Z]+(?:[ '-][A-Z]+)*),\s*([A-Z]+)(?: ([A-Z ]+?))?(?: (JR|SR|II|III|IV))?$/,
-      );
+      // A single comma is Denver's explicit last,first separator. The county can leave two spaces
+      // after the first name. A suffix is never the middle name: DOE,JANE JR.
+      const person = name
+        .replace(/\s+/g, ' ')
+        .match(
+          /^([A-Z]+(?:[ '-][A-Z]+)*),\s*([A-Z]+)(?: (?!(?:JR|SR|II|III|IV)$)([A-Z ]+?))?(?: (JR|SR|II|III|IV))?$/,
+        );
       if (!person || /\b(?:TRUST|ESTATE|TRUSTEE|ET AL|AND)\b/.test(name)) return;
       const title = (s) => s?.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()) || null;
       const suffix = person[4] || null;
