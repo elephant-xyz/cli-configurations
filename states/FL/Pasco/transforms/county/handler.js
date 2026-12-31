@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio';
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
@@ -18,6 +18,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_CAPTURE_SET');
   }
   const $ = cheerio.load(await readCapture('parcel'));
+  // Attribute the written fields of an entity to the page element that supplied them.
+  // entity may be [name, class] when the name does not reduce to its class.
+  function cite(capture, page, node, entity, value, ...fields) {
+    const path = typeof node === 'string' ? node : selectorOf(page, node);
+    const [name, type] = [entity].flat();
+    for (const field of fields) if (value[field] != null) map(capture, path, { entity: name, field, ...(type && { class: type }) });
+  }
   const selector = input.captures.request_identifier;
   const id = $('#lblParcelID').text().trim();
   if (!/^\d{2}-\d{2}-\d{2}-[A-Z\d]{4}-[A-Z\d]{5}-[A-Z\d]{4}$/.test(id) ||
@@ -28,11 +35,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const property = { parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: null };
   const legal = input.captures.captures.some(item => item.name === 'legal');
+  let legalPage;
   const legalLink = /^parcel-legal\.aspx\?parcel=([A-Z0-9]+)$/i.exec($('#lnkLegalDesc').attr('href') || '');
   if (Boolean(legalLink) !== legal) return reject('LEGAL_LINK_MISMATCH');
   if (legal) {
     if (!matchesRequest(input, 'legal', 'parcel-legal.aspx', legalLink[1])) return reject('INVALID_LEGAL_REQUEST');
-    const page = cheerio.load(await readCapture('legal'));
+    const page = legalPage = cheerio.load(await readCapture('legal'));
     if (page('#ContentPlaceHolder1_prettyParcel').text().trim() !== id) return reject('LEGAL_PARCEL_MISMATCH');
     property.property_legal_description_text = page('#ContentPlaceHolder1_legalDesc').text().trim() || null;
   } else {
@@ -46,9 +54,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (/^00[1-8]\d{2}-/.test(use)) property.property_usage_type = 'Residential';
   if (/^00200-/.test(use)) property.structure_form = 'MobileHome';
   const zones = new Set();
+  const zoneCells = [];
   $('#tblLandLines tbody tr').each((_, row) => {
-    const zone = $(row).children('td').eq(3).text().trim();
-    if (zone) zones.add(zone);
+    const cell = $(row).children('td').eq(3);
+    const zone = cell.text().trim();
+    if (zone) {
+      zones.add(zone);
+      zoneCells.push(cell[0]);
+    }
   });
   if (zones.size) property.zoning = [...zones].join(', ');
 
@@ -65,17 +78,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!normalized) return reject('INVALID_SITUS');
   const request = await source('parcel');
   await writeJson('property', property);
+  cite('parcel', $, '#lblParcelID', 'property', property, 'parcel_identifier');
+  // The legal description page has the full text when the card truncates it.
+  const [legalCapture, legalSource] = legal ? ['legal', '#ContentPlaceHolder1_legalDesc'] : ['parcel', '#lblLegalDescription'];
+  cite(legalCapture, null, legalSource, 'property', property, 'property_legal_description_text', 'subdivision');
+  cite('parcel', $, '#lblDORClass', 'property', property, 'property_usage_type', 'structure_form');
+  for (const cell of zoneCells) cite('parcel', $, cell, 'property', property, 'zoning');
+  cite('parcel', $, '#lblBuildingYearBuilt', 'property', property, 'property_structure_built_year', 'build_status');
   await writeJson('parcel', { parcel_identifier: id });
+  cite('parcel', $, '#lblParcelID', 'parcel', { parcel_identifier: id }, 'parcel_identifier');
   await link('property_has_parcel', 'property', 'parcel');
   await link('property_has_source_http_request', 'property', request);
 
   // Only a single physical address can establish the site.
   await writeJson('normalized_address', normalized);
+  cite('parcel', $, '#lblPhysicalAddress', 'normalized_address', normalized, ...situsFields);
   await link('property_has_address', 'property', 'normalized_address');
   await link('normalized_address_has_source_http_request', 'normalized_address', request);
 
   const [section, township, range] = id.split('-');
-  await writeJson('location', { section, township: township + 'S', range: range + 'E', block: plat.block ?? null, lot: plat.lot });
+  const location = { section, township: township + 'S', range: range + 'E', block: plat.block ?? null, lot: plat.lot };
+  await writeJson('location', location);
+  cite('parcel', $, '#lblParcelID', 'location', location, 'section', 'township', 'range');
+  cite(legalCapture, null, legalSource, 'location', location, 'block', 'lot');
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', request);
 
@@ -88,19 +113,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const features = $('#tblXFLines tbody tr').toArray().map(row => {
     const cells = $(row).children('td');
-    return { description: cells.eq(1).text().trim(), year: cells.eq(2).text().trim() };
+    return { description: cells.eq(1).text().trim(), year: cells.eq(2).text().trim(), cells: [cells[1], cells[2]] };
   });
   const acres = $('#lblAcres').text().trim().replace(/,/g, '');
   const area = /^\d+(?:\.\d+)?$/.test(acres) && Number(acres) > 0 ? Number(acres) : null;
   const driveway = features.some(f => f.description === 'CONCRETE DRIVEWAY');
   const wood = features.some(f => f.description === 'WOODEN FENCE');
   if (area || driveway || wood) {
-    await writeJson('lot', {
+    const lot = {
       lot_size_acre: area, lot_area_sqft: area ? Math.round(area * 43560) || null : null,
       lot_type: null, lot_length_feet: null, lot_width_feet: null, landscaping_features: null,
       view: null, fencing_type: wood ? 'Wood' : null, fence_height: null, fence_length: null,
       driveway_material: driveway ? 'Concrete' : null, driveway_condition: null, lot_condition_issues: null,
-    });
+    };
+    await writeJson('lot', lot);
+    cite('parcel', $, '#lblAcres', 'lot', lot, 'lot_size_acre', 'lot_area_sqft');
+    if (wood) cite('parcel', $, features.find(f => f.description === 'WOODEN FENCE').cells[0], 'lot', lot, 'fencing_type');
+    if (driveway) cite('parcel', $, features.find(f => f.description === 'CONCRETE DRIVEWAY').cells[0], 'lot', lot, 'driveway_material');
     await link('property_has_lot', 'property', 'lot');
     await link('lot_has_source_http_request', 'lot', request);
   }
@@ -121,7 +150,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (/^\d{4}$/.test(year) && amount('lblValueJust') !== undefined) {
     const homestead = amount('lblCountyValueHomestead');
     const other = amount('lblCountyOtherExemptions');
-    await add('tax', 'tax', {
+    const tax = {
       tax_year: Number(year), property_market_value_amount: amount('lblValueJust'),
       agricultural_valuation_amount: amount('lblValueAgLand'), property_land_amount: amount('lblValueLand') ?? null,
       property_building_amount: amount('lblValueBuilding') ?? null, property_assessed_value_amount: amount('lblCountyValueAssessed'),
@@ -129,25 +158,36 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       county_taxable_value_amount: amount('lblValueCountyTaxable'),
       school_taxable_value_amount: amount('lblValueSchoolTaxable'),
       monthly_tax_amount: null, period_start_date: null, period_end_date: null,
-    });
+    };
+    await add('tax', 'tax', tax);
+    for (const [label, ...fields] of [['#lbl_tax_year', 'tax_year'], ['#lblValueJust', 'property_market_value_amount'],
+      ['#lblValueAgLand', 'agricultural_valuation_amount'], ['#lblValueLand', 'property_land_amount'],
+      ['#lblValueBuilding', 'property_building_amount'], ['#lblCountyValueAssessed', 'property_assessed_value_amount'],
+      ['#lblCountyValueHomestead', 'property_exemption_amount'], ['#lblCountyOtherExemptions', 'property_exemption_amount'],
+      ['#lblValueCountyTaxable', 'county_taxable_value_amount'], ['#lblValueSchoolTaxable', 'school_taxable_value_amount']])
+      cite('parcel', $, label, 'tax', tax, ...fields);
     for (const basis of ['County', 'School']) {
       const jurisdiction = 'tax_jurisdiction_' + basis.toLowerCase();
       const taxable = amount('lblValue' + basis + 'Taxable');
       if (taxable === undefined) continue;
+      // The jurisdiction is a constant of the basis, not read from the card.
       await writeJson(jurisdiction, {
         jurisdiction_name: basis === 'County' ? 'Pasco County' : 'Pasco County School District',
         jurisdiction_type: basis === 'County' ? 'County' : 'School District',
       });
       await link('tax_has_tax_jurisdiction', 'tax', jurisdiction);
-      await link('tax_jurisdiction_has_source_http_request', jurisdiction, request);
       for (const kind of ['ValueHomestead', 'OtherExemptions']) {
         const value = amount('lbl' + basis + kind);
         if (!value) continue;
         const exemption = 'tax_exemption_' + basis.toLowerCase() + '_' + kind.toLowerCase();
-        await writeJson(exemption, {
+        const record = {
           tax_year: Number(year), exemption_type: kind === 'ValueHomestead' ? 'Homestead' : null,
           exemption_value: value, taxable_value_amount: taxable,
-        });
+        };
+        await writeJson(exemption, record);
+        cite('parcel', $, '#lbl_tax_year', [exemption, 'tax_exemption'], record, 'tax_year');
+        cite('parcel', $, '#lbl' + basis + kind, [exemption, 'tax_exemption'], record, 'exemption_value');
+        cite('parcel', $, '#lblValue' + basis + 'Taxable', [exemption, 'tax_exemption'], record, 'taxable_value_amount');
         await link('tax_jurisdiction_has_tax_exemption', jurisdiction, exemption);
         await link('tax_exemption_has_source_http_request', exemption, request);
       }
@@ -156,10 +196,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const counts = new Map();
   let sequence = 0;
-  async function space(type, size, exterior, finished, attributes = {}) {
+  // kind supplies the type, index and exterior/finished state, area the size, plus other fields to their cells.
+  async function space(type, size, exterior, finished, attributes = {}, { kind, area, more = [] } = {}) {
     const index = (counts.get(type) || 0) + 1;
     counts.set(type, index);
-    await add('layout', 'layout_' + (++sequence), {
+    const name = 'layout_' + (++sequence);
+    const value = {
       space_type: type, space_type_index: String(index), size_square_feet: size,
       is_exterior: exterior, is_finished: finished,
       flooring_material_type: null, has_windows: null, window_design_type: null,
@@ -172,7 +214,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       lighting_features: null, condition_issues: null, pool_condition: null,
       pool_surface_type: null, pool_water_quality: null,
       ...attributes,
-    });
+    };
+    await add('layout', name, value);
+    if (kind) cite('parcel', $, kind, name, value, 'space_type', 'space_type_index', 'is_exterior', 'is_finished', 'spa_type');
+    for (const cell of [area].flat()) if (cell) cite('parcel', $, cell, name, value, 'size_square_feet', 'livable_area_sq_ft');
+    for (const [cell, ...fields] of more) cite('parcel', $, cell, name, value, ...fields);
   }
 
   if (property.property_structure_built_year) {
@@ -198,7 +244,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       'FINISHED SCREENED PORCH': 'Screened Porch',
     };
     let living = 0;
+    const livingCells = [];
     const building = Number($('#lblCurrentCard').text().trim());
+    const card = ['#lblCurrentCard', 'building_number'];
     for (const row of $('#tblSubLines tbody tr').toArray()) {
       const cells = $(row).children('td');
       const type = units[cells.eq(1).text().trim()];
@@ -206,30 +254,46 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (!type || !Number.isInteger(sqft) || sqft <= 0) {
         continue;
       }
-      if (type === 'Living Area') living += sqft;
-      await space(type, sqft, type.endsWith('Porch'), true, { building_number: building || undefined });
+      if (type === 'Living Area') {
+        living += sqft;
+        livingCells.push(cells[2]);
+      }
+      await space(type, sqft, type.endsWith('Porch'), true, { building_number: building || undefined },
+        { kind: cells[1], area: cells[2], more: [card] });
     }
     if (living && stories === 1) {
       // Do not treat an incomplete set of sub-areas as a total building area.
       await space('Building', null, false, true, {
         building_number: building || undefined, built_year: property.property_structure_built_year,
         livable_area_sq_ft: living, total_area_sq_ft: null,
-      });
+      }, { area: livingCells, more: [card, ['#lblBuildingYearBuilt', 'built_year']] });
       structure.finished_base_area = living;
     }
-    if (Object.values(structure).some(value => value !== null)) await add('structure', 'structure', structure);
+    if (Object.values(structure).some(value => value !== null)) {
+      await add('structure', 'structure', structure);
+      for (const [key, ...fields] of [['Stories', 'number_of_stories'], ['ExteriorWall1', 'exterior_wall_material_primary'],
+        ['InteriorWall1', 'interior_wall_surface_material_primary'], ['RoofCover', 'roof_material_type'],
+        ['Flooring1', 'flooring_material_primary'], ['Flooring2', 'flooring_material_secondary']])
+        cite('parcel', $, '#lblBuilding' + key, 'structure', structure, ...fields);
+      for (const cell of livingCells) cite('parcel', $, cell, 'structure', structure, 'finished_base_area');
+    }
 
     const utility = emptyUtility();
     if (field('AC') === 'Central') utility.cooling_system_type = 'CentralAir';
     if (field('Fuel') === 'Electric') utility.heating_fuel_type = 'Electric';
-    if (Object.values(utility).some(value => value !== null)) await add('utility', 'utility', utility);
+    if (Object.values(utility).some(value => value !== null)) {
+      await add('utility', 'utility', utility);
+      cite('parcel', $, '#lblBuildingAC', 'utility', utility, 'cooling_system_type');
+      cite('parcel', $, '#lblBuildingFuel', 'utility', utility, 'heating_fuel_type');
+    }
   }
 
-  for (const { description, year } of features) {
+  for (const { description, year, cells } of features) {
     const attributes = /^[12]\d{3}$/.test(year) ? { built_year: Number(year) } : {};
+    const from = { kind: cells[0], more: [[cells[1], 'built_year']] };
     // Extra feature units have no area label and the year is not a full installation date.
-    if (/^OUTDOOR POOL \d+ FOOT DEPTH$/.test(description)) await space('Outdoor Pool', null, true, true, attributes);
-    if (description === 'OUTDOOR JACUZZI') await space('Jacuzzi', null, true, true, { ...attributes, spa_type: 'Jacuzzi' });
+    if (/^OUTDOOR POOL \d+ FOOT DEPTH$/.test(description)) await space('Outdoor Pool', null, true, true, attributes, from);
+    if (description === 'OUTDOOR JACUZZI') await space('Jacuzzi', null, true, true, { ...attributes, spa_type: 'Jacuzzi' }, from);
   }
 
   // The card identifies each deed but dates it only to a month. Keep the
@@ -249,7 +313,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const file = 'file_' + seen.size;
     const deedType = { 'Warranty Deed': 'Warranty Deed', 'Quit Claim Deed': 'Quitclaim Deed',
       'Special Warranty Deed': 'Special Warranty Deed' }[type];
-    await writeJson(deed, { book: parts[0], page: parts[1], instrument_number: instrument, deed_type: deedType });
+    const record = { book: parts[0], page: parts[1], instrument_number: instrument, deed_type: deedType };
+    await writeJson(deed, record);
+    // The book/page link carries the instrument number in its address.
+    cite('parcel', $, cells.first().find('a')[0], deed, record, 'book', 'page', 'instrument_number');
+    cite('parcel', $, cells[1], deed, record, 'deed_type');
     await link('deed_has_source_http_request', deed, request);
     await add('file', file, { name: 'Pasco ' + type + ' ' + instrument + ' (' + period + ')', original_url: url });
     await link('deed_has_file', deed, file);
@@ -258,11 +326,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const price = cells.last().text().trim().replace(/[$,]/g, '');
     if (/^\d+(?:\.\d+)?$/.test(price) && Number(price) > 0) {
       const sale = 'sales_history_' + seen.size;
-      await add('sales_history', sale, { ownership_transfer_date: null, purchase_price_amount: Number(price) });
+      const value = { ownership_transfer_date: null, purchase_price_amount: Number(price) };
+      await add('sales_history', sale, value);
+      cite('parcel', $, cells.last()[0], sale, value, 'purchase_price_amount');
       await link('sales_history_has_deed', sale, deed);
     }
   }
 }
+
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1) return ['#' + id, ...steps].join(' > ');
+    if (el.name === 'html') return ['html', ...steps].join(' > ');
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
+
+// Address fields read from the situs line, without the constants.
+const situsFields = ['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+  'street_post_directional_text', 'city_name', 'postal_code', 'plus_four_postal_code', 'unit_identifier'];
 
 function emptyStructure() {
   return {

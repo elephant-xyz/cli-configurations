@@ -1,4 +1,16 @@
 import { load } from 'cheerio';
+// The path from the nearest unique id down to the node, as map() reads it.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ');
+    if (el.name === 'html') break;
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
 function propertyCard($) {
   const heading = $('h1');
   const parts = heading
@@ -9,9 +21,10 @@ function propertyCard($) {
     );
   if (heading.length !== 1 || !parts) return { reason: 'INVALID_PROPERTY_HEADING' };
   const id = parts[3] + parts[2] + parts[1] + parts.slice(4).join('');
-  const physical = $('fieldset')
-    .filter((_, el) => $(el).children('legend').text().trim() === 'Physical Address')
-    .clone();
+  const box = $('fieldset').filter(
+    (_, el) => $(el).children('legend').text().trim() === 'Physical Address',
+  );
+  const physical = box.clone();
   if (physical.length !== 1) return { reason: 'NO_UNIQUE_PHYSICAL_ADDRESS' };
   physical.find('legend').remove();
   physical.find('br').replaceWith('\n');
@@ -31,9 +44,10 @@ function propertyCard($) {
     /\bUNIT\s+[A-Z0-9]/i.test($('#PropertyDescription').text())
   )
     return { reason: 'MISSING_CONDOMINIUM_UNIT' };
-  return { id, situs, street: lines[0].toUpperCase() };
+  return { id, situs, street: lines[0].toUpperCase(), box: box[0], heading: heading[0] };
 }
 // The newest roll values the buildings at exactly $0, no other year has a value and the card describes no building.
+// A small correction below zero in an older year, "($7)", is no building either.
 function isBareLand($) {
   const grid = $('table.BenefitsGrid').filter(
     (_, el) => $(el).find('th').first().text().trim() === 'Tax Year Values',
@@ -50,26 +64,78 @@ function isBareLand($) {
     .map((row) => $(row).find('td.ValueCell').text().trim());
   return (
     grid.length === 1 &&
-    column >= 0 &&
     grid.find('th.ValueColumnHeader').length === grid.find('td.DataCell').length &&
-    values.length === grid.find('tr.MetaRow').length &&
-    values[0] === '$0' &&
-    values.every((value) => !value || value === '$0') &&
+    (column < 0
+      ? isAllLandValue($, grid)
+      : values.length === grid.find('tr.MetaRow').length &&
+        values[0] === '$0' &&
+        values.every((value) => /^(?:\$0|\(\$\d+\))?$/.test(value))) &&
     !$('td.HeaderColumn').length &&
     !/condo|(?:mobile|manufactured)\s+home/i.test($('#PropertyUse').text())
+  );
+}
+// A new parcel has one year, without a building column. Its land is worth exactly the whole market value.
+function isAllLandValue($, grid) {
+  const names = grid
+    .find('th.ValueColumnHeader')
+    .toArray()
+    .map((th) => $(th).text().trim());
+  const market = grid.find('td.DataCell').eq(names.indexOf('Market Value')).find('td.ValueCell');
+  const land = $('#LandGrid tr.DataRow, #LandGrid tr.alt')
+    .toArray()
+    .map((row) => money($(row).children('td').eq(4).text()));
+  return (
+    names.join('|') === 'Market Value|Assessed Value' &&
+    grid.find('tr.MetaRow').length === 1 &&
+    market.length === 1 &&
+    $('#LandGrid tr.HeaderRow').first().children().eq(4).text().trim() === 'Land Value' &&
+    land.length > 0 &&
+    !land.includes(null) &&
+    land.reduce((a, b) => a + b, 0) === money(market.text())
   );
 }
 function address(line, city, zip = null, plus = null, $ = null) {
   const parts = line.trim().toUpperCase().split(/\s+/);
   const num = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null;
   const unit = parts.findIndex((s) => /^(?:#|APT$|UNIT$|STE$|SUITE$)/.test(s));
-  const unitId =
+  let unitId =
     unit < 0
       ? null
       : parts
           .splice(unit)
           .join(' ')
           .replace(/^(?:#|UNIT|APT|STE|SUITE)\s*/, '') || null;
+  // Unusual unit forms count only if the legal description names the same unit.
+  const units = [
+    ...($ ? $('#PropertyDescription').text() : '')
+      .toUpperCase()
+      .replace(/\s+/g, ' ')
+      .matchAll(/\bUNIT ([A-Z0-9][A-Z0-9./-]*(?: [NS](?= ?$))?)/g),
+  ].map((found) => found[1]);
+  const plainUnit = /^[A-Z0-9][A-Z0-9.-]*$/;
+  let legalUnit = false;
+  if (num && unitId && !plainUnit.test(unitId)) {
+    // "2020 N", "100/102", "C-9 A/K/A UNIT 104", "D/STE 205"
+    const named = unitId
+      .split(/ ?A\/K\/A ?|\/(?=STE )/)
+      .map((s) => s.replace(/^(?:#|UNIT|APT|STE|SUITE)\s*/, ''))
+      .filter((s) => units.includes(s));
+    legalUnit = named.length === 1;
+    if (legalUnit) unitId = named[0];
+  } else if (
+    num &&
+    unit < 0 &&
+    /^\d+$/.test(parts[parts.length - 1]) &&
+    units.includes(parts[parts.length - 1]) &&
+    /\b(?:condo|condominium)\b/i.test($('#PropertyUse').text())
+  ) {
+    // "100 Oak Rd Hngr 77", "100 Oak Rd 205"
+    const before = parts[parts.length - 2];
+    if (before === 'HNGR' || /^(?:AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|RD|ST|TER|TRL|WAY)$/.test(before)) {
+      unitId = parts.pop();
+      if (before === 'HNGR') parts.pop();
+    }
+  }
   const dir = /^(N|S|E|W|NE|NW|SE|SW)$/;
   const pre = dir.test(parts[0]) ? parts.shift() : null;
   const post = dir.test(parts[parts.length - 1]) ? parts.pop() : null;
@@ -97,7 +163,7 @@ function address(line, city, zip = null, plus = null, $ = null) {
     !city ||
     !/[A-Z]/.test(parts.join(' ')) ||
     /^(?:UNKNOWN|UNASSIGNED|TBD|NONE|N\/A|NO ADDRESS)$/.test(parts.join(' ')) ||
-    (unit >= 0 && !/^[A-Z0-9][A-Z0-9.-]*$/.test(unitId || ''))
+    (unit >= 0 && !legalUnit && !plainUnit.test(unitId || ''))
   )
     return { reason: 'INVALID_STREET_OR_UNIT' };
   return {
@@ -134,6 +200,7 @@ function taxRoll($) {
   )
     return { reason: 'AMBIGUOUS_TAX_TABLE' };
   const values = Object.create(null);
+  const cellsOf = Object.create(null);
   for (const [i, th] of grid.find('th.ValueColumnHeader').toArray().entries()) {
     const name = $(th).text().trim();
     const cells = grid
@@ -151,6 +218,7 @@ function taxRoll($) {
     )
       return { reason: 'MISALIGNED_TAX_VALUES' };
     values[name] = cells.map((cell) => money(cell.text()));
+    cellsOf[name] = cells.map((cell) => cell[0]);
   }
   const taxYears = grid.find('tr.MetaRow');
   if (!taxYears.length || !values['Market Value'] || !values['Assessed Value'])
@@ -193,9 +261,15 @@ function taxRoll($) {
     else if (/\bWmd\b/i.test(name)) category = 'Water District';
     else if (/Taxing District/i.test(name)) category = 'Special District';
     if (cells.length === 5) {
-      if (nonAdYear && nonAdYear === certified?.[1]) authorities.push({ name, category });
+      if (nonAdYear && nonAdYear === certified?.[1])
+        authorities.push({ name, category, cells: cells.toArray() });
     } else {
-      authorities.push({ name, category, taxable: money(cells.eq(3).text()) });
+      authorities.push({
+        name,
+        category,
+        taxable: money(cells.eq(3).text()),
+        cells: cells.toArray(),
+      });
     }
   }
   // A district-wide figure is safe only when the levy rows agree.
@@ -206,6 +280,7 @@ function taxRoll($) {
     return amounts.length && amounts.every((v) => v === amounts[0]) ? amounts[0] : null;
   }
   const rows = [];
+  const sources = [];
   const seenYears = new Set();
   for (let i = 0; i < taxYears.length; i++) {
     const row = taxYears.eq(i);
@@ -259,12 +334,50 @@ function taxRoll($) {
       if (ad != null && other != null && nonAdYear === year)
         tax.yearly_tax_amount = Math.round((ad + other) * 100) / 100;
     }
+    // The cells each value was read from, by field.
+    const from = [
+      [row.find('td.MetaDescription')[0], 'tax_year'],
+      [cellsOf['Market Value'][i], 'property_market_value_amount'],
+      [cellsOf['Assessed Value'][i], 'property_assessed_value_amount'],
+      [cellsOf.Land?.[i], 'property_land_amount'],
+      [cellsOf['Building(s)']?.[i], 'property_building_amount'],
+    ];
+    if (year === certified?.[1]) {
+      const levies = (field, categories) =>
+        authorities
+          .filter((a) => categories.includes(a.category) && 'taxable' in a)
+          .forEach((a) => from.push([a.cells[3], field]));
+      levies('school_taxable_value_amount', ['School District']);
+      levies('special_district_taxable_value_amount', [
+        'Fire District',
+        'Special District',
+        'Water District',
+        'Library District',
+      ]);
+      from.push(
+        [county[3], 'county_taxable_value_amount'],
+        [county[3], 'property_taxable_value_amount'],
+        [county[2], 'property_exemption_amount'],
+        [total.eq(4).find('span')[0], 'millage_rate'],
+        [total[5], 'yearly_tax_amount'],
+        [$('#NonAdGrid tr').last().children('td').eq(4).find('b')[0], 'yearly_tax_amount'],
+      );
+    }
+    sources.push(from);
     rows.push(tax);
   }
-  return { rows, authorities, certified, county };
+  return { rows, sources, authorities, certified, county };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+export async function handler({
+  input,
+  readCapture,
+  writeJson: write,
+  writeRelationship,
+  reject,
+  skip,
+  map,
+}) {
   const [capture] = input.captures.captures;
   const document = input.capture_documents?.['property-card'];
   const source = capture?.request;
@@ -276,7 +389,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_PROPERTY_CAPTURE');
   if (!document) throw Error('Need one embedded OCPA response');
   const $ = load(await readCapture('property-card'));
-  const { id, situs, reason } = propertyCard($);
+  // Queue each field with the element that printed it; map the written ones at the end.
+  const written = Object.create(null);
+  const writeJson = (name, value) => ((written[name] = value), write(name, value));
+  const pending = [];
+  const cite = (node, entity, ...fields) => {
+    if (node) for (const field of fields) pending.push([node, entity, field]);
+  };
+  const { id, situs, box, heading, reason } = propertyCard($);
   if (reason) return reject(reason);
   const url = 'https://prc.ocpafl.org/Searches/vabparcel.aspx/PDF/false/PID/' + id;
   if (
@@ -355,8 +475,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         .match(/^([\d,]+) Units$/i);
     if (units && Number(units[1].replace(/,/g, '')) > 0) {
       property.number_of_units = Number(units[1].replace(/,/g, ''));
+      cite(unitRows[0][2], 'property', 'number_of_units');
     }
   }
+  const useCell = $('#PropertyUse')[0];
+  const legalCell = $('#PropertyDescription')[0];
+  cite(heading, 'property', 'parcel_identifier');
+  cite(legalCell, 'property', 'property_legal_description_text', 'subdivision');
+  cite(useCell, 'property', 'property_type', 'property_usage_type');
+  const builtLabels = $('td.HeaderColumn')
+    .filter((_, el) => $(el).text().trim() === 'Actual Year Built')
+    .toArray();
+  if (property.property_type === 'Building') cite(builtLabels[0], 'property', 'property_type');
+  for (const el of builtLabels) {
+    cite($(el).next()[0], 'property', 'property_structure_built_year');
+    if (/^[1-2]\d{3}$/.test($(el).next().text().trim()))
+      cite($(el).next()[0], 'property', 'build_status');
+  }
+  for (const row of $('#LandGrid tr.DataRow, #LandGrid tr.alt').toArray())
+    cite($(row).children('td')[1], 'property', 'zoning');
+  cite(heading, 'location', 'range', 'township', 'section');
+  cite(legalCell, 'location', 'block', 'lot');
+  const read = (address) =>
+    Object.keys(address).filter((key) => !/^(?:state|country|county)_/.test(key));
+  cite(box, 'normalized_address', ...read(situs));
   const link = (type, from, to, index = '') =>
     writeRelationship({ type, name: type + index, from, to });
   await writeJson('property', property);
@@ -376,9 +518,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     original_url: url,
   });
   await link('property_has_file', 'property', 'file');
-  for (const tax of roll.rows) {
+  for (const [k, tax] of roll.rows.entries()) {
     const year = String(tax.tax_year);
     const name = 'tax_' + year;
+    for (const [node, field] of roll.sources[k]) cite(node, name, field);
     await writeJson(name, tax);
     await link('tax_has_source_http_request', name, 'source_http_request', '_' + year);
     await link('property_has_tax', 'property', name, '_' + year);
@@ -387,6 +530,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (year === certified?.[1]) {
       for (const [index, a] of authorities.entries()) {
         const key = 'tax_authority_' + index;
+        cite(a.cells[0], key, 'authority_name', 'authority_category');
         await writeJson(key, {
           authority_name: a.name,
           authority_category: a.category,
@@ -405,4 +549,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       }
     }
   }
+  for (const [node, entity, field] of pending)
+    if (written[entity]?.[field] != null)
+      map('property-card', selectorOf($, node), { entity, field });
 }

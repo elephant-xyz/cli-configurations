@@ -43,7 +43,7 @@ const notPerson =
 // A name that goes on after its legal form, "A LLC & B LLC", is a list of owners, not one company.
 const severalOwners = /\b(?:LLC|INC|CORP|CORPORATION|LP|LLP|LLLP|LTD|TRUST)\b\.?\s*(?:&|,\s*\S+ .*\b(?:LLC|INC|CORP|CORPORATION|LP|LLP|LLLP|LTD|TRUST)\b)/i
 
-async function parties(writeJson, link, cite, owner) {
+async function parties(writeJson, link, cite, owner, from) {
   if (severalOwners.test(owner)) return
   const isOrg = /\b(LLC|INC|CORP|LP|LLP|LLLP|LTD|TRUST|BANK|COMPANY|CHURCH|AUTHORITY)\b/i
   // A list that is cut off, or a person ("SMITH JOHN A") together with a company.
@@ -56,7 +56,10 @@ async function parties(writeJson, link, cite, owner) {
     const org = isOrg.test(raw)
     const type = org ? 'company' : 'person'
     const name = type + '_' + (i + 1)
-    if (org) await writeJson(name, { name: raw, sunbiz_document_number: null })
+    if (org) {
+      from('OWNER_NAME', name, 'name')
+      await writeJson(name, { name: raw, sunbiz_document_number: null })
+    }
     // The surname comes first. "SMITH JOHN & MARY ANN" does not say that MARY is a surname.
     else if (notPerson.test(owner) || surnames[i] !== surnames[0]) continue
     else {
@@ -68,6 +71,7 @@ async function parties(writeJson, link, cite, owner) {
       // A list of people, a surname of two words or initials only do not say which word is which.
       if (parts.length < 2 || parts.length > 4 || /,/.test(raw) || /^(?:[A-Z]|DE|DEL|LA|VAN|VON|ST)$/.test(parts[0])) continue
       const surname = parts.shift()
+      from('OWNER_NAME', name, 'first_name', 'last_name', ...(parts.length > 1 ? ['middle_name'] : []), ...(suffix ? ['suffix_name'] : []))
       await writeJson(name, {
         first_name: title(parts.shift()), middle_name: parts.map(title).join(' ') || null, last_name: title(surname),
         suffix_name: ({ JR: 'Jr.', SR: 'Sr.' })[suffix] || suffix, prefix_name: null, birth_date: null,
@@ -79,8 +83,16 @@ async function parties(writeJson, link, cite, owner) {
   }
 }
 
+// Record that attribute `key` of the parcel feature fed `entity.field` in the work ledger. Call it only for fields
+// that are written: a mapped field missing from its output fails the transform.
+const attribution = map => (key, entity, ...fields) => {
+  const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings'] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('county', selector, { entity, field })
+}
+
 async function mapPreparedRecord(helpers) {
   const { input, writeJson, readCapture } = helpers
+  const from = attribution(helpers.map)
   const [capture, extra] = input.captures.captures
   const gis = JSON.parse(await readCapture('county'))
   const feature = gis.features?.[0]
@@ -119,6 +131,18 @@ async function mapPreparedRecord(helpers) {
     if (Number.isFinite(a[field]) && a[field] !== 0) property[key] = new Date(a[field]).getUTCFullYear()
   }
   if (/^R[0-9]/.test(a.LAND_USE_CODE)) property.property_usage_type = 'Residential'
+  from('PARCEL_ID', 'property', 'parcel_identifier')
+  if (property.subdivision) from('SUBDIVISION_NAME', 'property', 'subdivision')
+  if (property.property_legal_description_text)
+    for (const key of ['LOT_NUM', 'PHASE', 'LANDLOT', 'DISTRICT', 'SUBDIVISION_NAME'])
+      if (clean(a[key])) from(key, 'property', 'property_legal_description_text')
+  if ('property_structure_built_year' in property) from('BldgActualYearBuilt', 'property', 'property_structure_built_year')
+  if ('property_effective_built_year' in property) from('BldgEYB', 'property', 'property_effective_built_year')
+  if (property.property_usage_type) from('LAND_USE_CODE', 'property', 'property_usage_type')
+  if (address.street_number) from('STREET_NUM', 'normalized_address', 'street_number')
+  from('STREET_NAME', 'normalized_address', 'street_name')
+  if (type) from('STREET_TYPE', 'normalized_address', address.street_suffix_type ? 'street_suffix_type' : 'street_name')
+  from('PARCEL_ID', 'parcel', 'parcel_identifier')
   const { link, cite } = await evidence(helpers, capture)
   await writeJson('normalized_address', address)
   await writeJson('property', property)
@@ -147,17 +171,22 @@ async function mapPreparedRecord(helpers) {
       location.longitude = Number((lon + x / (3 * weight)).toFixed(7))
       location.latitude = Number((lat + y / (3 * weight)).toFixed(7))
     }
+    from('rings', 'geometry', 'polygon')
+    if ('longitude' in location) from('rings', 'location', 'longitude', 'latitude')
     await writeJson('geometry', { polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })) })
     await link('parcel_has_geometry', 'parcel', 'geometry')
     await cite('geometry')
   }
+  if (location.lot) from('LOT_NUM', 'location', 'lot')
   await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
-  await cite('location')
+  // The group requires a location. Cite the page only when the location holds a value read from it.
+  if (location.lot || 'longitude' in location) await cite('location')
   // The layer stores Shape__Area in square feet (native EPSG:2240).
   // ACRES is truncated to whole acres, including zero for smaller lots.
   const acres = a.Shape__Area > 0 ? a.Shape__Area / 43560 : null
   if (Number.isFinite(acres) && acres > 0) {
+    from('Shape__Area', 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type')
     await writeJson('lot', {
       lot_size_acre: acres, lot_area_sqft: Math.round(acres * 43560),
       lot_type: acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
@@ -168,7 +197,7 @@ async function mapPreparedRecord(helpers) {
     await cite('lot')
   }
   const owner = clean(a.OWNER_NAME)
-  if (owner && !/^(?:UNKNOWN|NONE|N\/A|REDACTED|NOT AVAILABLE)$/i.test(owner)) await parties(writeJson, link, cite, owner)
+  if (owner && !/^(?:UNKNOWN|NONE|N\/A|REDACTED|NOT AVAILABLE)$/i.test(owner)) await parties(writeJson, link, cite, owner, from)
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")

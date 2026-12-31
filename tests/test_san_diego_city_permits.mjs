@@ -128,7 +128,11 @@ test('San Diego city: addresses', async () => {
   assert.deepEqual(await read('5106 Sample Oak Dr, Unit 3B 92109'), ['5106', null, 'SAMPLE OAK', 'Dr', null, '3B', null, '92109'])
   assert.deepEqual(await read('600 8TH AVENUE Unit Ste1'), ['600', null, '8TH', 'Ave', null, '1', null, null])
   assert.deepEqual(await read('5106 Sample Oak Dr, #H27, San Diego, CA 92109'), ['5106', null, 'SAMPLE OAK', 'Dr', null, 'H27', 'SAN DIEGO', '92109'])
-  for (const line of ['', '  ', '100 OAK ST Unit P9-P11', '100 Oak St, #45/47, San Diego, CA 92109', '77117717 OAK ST', '100 HOA OAK ST', '100 tp1 OAK ST', '5726 7 OAK ST', '100 OAK SUITE H', '100 OAK ST Unit 101-320', '100 OAK ST Unit D1-2', '100 OAK ST Unit A-H', '100 OAK ST Unit A - H', '100 OAK ST Unit Tem Pole', '100 OAK ST Unit 1to4', '100 OAK ST Unit BLG2 A-D', '100 OAK ST Unit SEESCOPE', '100 OAK 104 ST', '100 OAK TP ST',
+  // A dot after the street type, "SP" for a space, and a middle initial that is no direction.
+  assert.deepEqual(await read('100 Sample Oak Blvd., Unit 5B, La Jolla, CA 92037'), ['100', null, 'SAMPLE OAK', 'Blvd', null, '5B', 'LA JOLLA', '92037'])
+  for (const unit of ['SP#93', 'SP. #93', 'SP #93']) assert.equal((await read('100 SAMPLE OAK RD Unit ' + unit))[5], 'SP 93', unit)
+  assert.deepEqual(await read('100 CESAR E CHAVEZ E PY'), ['100', null, 'CESAR E CHAVEZ', 'Pkwy', 'E', null, null, null])
+  for (const line of ['100 SAMPLE E OAK E PY', '100 E ST.', '100 OAK ST Unit SP#9&10', '', '  ', '100 OAK ST Unit P9-P11', '100 Oak St, #45/47, San Diego, CA 92109', '77117717 OAK ST', '100 HOA OAK ST', '100 tp1 OAK ST', '5726 7 OAK ST', '100 OAK SUITE H', '100 OAK ST Unit 101-320', '100 OAK ST Unit D1-2', '100 OAK ST Unit A-H', '100 OAK ST Unit A - H', '100 OAK ST Unit Tem Pole', '100 OAK ST Unit 1to4', '100 OAK ST Unit BLG2 A-D', '100 OAK ST Unit SEESCOPE', '100 OAK 104 ST', '100 OAK TP ST',
     '100 OAK ST Unit No suite', '100 OAK ST Unit 1thru 8', '100 OAK ST Unit Flrs 1', '100 OAK ST Unit 9Units', '100 OAK ST Unit TP2', 'TEXAS 92116', ', San Diego, CA', '1381 PALM (SB) AV', '0 OAK ST', '100 E ST', '100 ST', '100 OAK ST Unit 7 & 8', '100 OAK ST Unit & 102',
     '100 OAK ST Unit 105/ 106', '100 OAK ST Unit #101,102', '100 OAK ST, SAN DIEGO 92101', '100 OAK ST/ELM ST', '100 OAK ST Unit #', '100 OAK ST Unit', '100 OAK ST Unit 1 thru 4', '100 OAK ST Unit 8-plex', '100 OAK N E ST', '100 OAK ST Unit 7 [Other]', '100 OAK ST, San Diego, NV 92101'])
     assert.equal(await read(line), 'INVALID_SITUS_ADDRESS', line)

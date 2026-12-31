@@ -145,7 +145,7 @@ function address(row) {
   }
   const dirs = { NORTH:'N', SOUTH:'S', EAST:'E', WEST:'W', NORTHEAST:'NE', NORTHWEST:'NW', SOUTHEAST:'SE', SOUTHWEST:'SW' }
   const dir = s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s) ? s : dirs[s]
-  let unit = null
+  let unit = null, post = null
   const marker = parts.findIndex(s => /^(?:APT|APARTMENT|UNIT|STE|SUITE|#|LOT|BLDG|NO)$/.test(s))
   if (marker >= 0) {
     const tail = parts.splice(marker)
@@ -156,15 +156,23 @@ function address(row) {
   } else if (parts.length > 2 && suffixOf(parts.at(-2)) && !dir(parts.at(-1)) &&
              /^(?:[A-Z]|[A-Z]?\d+[A-Z]?(?:-\w+)?)$/.test(parts.at(-1))) {
     unit = parts.pop()
+  } else if (parts.length > 2 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(parts.at(-2)) && /^\d+$/.test(parts.at(-1)) &&
+             /\bUNIT (\d+)\s*$/i.exec(row.Legals || '')?.[1] === parts.at(-1)) {
+    // "100 OAK RD E 205": the legal description ends with the same unit.
+    unit = parts.pop()
+    post = parts.pop()
   }
-  const post = parts.length > 2 && dir(parts.at(-1)) ? dir(parts.pop()) : null
+  if (!post && parts.length > 2 && dir(parts.at(-1))) post = dir(parts.pop())
   const suffix = parts.length > 1 ? suffixOf(parts.at(-1)) : null
   if (suffix) parts.pop()
   const pre = parts.length > 1 && dir(parts[0]) ? dir(parts.shift()) : null
   const name = parts.join(' ')
-  if ((numberless && (!suffix || unit || /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || !/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s)) ||
+  // Whole street names of the parcel itself: "AVENUE B", "PARKWAY WEST", and "SALT N SAND CT", where N means "and".
+  const whole = 'strap' in row && !numberless && /^(?:AVENUE [A-Z]|PARKWAY (?:NORTH|SOUTH|EAST|WEST))$/.test(name)
+  const joined = 'strap' in row && !numberless && suffix && /^[A-Z]{2,} N [A-Z]{2,}$/.test(name)
+  if ((numberless && (!suffix || unit || /^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || !/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || (!whole && !joined && parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s))) ||
       /^(?:NA|N A|NO ADDRESS|NOT ASSIGNED|VACANT|UNNAMED)$/.test(name) ||
-      (!suffix && parts.length > 1 && suffixOf(parts.at(-2)) && !/^(?:HWY|HIGHWAY|ROUTE|RTE|ROAD|RD)$/.test(parts.at(-2)))) {
+      (!whole && !suffix && parts.length > 1 && suffixOf(parts.at(-2)) && !/^(?:HWY|HIGHWAY|ROUTE|RTE|ROAD|RD)$/.test(parts.at(-2)))) {
     return null
   }
   return {
@@ -216,7 +224,40 @@ async function isGone(parcel, { captures }, readCapture) {
   return typeof next === 'string' && next.trim() > id
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+// Record that key `key` of row `index` in capture `name` fed each written field of `entity` in the work ledger. Call
+// it only for written fields: a mapped field missing from its output fails the transform.
+function attribution(map, name) {
+  return (key, entity, fields, index = 0, type) => {
+    for (const field of fields) map(name, ['value', index, key], type ? { entity, field, class: type } : { entity, field })
+  }
+}
+
+// Attribute the property, situs and location fields that every parcel group writes.
+function attributeParcel(attribute, row, situs, type) {
+  const use = /^(?:VacantLand|Timeshare|Condominium|Townhouse|SingleFamily|MobileHome|Duplex)$/.test(type) ? 'dorDesc' : 'numofbuildings'
+  attribute('strap', 'property', ['parcel_identifier'])
+  attribute(use, 'property', ['property_type'])
+  if (!situs.street_number) attribute('SitusStreet', 'property', ['property_type'])
+  if (type === 'VacantLand' && row.numofbuildings === 0) {
+    attribute('dorDesc', 'property', ['build_status'])
+    attribute('numofbuildings', 'property', ['build_status'])
+  }
+  if (row.Legals?.trim()) attribute('Legals', 'property', ['property_legal_description_text'])
+  if (row.subName?.trim()) attribute('subName', 'property', ['subdivision'])
+  if (row.ayb) attribute('ayb', 'property', ['property_structure_built_year'])
+  if (row.eyb) attribute('eyb', 'property', ['property_effective_built_year'])
+  if (Number.isInteger(row.livunits)) attribute('livunits', 'property', ['number_of_units'])
+  attribute('SitusStreet', 'normalized_address', ['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier'].filter(field => situs[field]))
+  attribute('situsCity', 'normalized_address', ['city_name'])
+  attribute('situsZip', 'normalized_address', ['postal_code', ...(situs.plus_four_postal_code ? ['plus_four_postal_code'] : [])])
+  if (row.lat) attribute('lat', 'location', ['latitude'])
+  if (row.lon) attribute('lon', 'location', ['longitude'])
+  if (/\bLOT\s+([A-Z0-9-]+)\s*$/i.exec(row.Legals || '')?.[1]) attribute('Legals', 'location', ['lot'])
+  attribute('strap', 'location', ['section', 'township', 'range'])
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const parcel = parseCapture(await readCapture('parcel'))
   if (await isGone(parcel, input.captures, readCapture)) return skip('PARCEL_NOT_FOUND')
   if (!parcel || parcel['@odata.nextLink'] || !Array.isArray(parcel.value) || parcel.value.length !== 1) {
@@ -267,15 +308,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!history.length) return skip('NO_SALES')
   // Party lines may repeat a sale. Conflicting transfers for one ID cannot be resolved by sorting.
   const transfers = new Map()
-  for (const record of history) {
+  for (const [at, record] of history.entries()) {
     const sale = mapRecord(record)
     if (!sale) return reject('INVALID_TRANSFER')
     const key = JSON.stringify([record.or_bk, record.or_pg, sale])
     if (transfers.has(record.sale_id) && transfers.get(record.sale_id).key !== key) {
       return reject('CONFLICTING_TRANSFER')
     }
-    transfers.set(record.sale_id, { key, sale, id: record.sale_id })
+    transfers.set(record.sale_id, { key, sale, id: record.sale_id, at: transfers.get(record.sale_id)?.at ?? at })
   }
+  const attribute = attribution(map, 'parcel')
+  attributeParcel(attribute, row, situs, type)
   await writeJson('source_http_request', request)
   await writeJson('property', {
     parcel_identifier: id,
@@ -327,8 +370,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The group allows one property and file link. All transfers retain their source.
   const ordered = [...transfers.values()].sort((a, b) =>
     b.sale.ownership_transfer_date.localeCompare(a.sale.ownership_transfer_date) || b.id - a.id)
-  for (const [i, { sale }] of ordered.entries()) {
+  const attributeSale = attribution(map, 'sales')
+  for (const [i, { sale, at }] of ordered.entries()) {
     const name = i ? 'sales_history_' + (i + 1) : 'sales_history'
+    attributeSale('dos', name, ['ownership_transfer_date'], at)
+    if (sale.purchase_price_amount != null) attributeSale('price', name, ['purchase_price_amount'], at)
     await writeJson(name, sale)
     await writeRelationship({
       type: 'sales_history_has_source_http_request', name: 'rel_source_' + name,

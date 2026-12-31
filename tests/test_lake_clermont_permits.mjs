@@ -109,7 +109,7 @@ async function run(values, search) {
       capture_documents: { permit: 'one', parcel: 'two' },
     },
     readCapture: async name => JSON.stringify(captures.find(c => c.name === name).json),
-    writeJson: async (name, data) => { files[name] = data }, writeRelationship: async () => {}, reject: reason => ({ reason }),
+    writeJson: async (name, data) => { files[name] = data }, writeRelationship: async () => {}, map: () => {}, reject: reason => ({ reason }),
   })
   return { files, reason: result?.reason, captures }
 }

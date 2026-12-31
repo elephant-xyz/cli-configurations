@@ -154,10 +154,11 @@ function address(number, street) {
 
 function transfers(p) {
   const rows = []
-  for (const [time, b, k, amount] of [
-    [p.pxfer_date, p.deed_book, p.deed_page, p.considerat],
-    [p.pxfer_da_1, p.deed_boo_1, p.deed_pag_1, p.consider_1],
+  for (const keys of [
+    ['pxfer_date', 'deed_book', 'deed_page', 'considerat'],
+    ['pxfer_da_1', 'deed_boo_1', 'deed_pag_1', 'consider_1'],
   ]) {
+    const [time, b, k, amount] = keys.map((key) => p[key])
     const book = clean(b),
       page = clean(k)
     if (time == null && !book && !page && !amount) continue
@@ -182,12 +183,23 @@ function transfers(p) {
     const sale = { ownership_transfer_date: date }
     // A zero consideration on a deed does not establish a sale price.
     if (amount > 0) sale.purchase_price_amount = amount
-    rows.push({ date, book, page, amount, sale })
+    rows.push({ date, book, page, amount, sale, keys })
   }
   return rows.sort((a, b) => b.date.localeCompare(a.date))
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that parcel attribute `key` fed `entity.field` in the work ledger. Call it only for written fields: a mapped
+// field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings'] : ['features', 0, 'attributes', key]
+  const kind = entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}
+  for (const field of fields) map('parcel', selector, { entity, field, ...kind })
+}
+const streetFields = ['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+  'street_post_directional_text', 'unit_identifier']
+
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
+  const from = attribution(map)
   const [c] = input.captures.captures
   const q = c?.request.multiValueQueryString
   const id = /^lrsn=(\d+)$/.exec(q?.where?.[0])?.[1]
@@ -216,6 +228,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     property_legal_description_text: null,
   }
   if (p.imp_val > 0) property.build_status = 'Improved'
+  from('lrsn', 'property', 'parcel_identifier')
+  if (property.build_status) from('imp_val', 'property', 'build_status')
+  from('SITUS', 'normalized_address', ...streetFields.filter((field) => site[field]))
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   async function emit(type, value, key = type) {
     await writeJson(key, value)
@@ -236,12 +251,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   })
   await link('property_has_file', 'property', 'file')
   const rows = transfers(p)
-  await emit('location', { township: null, range: null, section: null, block: null, lot: null })
+  // The group requires a location, but it holds no value read from the parcel layer: do not cite it.
+  await writeJson('location', { township: null, range: null, section: null, block: null, lot: null })
   await link('property_has_location', 'property', 'location')
 
   if (!rows.length) throw invalidSourceRecord;
   for (const [i, row] of rows.entries()) {
     const key = 'sales_history_' + i
+    from(row.keys[0], key, 'ownership_transfer_date')
+    if (row.sale.purchase_price_amount) from(row.keys[3], key, 'purchase_price_amount')
     await emit('sales_history', row.sale, key)
     // The Sales History schema has one primary relationship. Older entries retain the request.
     if (!i) {
@@ -271,6 +289,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

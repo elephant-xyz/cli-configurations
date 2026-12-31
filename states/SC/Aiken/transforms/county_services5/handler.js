@@ -185,9 +185,22 @@ function sameRequest(cap, name, q) {
 async function mapPreparedRecord({
   input,
   readCapture,
-  writeJson,
   writeRelationship,
+  writeJson: write,
+  map,
 }) {
+  // Record which source value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {}
+  const writeJson = (key, value) => {
+    written[key] = value
+    return write(key, value)
+  }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map('parcel', ['features', 0, ...path], { entity, field })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
   const caps = input.captures.captures
   const id = /^PARCEL_ASR='([^']+)'/.exec(
     caps[0]?.request?.multiValueQueryString?.where?.[0],
@@ -342,6 +355,26 @@ async function mapPreparedRecord({
     })
     await link('parcel_has_geometry', 'parcel', 'geometry')
   }
+  attr('PARCEL_ASR', 'property', 'parcel_identifier')
+  attr('LegalDescription', 'property', 'property_legal_description_text')
+  attr('ZoningID', 'property', 'zoning')
+  attr('PropertyClassType', 'property', 'property_usage_type')
+  attr('LocationAddress', 'normalized_address', 'street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier')
+  attr('LocationCity', 'normalized_address', 'city_name')
+  attr('LocationZip', 'normalized_address', 'postal_code', 'plus_four_postal_code')
+  trace(['centroid', 'y'], 'location', 'latitude')
+  trace(['centroid', 'x'], 'location', 'longitude')
+  attr('LegalDescription', 'location', 'block', 'lot')
+  attr('SaleDate', 'sales_history', 'ownership_transfer_date')
+  attr('SalePrice', 'sales_history', 'purchase_price_amount')
+  attr('SaleBookPage', 'deed', 'book', 'page')
+  // A company name maps to every party field that carried it.
+  for (const [name, { key }] of companies)
+    for (const field of day ? ['OwnerName', 'SaleBuyer', 'SaleSeller'] : ['OwnerName'])
+      if (clean(p[field]) === name) attr(field, key, 'name')
+  attr('PARCEL_ASR', 'parcel', 'parcel_identifier')
+  trace(['geometry', 'rings', 0], 'geometry', 'polygon')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -364,6 +397,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

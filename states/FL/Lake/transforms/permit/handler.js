@@ -36,7 +36,7 @@ function site(row) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures
   const id = input.captures.request_identifier
   const request = captures[0]?.request
@@ -57,15 +57,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!address) return reject('UNSUPPORTED_RESIDENTIAL_PERMIT')
 
   const date = ms => new Date(ms).toISOString().slice(0, 10)
+  // Attribute each written field to the permit attributes that supplied it.
+  const cite = (entity, value, keys) => {
+    for (const [field, from] of Object.entries(keys))
+      if (value[field] != null) for (const k of [].concat(from)) map('permit', ['features', 0, 'attributes', k], { entity, field })
+  }
   await writeJson('address', address)
   await writeJson('parcel', { parcel_identifier: row.ParcelNumber })
-  await writeJson('property_improvement', {
+  cite('parcel', { parcel_identifier: row.ParcelNumber }, { parcel_identifier: 'ParcelNumber' })
+  const improvement = {
     permit_number: row.BpmtNumber,
     permit_issue_date: date(row.BpmttIssDate),
     completion_date: row.BpmtCmpDate === null ? null : date(row.BpmtCmpDate),
     improvement_status: row.BpmtCmpDate === null ? 'Permitted' : 'Completed',
     improvement_type: 'ResidentialConstruction',
     improvement_action: null, contractor_type: null, application_received_date: null,
+  }
+  await writeJson('property_improvement', improvement)
+  cite('property_improvement', improvement, {
+    permit_number: 'BpmtNumber', permit_issue_date: 'BpmttIssDate', completion_date: 'BpmtCmpDate',
+    improvement_status: row.BpmtCmpDate === null ? 'BpmttIssDate' : 'BpmtCmpDate', improvement_type: ['Bld_Permit_Type', 'BRDescription'],
   })
   await writeJson('source_http_request', request)
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })

@@ -5,23 +5,29 @@ const months = [
 const suffixes = {
   AVE: 'Ave', BLVD: 'Blvd', CIR: 'Cir', CT: 'Ct', DR: 'Dr', HWY: 'Hwy', LN: 'Ln',
   LOOP: 'Loop', PASS: 'Pass', PKWY: 'Pkwy', PL: 'Pl', RD: 'Rd', ST: 'St', TRAIL: 'Trl',
-  TRL: 'Trl', WAY: 'Way',
+  TRL: 'Trl', TRCE: 'Trce', WAY: 'Way',
 }
 
 function situs(r) {
-  if (!/^[1-9]\d*[A-Z]?$/.test(r.L) || !r.N || !r.Q || r.R !== 'AZ' || !/^8[56]\d{3}$/.test(r.S))
+  if (!/^[1-9]\d*[A-Z]?$/.test(r.L) || !r.N || !r.Q || !/^(?:AZ|ARIZONA)$/i.test(r.R) || !/^8[56]\d{3}$/.test(r.S))
     return null
   let name = r.N.toUpperCase().replace(/\s+/g, ' ')
-  const unit = r.P || null
-  const secondary = / (?:SPC|SPACE|SUITE|UNITS?) (\S+)$/.exec(name)
+  let unit = r.P || null
+  let types = 'AVE|RD|WAY|LN'
+  const secondary = / (?:(?:SPC|SPACE|SUITE|UNITS?) |#)(\S+)$/.exec(name)
   if (secondary) {
-    if (secondary[1] !== unit) return null
+    if (secondary[1] !== unit) {
+      // The unit column may repeat the unit of the street text with zeros in front: "SAMPLE HWY UNIT 23" and "0023".
+      if (!/^[1-9]\d*$/.test(secondary[1]) || unit?.replace(/^0+/, '') !== secondary[1] || r.O) return null
+      unit = secondary[1]
+      types = Object.keys(suffixes).join('|')
+    }
     name = name.slice(0, secondary.index)
   }
   if (/\b(?:CARPORT|CANOPY|APT|BLDG|UNIT|SPC|SPACE|SUITE|UNKNOWN|TBD|[NS][EW]?|[EW])\b|#/.test(name))
     return null
   let code = r.O
-  const embedded = / (AVE|RD|WAY|LN)$/.exec(name)
+  const embedded = RegExp(` (${types})$`).exec(name)
   if (!code && embedded) {
     code = embedded[1]
     name = name.slice(0, embedded.index)

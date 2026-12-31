@@ -115,3 +115,33 @@ test('Riverside housing table: addresses', async () => {
   for (const line of [null, 'N/A', 'No associated address', 'VITA DR', '0 VITA DR', '999999 SEE DESCRIPTION', '174 VITA DR 2', '174 VITA DR B', '174 VITA CT MURRIETA', '174 VITA DR UNIT 1-4', '174 VITA DR BLDG 3', '174 AVE'])
     assert.equal(await read(line), 'INVALID_SITUS_ADDRESS', line)
 })
+
+test('Riverside housing table: rows of the unincorporated county and lots with a building', async () => {
+  const read = async (STREET_ADDRESS, fields = { JURIS_NAME: 'RIVERSIDE COUNTY' }) => {
+    const { JURIS_NAME = 'PALM DESERT' } = fields
+    const { files, reason } = await runHandler(`CA/${county}/transforms/housing_permits`, { 'permit-1': { request, body: [row({ STREET_ADDRESS, ...fields })] } }, { captures: { request_identifier: JURIS_NAME + ' BLD22-0001' } })
+    const a = files?.normalized_address
+    return a ? [a.street_number, a.street_name, a.street_suffix_type, a.street_post_directional_text, a.city_name, a.postal_code] : reason
+  }
+  assert.deepEqual(await read('174 VITA CT MURRIETA'), ['174', 'VITA', 'Ct', null, 'MURRIETA', null])
+  assert.deepEqual(await read('174 VITA CT PALM DESERT'), ['174', 'VITA', 'Ct', null, 'PALM DESERT', null])
+  assert.deepEqual(await read('174 VITA CT 92585'), ['174', 'VITA', 'Ct', null, null, '92585'])
+  assert.deepEqual(await read('174 VITA TRL WEST'), ['174', 'VITA', 'Trl', 'W', null, null])
+  assert.deepEqual(await read('174 VITA DR PM 12345:67 Unit: Bldg 15 lot 67\nMENIFEE, CA 92585', {}), ['174', 'VITA', 'Dr', null, 'MENIFEE', '92585'])
+  for (const line of ['174 VITA CT SAMPLETOWN', '174 VITA CT 2', 'VITA CT MURRIETA', '174 VITA CT MURRIETA 12', '174 VITA DR Unit: Bldg 15'])
+    assert.equal(await read(line), 'INVALID_SITUS_ADDRESS', line)
+  assert.equal(await read('174 VITA CT MURRIETA', {}), 'INVALID_SITUS_ADDRESS')
+})
+
+test('Riverside housing table: parcel numbers with misplaced hyphens or zeros', async () => {
+  const apn = async (...values) => {
+    const { files, reason } = await run(...values.map((APN) => row({ APN })))
+    return reason ?? files.parcel.parcel_identifier
+  }
+  for (const value of ['341-411010-', '341411-010', '341-411--010']) assert.equal(await apn(value), '341411010', value)
+  assert.equal(await apn('000-000-002', '341-411-010'), '341411010')
+  // A number that is written well is used, as before.
+  assert.equal(await apn('341-411010-', '341-411-011'), '341411011')
+  assert.equal(await apn('341-411010-', '341-411--011'), 'CONFLICTING_PERMIT_RECORDS')
+  for (const value of ['341-411-01', '341-411-010-8', '3414110108', '000-000002', 'T341-411-010', '34-1411-010']) assert.equal(await apn(value), 'INVALID_PARCEL_IDENTIFIER', value)
+})

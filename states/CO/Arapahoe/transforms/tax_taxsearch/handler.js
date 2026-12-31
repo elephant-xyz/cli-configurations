@@ -67,7 +67,9 @@ function amount(s) {
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(v)) throw Error('Unexpected number ' + s);
   return Number(v.replace(/,/g, ''));
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Address fields read from the page, without the constants.
+const present = (value, ...names) => names.filter((n) => value[n] != null);
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const requests = new Map();
   let seq = 0;
@@ -88,6 +90,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
   }
   const request = (key) => captures.find((c) => c.name === key)?.request;
+  // Attribute entity fields to the bill label that supplied them.
+  const cite = (key, label, entity, ...fields) => {
+    for (const field of fields)
+      map(key, '#ContentPlaceHolder1_lbl' + label, {
+        entity,
+        field,
+        class: entity.replace(/_\d+$/, ''),
+      });
+  };
 
   if (captures.length !== 2) throw Error('Expected current and prior tax detail');
   const years = [];
@@ -124,6 +135,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (key === 'bill') {
       const site = address(field('Address'), field('City'));
       await entity('normalized_address', 'normalized_address', site, key);
+      cite(
+        key,
+        'Address',
+        'normalized_address',
+        ...present(
+          site,
+          'street_number',
+          'street_pre_directional_text',
+          'street_name',
+          'street_suffix_type',
+          'street_post_directional_text',
+          'unit_identifier',
+        ),
+      );
+      cite(key, 'City', 'normalized_address', 'city_name');
       await entity(
         'property',
         'property',
@@ -134,14 +160,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         },
         key,
       );
+      cite(key, 'AIN', 'property', 'parcel_identifier');
       await link('property_has_address', 'property', 'normalized_address');
-      // Tax requires a location link. Neither bill publishes plat or survey details.
-      await entity(
-        'location',
-        'location',
-        { block: null, section: null, township: null, range: null },
-        key,
-      );
+      // Tax requires a location link. Neither bill publishes plat or survey details,
+      // so the all-null location cites no source; keep later relationship names stable.
+      await entity('location', 'location', {
+        block: null,
+        section: null,
+        township: null,
+        range: null,
+      });
+      seq++;
       await link('property_has_location', 'property', 'location');
     } else if (field('Address') || field('City')) throw Error('Unexpected prior bill situs');
     // Use assessed tax before separate fees, payments, interest or assessments.
@@ -176,6 +205,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     years.push(tax.tax_year);
     const name = 'tax_' + tax.tax_year;
     await entity('tax', name, tax, key);
+    cite(key, 'Payable', name, 'tax_year');
+    if (tax.yearly_tax_amount != null) cite(key, 'OrigTaxAmt', name, 'yearly_tax_amount');
+    cite(key, key === 'bill' ? 'Milllevy' : 'TaxRate', name, 'millage_rate');
+    if (key === 'bill') cite(key, 'TaxableValue', name, 'property_taxable_value_amount');
+    if (tax.school_taxable_value_amount != null)
+      cite(key, 'TaxableSchoolValue', name, 'school_taxable_value_amount');
     await link('property_has_tax', 'property', name);
     const file = 'file_' + tax.tax_year;
     await entity(

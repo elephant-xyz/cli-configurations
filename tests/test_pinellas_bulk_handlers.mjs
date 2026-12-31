@@ -60,6 +60,7 @@ async function run(handler, record) {
     readCapture: async name => JSON.stringify(record.captures.find(c => c.name === name).json),
     writeJson: async (name, value) => { files[name] = value },
     writeRelationship: async r => { links.push([r.type, r.from, r.to].join(' ')) },
+    map: () => {},
     reject: outcome('reject'), skip: outcome('skip')
   })
   return { files, links, outcome: files.outcome }
@@ -152,6 +153,8 @@ test('roll_taxes and roll_sales publish a condominium villa without a unit and n
       { STR_NAME: 'SAMPLE HIGHWAY 7', STR_SFX: '' }, { STR_NAME: 'SAMPLE REAR', STR_SFX: '' }, { STR_NAME: 'SAMPLE DR WEST', STR_SFX: '' }])
       assert.equal(await go(fields), 'reject MISSING_CONDO_UNIT', JSON.stringify(fields))
     assert.equal(await go({ STR_NAME: 'S SAMPLE' }), 'reject INVALID_PROPERTY_SITUS')
+    assert.deepEqual(await go({ STR_ZIP: '33755-1234', SITE_CITYZIP: villa.STR_CITY + ', FL 33755-1234', STR_UNIT: 'STE. #7' }), ['SAMPLE OAK', '7', 'Unit', 'Condominium'])
+    assert.equal(await go({ STR_ZIP: '33755--123', SITE_CITYZIP: villa.STR_CITY + ', FL 33755--123' }), 'reject INVALID_PROPERTY_SITUS')
   }
 })
 

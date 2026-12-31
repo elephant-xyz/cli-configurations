@@ -118,6 +118,7 @@ async function mapPreparedRecord({
   readCapture,
   writeJson,
   writeRelationship,
+  map,
 }) {
   const caps = input.captures.captures,
     c = caps[0],
@@ -148,11 +149,17 @@ async function mapPreparedRecord({
   const source = 'source_http_request';
   await writeJson(source, request);
   await link('source_http_request_has_source_document', source, doc);
-  async function entity(name, value, relation, from = 'property') {
+  async function entity(name, value, relation, from = 'property', cite = true) {
     await writeJson(name, value);
-    await link(name + '_has_source_http_request', name, source);
+    if (cite) await link(name + '_has_source_http_request', name, source);
     if (relation) await link(relation, from, name);
   }
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (key, value, entity, ...fields) => {
+    const selector = ['features', 0, ...(key === 0 ? ['geometry', 'rings', 0] : ['attributes', key])];
+    for (const field of fields)
+      if (value[field] != null) map('parcel', selector, { entity, field });
+  };
   const legal = clean(row.LEGAL_DESC);
   const zoning = clean(row.zoningcode),
     zone = clean(row.ZCODE);
@@ -163,14 +170,25 @@ async function mapPreparedRecord({
     A: 'Agricultural',
     I: 'Industrial',
   }[clean(row.DIGCLASS)];
-  await entity('property', {
+  const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: legal || null,
     property_usage_type: usage,
     subdivision: clean(row.SUBd_name) || undefined,
     zoning: zoning || zone || undefined,
-  });
+  };
+  trace('PARCEL_NO', property, 'property', 'parcel_identifier');
+  trace('LEGAL_DESC', property, 'property', 'property_legal_description_text');
+  trace('DIGCLASS', property, 'property', 'property_usage_type');
+  trace('SUBd_name', property, 'property', 'subdivision');
+  trace(zoning ? 'zoningcode' : 'ZCODE', property, 'property', 'zoning');
+  await entity('property', property);
+  trace('HOUSE_NO', site, 'normalized_address', 'street_number');
+  trace('STREET_NAM', site, 'normalized_address', 'street_name', 'route_number');
+  trace('stdirect', site, 'normalized_address', 'street_pre_directional_text');
+  trace('sttype', site, 'normalized_address', 'street_suffix_type');
+  trace('unit', site, 'normalized_address', 'unit_identifier');
   await entity('normalized_address', site, 'property_has_address');
   const original_url =
     url +
@@ -194,20 +212,28 @@ async function mapPreparedRecord({
     },
     'property_has_file',
   );
+  const from = {};
   function part(field, pattern) {
     const value = upper(row[field]),
       printed = pattern.exec(upper(legal))?.[1];
     if (value && printed && value !== printed)
       throw Error('Conflicting ' + field);
+    from[field] = value ? field : 'LEGAL_DESC';
     return value || printed || null;
   }
   const lot = part('SUBD_lot', /\b(?:LOT|LT) ([A-Z0-9-]+)(?: BLK | BLOCK |$)/);
   const block = part('subd_blk', /\b(?:BLK|BLOCK) ([A-Z0-9-]+)$/);
+  trace(from.SUBD_lot, { lot }, 'location', 'lot');
+  trace(from.subd_blk, { block }, 'location', 'block');
+  // A location with neither lot nor block holds no source value: do not cite it.
   await entity(
     'location',
     { lot, block, township: null, range: null, section: null },
     'property_has_location',
+    'property',
+    lot != null || block != null,
   );
+  trace('SalesDate', { ownership_transfer_date: date }, 'sales_history', 'ownership_transfer_date');
   if (date)
     await entity(
       'sales_history',
@@ -237,6 +263,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

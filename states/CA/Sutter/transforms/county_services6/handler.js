@@ -105,7 +105,7 @@ function check(data, id) {
   return { a, site, polygon }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const [c, ...extra] = input.captures.captures,
     req = c?.request,
     q = req?.multiValueQueryString
@@ -126,6 +126,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   const { a, site, polygon } = check(JSON.parse(await readCapture(c.name)), id)
+  // Record that feature path `key` (an attribute name or a path array) fed each listed written field of `entity`.
+  const from = (key, entity, fields) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])]
+    for (const field of [fields].flat()) map(c.name, selector, { entity, field })
+  }
+  const siteKeys = {
+    street_number: ['SitusNumber', ...(clean(a.SitusNumberSuffix) ? ['SitusNumberSuffix'] : [])],
+    street_name: ['SitusStreetName'], street_suffix_type: ['SitusStreetType'],
+    street_pre_directional_text: ['SitusStreetPredirectional'], unit_identifier: ['SitusUnitNumber'],
+    city_name: ['SitusCityName'], postal_code: ['SitusZipCode'], plus_four_postal_code: ['SitusZipCode'],
+  }
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const request = 'source_http_request'
@@ -141,7 +152,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     property_type: 'LandParcel',
     property_legal_description_text: null,
   })
+  from('APN', 'property', 'parcel_identifier')
+  from('APN', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: a.APN })
+  for (const [field, keys] of Object.entries(siteKeys))
+    if (site[field] != null) for (const key of keys) from(key, 'normalized_address', field)
   await emit('normalized_address', site, 'address')
   const loc = { lot: null, block: null, township: null, range: null, section: null }
   // Area centroid of a single WGS84 ring, translated to reduce cancellation.
@@ -165,9 +180,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     loc.longitude = p.longitude + x / (3 * sum)
     loc.latitude = p.latitude + y / (3 * sum)
 
+    from(['geometry', 'rings'], 'geometry', 'polygon')
+    from(['geometry', 'rings'], 'location', ['longitude', 'latitude'])
     await emit('geometry', { polygon: ring }, 'geometry', 'parcel')
     await emit('location', loc)
   }
+  if (a.AssessedAcreage > 0) from('AssessedAcreage', 'lot', ['lot_size_acre', 'lot_area_sqft'])
   if (a.AssessedAcreage > 0)
     await emit('lot', {
       lot_type: null,
@@ -204,6 +222,7 @@ export async function handler(context) {
   try {
     await mapPreparedRecord({
       ...context, input,
+      map: (...args) => { pending.push(['map', args]) },
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
     })

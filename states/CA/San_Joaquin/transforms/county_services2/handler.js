@@ -154,7 +154,7 @@ function property(p) {
   return prop
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const records = input.captures.captures
   const request = records[0]?.request,
     q = request?.multiValueQueryString
@@ -173,6 +173,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   const { p, site, centroid, geometry } = check(data, id)
+  // Record that feature path `key` (an attribute name or a path array) fed each listed written field of `entity`.
+  const from = (key, entity, fields) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])]
+    for (const field of [fields].flat()) map('parcel', selector, { entity, field })
+  }
+  // Map each non-null field of a written record to the attributes listed for it.
+  const fromAll = (entity, record, keys) => {
+    for (const [field, names] of Object.entries(keys))
+      if (record[field] != null) for (const key of names) from(key, entity, field)
+  }
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   async function emit(name, value, type = name) {
@@ -185,14 +195,38 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'source_http_request',
     input.capture_documents.parcel,
   )
-  await emit('property', property(p))
+  const prop = property(p),
+    use = clean(p.DESCRIPTION)
+  fromAll('property', prop, {
+    parcel_identifier: ['APN'], property_legal_description_text: ['APNHISTORY'], subdivision: ['APNHISTORY'],
+    property_usage_type: [/^DRY GRAZE\b|\bVINEYARD\b|\bOFFICE CONDOMIN/.test(use) ? 'DESCRIPTION' : 'CATEGORY'],
+    ownership_estate_type: ['DESCRIPTION'], build_status: [p.STRUCTURE_VALUE > 0 ? 'STRUCTURE_VALUE' : 'DESCRIPTION'],
+    property_structure_built_year: ['YEAR_BUILT'], number_of_units: ['NUMBER_UNITS'],
+    livable_floor_area: ['TOTALLIV_AREA'],
+  })
+  await emit('property', prop)
+  fromAll('normalized_address', site, {
+    street_number: ['SITUSNUMBER'], street_name: ['SITUSTREET'], street_suffix_type: ['SITUSTYPE'],
+    street_pre_directional_text: ['SITUSDIRECTION'], unit_identifier: ['SITUSUNIT'],
+    postal_code: ['SITUSZIP'], plus_four_postal_code: ['SITUSZIP'],
+  })
   await emit('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
   const center = point(centroid.x, centroid.y)
+  from(['centroid', 'x'], 'location', 'longitude')
+  from(['centroid', 'y'], 'location', 'latitude')
   await emit('location', { ...center, section: null, township: null, range: null, block: null })
   await link('property_has_location', 'property', 'location')
-  await emit('tax', assessment(p))
+  const tax = assessment(p)
+  fromAll('tax', tax, {
+    tax_year: ['VALUE_ROLL_YEAR'], property_land_amount: ['LAND_VALUE'],
+    property_building_amount: [p.IMPROVEMENT_VALUE != null ? 'IMPROVEMENT_VALUE' : 'STRUCTURE_VALUE'],
+    property_assessed_value_amount: ['LAND_VALUE', 'IMPROVEMENT_VALUE'],
+  })
+  await emit('tax', tax)
   await link('property_has_tax', 'property', 'tax')
+  from('VALUE_ROLL_YEAR', 'file', 'name')
+  from('APN', 'file', 'name')
   await emit('file', {
     name: 'San Joaquin County assessment roll ' + p.VALUE_ROLL_YEAR + ' APN ' + id,
     original_url:
@@ -206,6 +240,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         .join('&'),
   })
   await link('property_has_file', 'property', 'file')
+  from('APN', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   const shape = { ...center }
@@ -217,6 +252,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       throw invalidSourceRecord;
     shape.polygon = ring.map(([x, y]) => point(x, y))
   }
+  from(['centroid', 'x'], 'geometry', 'longitude')
+  from(['centroid', 'y'], 'geometry', 'latitude')
+  if (shape.polygon) from(['geometry', 'rings'], 'geometry', 'polygon')
   await emit('geometry', shape)
   await link('parcel_has_geometry', 'parcel', 'geometry')
   // One square foot is a placeholder on individual condominium records.
@@ -225,6 +263,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (area || acres) {
     if (area && acres && Math.abs(area - acres * 43560) > 219)
       throw invalidSourceRecord;
+    if (area) from('LANDSIZE_SQFT', 'lot', 'lot_area_sqft')
+    if (acres) from('LANDSIZE_ACRES', 'lot', 'lot_size_acre')
+    from(area ? 'LANDSIZE_SQFT' : 'LANDSIZE_ACRES', 'lot', 'lot_type')
     await emit('lot', {
       lot_area_sqft: area,
       lot_size_acre: acres,
@@ -246,6 +287,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await link('property_has_lot', 'property', 'lot')
   }
   if (p.STORIES > 0) {
+    from('STORIES', 'structure', 'number_of_stories')
     await emit('structure', {
       number_of_stories: p.STORIES,
       architectural_style_type: null,
@@ -314,6 +356,7 @@ export async function handler(context) {
   try {
     await mapPreparedRecord({
       ...context, input,
+      map: (...args) => { pending.push(['map', args]) },
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
     })

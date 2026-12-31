@@ -1,3 +1,4 @@
+import * as cheerio from 'cheerio'
 const cardUrl = 'https://pbcpao.gov/Property/Details'
 const clean = (v) =>
   String(v ?? '')
@@ -119,7 +120,19 @@ function address(line, attached = false) {
     country_code: 'US',
   }
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   const req = captures[0]?.request
   const query = req?.multiValueQueryString
@@ -136,6 +149,26 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const html = await readCapture('card')
   const model = parseCard(html, id)
   const d = model.propertyDetail
+  // The serialized model is script text, so fields are attributed to the cells the card prints them in.
+  const $ = cheerio.load(html)
+  // Attribute an entity's non-null fields to the page nodes that printed them.
+  const cite = (entity, value, nodes, ...fields) => {
+    for (const node of [nodes].flat())
+      if (node)
+        for (const field of fields)
+          if (value[field] != null) map('card', selectorOf($, node), { entity, field })
+  }
+  // The value cells printed beside a label inside scope.
+  const beside = (scope, label) =>
+    $(scope)
+      .find('td')
+      .filter((_, td) => clean($(td).text()) === label)
+      .map((_, td) => $(td).next('td').get())
+      .get()
+  // A card header value, such as MainContent_lblLocation.
+  const header = (key) => $('[id="MainContent_lbl' + key + '"]').first().get()
+  // The first property-level value printed in the building section.
+  const detail = (label) => beside($('#building_content').first(), label).slice(0, 1)
   const site = address(d.Location, /CONDO|TOWNHOUSE|CO-?OP|MULTI|APART|DUPLEX/i.test(clean(d.UseCodeDesc)))
   // The legal description uses the declaration's own unit numbers ("UNIT 5-301" for apartment 301),
   // so it is not compared with the unit in the situs address.
@@ -154,6 +187,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await link(name.replace(/_\d+$/, '') + '_has_source_http_request', name, 'source_http_request_card')
   }
   await emit('normalized_address', site)
+  cite('normalized_address', site, header('Location'), 'street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier')
 
   function amount(v) {
     if (v == null || clean(v) === '') return null
@@ -175,7 +210,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     RETIREMENT: 'Retirement',
   }[clean(d.UseCodeDesc)]
   const form = d.UseCodeDesc === 'TOWNHOUSE' ? 'TownhouseRowhouse' : undefined
-  await emit('property', {
+  const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: legal,
@@ -186,7 +221,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     number_of_units: amount(d.Units) || undefined,
     property_usage_type: usage,
     structure_form: form,
-  })
+  }
+  await emit('property', property)
+  cite('property', property, header('PCN'), 'parcel_identifier')
+  cite('property', property, header('LegalDesc'), 'property_legal_description_text')
+  cite('property', property, header('Subdiv'), 'subdivision')
+  cite('property', property, detail('Zoning'), 'zoning')
+  cite('property', property, detail('Total Number of Units Per Parcel'), 'number_of_units')
+  cite('property', property, detail('Property Use Code'), 'property_usage_type', 'structure_form')
+  if (built)
+    cite('property', property, beside($('[id="building_' + numbers[0] + '"]'), 'Year Built'),
+      'property_structure_built_year', 'build_status')
 
   await link('property_has_address', 'property', 'normalized_address')
   await emit('file', {
@@ -199,14 +244,32 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const [, range, township, section] = d.FormattedPCN.split('-')
   const lot = /\b(?:LOT|LT) ([A-Z0-9-]+)\b/.exec(legal)?.[1] || null
   const block = /\b(?:BLOCK|BLK) ([A-Z0-9-]+)\b/.exec(legal)?.[1] || null
-  await emit('location', {
+  const location = {
     section: +section > 0 && +section <= 36 ? section : null,
     township: +township ? township + 'S' : null,
     range: +range ? range + 'E' : null,
     block,
     lot,
-  })
+  }
+  // The group requires a location. Cite the card only when the location holds a value read from it.
+  if (Object.values(location).some((v) => v != null)) await emit('location', location)
+  else await writeJson('location', location)
+  cite('location', location, header('PCN'), 'section', 'township', 'range')
+  cite('location', location, header('LegalDesc'), 'block', 'lot')
   await link('property_has_location', 'property', 'location')
+  // The year's header and the labelled cell in the last assessment history table that prints both.
+  const history = (label, y) => {
+    let found = []
+    $('table').each((_, t) => {
+      const heads = $(t).find('tr').first().children()
+      const at = heads.get().findIndex((th) => clean($(th).text()) === String(y))
+      if (clean(heads.first().text()) !== 'Tax Year' || at < 1) return
+      const row = $(t).find('tr').filter((_, tr) => clean($(tr).children().first().text()) === label)
+      const cell = row.first().children().get(at)
+      if (cell) found = [heads.get(at), cell]
+    })
+    return found
+  }
   // Do not positionally zip the three tables. The assessment year controls each row.
   const years = new Map()
   for (const key of ['taxInfo', 'assessmentInfo', 'appraisalInfo'])
@@ -265,6 +328,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }))
       if (amount(raw) != null) tax[k] = amount(raw)
     await emit(name, tax)
+    for (const [label, field] of [
+      ['Improvement Value', 'property_building_amount'],
+      ['Land Value', 'property_land_amount'],
+      ['Total Market Value', 'property_market_value_amount'],
+      ['Assessed Value', 'property_assessed_value_amount'],
+      ['Exemption Amount', 'property_exemption_amount'],
+      ['Taxable Value', 'property_taxable_value_amount'],
+      ['TOTAL TAX', 'yearly_tax_amount'],
+    ]) {
+      if (tax[field] == null) continue
+      const [head, cell] = history(label, y)
+      cite(name, tax, cell, field)
+      if (cell) cite(name, tax, head, 'tax_year')
+    }
     await link('property_has_tax', 'property', name)
   }
   const parties = new Map(),
@@ -285,7 +362,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }
   }
   let mailed = false
-  async function party(raw, sale) {
+  // The owner block prints one span per owner and the mailing address in the next cell.
+  const ownerCells = $('table')
+    .filter((_, t) => clean($(t).find('th').first().text()) === 'Owner(s)')
+    .first()
+    .find('tr')
+    .eq(1)
+    .children('td')
+    .get()
+  const ownerSpan = (raw) =>
+    $(ownerCells[0])
+      .find('span')
+      .filter((_, el) => clean($(el).text()) === clean(raw))
+      .first()
+      .get()
+  async function party(raw, sale, node) {
     const value = clean(raw).replace(/\s*&$/, '')
     if (
       !value ||
@@ -300,21 +391,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (!parties.has(value)) {
       const key = kind + '_' + parties.size
       parties.set(value, key)
-      await emit(
-        key,
-        company
-          ? { name: value, sunbiz_document_number: null }
-          : {
-              first_name: title(person[2]),
-              last_name: title(person[1]),
-              middle_name: person[3] || null,
-              prefix_name: null,
-              suffix_name: null,
-              birth_date: null,
-              us_citizenship_status: null,
-              veteran_status: null,
-            },
-      )
+      const entity = company
+        ? { name: value, sunbiz_document_number: null }
+        : {
+            first_name: title(person[2]),
+            last_name: title(person[1]),
+            middle_name: person[3] || null,
+            prefix_name: null,
+            suffix_name: null,
+            birth_date: null,
+            us_citizenship_status: null,
+            veteran_status: null,
+          }
+      await emit(key, entity)
+      cite(key, entity, node, 'name', 'first_name', 'last_name', 'middle_name')
     }
     const name = parties.get(value)
     // "SAMPLE ANN" and "SAMPLE ANN &" are one owner.
@@ -325,7 +415,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     else {
       await link(kind + '_has_property', name, 'property')
       if (mail) {
-        if (!mailed) await emit('normalized_address_1', mail)
+        if (!mailed) {
+          await emit('normalized_address_1', mail)
+          cite('normalized_address_1', mail, ownerCells[1], 'street_number', 'street_name', 'street_suffix_type',
+            'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier', 'city_name',
+            'state_code', 'postal_code', 'plus_four_postal_code')
+        }
         mailed = true
         await link(kind + '_has_mailing_address', name, 'normalized_address_1')
       }
@@ -334,8 +429,23 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // The county lists owners alphabetically, so the primary owner can be on any line.
   if (clean(d.OwnerName) && !(model.ownerInfo || []).some((v) => clean(v) === clean(d.OwnerName)))
     throw invalidSourceRecord;
-  for (const raw of new Set(model.ownerInfo)) await party(raw)
+  for (const raw of new Set(model.ownerInfo)) await party(raw, undefined, ownerSpan(raw))
   const land = model.landDetails?.length === 1 ? model.landDetails[0] : null
+  // The data rows of the table whose headings start with these labels.
+  const rowsOf = (...labels) =>
+    $('table')
+      .filter((_, t) => labels.every((l, i) => clean($(t).find('th').eq(i).text()) === l))
+      .first()
+      .find('tr')
+      .filter((_, tr) => $(tr).children().first().is('td'))
+      .get()
+  const landRows = rowsOf('Land Line #', 'Description', 'Zoning', 'Acres')
+  const extraRows = rowsOf('Description', 'Year Built', 'Units')
+  // The description and year cells of an extra feature, when its row prints it.
+  const extraCells = (x) => {
+    const cells = $(extraRows[(model.extraDetails || []).indexOf(x)]).children('td').get()
+    return clean($(cells[0]).text()) === clean(x.Description) ? cells : []
+  }
   // The fields hold whole feet. "27.2" is left out, not rounded.
   const feet = (v) => (Number.isInteger(amount(v)) && amount(v)) || null
   if (land && amount(land.SqFt) > 0) {
@@ -367,7 +477,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         lot.fence_height = /\b([34568]ft|10ft|12ft)\b/.exec(x.Description)?.[1] || null
       }
     }
-    await emit('lot', lot)
+    const acres = landRows.length === 1 ? $(landRows[0]).children('td').get(3) : null
+    const sources = [[acres, 'lot_size_acre']]
+    for (const x of model.extraDetails || []) {
+      if (x.Description === 'Paving- Asphalt') sources.push([extraCells(x)[0], 'paving_type'])
+      if (/Fence- Chain Link/.test(x.Description)) sources.push([extraCells(x)[0], 'fencing_type', 'fence_height'])
+    }
+    // Size, depth and frontage are printed only in the script model. Cite the card when the lot holds a printed value.
+    if (sources.some(([node, ...fields]) => node && fields.some((f) => lot[f] != null))) await emit('lot', lot)
+    else await writeJson('lot', lot)
+    for (const [node, ...fields] of sources) cite('lot', lot, node, ...fields)
     await link('property_has_lot', 'property', 'lot')
   }
   const sales = (model.salesInfo || []).filter((x) => !x.NoSalesInfo)
@@ -382,6 +501,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const table = html.split('id="salesTable"')[1]?.split('</table>')[0] || ''
   const printed = [...table.matchAll(/<tr>\s*<td>([\s\S]*?)<\/tr>/g)]
   if (sales.length && printed.length !== sales.length) throw invalidSourceRecord;
+  // The same rows as printed, as nodes, so each transfer is attributed to its own cells.
+  const saleRows = $('#salesTable > tbody > tr').filter((_, tr) => $(tr).children().first().is('td')).get()
+  const saleCells = (i) => (saleRows.length === printed.length ? $(saleRows[i]).children('td').get() : [])
   const instruments = new Map()
   for (const [i, row] of sales.entries()) {
     // The county sometimes lists the same transfer twice, line by line identical.
@@ -412,12 +534,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
           (clean(row.SaleType) && clean(row.SaleType) !== first.type)
         )
           throw invalidSourceRecord;
-        if (row.ConfidentialFlag === 'N') await party(row.OwnerName, first.name)
+        if (row.ConfidentialFlag === 'N') await party(row.OwnerName, first.name, saleCells(i)[4])
         continue
       }
       instruments.set(key, { name, date, price, type: clean(row.SaleType) })
     }
-    await emit(name, { ownership_transfer_date: date, purchase_price_amount: price ?? undefined })
+    const sale = { ownership_transfer_date: date, purchase_price_amount: price ?? undefined }
+    await emit(name, sale)
+    const cells = saleCells(i)
+    cite(name, sale, cells[0], 'ownership_transfer_date')
+    cite(name, sale, cells[1], 'purchase_price_amount')
     await link('property_has_sales_history', 'property', name)
 
     const kind = {
@@ -432,7 +558,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }[clean(row.SaleType)]
     if (clean(row.Book) && clean(row.Page)) {
       const deed = 'deed_' + i
-      await emit(deed, { book: clean(row.Book), page: clean(row.Page), deed_type: kind })
+      const instrument = { book: clean(row.Book), page: clean(row.Page), deed_type: kind }
+      await emit(deed, instrument)
+      const spans = $(cells[2]).find('span').get()
+      const [book, page] = spans.length === 2 ? spans : [cells[2], cells[2]]
+      cite(deed, instrument, book, 'book')
+      cite(deed, instrument, page, 'page')
+      cite(deed, instrument, cells[3], 'deed_type')
       await link('sales_history_has_deed', name, deed)
       const ref =
         /href="(https:\/\/erec\.mypalmbeachclerk\.com\/Search\/DocumentAndInfoByBookPage\?Key=Assessor&booktype=O&booknumber=(\d+)&pagenumber=(\d+))"/i.exec(
@@ -449,9 +581,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         await link('deed_has_file', deed, file)
       }
     }
-    if (row.ConfidentialFlag === 'N') await party(row.OwnerName, name)
+    if (row.ConfidentialFlag === 'N') await party(row.OwnerName, name, cells[4])
   }
   await emit('parcel', { parcel_identifier: id })
+  cite('parcel', { parcel_identifier: id }, header('PCN'), 'parcel_identifier')
   await link('property_has_parcel', 'property', 'parcel')
   if (
     new Set(numbers).size !== numbers.length ||
@@ -518,8 +651,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const stated = amount(values.Area) ?? size
     if (!size || air > size || (numbers.length === 1 && amount(d.SqFt) > 0 && amount(d.SqFt) !== stated))
       throw invalidSourceRecord;
+    // The building's tab, its button and the cells printed beside each element name in it.
+    const tab = $('[id="building_' + key + '"]')
+    const button = $('[id="tab_building_' + key + '"]').get()
+    const all = (label) => beside(tab, label)
+    // A repeated element keeps its last value, so the last printed row supplied it.
+    const one = (label) => all(label).slice(-1)
     const layout = 'layout_' + ++index
-    await emit(layout, {
+    const building = {
       ...blankLayout,
       space_type: 'Building',
       space_type_index: String(n + 1),
@@ -529,7 +668,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       area_under_air_sq_ft: air,
       is_exterior: false,
       is_finished: true,
-    })
+    }
+    await emit(layout, building)
+    cite(layout, building, button, 'building_number')
+    cite(layout, building, one('Year Built'), 'built_year')
+    const total = amount(values['Total Square Footage']) != null ? 'Total Square Footage' : 'Area'
+    cite(layout, building, one(total), 'size_square_feet')
+    cite(layout, building, one('Area Under Air'), 'area_under_air_sq_ft')
     await link('property_has_layout', 'property', layout)
     const structure = {
       ...{
@@ -620,6 +765,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       }[values['Roof Cover']] || null
     const structureKey = 'structure_' + n
     await emit(structureKey, structure)
+    cite(structureKey, structure, $('#building_tabs button').get(), 'number_of_buildings')
+    cite(structureKey, structure, one('Stories'), 'number_of_stories')
+    cite(structureKey, structure, all('BAS Base Area'), 'finished_base_area')
+    cite(structureKey, structure, all('FUS Finished Upper Story'), 'finished_upper_story_area')
+    cite(structureKey, structure, one('Exterior Wall 1'), 'exterior_wall_material_primary', 'primary_framing_material')
+    cite(structureKey, structure, one('Floor Type 1'), 'flooring_material_primary')
+    cite(structureKey, structure, one('Floor Type 2'), 'flooring_material_secondary')
+    cite(structureKey, structure, one('Interior Wall 1'), 'interior_wall_surface_material_primary')
+    cite(structureKey, structure, one('Roof Structure'), 'roof_structure_material', 'roof_design_type')
+    cite(structureKey, structure, one('Roof Cover'), 'roof_covering_material', 'roof_material_type')
     if (numbers.length === 1) await link('property_has_structure', 'property', structureKey)
     await link('layout_has_structure', layout, structureKey)
     if (values['Heat Fuel'] === 'ELECTRIC' || values['Heat Type'] === 'FORCED AIR DUCT') {
@@ -649,11 +804,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
       const utilityKey = 'utility_' + n
       await emit(utilityKey, utility)
+      cite(utilityKey, utility, one('Heat Fuel'), 'heating_fuel_type')
+      cite(utilityKey, utility, one('Heat Type'), 'heating_system_type')
       if (numbers.length === 1) await link('property_has_utility', 'property', utilityKey)
       await link('layout_has_utility', layout, utilityKey)
     }
     const extras = numbers.length === 1 ? model.extraDetails || [] : []
-    async function space(type, exterior, size = null, year = null, finished = true) {
+    // src holds the cells that printed the space (kind), its size and its year.
+    async function space(type, exterior, size = null, year = null, finished = true, src = {}) {
       counts.set(type, (counts.get(type) || 0) + 1)
       const name = 'layout_' + ++index
       const room = {
@@ -667,6 +825,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         built_year: year || undefined,
       }
       await emit(name, room)
+      cite(name, room, button, 'building_number')
+      cite(name, room, src.kind, 'space_type', 'space_type_index')
+      cite(name, room, src.size, 'size_square_feet')
+      cite(name, room, src.year, 'built_year')
       await link('layout_has_layout', layout, name)
       await link('property_has_layout', 'property', name)
     }
@@ -677,11 +839,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     ]) {
       const count = amount(values[key]) || 0
       if (!Number.isInteger(count) || count > 100) throw Error('Invalid room count')
-      for (let n = 0; n < count; n++) await space(type, false)
+      for (let n = 0; n < count; n++) await space(type, false, null, null, true, { kind: one(key) })
     }
 
+    const seen = new Map()
     for (const el of parts) {
       const key = clean(el.ElementName)
+      // The row printed for this element: rows with one name are printed in the order listed.
+      seen.set(key, (seen.get(key) ?? -1) + 1)
+      const row = all(key).slice(seen.get(key), seen.get(key) + 1)
+      const sub = { kind: row, size: row }
       if (key === 'FOP Finished Open Porch') {
         const features = extras.filter((x) => x.Description === 'Finished Open Porch')
         const sum = parts
@@ -691,15 +858,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
           features.length === 1 && amount(features[0].FeatureUnits) === sum
             ? amount(features[0].YrBuilt)
             : null
-        await space('Open Porch', true, amount(el.ElementValue), year)
+        const porch = year === null ? sub : { ...sub, year: extraCells(features[0])[1] }
+        await space('Open Porch', true, amount(el.ElementValue), year, true, porch)
       }
-      if (key === 'FGR Finished Garage') await space('Attached Garage', false, amount(el.ElementValue))
+      if (key === 'FGR Finished Garage') await space('Attached Garage', false, amount(el.ElementValue), null, true, sub)
       if (key === 'UDG Unfinished Det. Garage')
-        await space('Detached Garage', false, amount(el.ElementValue), null, false)
+        await space('Detached Garage', false, amount(el.ElementValue), null, false, sub)
     }
     for (const x of extras) {
       const type = { Patio: 'Patio', Deck: 'Deck' }[clean(x.Description)]
-      if (type) await space(type, true, null, amount(x.YrBuilt))
+      const [kind, year] = extraCells(x)
+      if (type) await space(type, true, null, amount(x.YrBuilt), true, { kind, year })
     }
   }
 }
@@ -724,6 +893,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

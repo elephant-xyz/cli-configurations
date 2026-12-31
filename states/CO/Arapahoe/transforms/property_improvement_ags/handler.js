@@ -93,7 +93,7 @@ function address(site) {
   };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const { captures, request_identifier } = input.captures;
   const req = captures[0]?.request;
   const data = JSON.parse(await readCapture('permit'));
@@ -130,7 +130,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, data);
     await link(type + '_has_source_http_request', name, source);
   }
-  await entity('normalized_address', 'normalized_address', address(p.Address));
+  // Attribute entity fields to the permit attributes that supplied them.
+  const cite = (attributes, entity, ...fields) => {
+    for (const attribute of [attributes].flat())
+      for (const field of fields)
+        map('permit', ['features', 0, 'attributes', attribute], { entity, field });
+  };
+  // The description attributes whose text matches pattern.
+  const matching = (pattern) =>
+    ['SubDesc', 'FolderDescription'].filter((k) => pattern.test(upper(p[k])));
+  const site = address(p.Address);
+  await entity('normalized_address', 'normalized_address', site);
+  cite(
+    'Address',
+    'normalized_address',
+    ...[
+      'street_number',
+      'street_pre_directional_text',
+      'street_name',
+      'street_suffix_type',
+      'street_post_directional_text',
+      'unit_identifier',
+    ].filter((n) => site[n] != null),
+  );
   const key = 'property_improvement';
   const description = upper([p.SubDesc, p.FolderDescription].join(' '));
   const category = upper(p.SubDesc);
@@ -184,6 +206,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     permit.application_received_date = day(p.InDate);
   }
   await entity('property_improvement', key, permit);
+  cite('Permit_', key, 'permit_number');
+  cite('IssueDate', key, 'permit_issue_date');
+  if (permit.application_received_date) cite('InDate', key, 'application_received_date');
+  if (type !== 'GeneralBuilding') cite('SubDesc', key, 'improvement_type');
+  if (permit.improvement_action) {
+    if (['BuildingAddition', 'Demolition'].includes(type))
+      cite('SubDesc', key, 'improvement_action');
+    else if (dwelling) cite(['FolderDesc', 'SubDesc'], key, 'improvement_action');
+    else
+      cite(
+        matching(permit.improvement_action === 'Repair' ? /REPAIR/ : /REPLACE|T\/O .*REROOF/),
+        key,
+        'improvement_action',
+      );
+  }
   await link('property_improvement_has_address', key, 'normalized_address');
   const capacities = [...description.matchAll(/\b(\d+(?:\.\d+)?) TONS? AC\b/g)];
   const tons = capacities.length === 1 ? capacities[0] : null;
@@ -208,6 +245,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       hvac_unit_issues: null,
       hvac_capacity_tons: Number(tons[1]),
     });
+    cite(matching(/\b\d+(?:\.\d+)? TONS? AC\b/), 'utility', 'hvac_capacity_tons');
     await link('property_improvement_has_utility', key, 'utility');
   }
   if (dwelling) {
@@ -256,6 +294,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       structural_damage_indicators: null,
       attachment_type: 'Detached',
     });
+    cite('SubDesc', 'structure', 'attachment_type');
     await link('property_improvement_has_structure', key, 'structure');
   }
 }

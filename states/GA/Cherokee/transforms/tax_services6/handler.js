@@ -100,7 +100,7 @@ function record(j, id) {
   return { t, parcel_identifier, address };
 }
 
-async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCaptureBytes, writeJson, writeRelationship }) {
   const [c, ...others] = input.captures.captures;
   if (others.length || c?.name !== 'property' || c.request.url !== endpoint)
     throw Error('Unexpected capture');
@@ -131,6 +131,11 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   )
     throw invalidSourceRecord;
   const { t, parcel_identifier, address } = record(JSON.parse(readCaptureBytes(c.name).toString()), id);
+  // Record which layer attribute fed each written field. Call it only for written fields.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map(c.name, ['features', 0, 'attributes', key], { entity, field });
+  };
+  const written = (data, ...fields) => fields.filter((field) => data[field] != null);
   const property = {
     parcel_identifier,
     property_type: 'LandParcel',
@@ -139,19 +144,31 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   if (t.Subdivision?.trim()) property.subdivision = t.Subdivision.trim();
   if (t.digclass === 'R') property.property_usage_type = 'Residential';
   await entity('property', property);
+  from('TINNoSpace', 'property', 'parcel_identifier');
+  from('Subdivision', 'property', ...written(property, 'subdivision'));
+  from('digclass', 'property', ...written(property, 'property_usage_type'));
   await link('property_has_address', 'property', await entity('normalized_address', address));
+  from('Property_Address', 'normalized_address', ...written(address, 'street_number', 'street_name',
+    'street_suffix_type', 'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier'));
+  from('Property_City', 'normalized_address', ...written(address, 'city_name'));
+  from('Property_Zip', 'normalized_address', ...written(address, 'postal_code', 'plus_four_postal_code'));
   const label = (v) => (v?.trim() && v.trim() !== '-' ? v.trim() : null);
-  await link(
-    'property_has_location',
-    'property',
-    await entity('location', {
-      lot: label(t.Lot),
-      block: label(t.Block),
-      section: null,
-      township: null,
-      range: null,
-    }),
-  );
+  const location = {
+    lot: label(t.Lot),
+    block: label(t.Block),
+    section: null,
+    township: null,
+    range: null,
+  };
+  from('Lot', 'location', ...written(location, 'lot'));
+  from('Block', 'location', ...written(location, 'block'));
+  // A location without a lot or block from the layer cites no source.
+  if (written(location, 'lot', 'block').length)
+    await link('property_has_location', 'property', await entity('location', location));
+  else {
+    await writeJson('location', location);
+    await link('property_has_location', 'property', 'location');
+  }
   const file = await entity('file', {
     name: 'City of Canton GIS property values, TY 2023 and 2024',
     original_url: endpoint,
@@ -185,6 +202,14 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       },
       '_' + tax_year,
     );
+    // The year is the suffix of the value attributes; the total names it.
+    const yy = '_' + String(tax_year).slice(-2) + 'TY';
+    from('TOTAL_VAL' + yy, key, 'tax_year', 'property_market_value_amount');
+    if (split) {
+      from('LAND_VALUE' + yy, key, 'property_land_amount');
+      from('RES_VAL' + yy, key, 'property_building_amount');
+      from('COM_VAL' + yy, key, 'property_building_amount');
+    }
     await link('property_has_tax', 'property', key);
     await link('tax_has_file', key, file);
     count++;
@@ -212,6 +237,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

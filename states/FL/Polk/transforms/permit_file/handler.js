@@ -25,7 +25,7 @@ const work = [
   [/^(?:FOUNDATION )?REPAIR/, null, 'Repair'],
 ]
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, reject }) {
   const { captures, request_identifier: key } = input.captures
   const [capture] = captures
   if (captures.length !== 1 || !isFile(capture.request, 'permit')) return reject('INVALID_PERMIT_REQUEST')
@@ -43,7 +43,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const after = value => { const date = day(value); return date && !(date < issued) ? date : null }
   const completed = after(row.CO_DT)
   const inspected = after(row.FINAL_DT)
-  await writeJson('property_improvement', {
+  const improvement = {
     permit_number: row.PERMIT_NUM,
     permit_issue_date: issued,
     final_inspection_date: inspected,
@@ -53,9 +53,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_action: said?.[2] ?? (/ NEW$/.test(type) ? 'New' : / ADDN$/.test(type) ? 'Addition' : null),
     improvement_status: completed || inspected ? 'Completed' : issued && row.STATUS_DSCR !== 'Void' ? 'Permitted' : null,
     contractor_type: null,
-  })
+  }
+  await writeJson('property_improvement', improvement)
   await writeJson('normalized_address', place)
   await writeJson('parcel', { parcel_identifier: row.PARCEL_ID })
+  const record = { permit: row, unit, site }
+  const from = (entity, field, ...selectors) => {
+    for (const selector of selectors)
+      if (selector.reduce((value, key) => value?.[key], record)) map(capture.name, selector, { entity, field })
+  }
+  const cell = key => ['permit', key]
+  for (const [field, key] of [['permit_number', 'PERMIT_NUM'], ['permit_issue_date', 'ISSUE_DT'],
+    ['final_inspection_date', 'FINAL_DT'], ['completion_date', 'CO_DT']])
+    if (improvement[field] != null) from('property_improvement', field, cell(key))
+  if (improvement.improvement_type) from('property_improvement', 'improvement_type', cell(said?.[1] ? 'DSCR' : 'PERMIT_TYPE'))
+  if (improvement.improvement_action) from('property_improvement', 'improvement_action', cell(said?.[2] ? 'DSCR' : 'PERMIT_TYPE'))
+  if (improvement.improvement_status === 'Completed') from('property_improvement', 'improvement_status', cell(completed ? 'CO_DT' : 'FINAL_DT'))
+  if (improvement.improvement_status === 'Permitted') from('property_improvement', 'improvement_status', cell('ISSUE_DT'), cell('STATUS_DSCR'))
+  for (const [field, selectors] of Object.entries(addressSources(place, row, unit, site?.STR ? site : null)))
+    from('normalized_address', field, ...selectors)
+  from('parcel', 'parcel_identifier', cell('PARCEL_ID'))
   await writeJson('permit_request', capture.request)
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
@@ -97,6 +114,30 @@ function ownAddress({ SITE_NUM, SITE_PFX, SITE_STR, SITE_TP, SITE_APT }, unit) {
   const end = [SITE_TP, SITE_APT.toUpperCase()].map(word => shorter[word] ?? word)
   if (!suffixes[end[1]] && !isDirection(end[1])) end.pop()
   return number ? address(number, [SITE_PFX, street, ...end], unit) : null
+}
+
+// Name the keys of the record (permit line, its unit and parcel site) that fed each written address part. A street part
+// comes from the street cells that hold one of its words, or from all of them when none does.
+function addressSources(place, row, unit, site) {
+  const own = site ? null : ['SITE_PFX', 'SITE_STR', 'SITE_TP', 'SITE_APT']
+  const street = (own ?? ['STR_PFX', 'STR', 'STR_SFX', 'STR_SFX_DIR'])
+    .map(key => [site ? 'site' : 'permit', key]).filter(([, key]) => (site ?? row)[key])
+  const words = text => text.toUpperCase().replace(/[.,']/g, ' ').trim().split(/\s+/).map(word => shorter[word] ?? word)
+  const holding = value => {
+    const parts = String(value).toUpperCase().split(' ')
+    const found = street.filter(([, key]) => words((site ?? row)[key]).some(word => parts.includes(word) || parts.includes(suffixes[word]?.toUpperCase())))
+    return found.length ? found : street
+  }
+  const sources = {}
+  for (const field of ['street_pre_directional_text', 'street_name', 'street_suffix_type', 'street_post_directional_text'])
+    if (place[field] != null) sources[field] = holding(place[field])
+  if (place.street_number != null)
+    sources.street_number = site ? [['site', 'STR_NUM'], ['site', 'STR_NUM_SFX']] : [['permit', place.street_number === row.SITE_NUM ? 'SITE_NUM' : 'SITE_STR']]
+  if (place.unit_identifier != null)
+    sources.unit_identifier = site && unitOf(site.STR_UNIT) ? [['site', 'STR_UNIT']] : unit ? [['unit']] : holding(place.unit_identifier)
+  if (place.city_name != null) sources.city_name = [['site', 'CITY']]
+  for (const field of ['postal_code', 'plus_four_postal_code']) if (place[field] != null) sources[field] = [['site', 'ZIP']]
+  return sources
 }
 
 // Same parts as the County group, so that a shared address gets one CID.

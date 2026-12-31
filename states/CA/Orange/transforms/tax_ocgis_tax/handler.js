@@ -148,7 +148,12 @@ function amount(raw) {
   if (!Number.isSafeInteger(Math.round(value * 100))) throw Error('Invalid tax amount')
   return value
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Record that parcel feature value `path` fed `entity.field` in the work ledger. Call it only for written fields.
+const attribution = (map) => (path, entity, ...fields) => {
+  for (const field of fields) map('parcel', ['features', 0, ...path], { entity, field })
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
+  const from = attribution(map)
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   async function source(name, url) {
@@ -179,7 +184,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: 'LandParcel',
     property_legal_description_text: null,
   })
+  from(['attributes', 'assessment'], 'property', 'parcel_identifier')
   await writeJson('normalized_address', address)
+  from(['attributes', 'situs'], 'normalized_address', ...Object.keys(address).filter(
+    (k) => address[k] != null && !['country_code', 'state_code', 'county_name'].includes(k)))
   await link('normalized_address_has_source_http_request', 'normalized_address', gis)
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_source_http_request', 'property', gis)
@@ -201,6 +209,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     block: null,
     lot: null,
   })
+  from(['geometry', 'rings'], 'location', 'longitude', 'latitude')
   await link('property_has_location', 'property', 'location')
   await link('location_has_source_http_request', 'location', gis)
   await writeJson('tax', {
@@ -213,6 +222,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     period_start_date: null,
     period_end_date: null,
   })
+  map('roll', ['name'], { entity: 'tax', field: 'tax_year' })
+  from(['attributes', 'ta'], 'tax', 'yearly_tax_amount')
+  from(['attributes', 'alv'], 'tax', 'property_land_amount')
+  from(['attributes', 'aiv'], 'tax', 'property_building_amount')
+  from(['attributes', 'tav'], 'tax', 'property_assessed_value_amount')
   await link('property_has_tax', 'property', 'tax')
   await link('tax_has_source_http_request', 'tax', gis)
   await link('tax_has_source_http_request', 'tax', 'source_http_request_roll')
@@ -234,6 +248,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     authority_account_identifier: null,
   })
   await link('tax_has_authority', 'tax', 'tax_authority')
+  // The authority is a constant: the layer evidences none of its values, so it cites no source.
   await link('property_has_tax_authority', 'property', 'tax_authority')
-  await link('tax_authority_has_source_http_request', 'tax_authority', gis)
 }

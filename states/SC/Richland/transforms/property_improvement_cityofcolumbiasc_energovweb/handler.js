@@ -1,4 +1,5 @@
 const clean = (v) => (v ?? '').trim().toUpperCase().replace(/\s+/g, ' ')
+// Returns the address and, per written field, the Address keys that fed it.
 function address(row) {
   const a = row.Address
   if (
@@ -26,6 +27,8 @@ function address(row) {
     clean(row.AddressDisplay) !== render(unit ? 'UNIT: ' + unit : '')
   )
     throw invalidSourceRecord;
+  const from = { number: 'AddressLine1', name: 'AddressLine2', suffix: 'StreetTypeName', qualifier: 'AddressLine3' }
+  const unitFrom = new Set(unit ? ['UnitOrSuite'] : [])
   suffix = suffix.replace('.', '')
   qualifier = qualifier.replace('.', '')
   // Some permits have the whole street in the first line: "2474 Millwood Avenue Unit A".
@@ -34,9 +37,12 @@ function address(row) {
     const [, , , , word = '', id = ''] = whole
     ;[, number, name, suffix] = whole
     // Two different units: none is certain.
+    from.name = from.suffix = 'AddressLine1'
     if ((id && unit && id !== unit) || (word && qualifier && word !== qualifier)) unit = qualifier = ''
     else {
+      if (!qualifier && word) from.qualifier = 'AddressLine1'
       qualifier ||= word
+      if (!unit && id) unitFrom.add('AddressLine1')
       unit ||= id
     }
   }
@@ -44,6 +50,7 @@ function address(row) {
   const [, street, word, id] = name.match(/^(.+?)(?: *\(|- *)(BLDG|BUILDING|UNIT)(?: (\w+))?\)?$/) ?? []
   if (street) {
     name = street
+    if (id && (word !== 'UNIT' || !unit)) unitFrom.add(from.name)
     if (id && word === 'UNIT') unit ||= id
     else if (id) unit = [word + ' ' + id, unit.replace(/^UNIT /, '')].filter(Boolean).join(' UNIT ')
   }
@@ -62,16 +69,31 @@ function address(row) {
   if (!/^29\d{3}(-\d{4})?$/.test(zip)) zip = ''
   if (!/^[A-Z0-9](?:[A-Z0-9 &,\/-]*[A-Z0-9])?$/.test(unit) || unknown.test(unit) || (qualifier && !/^(?:[A-Z]+|#)$/.test(qualifier))) unit = ''
   // A building, garage or floor is not an apartment: keep the word ("BLDG 20").
-  if (unit && qualifier && !/^(?:APT|UNIT|STE|SUITES?|#)$/.test(qualifier)) unit = qualifier + ' ' + unit
+  if (unit && qualifier && !/^(?:APT|UNIT|STE|SUITES?|#)$/.test(qualifier)) {
+    unit = qualifier + ' ' + unit
+    unitFrom.add(from.qualifier)
+  }
   // The schema has no street type for an arch.
-  if (suffix === 'ARCH') {
+  const arch = suffix === 'ARCH'
+  if (arch) {
     name += ' ' + suffix
     suffix = ''
   }
   suffix =
     { STREET: 'ST', AVENUE: 'AVE', ROAD: 'RD', DRIVE: 'DR', LANE: 'LN', TRAIL: 'TRL', TRC: 'TRCE',
       PLAZA: 'PLZ', ALLEY: 'ALY', PKW: 'PKWY', BOULEVARD: 'BLVD' }[suffix] ?? suffix
-  return {
+  const sources = {
+    city_name: ['City'],
+    postal_code: ['PostalCode'],
+    plus_four_postal_code: ['PostalCode'],
+    street_number: ['AddressLine1'],
+    street_name: [from.name, ...(arch ? [from.suffix] : [])],
+    street_pre_directional_text: [pre ? 'PreDirection' : 'AddressLine1'],
+    street_post_directional_text: ['PostDirection'],
+    street_suffix_type: [from.suffix],
+    unit_identifier: [...unitFrom],
+  }
+  return [{
     country_code: 'US',
     state_code: 'SC',
     county_name: 'Richland',
@@ -85,7 +107,7 @@ function address(row) {
     street_suffix_type: named && /^[A-Z]+$/.test(suffix) ? suffix[0] + suffix.slice(1).toLowerCase() : null,
     unit_identifier: unit || null,
     route_number: null,
-  }
+  }, sources]
 }
 
 function date(text) {
@@ -118,7 +140,7 @@ function workType(description) {
   return null
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const [capture] = input.captures.captures
   if (input.captures.captures.length !== 1) throw invalidSourceRecord;
   const request = capture.request,
@@ -148,7 +170,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     /^R?00000-00-00$/.test(row.MainParcel)
   )
     throw invalidSourceRecord;
-  const site = address(row)
+  const [site, siteFrom] = address(row)
   const issued = date(row.IssueDate)
   const [applied, completed, closed] = [row.ApplyDate, row.CompleteDate, row.ClosedDate].map(date)
   const work = clean(row.CaseWorkclass)
@@ -178,6 +200,22 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         }[work] ?? null),
   }
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  // Record which permit row key fed each written field. A mapped field missing from its output fails the transform.
+  const from = (keys, entity, value, ...fields) => {
+    for (const field of fields)
+      if (value[field] != null)
+        for (const key of [].concat(keys)) map(capture.name, ['Result', 'EntityResults', 0, ...[].concat(key)], { entity, field })
+  }
+  for (const [field, keys] of Object.entries(siteFrom))
+    from(keys.map((key) => ['Address', key]), 'normalized_address', site, field)
+  from('CaseNumber', 'property_improvement', improvement, 'permit_number')
+  from('ApplyDate', 'property_improvement', improvement, 'application_received_date')
+  from('IssueDate', 'property_improvement', improvement, 'permit_issue_date')
+  from('CompleteDate', 'property_improvement', improvement, 'completion_date')
+  from('ClosedDate', 'property_improvement', improvement, 'permit_close_date')
+  from('CaseStatus', 'property_improvement', improvement, 'improvement_status')
+  from('CaseType', 'property_improvement', improvement, 'improvement_type', 'contractor_type')
+  from('CaseWorkclass', 'property_improvement', improvement, 'improvement_action')
   const src = 'source_http_request'
   await writeJson(src, request)
   await link('source_http_request_has_source_document', src, input.capture_documents[capture.name])
@@ -192,6 +230,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await writeJson(key, value)
     await link(key + '_has_source_http_request', key, src)
   }
+  from('MainParcel', 'parcel', { parcel_identifier }, 'parcel_identifier')
+  from('MainParcel', 'property', { parcel_identifier }, 'parcel_identifier')
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   await link('property_has_property_improvement', 'property', 'property_improvement')
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
@@ -218,6 +258,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -173,7 +173,7 @@ function address(row) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const [roll] = input.captures.captures
   if (input.captures.captures.length !== 1 || roll?.name !== 'roll' ||
       roll.request?.method !== 'GET' ||
@@ -196,7 +196,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!/^\d{6}[A-Z0-9]{12}$/.test(id) || /^0+$/.test(id) ||
       input.parcel?.parcel_identifier !== id || input.captures.request_identifier !== id)
     return reject('PARCEL_IDENTIFIER_MISMATCH')
-  if (row.Section !== id.slice(0, 2) || row.Twnshp !== id.slice(2, 4) || row.Range !== id.slice(4, 6))
+  // Some rows print section 3 without its leading zero.
+  if (row.Section.padStart(2, '0') !== id.slice(0, 2) || row.Twnshp !== id.slice(2, 4) || row.Range !== id.slice(4, 6))
     return reject('INCONSISTENT_LOCATION')
   const situs = address({ SitusStreet: row.SitusAddr1, situsCity: row.SitusCity, situsZip: row.SitusZip })
   if (!situs || situs.city_name === 'OSCEOLA COUNTY' || situs.city_name === 'SAIINT CLOUD')
@@ -209,6 +210,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       [row.ActYrBlt, row.EffYrBlt].some(y => y && (!/^[1-9]\d{3}$/.test(y) || y > row.AssessmentYear)))
     return reject('INVALID_STRUCTURE')
   const count = value => value ? Number(value) : null
+  // Record that roll column `key` fed each written field of `entity` in the work ledger.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('roll', [key], { entity, field })
+  }
+  const street = ['street_number', 'street_name', 'street_pre_directional_text', 'street_post_directional_text',
+    'street_suffix_type', 'unit_identifier'].filter(field => situs[field])
+  from('Strap', 'parcel', 'parcel_identifier')
+  from('Strap', 'property', 'parcel_identifier')
+  from('NumBldg', 'property', 'property_type')
+  if (row.ActYrBlt) from('ActYrBlt', 'property', 'property_structure_built_year')
+  if (row.EffYrBlt) from('EffYrBlt', 'property', 'property_effective_built_year')
+  if (row.NumResUnits) from('NumResUnits', 'property', 'number_of_units')
+  from('SitusAddr1', 'normalized_address', ...street)
+  from('SitusCity', 'normalized_address', 'city_name')
+  from('SitusZip', 'normalized_address', 'postal_code', ...(situs.plus_four_postal_code ? ['plus_four_postal_code'] : []))
+  from('Strap', 'location', 'section')
+  from('Twnshp', 'location', 'township')
+  from('Range', 'location', 'range')
+  from('NumBldg', 'structure', 'number_of_buildings')
   await writeJson('source_http_request', roll.request)
   await writeJson('parcel', { parcel_identifier: id })
   await writeJson('property', {
@@ -221,7 +241,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('normalized_address', situs)
   await writeJson('location', {
     latitude: null, longitude: null, block: null, lot: null,
-    section: row.Section, township: row.Twnshp, range: row.Range,
+    section: id.slice(0, 2), township: row.Twnshp, range: row.Range,
   })
   await writeJson('structure', {
     number_of_buildings: count(row.NumBldg),

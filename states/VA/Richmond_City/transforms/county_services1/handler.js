@@ -165,8 +165,22 @@ async function mapPreparedRecord({
   input,
   readCapture,
   writeRelationship,
-  writeJson,
+  writeJson: write,
+  map,
 }) {
+  // Record which source value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {}
+  const writeJson = (key, value) => {
+    written[key] = value
+    return write(key, value)
+  }
+  const classOf = { layout_basement_1: 'layout', layout_basement_2: 'layout', layout_living: 'layout' }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map('parcel', ['features', 0, ...path], { entity, field, ...(classOf[entity] ? { class: classOf[entity] } : {}) })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
   const [c, ...extra] = input.captures.captures,
     req = c?.request,
     q = req?.multiValueQueryString
@@ -371,6 +385,26 @@ async function mapPreparedRecord({
         await link('layout_has_structure', 'layout_living', 'structure')
     }
   }
+  attr('parcel_id', 'property', 'parcel_identifier')
+  attr('year_built', 'property', 'property_structure_built_year', 'build_status')
+  attr('EfYr', 'property', 'property_effective_built_year')
+  attr('total_living_area', 'property', 'livable_floor_area', 'build_status', 'property_usage_type')
+  attr('total_comm_area', 'property', 'build_status', 'property_usage_type')
+  trace(['geometry', 'y'], 'location', 'latitude')
+  trace(['geometry', 'x'], 'location', 'longitude')
+  attr('prop_street', 'normalized_address', 'street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier')
+  attr('parcel_id', 'parcel', 'parcel_identifier')
+  attr('eff_year', 'tax', 'tax_year')
+  attr('Land', 'tax', 'property_land_amount')
+  attr('Impr', 'tax', 'property_building_amount')
+  attr('tot', 'tax', 'property_assessed_value_amount')
+  attr('BsmtFin', 'structure', 'finished_basement_area', 'unfinished_basement_area')
+  attr('BsmtArea', 'structure', 'unfinished_basement_area')
+  attr('BsmtFin', 'layout_basement_1', 'size_square_feet')
+  attr('BsmtFin', 'layout_basement_2', 'size_square_feet')
+  attr('BsmtArea', 'layout_basement_2', 'size_square_feet')
+  attr('total_living_area', 'layout_living', 'size_square_feet')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -393,6 +427,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

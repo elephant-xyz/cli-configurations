@@ -192,12 +192,13 @@ function count(data) {
 function owners(a) {
   const people = []
   const title = (s) => (s ? s.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()) : null)
-  for (const value of [a.OWNER1, a.OWNER2]) {
+  for (const key of ['OWNER1', 'OWNER2']) {
+    const value = a[key]
     const name = clean(value).replace(/\./g, '')
     if (!name || missing.test(name) || /\b(?:ET AL|ESTATE|HEIRS|TRUST|TRUSTEE|C\/O)\b/.test(name))
       continue
     if (/\b(?:LLC|LLLP|LLP|LP|INC|CORP|LTD)$/.test(name)) {
-      people.push(['company', { name: clean(value), sunbiz_document_number: null }])
+      people.push(['company', { name: clean(value), sunbiz_document_number: null }, key])
       continue
     }
     const generation = /^([A-Z'-]+) (JR|SR|II|III|IV) ([A-Z'-]{2,})(?: ([A-Z'-]+))?$/.exec(name)
@@ -227,6 +228,7 @@ function owners(a) {
           us_citizenship_status: null,
           veteran_status: null,
         },
+        key,
       ])
   }
   return people
@@ -286,7 +288,7 @@ function mailing(a) {
     unit_identifier: null,
   }
 }
-async function mapPreparedRecord({ input, writeRelationship, writeJson, readCaptureBytes }) {
+async function mapPreparedRecord({ input, writeRelationship, writeJson, readCaptureBytes, map }) {
   const captures = input.captures.captures
   const id = /^PARID='([^']+)'$/.exec(
     captures.find((c) => c.name === 'parcel')?.request?.multiValueQueryString?.where?.[0],
@@ -316,11 +318,17 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
     if (doc) await link('source_http_request_has_source_document', source(name), doc)
     return JSON.parse(readCaptureBytes(name).toString())
   }
-  async function entity(type, value, suffix = '') {
+  async function entity(type, value, suffix = '', cite = true) {
     const name = type + suffix
     await writeJson(name, value)
-    await link(type + '_has_source_http_request', name, source('parcel'))
+    if (cite) await link(type + '_has_source_http_request', name, source('parcel'))
     return name
+  }
+  // Record which parcel attribute (or centroid/ring) fed each written field. Map only written fields.
+  const trace = (key, value, type, suffix, ...fields) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])]
+    for (const field of fields)
+      if (value[field] != null) map('parcel', selector, { entity: type + suffix, field, class: type })
   }
   const data = await read('parcel', parcelQuery(id))
   const feature = unpack(data, id),
@@ -347,7 +355,23 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
   const usage = { R: 'Residential', C: 'Commercial', I: 'Industrial', A: 'Agricultural' }
   if (/^[RCIA]\d$/.test(a.BLDG_CODE) && a.BLDG_CODE[0] === a.LAND_CODE?.[0])
     property.property_usage_type = usage[a.BLDG_CODE[0]]
+  trace('PARID', property, 'property', '', 'parcel_identifier')
+  if (site.unit_identifier) trace('UNITNO', property, 'property', '', 'property_type')
+  trace('PROP_LOC', property, 'property', '', 'property_legal_description_text')
+  trace('SUBDIVISION', property, 'property', '', 'subdivision')
+  trace('ZONING', property, 'property', '', 'zoning')
+  trace('YRBLT', property, 'property', '', 'property_structure_built_year', 'build_status')
+  trace('BLDG_TOTAL', property, 'property', '', 'build_status')
+  trace('BLDG_CODE', property, 'property', '', 'property_usage_type')
+  trace('LAND_CODE', property, 'property', '', 'property_usage_type')
   await entity('property', property)
+  trace('ADRNO', site, 'normalized_address', '', 'street_number')
+  if (clean(a.ADRADD)) trace('ADRADD', site, 'normalized_address', '', 'street_number')
+  trace('ADRSTR', site, 'normalized_address', '', 'street_name')
+  trace('ADRSUF', site, 'normalized_address', '', 'street_suffix_type')
+  trace('ADRDIR', site, 'normalized_address', '', 'street_pre_directional_text')
+  trace('ADRSUF2', site, 'normalized_address', '', 'street_post_directional_text')
+  trace('UNITNO', site, 'normalized_address', '', 'unit_identifier')
   await link('property_has_address', 'property', await entity('normalized_address', site))
   const original_url =
     url +
@@ -373,6 +397,8 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
     latitude > 33.6
   )
     throw invalidSourceRecord;
+  trace(['centroid'], { longitude, latitude }, 'location', '', 'longitude', 'latitude')
+  trace('PROP_LOC', { lot, block }, 'location', '', 'lot', 'block')
   await link(
     'property_has_location',
     'property',
@@ -386,13 +412,22 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
       section: null,
     }),
   )
-  await link('property_has_tax', 'property', await entity('tax', assessment(a)))
+  const tax = assessment(a)
+  trace('BLDG_TOTAL', tax, 'tax', '', 'property_building_amount')
+  trace('LAND_TOTAL', tax, 'tax', '', 'property_land_amount')
+  trace('ASSD_VALUE', tax, 'tax', '', 'property_assessed_value_amount')
+  trace('MKT_VALUE', tax, 'tax', '', 'property_market_value_amount')
+  await link('property_has_tax', 'property', await entity('tax', tax))
   const exempt = /^L[A-Z0-9]+$/.test(clean(a.HSTD_EXEMP))
+  if (exempt) trace('HSTD_EXEMP', { exemption_type: 1 }, 'tax_exemption', '', 'exemption_type')
   if (exempt) await entity('tax_exemption', { tax_year: 2017, exemption_type: 'Homestead' })
-  await entity('tax_jurisdiction', {
-    jurisdiction_name: 'Fayette County',
-    jurisdiction_type: 'County',
-  })
+  // The jurisdiction is a constant, not a source value: do not cite it.
+  await entity(
+    'tax_jurisdiction',
+    { jurisdiction_name: 'Fayette County', jurisdiction_type: 'County' },
+    '',
+    false,
+  )
   await link('tax_has_tax_jurisdiction', 'tax', 'tax_jurisdiction')
   if (exempt) await link('tax_jurisdiction_has_tax_exemption', 'tax_jurisdiction', 'tax_exemption')
 
@@ -412,11 +447,14 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
       )
         facts.purchase_price_amount = t.price
     }
+    trace(t.field + '_SALE_DATE', facts, 'sales_history', '_' + key, 'ownership_transfer_date')
+    trace(t.field + '_SALE_PRICE', facts, 'sales_history', '_' + key, 'purchase_price_amount')
     const sale = await entity('sales_history', facts, '_' + key)
     if (t.query) await link('sales_history_has_source_http_request', sale, source(key))
     await link('property_has_sales_history', 'property', sale)
   }
 
+  trace('PARID', { parcel_identifier: id }, 'parcel', '', 'parcel_identifier')
   await link('property_has_parcel', 'property', await entity('parcel', { parcel_identifier: id }))
   const rings = feature.geometry?.rings
   if (data.spatialReference?.wkid !== 4326 || !rings?.length)
@@ -437,6 +475,7 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
       ring[0][1] !== ring.at(-1)[1]
     )
       throw invalidSourceRecord;
+    if (rings.length === 1) trace(['geometry', 'rings', 0], { polygon: 1 }, 'geometry', '', 'polygon')
     if (rings.length === 1)
       await link(
         'parcel_has_geometry',
@@ -455,6 +494,9 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
       ? a.Shape__Area
       : null
   const footprint = a.TOTAL_ACRES > 0 ? a.TOTAL_ACRES * 43560 : mappedArea
+  if (Number.isFinite(footprint) && footprint >= 1)
+    trace(a.TOTAL_ACRES > 0 ? 'TOTAL_ACRES' : 'Shape__Area', { lot_area_sqft: 1, lot_size_acre: 1 }, 'lot', '',
+      'lot_area_sqft', 'lot_size_acre')
   if (Number.isFinite(footprint) && footprint >= 1)
     await link(
       'property_has_lot',
@@ -523,8 +565,11 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
     }
     if (a.HEIGHT > 0) structure.number_of_stories = a.HEIGHT
     if (a.BSMT_FINISH > 0) structure.finished_basement_area = a.BSMT_FINISH
+    trace('HEIGHT', structure, 'structure', '', 'number_of_stories')
+    trace('BSMT_FINISH', structure, 'structure', '', 'finished_basement_area')
     await link('property_has_structure', 'property', await entity('structure', structure))
   }
+  if (a.FIXTOT > 0) trace('FIXTOT', { plumbing_fixture_count: 1 }, 'utility', '', 'plumbing_fixture_count')
   if (a.FIXTOT > 0)
     await link(
       'property_has_utility',
@@ -552,8 +597,16 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
     )
   const parties = owners(a),
     mail = mailing(a)
-  if (parties.length && mail) await entity('normalized_address', mail, '_mail')
-  for (const [i, [type, fields]] of parties.entries()) {
+  if (parties.length && mail) {
+    trace('STREET_ADDRESS', mail, 'normalized_address', '_mail', 'street_number', 'street_name', 'street_suffix_type')
+    trace('CITY', mail, 'normalized_address', '_mail', 'city_name')
+    trace('STATE', mail, 'normalized_address', '_mail', 'state_code')
+    trace('ZIP5', mail, 'normalized_address', '_mail', 'postal_code')
+    trace('ZIP4', mail, 'normalized_address', '_mail', 'plus_four_postal_code')
+    await entity('normalized_address', mail, '_mail')
+  }
+  for (const [i, [type, fields, key]] of parties.entries()) {
+    trace(key, fields, type, '_' + i, 'name', 'first_name', 'last_name', 'middle_name', 'suffix_name')
     const ref = await entity(type, fields, '_' + i)
     await link(type + '_has_property', ref, 'property')
     if (mail) await link(type + '_has_mailing_address', ref, 'normalized_address_mail')
@@ -582,6 +635,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -25,11 +25,18 @@ function parcelIdentity(html, $, request) {
 }
 
 const suffixes = ['Ave','Blvd','Cir','Ct','Dr','Hwy','Ln','Pkwy','Pl','Rd','St','Ter','Trl','Way']
+// Further types that show a clear street where there is no house number. With a house number they stay in the name.
+const landSuffixes = ['Cswy','Cv','Lndg','Loop','Path','Psge','Pt','Rdg','Sq','Trce']
+// The names of these two roads only look like a range.
+const landStreets = ['CLEARWATER-LARGO', 'GULF TO BAY']
 function situs($) {
   const lines = ($('#site_address').html() || '').split(/<br\s*\/?>/i).map(s => s.trim().replace(/\s+/g,' ').toUpperCase())
   const city = lines[1]?.match(/^([A-Z][A-Z .'-]*),\s*FL\s+(\d{5})(?:-(\d{4}))?(?: \(UNINCORPORATED\))?$/)
   const fields = lines[0].split(/\s*#\s*/)
-  const [street, unit] = fields
+  const [line, unit] = fields
+  // "100 1/2 SAMPLE AVE": the half belongs to the house number.
+  const half = /^[1-9]\d* 1\/2 /.test(line)
+  const street = half ? line.replace(' 1/2 ', ' ') : line
   if ($('[id="site_address"]').length !== 1 || lines.length !== 2 || !city || city[2] === '00000' ||
       !/^[A-Z0-9 .'-]+$/.test(street) || fields.length > 2 ||
       (fields.length === 2 && !/^[A-Z0-9][A-Z0-9 .-]*$/.test(unit))) return null
@@ -38,33 +45,55 @@ function situs($) {
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const post = parts.length > 1 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
-  const suffix = parts.length > 1 && suffixes.find(s => s.toUpperCase() === parts[parts.length - 1])
+  const suffix = parts.length > 1 && (number ? suffixes : [...suffixes, ...landSuffixes]).find(s => s.toUpperCase() === parts[parts.length - 1])
   if (suffix) parts.pop()
   const name = parts.join(' ')
   // Land without a building may have a clear street and no house number. A boat slip is not land.
-  const numberless = clearName.test(name) && !number && !unit && suffix && $('#tbs').text().trim() === '0' &&
-    !/w\/\s*improvement|\bslips?\b/i.test($('#property_use').text()) &&
+  const clear = landStreets.includes(name) || clearName.test(name) &&
     !/^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNASSIGNED|UNKNOWN|PRIVATE|PUBLIC|[NS][EW]C|NOT)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|(?:.* )?(?:SIDE|COR|CORNER|AND|OR|AKA|AT|TO|THRU|THROUGH|OFF?|NEAR|SLIPS?)(?: |$))/.test(name)
+  const numberless = clear && !number && !unit && suffix && $('#tbs').text().trim() === '0' &&
+    !/w\/\s*improvement|\bslips?\b/i.test($('#property_use').text())
   if ((!number && !numberless) || !parts.length || !/[A-Z]/.test(name) ||
       /^(?:UNKNOWN|UNASSIGNED|NONE|VACANT|NO ADDRESS|NO SITE ADDRESS|N A|TBD)$/.test(name) ||
       (parts.length === 1 && suffixes.some(s => s.toUpperCase() === parts[0]))) return null
   return {
     city_name: city[1], county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
     postal_code: city[2], plus_four_postal_code: city[3] || null,
-    street_number: number, street_name: streetName(name), street_suffix_type: suffix || null,
+    street_number: half ? number + ' 1/2' : number, street_name: streetName(name), street_suffix_type: suffix || null,
     street_pre_directional_text: pre, street_post_directional_text: post,
     unit_identifier: unit || null, route_number: null
   }
 }
+
+// The page cells behind each table row, so map() can attribute values to them.
+const cellsOf = Symbol('cells')
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+// Situs fields read from the page, without the constants.
+const situsFields = ['city_name', 'postal_code', 'plus_four_postal_code', 'street_number', 'street_name',
+  'street_suffix_type', 'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier']
 
 function tableRows($, id, headers) {
   const table = $('[id="' + id + '"]')
   if (!table.length) return []
   const actual = table.find('thead th').toArray().map(cell => $(cell).text().trim().replace(/\s+/g,' '))
   if (table.length !== 1 || actual.join('|') !== headers) return null
-  const rows = table.find('tbody tr').toArray().map(row =>
-    $(row).children('td').toArray().map(cell => $(cell).text().trim())
-  )
+  const rows = table.find('tbody tr').toArray().map(row => {
+    const nodes = $(row).children('td').toArray()
+    const cells = nodes.map(cell => $(cell).text().trim())
+    cells[cellsOf] = nodes
+    return cells
+  })
   return rows.every(row => row.length === actual.length) ? rows : null
 }
 function amountOf(text) {
@@ -78,7 +107,7 @@ function calendarDate(year, month, day) {
   return iso
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map, skip }) {
   const html = await readCapture('property-detail')
   const request = input.captures.captures.find(c => c.name === 'property-detail')?.request
   const $ = load(html)
@@ -120,6 +149,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!$('#tblSalesHistory tbody').length) return reject('MISSING_SALES_TABLE')
   if (!transfers.length) return skip('NO_SALES')
   const sales = []
+  // The table row behind each sale, for map().
+  const rowOf = new Map()
   const seen = new Set()
   for (const row of transfers) {
     const [date, amount] = row
@@ -137,6 +168,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       ...(price != null ? { purchase_price_amount: price } : {})
     }
     sales.push(sale)
+    rowOf.set(sale, row)
   }
   // The standalone Sales History schema has a single property_has_sales_history link.
   sales.sort((a, b) => a.ownership_transfer_date < b.ownership_transfer_date ? 1 :
@@ -144,6 +176,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const primary = sales.find(sale => sale.purchase_price_amount != null) ?? sales[0]
 
   await writeJson('source_http_request', request)
+  const classes = {}
   async function writeEntity(type, name, entity) {
     await writeJson(name, entity)
     await writeRelationship({
@@ -173,16 +206,48 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     township: township + 'S', range: range + 'E', section,
     block: plat?.[1] || null, lot: plat?.[2] || null
   })
+  // Record which page element fed each written field. Call it only for written fields.
+  const cite = (node, entity, ...fields) => {
+    if (!node) return
+    const selector = selectorOf($, node)
+    for (const field of fields) map('property-detail', selector, { entity, field, class: classes[entity] })
+  }
+  const byId = id => $('[id="' + id + '"]')[0]
+  // The visible legal description, when it reads exactly as the hidden field the value came from.
+  const legal = $('[id="lLegal"]')
+  const legalNode = legal.length === 1 && legal.text().trim() === property.property_legal_description_text ? legal[0] : null
+  cite(byId('pacel_no'), 'property', 'parcel_identifier')
+  cite(byId('tbs'), 'property', 'property_type', ...(property.build_status ? ['build_status'] : []))
+  cite(byId('property_use'), 'property', 'property_type',
+    ...['ownership_estate_type', 'property_usage_type', 'structure_form'].filter(field => property[field] != null),
+    ...(property.build_status === 'VacantLand' ? ['build_status'] : []))
+  if (/^04\d{2}\b/.test(use) && /condominium/i.test(use))
+    cite(byId('site_address'), 'property', 'property_type', ...(condo ? ['ownership_estate_type'] : []))
+  if (property.number_of_units != null)
+    cite(byId('tlu'), 'property', 'number_of_units', ...(property.structure_form ? ['structure_form'] : []))
+  if (property.property_structure_built_year != null) cite(byId('Yrb'), 'property', 'property_structure_built_year')
+  if (property.property_legal_description_text)
+    cite(legalNode, 'property', 'property_legal_description_text', ...(property.subdivision ? ['subdivision'] : []))
+  cite(byId('site_address'), 'normalized_address', ...situsFields.filter(field => address[field] != null))
+  cite(byId('pacel_no'), 'location', 'township', 'range', 'section')
+  if (plat) cite(legalNode, 'location', 'block', 'lot')
   await writeEntity('file', 'file', {
     name: 'Pinellas County Property Appraiser property details',
     original_url: request.url + '?s=' + strap
   })
 
+  const saleCells = (name, sale) => {
+    const nodes = rowOf.get(sale)[cellsOf]
+    cite(nodes[0], name, 'ownership_transfer_date')
+    if (sale.purchase_price_amount != null) cite(nodes[1], name, 'purchase_price_amount')
+  }
   await writeEntity('sales_history', 'sales_history', primary)
+  saleCells('sales_history', primary)
   for (const [index, sale] of sales.entries()) {
     if (sale === primary) continue
     const name = 'sales_history_' + (index + 1)
     await writeJson(name, sale)
+    saleCells(name, sale)
     await writeRelationship({ type: 'sales_history_has_source_http_request', name: name + '_source', from: name, to: 'source_http_request' })
   }
   await writeRelationship({ type: 'sales_history_has_file', name: 'sale_file', from: 'sales_history', to: 'file' })

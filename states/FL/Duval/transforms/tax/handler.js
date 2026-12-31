@@ -723,6 +723,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     rel('tax_has_file', tName, fName);
     note(tName, ['property_assessed_value_amount', 'property_building_amount', 'property_market_value_amount', 'school_taxable_value_amount', 'property_taxable_value_amount', 'county_taxable_value_amount'], row.cap, [row.r01Line]);
     if (row.r12.length) note(tName, ['property_land_amount'], row.cap, row.r12);
+    mappedNotes.push({ entity: tName, capture: row.cap, path: ['tax_year'], fields: ['tax_year'] });
   }
 
   const entityMap = new Map();

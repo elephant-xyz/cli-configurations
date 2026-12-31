@@ -110,8 +110,10 @@ function readSite(text) {
   } }
 }
 
+// The type and action, and the columns each was read from.
 function permitType(r) {
   const description = upper(r.permitdesc || r.comment)
+  const text = r.permitdesc ? 'permitdesc' : 'comment'
   const code = r.permittypecode
   const actions = { NS: 'New', ADD: 'Addition', REP: 'Repair', DEMO: 'Remove',
     PD: 'Remove', REMOVAL: 'Remove', REM: 'Alteration', ES: 'Alteration', FINOUT: 'Alteration' }
@@ -120,19 +122,20 @@ function permitType(r) {
     REMOVAL: 'Demolition', RELO: 'StructureMove', SEP: 'Plumbing', STR: 'MobileHomeRV',
     NS: 'GeneralBuilding', REM: 'GeneralBuilding', REP: 'GeneralBuilding',
     ES: 'GeneralBuilding', FINOUT: 'GeneralBuilding' }[code] ?? null
+  let typeFrom = ['permittypecode'], actionFrom = ['permittypecode']
   if (/\b(?:POOL|SWIMMING POOL|SPA)\b/.test(description) && code === 'ADD')
-    improvement_type = 'PoolSpaInstallation'
+    improvement_type = 'PoolSpaInstallation', typeFrom = ['permittypecode', text]
   else if (/\b(?:RE-?ROOF|ROOFING|ROOF REPLACEMENT)\b/.test(description))
-    improvement_type = 'Roofing'
+    improvement_type = 'Roofing', typeFrom = [text]
   else if (/\bREPLACE \d* ?(?:WINDOWS?|DOORS?)\b/.test(description))
-    improvement_type = 'ExteriorOpeningsAndFinishes'
+    improvement_type = 'ExteriorOpeningsAndFinishes', typeFrom = [text]
   else if (/\b(?:RESIDENTIAL|SINGLE FAMILY|SFR)\b/.test(description) && ['NS','REP','REM'].includes(code))
-    improvement_type = 'ResidentialConstruction'
+    improvement_type = 'ResidentialConstruction', typeFrom = ['permittypecode', text]
   else if (/\bCOMMERCIAL\b/.test(description) && ['NS','REP','REM'].includes(code))
-    improvement_type = 'CommercialConstruction'
+    improvement_type = 'CommercialConstruction', typeFrom = ['permittypecode', text]
   if (/\b(?:REPLACE|REPLACEMENT|RE-?ROOF)\b/.test(description) && ['REM','REP'].includes(code))
-    improvement_action = 'Replacement'
-  return { improvement_type, improvement_action }
+    improvement_action = 'Replacement', actionFrom = ['permittypecode', text]
+  return { kind: { improvement_type, improvement_action }, columns: { improvement_type: typeFrom, improvement_action: actionFrom } }
 }
 
 // The buildings that a description names. "BUILDING A DECK" names none.
@@ -155,7 +158,11 @@ function describedUnit(description, units, building) {
   return [...[...buildings].map(b => 'BLDG ' + b), unit].join(' UNIT ')
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Fields of the address that the situs line states; county, state and country are constants.
+const STATED = ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type',
+  'street_post_directional_text', 'city_name', 'postal_code', 'plus_four_postal_code']
+
+export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
   const id = input.captures.request_identifier
@@ -178,6 +185,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const day = /^\d{4}-\d\d-\d\d(?=T)/.exec(r.issuedate ?? '')?.[0]
   const issued = day && !Number.isNaN(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day ? day : null
   const { address, building, inner, settled } = readSite(agreed(newest, 'situsaddress') ?? '')
+  // Record that a column of a permit row fed the written fields of an entity; null fields are left out. Returns how many.
+  // A fact all versions agree on is read from the first; the address from the first of the newest year.
+  const from = (at, column, entity, record, ...fields) => {
+    const written = fields.filter((field) => record[field] != null)
+    for (const field of written) map('permit', [at, column], { entity, field })
+    return written.length
+  }
   // "BLDG #1-8" is a whole centre, not one building.
   if (building && !building.includes('-')) address.unit_identifier = ['BLDG', building, inner && 'UNIT ' + inner].filter(Boolean).join(' ')
   // The address of a shopping centre or a rental community seldom has the unit. The description names it. When it
@@ -189,32 +203,51 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const buildings = buildingsOf(description)
   if (whole) buildings.add(whole)
   const [only] = buildings
+  let unitFrom = ['situsaddress']
   if (settled) { /* The line names no unit, or one that is read already. */ }
-  else if (units.size && !own) address.unit_identifier = describedUnit(description, units, whole)
-  else if (buildings.size > 1 || (own && units.size && (units.size > 1 || !(units.has(own) || units.has(own.replace(only + '-', ''))))))
+  else if (units.size && !own) {
+    address.unit_identifier = describedUnit(description, units, whole)
+    unitFrom = whole ? ['situsaddress', 'permitdesc'] : ['permitdesc']
+  } else if (buildings.size > 1 || (own && units.size && (units.size > 1 || !(units.has(own) || units.has(own.replace(only + '-', ''))))))
     address.unit_identifier = null
   // "UNIT #808" with "BLDG 8, STE 808" is unit 808 of building 8. "2-203" and "STE 2" with "BLDG 2" have their building already.
   // "7-B" or "#E" with another building does not fit together, so neither is published.
-  else if (own && !whole && only && only !== own && !own.startsWith(only + '-'))
+  else if (own && !whole && only && only !== own && !own.startsWith(only + '-')) {
     address.unit_identifier = own.includes('-') || (/^[A-Z]$/.test(own) && !units.size) ? null : 'BLDG ' + only + ' UNIT ' + own
+    unitFrom = ['situsaddress', 'permitdesc']
+  }
+  const line = rows.indexOf(newest[0])
+  const stated = from(line, 'situsaddress', 'normalized_address', address, ...STATED) +
+    unitFrom.reduce((sum, column) => sum + from(column === 'situsaddress' ? line : 0, column, 'normalized_address', address, 'unit_identifier'), 0)
   const link = (type, from, to) => writeRelationship({ type, name: from + '_has_' + to, from, to })
   const source = 'source_http_request_permit'
   await writeJson(source, request)
   if (input.capture_documents) await link('source_http_request_has_source_document', source, input.capture_documents.permit)
-  async function emit(type, value) {
+  async function emit(type, value, cited = true) {
     await writeJson(type, value)
-    await link(type + '_has_source_http_request', type, source)
+    if (cited) await link(type + '_has_source_http_request', type, source)
   }
-  await emit('normalized_address', address)
+  // An address that states nothing but constants cites no source.
+  await emit('normalized_address', address, stated > 0)
   // P accounts are businesses, not parcels.
   const parcel = /^[RM]\d+$/.test(r.quickrefid ?? '')
-  if (parcel) await emit('parcel', { parcel_identifier: r.quickrefid })
+  if (parcel) {
+    const parcelRecord = { parcel_identifier: r.quickrefid }
+    from(0, 'quickrefid', 'parcel', parcelRecord, 'parcel_identifier')
+    await emit('parcel', parcelRecord)
+  }
   // WCAD active/inactive flags describe the appraisal entry. Neither the
   // project completion date nor a permit fee follows from status or amount.
-  await emit('property_improvement', {
-    ...permitType(r), permit_number: permitNumber, permit_issue_date: issued,
+  const { kind, columns } = permitType(r)
+  const improvement = {
+    ...kind, permit_number: permitNumber, permit_issue_date: issued,
     improvement_status: null, completion_date: null, contractor_type: null,
-  })
+  }
+  for (const field of ['improvement_type', 'improvement_action'])
+    for (const column of columns[field]) from(0, column, 'property_improvement', improvement, field)
+  from(0, 'permitnumber', 'property_improvement', improvement, 'permit_number')
+  from(0, 'issuedate', 'property_improvement', improvement, 'permit_issue_date')
+  await emit('property_improvement', improvement)
   await emit('file', {
     name: ['WCAD Building Permits', r.issuingagencydescription, permitNumber, r.permittypedescription].filter(Boolean).join(' - '),
     original_url: request.url + '?permitid=' + id,

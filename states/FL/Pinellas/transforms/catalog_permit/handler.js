@@ -10,21 +10,36 @@ function situs(p) {
   // The county files the direction of "US HIGHWAY 19 N" in the street type column.
   const shifted = p.STR_SFX && !p.STR_SFX_DIR && directions.test(p.STR_SFX)
   const suffix = suffixes.find(s => s.toUpperCase() === p.STR_SFX)
-  const unit = p.STR_UNIT?.replace(/^#\s*/, '')
+  // It also files it in the name.
+  const highway = !p.STR_SFX && !p.STR_SFX_DIR && /^(US HIGHWAY \d+) ([NS])$/.exec(p.STR_NAME)
+  const name = highway ? highway[1] : p.STR_NAME
+  const zip = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(p.STR_ZIP)
+  const unit = p.STR_UNIT?.replace(/^(?:STE\. ?)?#\s*/, '')
   if (p.SITE_ADDRESS !== street || p.SITE_CITYZIP !== p.STR_CITY + ', FL ' + p.STR_ZIP ||
-      !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !/^(?!00000)\d{5}$/.test(p.STR_ZIP) ||
+      !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !zip ||
       !/^[1-9]\d*$/.test(p.STR_NUM) || !/^(?:[A-Z]|1\/2)?$/.test(p.STR_NUM_SFX) ||
       !directions.test(p.STR_PFX) || !directions.test(p.STR_SFX_DIR) || (p.STR_SFX && !suffix && !shifted) ||
-      !/^[A-Z0-9 .'-]+$/.test(p.STR_NAME) || /(?<!')\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(p.STR_NAME) ||
+      !/^[A-Z0-9 .'-]+$/.test(name) || /(?<!')\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(name) ||
       (p.STR_UNIT && !/^[A-Z0-9][A-Z0-9 .-]*$/.test(unit))) return null
   return {
     city_name: p.STR_CITY, county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
-    postal_code: p.STR_ZIP, plus_four_postal_code: null,
+    postal_code: zip[1], plus_four_postal_code: zip[2] || null,
     street_number: [p.STR_NUM, p.STR_NUM_SFX].filter(Boolean).join(' '),
-    street_name: streetName(p.STR_NAME), street_suffix_type: suffix || null,
-    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: (shifted ? p.STR_SFX : p.STR_SFX_DIR) || null,
+    street_name: streetName(name), street_suffix_type: suffix || null,
+    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: highway?.[2] || (shifted ? p.STR_SFX : p.STR_SFX_DIR) || null,
     unit_identifier: unit || null, route_number: null
   }
+}
+
+// The catalog column each written address field came from.
+function situsColumns(p, address) {
+  const post = address.street_post_directional_text
+  return [
+    ['city_name', 'STR_CITY'], ['postal_code', 'STR_ZIP'], ['plus_four_postal_code', 'STR_ZIP'],
+    ['street_number', 'STR_NUM'], ['street_number', p.STR_NUM_SFX && 'STR_NUM_SFX'], ['street_name', 'STR_NAME'],
+    ['street_suffix_type', 'STR_SFX'], ['street_pre_directional_text', 'STR_PFX'], ['unit_identifier', 'STR_UNIT'],
+    ['street_post_directional_text', p.STR_SFX_DIR ? 'STR_SFX_DIR' : p.STR_SFX === post ? 'STR_SFX' : 'STR_NAME']
+  ].filter(([field, column]) => column && address[field] != null)
 }
 
 const permitTypes = {
@@ -40,7 +55,7 @@ function date(value) {
 }
 
 const directory = 'https://www.pcpao.gov/tools-data/data-downloads/raw-database-files'
-export async function handler({input, readCapture, writeJson, writeRelationship, reject}) {
+export async function handler({input, readCapture, writeJson, writeRelationship, reject, map}) {
   const caps = input.captures.captures
   if (caps.length !== 3 || caps.map(c=>c.name).sort().join(',') !== 'permit,property,release')
     return reject('INVALID_CATALOG_CAPTURE')
@@ -71,9 +86,11 @@ export async function handler({input, readCapture, writeJson, writeRelationship,
       !/^(?!PI\d{6})[A-Z0-9][A-Z0-9./-]{2,59}$/.test(row[2]) || !/[1-9]/.test(row[2]) || !row[5] || !row[6])
     return reject('INVALID_PERMIT_IDENTITY')
   const issue = date(row[7])
-  const closed = date(row[8])
+  // An empty date cell of the county's software reads 1899-12-30.
+  const close = row[8] === '1899-12-30 00:00:00' ? '' : row[8]
+  const closed = date(close)
   if (typeof day !== 'string' || date(day + ' 00:00:00') !== day || !issue ||
-      issue < '1970-01-01' || issue > day || (row[8] && (!closed || closed < issue || closed > day)))
+      issue < '1970-01-01' || issue > day || (close && (!closed || closed < issue || closed > day)))
     return reject('INVALID_PERMIT_DATE')
   const site = situs(p)
   if (!site) return reject('INVALID_PROPERTY_SITUS')
@@ -88,6 +105,16 @@ export async function handler({input, readCapture, writeJson, writeRelationship,
   await writeJson('property_improvement',improvement)
   await writeJson('normalized_address',site)
   await writeJson('parcel',{parcel_identifier})
+  // Record which catalog cell fed each written field. Call it only for written fields.
+  const from = (capture, selector, entity, ...fields) => {
+    for (const field of fields) map(capture, selector, { entity, field })
+  }
+  from('permit', [2], 'property_improvement', 'permit_number')
+  from('permit', [7], 'property_improvement', 'permit_issue_date')
+  if (improvement.improvement_type) from('permit', [4], 'property_improvement', 'improvement_type')
+  if (closed) from('permit', [8], 'property_improvement', 'permit_close_date')
+  for (const [field, column] of situsColumns(p, site)) from('property', [column], 'normalized_address', field)
+  from('property', ['STRAP'], 'parcel', 'parcel_identifier')
   await link('property_improvement_has_address','property_improvement','normalized_address')
   await link('parcel_has_property_improvement','parcel','property_improvement')
   for (const c of caps) {

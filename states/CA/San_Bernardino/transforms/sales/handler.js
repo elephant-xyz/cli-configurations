@@ -1,30 +1,51 @@
 const text = (value) => String(value ?? '').trim() || null
 
+// Some street names hold the unit: "SAMPLE OAK UNIT 73", "SAMPLE OAK - UNIT 9", "SAMPLE OAK #20".
+function splitUnit(name) {
+  const [, street, unit] = /^(.*[A-Z0-9])[ -]+(?:UNIT +|# *)(\d{1,4}[A-Z]?|[A-Z]\d*)$/.exec(text(name)?.toUpperCase()) ?? []
+  return unit && !/^0+$/.test(unit) ? [street, unit] : [name, null]
+}
+
+const inName = { ST: 'ST', STREET: 'ST', AVE: 'AVE', AVENUE: 'AVE', RD: 'RD', ROAD: 'RD', BLVD: 'BLVD', DR: 'DR', DRIVE: 'DR', LN: 'LN', LANE: 'LN',
+  CT: 'CT', COURT: 'CT', PL: 'PL', PLACE: 'PL', CIR: 'CIR', CIRC: 'CIR', CIRCLE: 'CIR', WAY: 'WAY', HWY: 'HWY', PKWY: 'PKWY', TRL: 'TRL', RTE: 'RTE' }
+
 function address(number, direction, name, suffix, city, zip, vacant) {
-  const street = text(name)?.toUpperCase()
+  let street = text(name)?.toUpperCase()
+  let dir = text(direction)?.toUpperCase() ?? null
+  // TR is Trail: the county file writes most of these streets with TRL as well, none but one with TER.
+  let type = text(suffix)?.toUpperCase().replace(/^TR$/, 'TRL')
+  let post = null
+  // One source leaves an unknown ZIP empty, the other prints 00000.
+  const noZip = /^(?:0{5})?$/.test(text(zip) ?? '')
+  const noNumber = /^0?$/.test(text(number) ?? '')
+  // The name can hold the direction or the street type of an empty field: "N SAMPLE", "SAMPLE CIRCLE W".
+  const [, before, rest] = (!dir && /^([NSEW]) +([A-Z0-9].*)$/.exec(street)) || []
+  if (before && !Object.hasOwn(inName, rest) && !/^(?:OF|AND|HALF|SIDE)\b|^\d+\//.test(rest)) [dir, street] = [before, rest]
+  const [, stem, kind, after] = (!type && /^(.*[^ ]) +([A-Z]{2,})(?: +([NSEW]))?$/.exec(street)) || []
+  // Only where an address without a number or ZIP needs the type is a plain "SAMPLE DR" taken apart.
+  if (after ? /^(?:CIR|DR|PKWY)$/.test(inName[kind]) : (noNumber || noZip) && Object.hasOwn(inName, kind ?? ''))
+    [street, type, post] = [stem, inName[kind], after ?? null]
+  // The whole name of a street, not its type.
+  const lettered = !type && /^AVE(?:NUE)? [A-Z]$/.test(street)
   // The county files write Twentynine Palms with a number and cut "SILVER LAKES (HELENDALE)" short.
   const town = text(city)
     ?.toUpperCase()
     .replace(/^29 PALMS$/, 'TWENTYNINE PALMS')
+    .replace(/^FT\. IRWIN$/, 'FORT IRWIN')
     .replace(/^SILVER LAKES \(HELEND(?:ALE\)?)?$/, 'SILVER LAKES')
-  // TR is Trail: the county file writes most of these streets with TRL as well, none but one with TER.
-  const type = text(suffix)?.toUpperCase().replace(/^TR$/, 'TRL')
-  // One source leaves an unknown ZIP empty, the other prints 00000.
-  const noZip = /^(?:0{5})?$/.test(text(zip) ?? '')
   const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(text(zip))
   const suffixes =
     'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn Rte'.split(
       ' ',
     )
   const typeCode = suffixes.find((s) => s.toUpperCase() === type)
-  const dir = text(direction)?.toUpperCase() ?? null
   // An address without a number or ZIP needs a clear street: no unit label, other number,
   // cut route name, intersection or relative place.
   const clear =
-    typeCode &&
+    (typeCode || lettered) &&
     !/[^A-Z0-9 '-]|^(?:(?:US|STATE|COUNTY)$|(?:UNNAMED|UNKNOWN|PRIVATE)\b|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(street)
   // The lexicon accepts a missing house number for a LandParcel without a building only.
-  const numberless = vacant && clear && /^0?$/.test(text(number) ?? '')
+  const numberless = vacant && clear && noNumber
   const missing =
     /^(?:UNKNOWN|UNASSIGNED|NONE|NULL|N\/?A|NOT AVAILABLE|VACANT|NO ADDRESS|UNNAMED|TBD|PRIVATE|ADDRESS NOT ASSIGNED)$|PROTECTED|GOV\.? CODE/
   if (
@@ -39,7 +60,8 @@ function address(number, direction, name, suffix, city, zip, vacant) {
     !town ||
     !/^[A-Z][A-Z '-]*$/.test(town) ||
     missing.test(town) ||
-    !((noZip && clear) || /^9[0-6]\d{3}$/.test(postal?.[1]))
+    // The post office of Sandy Valley is in Nevada.
+    !((noZip && clear) || /^9[0-6]\d{3}$/.test(postal?.[1]) || (town === 'SANDY VALLEY' && postal?.[1] === '89019'))
   )
     return null
   return {
@@ -47,7 +69,7 @@ function address(number, direction, name, suffix, city, zip, vacant) {
     street_pre_directional_text: dir,
     street_name: street,
     street_suffix_type: typeCode ?? null,
-    street_post_directional_text: null,
+    street_post_directional_text: post,
     unit_identifier: null,
     route_number: null,
     city_name: town,
@@ -65,6 +87,8 @@ function address(number, direction, name, suffix, city, zip, vacant) {
 function unitOf(p) {
   if ([p.f_STREET_FRA, p.f_UNIT, p.f_UNIT_NBR, p.f_APT].some(text)) return undefined
   const qualifier = text(p.f_STREET_QUAL)?.toUpperCase()
+  const named = splitUnit(p.f_STREET_NAME)[1]
+  if (named) return qualifier ? undefined : named
   if (!qualifier) return !text(p.p_LEGL_UNIT) || /^0536\s*\|\s*DET CONDO$/.test(text(p.p_USE_CODE)) ? null : undefined
   const marked = /^(?:(?:UNIT|APT|STE|SUITE|SPACE|SP|NO\.?|U)(?=[ #\d-])[ -]*(?:# *)?|# *)([A-Z]?\d+[A-Z]?|\d+-\d+|\d+-[A-Z]|[A-Z]-?\d+|[A-Z])$/.exec(qualifier)
   // A bare N, S, E or W can be a direction.
@@ -72,7 +96,7 @@ function unitOf(p) {
   return unit && !/^0+$/.test(unit) ? unit : undefined
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, skip, reject }) {
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const captures = input.captures?.captures
@@ -113,11 +137,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const situs = address(
     p.f_STREET_NBR,
     p.f_STREET_DIR,
-    p.f_STREET_NAME,
+    splitUnit(p.f_STREET_NAME)[0],
     p.f_STREET_SUFF,
     p.f_CITY,
     p.f_ZIP_CODE,
-    /^0000\s*\|\s*VACANT$/.test(text(p.p_USE_CODE)) &&
+    // Vacant, flood plain, open space, greenbelt and street.
+    /^(?:0000\s*\|\s*VACANT$|090[1235]\s*\|)/.test(text(p.p_USE_CODE)) &&
       rolls.length > 0 &&
       rolls.every((row) => text(row.rvh_ImprovementValue) === '0') &&
       !report.sfrCharacteristicsList?.length,
@@ -128,6 +153,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // dated, parcel-specific transfer events, including partial transfers.
   if (!Array.isArray(report.parcelHistoryList)) return reject('INVALID_PARCEL_HISTORY')
   const dates = new Set()
+  // The transfer events of each date.
+  const events = new Map()
   let matched = false
   function transferDate(value) {
     const parts = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(text(value))
@@ -151,6 +178,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const date = transferDate(event.ph_EventDate)
     if (!date) return reject('INVALID_TRANSFER_DATE')
     dates.add(date)
+    events.set(date, [...(events.get(date) ?? []), event])
   }
   if (!matched && report.parcelHistoryList.length) return reject('EVENT_PARCEL_MISMATCH')
   if (!dates.size) return skip('NO_QUALIFYING_TRANSFER')
@@ -187,6 +215,39 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (x >= -180 && x < 0 && y > 0 && y <= 90) Object.assign(location, { longitude: x, latitude: y })
   if (!location.lot && !location.block && location.longitude == null)
     return reject('MISSING_ASSESSOR_LOCATION')
+  // Record that `key` of a report row fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (list, row, key, entity, ...fields) => {
+    const at = list === 'parcelMainData' ? 0 : report[list].indexOf(row)
+    for (const field of fields) map('report', [list, at, key], { entity, field })
+  }
+  const main = (key, entity, ...fields) => from('parcelMainData', p, key, entity, ...fields)
+  main('f_PARCEL_NBR', 'property', 'parcel_identifier')
+  if (publicText(p.p_LEGL_LEGAL_DESC)) main('p_LEGL_LEGAL_DESC', 'property', 'property_legal_description_text')
+  if (residential) main('p_USE_CODE', 'property', 'property_usage_type')
+  if (home && Number(home.sfr_SFRS_SIZE) > 0) from('sfrCharacteristicsList', home, 'sfr_SFRS_SIZE', 'property', 'build_status')
+  if (/^(?:18|19|20)\d{2}$/.test(year))
+    from('sfrCharacteristicsList', home, 'sfr_SFRS_CONST_YEAR', 'property', 'property_structure_built_year')
+  if (tract) main('p_LEGL_TRACT', 'property', 'subdivision')
+  if (publicText(land?.lc_LAND_ZONING)) from('landCharacteristicsList', land, 'lc_LAND_ZONING', 'property', 'zoning')
+  // The street name can also hold the direction, street type, post direction and unit.
+  if (situs.street_number) main('f_STREET_NBR', 'normalized_address', 'street_number')
+  main('f_STREET_NAME', 'normalized_address', 'street_name')
+  if (situs.street_pre_directional_text)
+    main(text(p.f_STREET_DIR) ? 'f_STREET_DIR' : 'f_STREET_NAME', 'normalized_address', 'street_pre_directional_text')
+  if (situs.street_suffix_type)
+    main(text(p.f_STREET_SUFF) ? 'f_STREET_SUFF' : 'f_STREET_NAME', 'normalized_address', 'street_suffix_type')
+  if (situs.street_post_directional_text) main('f_STREET_NAME', 'normalized_address', 'street_post_directional_text')
+  if (situs.unit_identifier)
+    main(text(p.f_STREET_QUAL) ? 'f_STREET_QUAL' : 'f_STREET_NAME', 'normalized_address', 'unit_identifier')
+  main('f_CITY', 'normalized_address', 'city_name')
+  if (situs.postal_code) main('f_ZIP_CODE', 'normalized_address', 'postal_code')
+  if (situs.plus_four_postal_code) main('f_ZIP_CODE', 'normalized_address', 'plus_four_postal_code')
+  if (location.block) main('p_LEGL_BLOCK', 'location', 'block')
+  if (location.lot) main('p_LEGL_LOT', 'location', 'lot')
+  if (location.longitude != null) {
+    main('p_CoordinateX', 'location', 'longitude')
+    main('p_CoordinateY', 'location', 'latitude')
+  }
   const req = 'source_http_request_report'
   await writeJson(req, capture.request)
   await link('source_http_request_has_source_document', req, input.capture_documents.report)
@@ -214,6 +275,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   for (const [index, date] of [...dates].sort().reverse().entries()) {
     const name = index === 0 ? 'sales_history' : 'sales_history_' + (index + 1)
+    for (const event of events.get(date)) from('parcelHistoryList', event, 'ph_EventDate', name, 'ownership_transfer_date')
     await writeJson(name, { ownership_transfer_date: date })
     await link('sales_history_has_source_http_request', name, req)
   }

@@ -50,11 +50,11 @@ function parseSitus(raw) {
     // Only right before a known city: a rarer type, a type word that ends the name ("QUAIL RUN RD") or two blanks
     // in place of a missing type ("AVENIDA SAMPLE  CASA GRANDE", "HIGHWAY 1  ELOY").
     const start = String.raw`^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z']+(?: [A-Z']+)*`;
-    const end = String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|DUDLEYVILLE|ELOY|FLORENCE|GOLD CANYON|KEARNY|MAMMOTH|MARICOPA|ORACLE|QUEEN CREEK|SADDLEBROOKE|SAN MANUEL|SAN TAN VALLEY|VALLEY FARMS|WINKELMAN),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
+    const end = String.raw`(APACHE JUNCTION|ARIZONA CITY|CASA GRANDE|COOLIDGE|DUDLEYVILLE|ELOY|FLORENCE|GOLD CANYON|KEARNY|MAMMOTH|MARICOPA|MARANA|ORACLE|QUEEN CREEK|QUEEN VALLEY|RED ROCK|SADDLEBROOKE|SAN MANUEL|SAN TAN VALLEY|STANFIELD|SUPERIOR|TOP OF THE WORLD|VALLEY FARMS|WINKELMAN),? AZ (8[56]\d{3})(?:-(\d{4}))?$`;
     street = RegExp(start + `) (${Object.keys(suffixes).join('|')})()(),? ` + end).exec(value) ??
-      RegExp(start + String.raw`|(?:OLD )?HIGHWAY \d+)()()() {2}` + end).exec(shorten(raw.trim().toUpperCase()));
-    const inner = street && !/\d$/.test(street[3]) ? street[3].split(' ').slice(1) : [];
-    if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE|TERRACE|PARKWAY)$/.test(inner.at(-1))) inner.pop();
+      RegExp(start + String.raw`|(?:OLD |US )?HIGHWAY \d+[A-Z]?)()()() {2}` + end).exec(shorten(raw.trim().toUpperCase()));
+    const inner = street && !/\d[A-Z]?$/.test(street[3]) ? street[3].split(' ').slice(1) : [];
+    if (street?.[4] && /^(?:WAY|RUN|PASS|PATH|LOOP|TRAIL|COVE|TRACE|TERRACE|PARKWAY|CIRCLE|LANE|PLACE)$/.test(inner.at(-1))) inner.pop();
     // "SAMPLE RD OAK LN" is two streets.
     if (inner.some(word => suffixes[word]) || /\b(?:AND|OR|AKA|AT|NO|NOT|SPC|CV|XING)\b|(?<!^AVENUE) [A-Z]$/.test(street?.[3])) street = null;
   }
@@ -86,7 +86,21 @@ function parseSitus(raw) {
   };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+// Build a host selector for a node: the nearest unique id, then nth-child steps.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1) {
+      return ['#' + id, ...steps].join(' > ');
+    }
+    if (el.name === 'html') return ['html', ...steps].join(' > ');
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, map: mapSource, skip, reject }) {
   function rejectWith(reason) {
     if (!REJECT_REASONS.has(reason)) {
       throw Error('Unexpected Pinal rejection reason');
@@ -216,6 +230,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       existing.push(values[1]);
       itemsByImp.set(values[0], existing);
       items.push({
+        cells: cells.toArray(),
         item: values[1],
         year: values[2],
         stories: values[4],
@@ -275,6 +290,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(entityName, data);
     await link(type + '_has_source_http_request', entityName, 'source_http_request');
   }
+  // Record the page element that supplied each written field.
+  const cite = (source, entityName, ...fields) => {
+    const selector = selectorOf($, source.nodes ? source.nodes[0] : source);
+    for (const field of fields) mapSource(name, selector, { entity: entityName, field });
+  };
+  // Cite the parcel, situs and survey fields read from the page; the address codes are constants.
+  function citeParcel() {
+    cite(parcelField, 'property', 'parcel_identifier');
+    if (property.property_legal_description_text) cite(propDescField, 'property', 'property_legal_description_text');
+    if (property.subdivision) cite(subdivisionField, 'property', 'subdivision');
+    if (building) cite(building.cells[1], 'property', 'property_type');
+    if (property.property_structure_built_year) cite(building.cells[2], 'property', 'property_structure_built_year');
+    if (property.property_usage_type) cite(building.cells[1], 'property', 'property_usage_type');
+    cite(situsField, 'normalized_address', ...Object.keys(address)
+      .filter(field => address[field] !== null && !['county_name', 'country_code', 'state_code'].includes(field)));
+    if (survey) cite(strField, 'location', 'section', 'township', 'range');
+    if (location.block) cite(blockField, 'location', 'block');
+    if (location.lot) cite(lotField, 'location', 'lot');
+  }
   await writeJson('source_http_request', request);
   await link('source_http_request_has_source_document', 'source_http_request', document);
   await entity('property', property);
@@ -282,9 +316,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_address', 'property', 'normalized_address');
   await entity('location', location);
   await link('property_has_location', 'property', 'location');
+  citeParcel();
 
   await entity('parcel', { parcel_identifier: apn });
   await link('property_has_parcel', 'property', 'parcel');
+  cite(parcelField, 'parcel', 'parcel_identifier');
 
   // The legal description sometimes gives exact lot area alongside rounded acres.
   const legalArea = /\b(\d{1,3}(?:,\d{3})+|\d+) SQ\.? FT\.? (\d+(?:\.\d+)?) AC\.?$/i.exec(property.property_legal_description_text);
@@ -311,6 +347,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       lot_condition_issues: null,
     });
     await link('property_has_lot', 'property', 'lot');
+    cite(parcelSizeField, 'lot', 'lot_size_acre');
+    if (consistent) cite(propDescField, 'lot', 'lot_area_sqft', 'lot_type');
+    else if (lotAcres !== 0.25) cite(parcelSizeField, 'lot', 'lot_type');
   }
 
   // Only unambiguous corporate owners. Personal names here are unstructured.
@@ -318,6 +357,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (owner && /^[A-Z0-9 .,'&-]+\b(?:LLC|INC\.?|CORPORATION|LTD\.?)$/i.test(owner)) {
     await entity('company', { name: owner, sunbiz_document_number: null });
     await link('company_has_property', 'company', 'property');
+    cite(ownerField, 'company', 'name');
   }
 
   // The table gives stories for this dwelling, but no finish or unit count.
@@ -369,5 +409,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       structural_damage_indicators: null,
     });
     await link('property_has_structure', 'property', 'structure');
+    cite(building.cells[4], 'structure', 'number_of_stories');
   }
 }

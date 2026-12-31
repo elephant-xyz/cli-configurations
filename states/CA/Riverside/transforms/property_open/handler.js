@@ -12,7 +12,7 @@ function parseAddress(line, city, postal, unit) {
   if (typeof line !== 'string') return null
   const town = clean(city)?.toUpperCase()
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
-  const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
+  const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A(?! ST$)|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
   let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
   const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
   const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
@@ -20,7 +20,8 @@ function parseAddress(line, city, postal, unit) {
   const identifier = separate ?? secondary?.[1] ?? null
   if (secondary) street = street.slice(0, secondary.index)
   if ((town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) || (clean(postal) && !zip) ||
-      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
+      // Two streets have a & in their name.
+      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street.replace(/ (?:TOWN & COUNTRY(?= DR$)|C ?& ?D(?= BLVD$))/, ' X')) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
       (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
     return null
@@ -35,7 +36,10 @@ function parseAddress(line, city, postal, unit) {
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
-  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+  // Numbered streets: "47 AVE", "12 ST" and "AVE 44".
+  const numbered = /^(?:St|Ave)$/.test(suffix) && /^[1-9]\d?$/.test(name)
+  if (!(numbered || /[A-Z]/.test(name)) || tokens.some(s => direction.test(s)) || /\b(?:ST|(?<!^)AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name) ||
+      (/^AVE \d/.test(name) && (suffix || !/^AVE \d\d(?:TH)?$/.test(name))))
     return null
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
@@ -58,7 +62,7 @@ const types = {
 }
 const forms = { Duplex: 'Duplex', Triplex: 'Triplex', Fourplex: 'Quadplex' }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const [capture, ...others] = input.captures.captures
   const request = capture?.request
   const id = input.parcel?.parcel_identifier
@@ -72,9 +76,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (clean(row.STREET_SUFFIX)) return reject('UNSUPPORTED_HOUSE_NUMBER_FRACTION')
   // RivCoView gives no city or ZIP. Leave them out so that every group of a
   // parcel links the same address.
-  const address = parseAddress(row.SITUS_STREET)
+  // Some units are written with a label of their own, "##3" and "#NO 5", and some only in the line.
+  const address = parseAddress(clean(row.SITUS_STREET)?.replace(/#(?:#|NO )(?=[A-Z0-9]+$)/i, '#'))
+  const unit = clean(row.UNIT_NUMBER)?.toUpperCase().replace(/^(?:#|NO )(?=[A-Z0-9]+$)/, '')
   if (!address || address.street_number !== clean(row.STREET_NUMBER)?.toUpperCase() ||
-      address.unit_identifier !== (clean(row.UNIT_NUMBER)?.toUpperCase() ?? null))
+      (unit && address.unit_identifier !== unit))
     return reject('INVALID_SITUS_ADDRESS')
 
   const link = (type, from, to) => writeRelationship({ type, name: from + '_has_' + to, from, to })
@@ -84,6 +90,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   async function write(name, data) {
     await writeJson(name, data)
     await link(name + '_has_source_http_request', name, 'source_http_request')
+  }
+  // Record that column `key` of the parcel row fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('parcel', [key], { entity, field })
   }
 
   // Prefixes such as CT- and MA- mark assessment programs, not the use.
@@ -104,21 +114,37 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (forms[use] || /^(?:Single Family Dwelling|SFD with Secondary Unit\(s\)|Factory Built SFD|Condo or PUD|Residential Condominium|MH on Foundation \(MF\)|Multiple Living Units \(MH\)|Apartment\b.*|Residential Use Zoned Commercial|Vacant Residential\b.*)$/.test(use))
     property.property_usage_type = 'Residential'
   else if (uses[use]) property.property_usage_type = uses[use]
+  from('APN', 'property', 'parcel_identifier')
+  if (types[use]) from('CLASS_CODE', 'property', 'property_type')
+  if (property.subdivision) from('SUBDIVISION_NAME', 'property', 'subdivision')
+  if (property.structure_form) from('CLASS_CODE', 'property', 'structure_form')
+  if (property.property_usage_type) from('CLASS_CODE', 'property', 'property_usage_type')
   await write('property', property)
+  from('APN', 'parcel', 'parcel_identifier')
   await write('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
+  const street = ['street_number', 'street_pre_directional_text', 'street_post_directional_text', 'street_name',
+    'street_suffix_type', 'unit_identifier']
+  from('SITUS_STREET', 'normalized_address', ...street.filter((field) => address[field] != null))
+  if (unit) from('UNIT_NUMBER', 'normalized_address', 'unit_identifier')
   await write('normalized_address', address)
   await link('property_has_address', 'property', 'normalized_address')
-  await write('location', {
+  const location = {
     township: null, range: null, section: null,
     block: single(row.BLOCK),
     // The file names only one of several lots.
     lot: /^L(?:ot)?$/i.test(row.LOT_TYPE) && row.MULTIPLE === 'Single' ? single(row.LOT) : null,
-  })
+  }
+  if (location.block) from('BLOCK', 'location', 'block')
+  if (location.lot) from('LOT', 'location', 'lot')
+  // The group requires a location. Cite the file only when the location holds a value read from it.
+  if (location.block || location.lot) await write('location', location)
+  else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
 
   const acres = Number(row.ACREAGE)
   if (acres > 0) {
+    from('ACREAGE', 'lot', 'lot_size_acre', 'lot_type', 'lot_area_sqft')
     await write('lot', {
       lot_size_acre: acres,
       lot_type: acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',

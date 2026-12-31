@@ -1,4 +1,4 @@
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, skip, reject }) {
   const request = input.captures.captures.find(c => c.name === 'parcel')?.request
   const assembly = input.captures.assembly
   const parcel = JSON.parse(await readCapture('parcel'))
@@ -41,16 +41,36 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
   await writeJson('address', physical)
-  await writeJson('location', {
+  const location = {
     range: id.slice(0, 2), township: id.slice(2, 4), section: id.slice(4, 6),
     lot: /\bLOT\s+([A-Z0-9-]+)\b/i.exec(legal)?.[1] || null,
     block: /\bBLK\s+([A-Z0-9]+)\b/i.exec(legal)?.[1] || null,
-  })
+  }
+  await writeJson('location', location)
+  attribute(map, property, physical, location)
   await link('property_has_address', 'property', 'address')
   await link('property_has_location', 'property', 'location')
   await writeJson('parcel', { parcel_identifier: id })
+  map('parcel', ['features', 0, 'attributes', 'PARCELID'], { entity: 'parcel', field: 'parcel_identifier' })
   await link('property_has_parcel', 'property', 'parcel')
   await link('parcel_has_source_http_request', 'parcel', 'source_http_request')
+}
+
+// Record in the work ledger which parcel attribute fed each written property, address and location field.
+function attribute(map, property, address, location) {
+  // The output `address` holds the parts of a normalized address.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('parcel', ['features', 0, 'attributes', key],
+      { entity, field, ...(entity === 'address' && { class: 'normalized_address' }) })
+  }
+  const written = (record, fields) => fields.filter(field => record[field] != null)
+  from('PARCELID', 'property', 'parcel_identifier')
+  from('SHORT_DESC', 'property', ...written(property, ['property_legal_description_text', 'subdivision']))
+  from('DOR_USECD', 'property', ...written(property, ['property_usage_type']))
+  from('PROP_LOCATION', 'address', ...written(address, Object.keys(address)
+    .filter(field => !['county_name', 'state_code', 'country_code'].includes(field))))
+  from('PARCELID', 'location', 'range', 'township', 'section')
+  from('SHORT_DESC', 'location', ...written(location, ['lot', 'block']))
 }
 
 // Each handler is shipped alone. Preserve street directionals and explicit unit identifiers.

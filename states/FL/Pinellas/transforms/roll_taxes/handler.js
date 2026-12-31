@@ -16,29 +16,51 @@ function situs(p) {
   // The county files the direction of "US HIGHWAY 19 N" in the street type column.
   const shifted = p.STR_SFX && !p.STR_SFX_DIR && directions.test(p.STR_SFX)
   const suffix = suffixes.find(s => s.toUpperCase() === p.STR_SFX)
-  const unit = p.STR_UNIT?.replace(/^#\s*/, '')
+  // It also files it in the name.
+  const highway = !p.STR_SFX && !p.STR_SFX_DIR && /^(US HIGHWAY \d+) ([NS])$/.exec(p.STR_NAME)
+  const name = highway ? highway[1] : p.STR_NAME
+  const zip = /^(?!00000)(\d{5})(?:-(\d{4}))?$/.exec(p.STR_ZIP)
+  const unit = p.STR_UNIT?.replace(/^(?:STE\. ?)?#\s*/, '')
   if (p.SITE_ADDRESS !== street || p.SITE_CITYZIP !== p.STR_CITY + ', FL ' + p.STR_ZIP ||
-      !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !/^(?!00000)\d{5}$/.test(p.STR_ZIP) ||
+      !/^[A-Z][A-Z '-]*$/.test(p.STR_CITY) || !zip ||
       !/^[1-9]\d*$/.test(p.STR_NUM) || !/^(?:[A-Z]|1\/2)?$/.test(p.STR_NUM_SFX) ||
       !directions.test(p.STR_PFX) || !directions.test(p.STR_SFX_DIR) || (p.STR_SFX && !suffix && !shifted) ||
-      !/^[A-Z0-9 .'-]+$/.test(p.STR_NAME) || /(?<!')\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(p.STR_NAME) ||
+      !/^[A-Z0-9 .'-]+$/.test(name) || /(?<!')\b(?:N|S|E|W|NW|NE|SW|SE|UNKNOWN|UNASSIGNED|TBD)\b/.test(name) ||
       (p.STR_UNIT && !/^[A-Z0-9][A-Z0-9 .-]*$/.test(unit))) return null
   return {
     city_name: p.STR_CITY, county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
-    postal_code: p.STR_ZIP, plus_four_postal_code: null,
+    postal_code: zip[1], plus_four_postal_code: zip[2] || null,
     street_number: [p.STR_NUM, p.STR_NUM_SFX].filter(Boolean).join(' '),
-    street_name: streetName(p.STR_NAME), street_suffix_type: suffix || null,
-    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: (shifted ? p.STR_SFX : p.STR_SFX_DIR) || null,
+    street_name: streetName(name), street_suffix_type: suffix || null,
+    street_pre_directional_text: p.STR_PFX || null, street_post_directional_text: highway?.[2] || (shifted ? p.STR_SFX : p.STR_SFX_DIR) || null,
     unit_identifier: unit || null, route_number: null
   }
+}
+
+// The catalog column each written address field came from.
+function situsColumns(p, address) {
+  const post = address.street_post_directional_text
+  return [
+    ['city_name', 'STR_CITY'], ['postal_code', 'STR_ZIP'], ['plus_four_postal_code', 'STR_ZIP'],
+    ['street_number', 'STR_NUM'], ['street_number', p.STR_NUM_SFX && 'STR_NUM_SFX'], ['street_name', 'STR_NAME'],
+    ['street_suffix_type', 'STR_SFX'], ['street_pre_directional_text', 'STR_PFX'], ['unit_identifier', 'STR_UNIT'],
+    ['street_post_directional_text', p.STR_SFX_DIR ? 'STR_SFX_DIR' : p.STR_SFX === post ? 'STR_SFX' : 'STR_NAME']
+  ].filter(([field, column]) => column && address[field] != null)
 }
 
 function amount(value) {
   return /^\d+(?:\.\d+)?$/.test(value) && Number(value) < Number.MAX_SAFE_INTEGER ? Number(value) : null
 }
 
+// The catalog column of each tax field.
+const taxColumns = {
+  tax_year: 'ROLL_YEAR', property_assessed_value_amount: 'CNTY_ASD_VALUE', property_market_value_amount: 'CNTY_JST_VALUE',
+  property_land_amount: 'JUST_LAND', property_building_amount: 'JUST_BUILDING', property_taxable_value_amount: 'CNTY_TAXABLE_VALUE',
+  county_taxable_value_amount: 'CNTY_TAXABLE_VALUE', school_taxable_value_amount: 'SCHL_TAXABLE_VALUE',
+  city_taxable_value_amount: 'MUNI_TAXABLE_VALUE', millage_rate: 'MILLAGE_RATE'
+}
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const c = input.captures.captures.find(c => c.name === 'property')
   if (c?.request?.url !== catalog || c.request.method !== 'POST' ||
       c.request.body !== 'hdn_tbl_name=RP_PROPERTY_INFO&hdn_ftype=csv' || c.request.multiValueQueryString ||
@@ -93,8 +115,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, value)
     await link(type + '_has_source_http_request', name, 'source_http_request')
   }
+  // Record which catalog cell fed each written field. Call it only for written fields.
+  const from = (capture, selector, entity, ...fields) => {
+    for (const field of fields) map(capture, selector, { entity, field })
+  }
+  const col = (key, entity, ...fields) => from('property', [key], entity, ...fields)
   await entity('property', 'property', property)
+  col('STRAP', 'property', 'parcel_identifier')
+  if (p.TOTAL_GROSS_SQFT) col('TOTAL_GROSS_SQFT', 'property', 'property_type', ...(built ? ['build_status'] : []))
+  col('PARCEL_TYPE', 'property', 'property_type', ...(unit ? ['ownership_estate_type'] : []),
+    ...(property.property_usage_type ? ['property_usage_type'] : []))
+  if (p.PARCEL_TYPE === 'Condo') {
+    col('PROPERTY_USE', 'property', 'property_type', ...(unit ? ['ownership_estate_type'] : []))
+    if (p.STR_UNIT) col('STR_UNIT', 'property', 'property_type', ...(unit ? ['ownership_estate_type'] : []))
+  }
+  if (property.property_legal_description_text) col('LEGAL', 'property', 'property_legal_description_text')
+  if (property.number_of_units) col('TOTAL_LIVING_UNITS', 'property', 'number_of_units')
+  if (property.property_structure_built_year) col('YEAR_BUILT', 'property', 'property_structure_built_year')
+  if (property.subdivision) col('SUBDIVISION', 'property', 'subdivision')
   await entity('normalized_address', 'normalized_address', address)
+  for (const [field, column] of situsColumns(p, address)) col(column, 'normalized_address', field)
   await link('property_has_address', 'property', 'normalized_address')
   const [range,township,section] = parcel_identifier.split(' ')
   const location = { range: range + 'E', township: township + 'S', section, block: null }
@@ -104,11 +144,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     location.longitude = lon
   }
   await entity('location', 'location', location)
+  col('STRAP', 'location', 'range', 'township', 'section')
+  if ('latitude' in location) {
+    col('LATITUDE', 'location', 'latitude')
+    col('LONGITUDE', 'location', 'longitude')
+  }
   await link('property_has_location', 'property', 'location')
   await entity('file', 'file', { name: 'Pinellas County Property Appraiser RP_PROPERTY_INFO', original_url: catalog })
   await link('property_has_file', 'property', 'file')
   const name = 'tax_' + p.ROLL_YEAR
   await entity('tax', name, tax)
+  for (const [field, key] of Object.entries(taxColumns)) if (tax[field] != null) col(key, name, field)
   await link('property_has_tax', 'property', name)
   await link('tax_has_file', name, 'file')
 }

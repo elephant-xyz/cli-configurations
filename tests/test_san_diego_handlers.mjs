@@ -42,6 +42,21 @@ for (const transform of ['county', 'sales_history']) {
     assert.equal((await range(100, 90)).kind, 'reject')
     assert.equal((await range(90, 104)).kind, 'reject')
   })
+
+  test('San Diego ' + transform + ': reads a ZIP+4 with a space and half a house number', async () => {
+    const read = async fields => {
+      const { files, reason } = await parcel(transform, fields)
+      const a = files?.normalized_address
+      return a ? [a.street_number, a.postal_code, a.plus_four_postal_code] : reason
+    }
+    assert.deepEqual(await read({ situs_zip: '92083 1234' }), ['100', '92083', '1234'])
+    assert.deepEqual(await read({ situs_zip: '92083-1234' }), ['100', '92083', '1234'])
+    assert.deepEqual(await read({ situs_fraction: '1/2' }), ['100 1/2', '92083', null])
+    for (const fields of [
+      { situs_zip: '92083 123' }, { situs_zip: '920831234' }, { situs_zip: '85001 1234' }, { situs_fraction: '1' }, { situs_fraction: 'A' },
+      { situs_fraction: '1/2', nucleus_situs_thru_nbr: 104 }, { nucleus_situs_thru_fractn: '1/2' }, { situs_fraction: '1/2', situs_address: 0 },
+    ]) assert.equal(await read(fields), 'INVALID_SITUS_ADDRESS', JSON.stringify(fields))
+  })
 }
 
 test('San Diego sales_history: a two-digit year is never in the future', async () => {
@@ -114,6 +129,21 @@ test('San Diego tax: a blank city, state or ZIP is left out as in County, a wron
     [{ Situs_zip: '9208' }, 'INVALID_SITUS_ADDRESS'], [{ Situs_Community: 'UNKNOWN' }, 'INVALID_SITUS_ADDRESS'],
     [{ ...blank, Situs_st_nbr: 0 }, 'INVALID_SITUS_ADDRESS'], [{ ...blank, Situs_st_name: ' ' }, 'INVALID_SITUS_ADDRESS'],
   ]) assert.deepEqual(await tax([{ ...assessment, ...fields }]), { kind: 'reject', reason }, JSON.stringify(fields))
+})
+
+test('San Diego tax: reads half a house number', async () => {
+  const read = async Situs_fraction => (await tax([{ ...assessment, Situs_fraction }])).files?.normalized_address.street_number
+  assert.deepEqual([await read('1/2 '), await read(' '), await read('1'), await read('A')], ['100 1/2', '100', undefined, undefined])
+})
+
+test('San Diego: County, Sales History and Tax write the street type as the lexicon does', async () => {
+  for (const [type, expected] of [
+    ['TRLS', 'Trl'], ['LP', 'Loop'], ['WY', 'Way'], ['LANE', 'Ln'], ['PKY', 'Pkwy'], ['COVE', 'Cv'], ['AVE', 'Ave'], ['DR', 'Dr'], ['', null],
+    ['TR', 'Tr'], // It can be a terrace or a trail, so the lexicon still refuses it.
+  ]) {
+    const results = [await parcel('county', { situs_suffix: type }), await parcel('sales_history', { situs_suffix: type }), await tax([{ ...assessment, Situs_st_type: type }])]
+    assert.deepEqual(results.map(({ files }) => files.normalized_address.street_suffix_type), [expected, expected, expected], type)
+  }
 })
 
 test('San Diego tax: a parcel without a secured assessment is skipped, several are rejected', async () => {
