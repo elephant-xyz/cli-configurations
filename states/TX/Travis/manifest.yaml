@@ -1,5 +1,6 @@
 version: 1
 sources:
+  prism_hoa: {mode: bulk, host: ipfs.filebase.io}
   clerk: {mode: list, host: www.tccsearch.org}
   certified_2026: {mode: bulk, host: traviscad.org}
   prod_container:
@@ -9,6 +10,7 @@ sources:
     mode: list
     host: data.austintexas.gov
 datasets:
+  hoa_homes: {sources: [prism_hoa], assemble: hoa_by_parcel}
   clerk: {sources: [clerk]}
   certified_parcels: {sources: [certified_2026], assemble: by_pid}
   prod_container:
@@ -18,6 +20,7 @@ datasets:
     sources:
     - data
 transforms:
+  hoa: {dataset: hoa_homes}
   mortgage_clerk: {dataset: clerk}
   county_roll: {dataset: certified_parcels}
   tax_roll: {dataset: certified_parcels}
@@ -30,6 +33,7 @@ transforms:
   property_improvement_data:
     dataset: data
 publications:
+  HOA: [hoa]
   Mortgage: [mortgage_clerk]
   County:
   - county_prod_container
@@ -42,6 +46,7 @@ publications:
   Property Improvement:
   - property_improvement_data
 publication_identities:
+  HOA: [parcel_identifier]
   Mortgage: [loan_identifier]
   County: [parcel_identifier]
   Tax: [parcel_identifier]

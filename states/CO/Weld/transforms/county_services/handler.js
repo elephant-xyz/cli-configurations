@@ -75,7 +75,7 @@ function situsOf(p, a) {
     throw Error('Missing or ambiguous situs');
   return addressOf(line, town);
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const expected = ['parcel', 'account', 'owners', 'inventory'];
   if (
@@ -124,6 +124,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
     return rows;
   }
+  // Record which row attribute fed each written field. Map only written fields: a missing one fails the transform.
+  function trace(capture, rows, row, key, entity, fields, cls) {
+    const selector = ['features', rows.indexOf(row), ...(Array.isArray(key) ? key : ['attributes', key])];
+    for (const field of [].concat(fields))
+      map(capture, selector, { entity, field, ...(cls && { class: cls }) });
+  }
   const parcels = await layer('parcel', 'Parcels_open_data/FeatureServer/0', 'PARCEL');
   const [p] = parcels,
     id = p.PARCEL;
@@ -155,6 +161,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     ['TOWNSHIP', 'RANGE', 'SECTION'].some((k) => Number(a[k]) !== Number(p[k]))
   )
     throw Error('Conflicting parcel description');
+  const fromParcel = (key, entity, fields) => trace('parcel', parcels, p, key, entity, fields);
+  const fromAccount = (key, entity, fields) => trace('account', points, a, key, entity, fields);
+  // Map each situs field to the parcel address attributes sharing its words, else to the printed situs.
+  const situsKeys = {
+    street_number: ['STREETNO'],
+    street_pre_directional_text: ['STREETDIR', 'STREETNAME'],
+    street_name: ['STREETNAME', 'STREETDIR', 'STREETSUF'],
+    street_suffix_type: ['STREETSUF', 'STREETNAME'],
+    route_number: ['STREETNAME'],
+    street_post_directional_text: [],
+    unit_identifier: ['STREETALP'],
+    city_name: ['LOCCITY'],
+  };
+  for (const [field, keys] of Object.entries(situsKeys)) {
+    if (address[field] == null) continue;
+    const words = clean(address[field]).split(' ');
+    const fed = keys.filter((k) => clean(p[k]) && clean(p[k]).split(' ').some((w) => words.includes(w)));
+    for (const key of fed.length ? fed : ['SITUS']) fromParcel(key, 'normalized_address', field);
+  }
   await add('normalized_address', 'normalized_address', address, 'parcel', 'account');
   // The account gives one set of building facts. Publish the year only if the inventory lists the
   // same single building, sheds aside, and the rest only if that building is a home. A garage, a
@@ -199,22 +224,41 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_structure_built_year = a.BLTASYEARBUILT;
     property.build_status = 'Improved';
   }
+  fromParcel('PARCEL', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text)
+    fromParcel('LEGAL', 'property', 'property_legal_description_text');
+  if (property.subdivision) fromParcel('SUBNAME', 'property', 'subdivision');
+  if (property.property_usage_type) fromAccount('AcctType', 'property', 'property_usage_type');
+  if (property.property_structure_built_year)
+    fromAccount('BLTASYEARBUILT', 'property', ['property_structure_built_year', 'build_status']);
   await add('property', 'property', property, 'parcel', 'account');
   const value = (v) => (clean(v) && clean(v) !== 'NONE' ? clean(v) : null);
-  await add(
-    'location',
-    'location',
-    {
-      lot: value(p.LOT),
-      block: value(p.BLOCK),
-      township: value(p.TOWNSHIP),
-      range: value(p.RANGE),
-      section: value(p.SECTION),
-      latitude: p.latitude,
-      longitude: p.longitude,
-    },
-    'parcel',
-  );
+  const location = {
+    lot: value(p.LOT),
+    block: value(p.BLOCK),
+    township: value(p.TOWNSHIP),
+    range: value(p.RANGE),
+    section: value(p.SECTION),
+    latitude: p.latitude,
+    longitude: p.longitude,
+  };
+  const locationKeys = {
+    lot: 'LOT',
+    block: 'BLOCK',
+    township: 'TOWNSHIP',
+    range: 'RANGE',
+    section: 'SECTION',
+    latitude: 'latitude',
+    longitude: 'longitude',
+  };
+  const located = Object.keys(locationKeys).filter((field) => location[field] != null);
+  for (const field of located) fromParcel(locationKeys[field], 'location', field);
+  // A location with no source value cites no request; keep the numbering of later relationships.
+  if (located.length) await add('location', 'location', location, 'parcel');
+  else {
+    await writeJson('location', location);
+    serial++;
+  }
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
   if (!dwelling) await link('property_has_source_http_request', 'property', requests.inventory);
@@ -280,6 +324,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       structure.finished_basement_area = a.BasementFinRes;
       structure.unfinished_basement_area = a.BasementSF - a.BasementFinRes;
     }
+    const fromInventory = (key, fields) => trace('inventory', inventory, b, key, 'structure', fields);
+    fromAccount('IMPCOUNT', 'structure', 'number_of_buildings');
+    if (structure.architectural_style_type)
+      fromAccount('BLTASDESCRIPTION', 'structure', 'architectural_style_type');
+    if (structure.roof_material_type) fromInventory('ROOFCOVER', 'roof_material_type');
+    if (structure.interior_wall_surface_material_primary)
+      fromInventory('INTERIOR', 'interior_wall_surface_material_primary');
+    if (structure.number_of_stories) fromInventory('STORIES', 'number_of_stories');
+    if (structure.finished_base_area != null) fromAccount('GLA', 'structure', 'finished_base_area');
+    if (structure.finished_basement_area != null) {
+      fromAccount('BasementFinRes', 'structure', ['finished_basement_area', 'unfinished_basement_area']);
+      fromAccount('BasementSF', 'structure', 'unfinished_basement_area');
+    }
     await add('structure', 'structure', structure, 'account', 'inventory');
   }
   function layout(type, index, area, finished) {
@@ -330,6 +387,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (Number.isInteger(b.BLDGID) && b.BLDGID > 0) space.building_number = b.BLDGID;
     space.built_year = a.BLTASYEARBUILT;
     space.livable_area_sq_ft = a.GLA;
+    if (space.building_number) trace('inventory', inventory, b, 'BLDGID', 'layout', 'building_number');
+    fromAccount('BLTASYEARBUILT', 'layout', 'built_year');
+    fromAccount('GLA', 'layout', 'livable_area_sq_ft');
     await add('layout', 'layout', space, 'account', 'inventory');
     if (['Forced Air', 'Central Air to Air'].includes(b.HEATTYPE)) {
       const utility = {
@@ -353,11 +413,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       };
       // HEATTYPE does not specify the fuel or a separate cooling system.
       utility.heating_system_type = 'Central';
+      trace('inventory', inventory, b, 'HEATTYPE', 'utility', 'heating_system_type');
       await add('utility', 'utility', utility, 'inventory');
       await link('layout_has_utility', 'layout', 'utility');
       await link('property_has_utility', 'property', 'utility');
     }
   }
+  fromParcel('PARCEL', 'parcel', 'parcel_identifier');
   await add('parcel', 'parcel', { parcel_identifier: id }, 'parcel');
 
   const rings = p.geometry?.rings;
@@ -365,6 +427,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const polygon = rings[0].map(([longitude, latitude]) => ({ latitude, longitude }));
     if (polygon.length < 4 || JSON.stringify(polygon[0]) !== JSON.stringify(polygon.at(-1)))
       throw Error('Open parcel boundary');
+    fromParcel(['geometry', 'rings', 0], 'geometry', 'polygon');
+    if (p.latitude != null) fromParcel('latitude', 'geometry', 'latitude');
+    if (p.longitude != null) fromParcel('longitude', 'geometry', 'longitude');
     await add(
       'geometry',
       'geometry',
@@ -377,6 +442,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (Number.isFinite(p.SALEDT) && p.SALEDT > Date.UTC(1900, 0, 1)) {
     const sale = { ownership_transfer_date: new Date(p.SALEDT).toISOString().slice(0, 10) };
     if (Number.isFinite(p.SALEP) && p.SALEP > 0) sale.purchase_price_amount = p.SALEP;
+    fromParcel('SALEDT', 'sales_history', 'ownership_transfer_date');
+    if (sale.purchase_price_amount) fromParcel('SALEP', 'sales_history', 'purchase_price_amount');
     await add('sales_history', 'sales_history', sale, 'parcel');
     await link('property_has_sales_history', 'property', 'sales_history');
     if (/^\d+$/.test(clean(p.RECEPTION_))) {
@@ -385,11 +452,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         clean(p.DEEDTYPE)
       ];
       if (kind) deed.deed_type = kind;
+      fromParcel('RECEPTION_', 'deed', 'instrument_number');
+      if (kind) fromParcel('DEEDTYPE', 'deed', 'deed_type');
       await add('deed', 'deed', deed, 'parcel');
       await link('sales_history_has_deed', 'sales_history', 'deed');
     }
   }
-  async function identify(raw, source) {
+  async function identify(raw, source, row) {
     const words = clean(raw).split(' ');
     let type, data;
     if (/\b(?:LLC|INC|CORP|LP|BANK|COMPANY|UNIVERSITY|CONSTRUCTION|ASSOCIATION)\b/.test(raw)) {
@@ -418,12 +487,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       data.middle_name = words[2] ? title(words[2]) : null;
     }
     const name = type + '_' + ++serial;
+    for (const [field, v] of Object.entries(data))
+      if (v != null) trace(source, ownerRows, row, 'ownername1', name, field, type);
     await add(type, name, data, source);
     return { type, name };
   }
-  const owners = (await layer('owners', 'Mobile_Parcel_View/FeatureServer/0', 'PARCEL')).filter(
-    (o) => o.accountno === p.ACCOUNTNO,
-  );
+  const ownerRows = await layer('owners', 'Mobile_Parcel_View/FeatureServer/0', 'PARCEL');
+  const owners = ownerRows.filter((o) => o.accountno === p.ACCOUNTNO);
   const short = (s) =>
     clean(s)
       .replace(/ COUNTY ROAD (?=\d)/, ' CR ')
@@ -448,7 +518,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // After a sale the two tables can name different owners. Publish none of them then.
   const current = clean(primary[0].ownername1) === clean(p.NAME);
   for (const owner of current ? owners : []) {
-    const party = await identify(clean(owner.ownername1), 'owners');
+    const party = await identify(clean(owner.ownername1), 'owners', owner);
     if (!party) continue;
     await link(party.type + '_has_property', party.name, 'property');
 
@@ -472,6 +542,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     mail.postal_code = owner.mailzipcode.slice(0, 5);
     mail.plus_four_postal_code = owner.mailzipcode.slice(5) || null;
     const key = 'normalized_address_' + ++serial;
+    for (const [ownerKey, fields] of Object.entries({
+      mailaddress1: [
+        'street_number',
+        'street_pre_directional_text',
+        'street_name',
+        'street_suffix_type',
+        'street_post_directional_text',
+        'unit_identifier',
+        'route_number',
+      ],
+      mailcity: ['city_name'],
+      mailzipcode: ['postal_code', 'plus_four_postal_code'],
+    }))
+      for (const field of fields)
+        if (mail[field] != null)
+          trace('owners', ownerRows, owner, ownerKey, key, field, 'normalized_address');
     await add('normalized_address', key, mail, 'owners');
     await link(party.type + '_has_mailing_address', party.name, key);
   }
@@ -496,6 +582,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       tax.property_building_amount = p.IMPACT;
       sources.push('parcel');
     }
+    for (const [key, field] of Object.entries({
+      Taxyear: 'tax_year',
+      Totalmilllevy: 'millage_rate',
+      Assessedval: 'property_assessed_value_amount',
+      Actualval: 'property_market_value_amount',
+    }))
+      if (tax[field] != null) trace('owners', ownerRows, o, key, 'tax', field);
+    if (tax.property_land_amount != null) {
+      fromParcel('LANDACT', 'tax', 'property_land_amount');
+      fromParcel('IMPACT', 'tax', 'property_building_amount');
+    }
     await add('tax', 'tax', tax, ...sources);
     await link('property_has_tax', 'property', 'tax');
   } else {
@@ -519,21 +616,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The lexicon takes whole square feet. The source may give a fraction.
   lot.lot_area_sqft =
     Number.isFinite(a.LANDNETSF) && a.LANDNETSF > 0 ? Math.round(a.LANDNETSF) : a.LANDNETSF;
-  await add('lot', 'lot', lot, 'account');
+  if (lot.lot_size_acre != null) fromAccount('LANDNETACRECOUNT', 'lot', 'lot_size_acre');
+  if (lot.lot_area_sqft != null) fromAccount('LANDNETSF', 'lot', 'lot_area_sqft');
+  // A lot with no land area holds no source value and cites no request.
+  if (lot.lot_size_acre != null || lot.lot_area_sqft != null) await add('lot', 'lot', lot, 'account');
+  else {
+    await writeJson('lot', lot);
+    serial++;
+  }
   for (const key of dwelling ? ['parcel', 'layout', 'structure', 'lot'] : ['parcel', 'lot'])
     await link('property_has_' + key, 'property', key);
   if (!dwelling) return;
   await link('layout_has_structure', 'layout', 'structure');
-  async function room(type, index, size, finished) {
+  // A room maps the area attributes of its size. A bedroom, counted but not measured, holds no
+  // source value and cites no request.
+  async function room(type, index, size, finished, keys = []) {
     const key = 'layout_' + ++serial;
-    await add('layout', key, layout(type, index, size, finished), 'account');
+    for (const k of keys) fromAccount(k, key, 'size_square_feet');
+    if (keys.length) await add('layout', key, layout(type, index, size, finished), 'account');
+    else {
+      await writeJson(key, layout(type, index, size, finished));
+      serial++;
+    }
     await link('property_has_layout', 'property', key);
     await link('layout_has_layout', 'layout', key);
   }
   for (let i = 1; i <= a.BEDROOMCOUNT; i++) await room('Bedroom', i, null, true);
   if (a.BasementSF > 0 && Number.isInteger(a.BasementFinRes)) {
-    if (a.BasementFinRes) await room('Basement', 1, a.BasementFinRes, true);
+    if (a.BasementFinRes) await room('Basement', 1, a.BasementFinRes, true, ['BasementFinRes']);
     if (a.BasementSF > a.BasementFinRes)
-      await room('Basement', a.BasementFinRes ? 2 : 1, a.BasementSF - a.BasementFinRes, false);
+      await room('Basement', a.BasementFinRes ? 2 : 1, a.BasementSF - a.BasementFinRes, false, [
+        'BasementSF',
+        'BasementFinRes',
+      ]);
   }
 }

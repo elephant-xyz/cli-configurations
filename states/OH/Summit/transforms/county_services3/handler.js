@@ -169,7 +169,7 @@ const emptyLayout = {
   pool_surface_type:null,
   pool_water_quality:null
 }
-async function mapPreparedRecord({input, readCapture, writeJson, writeRelationship}) {
+async function mapPreparedRecord({input, readCapture, writeJson, writeRelationship, map}) {
   const [capture] = input.captures.captures
   const request = capture?.request
   const data = JSON.parse(await readCapture('parcel'))
@@ -183,6 +183,11 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
   const {link, emit, source} = writer(input, writeJson, writeRelationship)
   await source('parcel', 'parcel', request, 'County of Summit GIS parcel ' + pin,
     input.captures.sourceUrl.replaceAll('*','%2A'))
+  // Record which feature value fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields) map('parcel', ['features', 0, ...path], {entity, field})
+  }
+  const attr = (key, entity, ...fields) => trace(['attributes', key], entity, ...fields)
   async function child(type, data, relation = type) {
     await emit(type, type, data, 'parcel')
     await link('property_has_' + relation, 'property', type)
@@ -195,26 +200,50 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
     property_usage_type:({R:'Residential',C:'Commercial',I:'Industrial',A:'Agricultural'})[row.classcd],
     property_legal_description_text:clean(row.prprtydscrp) || null, property_structure_built_year:yearOf(row.resyrblt),
     livable_floor_area:row.resflrarea ? String(row.resflrarea) : undefined}, 'parcel')
+  attr('parcelid', 'property', 'parcel_identifier')
+  if (single) for (const key of ['usecd', 'classcd']) attr(key, 'property', 'property_type', 'number_of_units', 'number_of_units_type')
+  if (({R:1,C:1,I:1,A:1})[row.classcd]) attr('classcd', 'property', 'property_usage_type')
+  if (clean(row.prprtydscrp)) attr('prprtydscrp', 'property', 'property_legal_description_text')
+  if (yearOf(row.resyrblt) !== undefined) attr('resyrblt', 'property', 'property_structure_built_year')
+  if (row.resflrarea) attr('resflrarea', 'property', 'livable_floor_area')
   await child('normalized_address', site, 'address')
+  attr('siteaddress', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text'].filter(field => site[field]))
+  if (site.unit_identifier) attr(/(?:^| )(?:APT |STE |UNIT |SUITE |# ?)([A-Z0-9-]+)$/.test(clean(row.siteaddress).toUpperCase())
+    ? 'siteaddress' : 'unit', 'normalized_address', 'unit_identifier')
   await child('parcel', {parcel_identifier:pin})
-  await child('location', {township:null, range:null, section:null, block:null})
+  attr('parcelid', 'parcel', 'parcel_identifier')
+  // The location holds no source value, so it is not cited.
+  await writeJson('location', {township:null, range:null, section:null, block:null})
+  await link('property_has_location', 'property', 'location')
   await link('property_has_file','property','file_parcel')
   await emit('geometry','geometry',{polygon},'parcel')
+  trace(['geometry', 'rings', 0], 'geometry', 'polygon')
   await link('parcel_has_geometry','parcel','geometry')
   const area = /^([\d.]+) a$/i.exec(clean(row.statedarea))
-  if (area && amount(area[1]) > 0) await child('lot',lot(amount(area[1]),null))
+  if (area && amount(area[1]) > 0) {
+    await child('lot',lot(amount(area[1]),null))
+    attr('statedarea', 'lot', 'lot_type', 'lot_size_acre')
+  }
   const style = {RANCH:'Ranch', COLONIAL:'Colonial', TUDOR:'Tudor'}[row.resstrtypval]
   if (style || row.floorcount > 0) {
     if (row.floorcount && !(row.floorcount > 0 && Number.isFinite(row.floorcount))) throw invalidSourceRecord;
     await child('structure',{...emptyStructure, number_of_stories:row.floorcount || null,
       architectural_style_type:style || null})
+    if (row.floorcount) attr('floorcount', 'structure', 'number_of_stories')
+    if (style) attr('resstrtypval', 'structure', 'architectural_style_type')
   }
   if (row.resflrarea > 0) await child('layout',{...emptyLayout, space_type:'Living Area',
     space_type_index:'1', is_finished:true, is_exterior:false, size_square_feet:row.resflrarea,
     livable_area_sq_ft:row.resflrarea, built_year:yearOf(row.resyrblt)})
+  if (row.resflrarea > 0) {
+    attr('resflrarea', 'layout', 'size_square_feet', 'livable_area_sq_ft')
+    if (yearOf(row.resyrblt) !== undefined) attr('resyrblt', 'layout', 'built_year')
+  }
   const owner = !clean(row.ownernme2) && party(clean(row.ownernme1))
   if (owner) {
     await emit(owner[0],owner[0],owner[1],'parcel')
+    attr('ownernme1', owner[0], ...Object.keys(owner[1]).filter(field => owner[1][field]))
     await link(owner[0] + '_has_property',owner[0],'property')
   }
 }
@@ -239,6 +268,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -1,5 +1,6 @@
 version: 1
 sources:
+  prism_hoa: {mode: bulk, host: ipfs.filebase.io}
   certified_2026: {mode: bulk, host: drive.usercontent.google.com}
   prod_container:
     mode: direct
@@ -8,6 +9,7 @@ sources:
     mode: list
     host: cms1files.revize.com
 datasets:
+  hoa_homes: {sources: [prism_hoa], assemble: hoa_by_parcel}
   certified_parcels: {sources: [certified_2026], assemble: by_pid}
   prod_container:
     sources:
@@ -16,6 +18,7 @@ datasets:
     sources:
     - cms1files
 transforms:
+  hoa: {dataset: hoa_homes}
   county_roll: {dataset: certified_parcels}
   tax_roll: {dataset: certified_parcels}
   county_prod_container:
@@ -27,6 +30,7 @@ transforms:
   property_improvement_cms1files:
     dataset: cms1files
 publications:
+  HOA: [hoa]
   County:
   - county_prod_container
   - county_roll
@@ -38,6 +42,7 @@ publications:
   Property Improvement:
   - property_improvement_cms1files
 publication_identities:
+  HOA: [parcel_identifier]
   County:
   - parcel_identifier
   Sales History:
