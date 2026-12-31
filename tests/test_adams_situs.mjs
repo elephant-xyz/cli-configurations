@@ -85,6 +85,17 @@ test('reads a direction glued to the street type', async () => {
   await assert.rejects(run({ type: 'CIR', post: 'E', rows: [['100 SAMPLE CIR W', { St_Type: 'CIRW' }]] }), /AMBIGUOUS_SITUS/)
 })
 
+test('reads an avenue drive and an avenue court', async () => {
+  for (const [type, suffix] of [['AVDR', 'Dr'], ['AVCT', 'Ct']]) assert.deepEqual(await run({ name: '1ST', type, rows: [['100 1ST ' + type]] }), ['100', '1ST AVE', suffix, null, null, 39.9])
+})
+
+test('reads the streets without a type, and no others', async () => {
+  for (const name of ['HWY 1', 'HIGHWAY 1', 'INTERSTATE 1', 'I-1', 'HWY E-470', 'VALLEY HIGHWAY', 'EXPLORADOR CALLE'])
+    assert.deepEqual(await run({ name, type: ' ', line: '100 ' + name + '  ', rows: [['100 ' + name, { St_Type: null }]] }), ['100', name, null, null, null, 39.9], name)
+  for (const name of ['SAMPLE', 'SAMPLE HWY 1', 'HWY 1 RAMP', 'HWY'])
+    await assert.rejects(run({ name, type: ' ', line: '100 ' + name + '  ', rows: [['100 ' + name, { St_Type: null }]] }), /REFUSED_BY_TRANSFORMS/, name)
+})
+
 test('refuses a parcel without an address or with a mobile home space', async () => {
   await assert.rejects(run({ line: ' ', rows: [[' ']] }), /AMBIGUOUS_SITUS/)
   await assert.rejects(run({ no: '0', rows: [['0 SAMPLE ST']] }), /AMBIGUOUS_SITUS/)

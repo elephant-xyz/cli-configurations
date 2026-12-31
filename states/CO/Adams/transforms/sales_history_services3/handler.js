@@ -10,6 +10,9 @@ const clean = (v) =>
     .replace(/\s+/g, ' ')
     .trim();
 const upper = (v) => clean(v).toUpperCase();
+// The county gives these streets no type.
+const typeless =
+  /^(?:(?:HIGHWAY|HWY|INTERSTATE) (?:\d+|E-470)|I-\d+|VALLEY HIGHWAY|EXPLORADOR CALLE)$/;
 function street(v) {
   const words = {
     NORTH: 'N',
@@ -154,7 +157,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (
     !/^[1-9]\d*$/.test(clean(p.STREETNO)) ||
     !/[A-Z]/.test(upper(p.STREETNAME)) ||
-    !clean(p.STREETSUF) ||
+    (!clean(p.STREETSUF) && !typeless.test(upper(p.STREETNAME))) ||
     /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|NO ADDRESS|UNNAMED|NOT ASSIGNED|N\/A|UNIT|APT|STE|SUITE)\b|#/.test(
       upper(line + ' ' + p.LOCCITY),
     ) ||
@@ -175,13 +178,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     postal_code: clean(p.LOCZIP).slice(0, 5) || null,
     plus_four_postal_code: clean(p.LOCZIP).replace(/-/g, '').slice(5) || null,
     street_number: clean(p.STREETNO),
-    street_name: upper(p.STREETNAME),
+    // `1ST AVDR` is 1st Avenue Drive.
+    street_name: upper(p.STREETNAME) + (/^AV(?:CT|DR)$/.test(suffix) ? ' AVE' : ''),
     street_pre_directional_text: upper(p.STREETDIR) || null,
     street_post_directional_text: glued || upper(p.STREETPOSTDIR) || null,
     street_suffix_type:
       suffix
         .toLowerCase()
         .replace(/^lp$/, 'loop')
+        .replace(/^av(?=(?:ct|dr)$)/, '')
         .replace(/^./, (x) => x.toUpperCase()) || null,
     unit_identifier: unit,
     route_number: null,
