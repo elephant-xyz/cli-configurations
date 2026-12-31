@@ -62,7 +62,7 @@ test('Arapahoe County: permits in Adams, Douglas or Denver, or without a point, 
 })
 
 test('Arapahoe County: an address north of Colfax Ave is in Adams, whatever its point', async () => {
-  for (const Address of ['1500 N SAMPLE ST', '6000 N SAMPLE ST', '2000B N SAMPLE ST', '10000 N SAMPLE ST', '1500  N SAMPLE ST', '15000 E 15TH AVE', '15000 E  15TH AVE', '15000 E 21ST AVE', '15000 E 23RD AVE', '15000 E 32ND AVE', '15000 E 120TH AVE'])
+  for (const Address of ['1500 N SAMPLE ST', '6000 N SAMPLE ST', '2000B N SAMPLE ST', '10000 N SAMPLE ST', '1500  N SAMPLE ST', '15000 E 15TH AVE', '15000 E  15TH AVE', '15000 E 21ST AVE', '99999 E 23RD AVE', '15000 E 32ND AVE', '15000 E 120TH AVE'])
     await leftOut(permit(-104.7, 39.6, { Address }), Address)
   for (const Address of ['1499 N SAMPLE ST', '6000 S SAMPLE ST', '15000 E SAMPLE AVE', '15000 E 14TH AVE', '15000 E 2ND AVE']) {
     const feature = permit(-104.7, 39.6, { Address })
