@@ -88,7 +88,7 @@ function check(a, b) {
   return {address:situs(row.SitusAddressAll, /^550:|\bCONDO/i.test(use)), use}
 }
 
-async function mapPreparedRecord({input, readCapture, writeJson, writeRelationship}) {
+async function mapPreparedRecord({input, readCapture, writeJson, writeRelationship, map}) {
   const captures = input.captures.captures
   const data = JSON.parse(await readCapture('parcel'))
   const id = data.features?.[0]?.attributes?.LocalParcelID
@@ -119,6 +119,11 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
       .map(([key,[v]]) => key + '=' + encodeURIComponent(v).replaceAll('(','%28').replaceAll(')','%29').replaceAll("'",'%27').replaceAll('*','%2A')).join('&')
     await emit('file',{name:'Ohio OGRIP ' + ref + ' ' + a.StateParcelID,original_url},[ref],'file_' + ref)
   }
+  // Record which feature value fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (ref, path, entity, ...fields) => {
+    for (const field of fields) map(ref, ['features', 0, ...path], {entity, field})
+  }
+  const row = second ? 'cama' : 'parcel'
   const usage = {Res:'Residential', Com:'Commercial', Ind:'Industrial', Agr:'Agricultural'}
   const category = /^\d{3}: (Res|Com|Ind|Agr)-/.exec(use)?.[1]
   const single = use === '510: Res-Single Family'
@@ -126,15 +131,26 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
     property_usage_type:usage[category], number_of_units:single ? 1 : undefined,
     number_of_units_type:single ? 'One' : undefined,
     build_status:single ? 'Improved' : use === '500: Res-Vacant Land' ? 'VacantLand' : undefined},refs)
+  trace('parcel', ['attributes', 'LocalParcelID'], 'property', 'parcel_identifier')
+  if (usage[category]) trace(row, ['attributes', 'StateLUC'], 'property', 'property_usage_type')
+  if (single) trace(row, ['attributes', 'StateLUC'], 'property', 'number_of_units', 'number_of_units_type')
+  if (single || use === '500: Res-Vacant Land') trace(row, ['attributes', 'StateLUC'], 'property', 'build_status')
   for (const ref of refs) await link('property_has_file','property','file_' + ref)
   await emit('parcel',{parcel_identifier:id},['parcel'])
+  trace('parcel', ['attributes', 'LocalParcelID'], 'parcel', 'parcel_identifier')
   await link('property_has_parcel','property','parcel')
   await emit('normalized_address',address,[second ? 'cama' : 'parcel'])
+  trace(row, ['attributes', 'SitusAddressAll'], 'normalized_address',
+    ...['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type', 'street_post_directional_text',
+      'unit_identifier', 'city_name', 'postal_code', 'plus_four_postal_code'].filter(field => address[field]))
   await link('property_has_address','property','normalized_address')
   await emit('location',{longitude:centroid.x,latitude:centroid.y, township:null,range:null,section:null,block:null},['parcel'])
+  trace('parcel', ['centroid', 'x'], 'location', 'longitude')
+  trace('parcel', ['centroid', 'y'], 'location', 'latitude')
   await link('property_has_location','property','location')
   if (rings.length === 1) {
     await emit('geometry',{polygon:rings[0].map(([longitude,latitude]) => ({longitude,latitude}))},['parcel'])
+    trace('parcel', ['geometry', 'rings', 0], 'geometry', 'polygon')
     await link('parcel_has_geometry','parcel','geometry')
   }
   // Shape__Area is in native square feet. LandArea has no unit in the service metadata.
@@ -144,6 +160,7 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
       lot_length_feet:null, lot_width_feet:null, landscaping_features:null, view:null,
       fencing_type:null, fence_height:null, fence_length:null, driveway_material:null,
       driveway_condition:null, lot_condition_issues:null},refs)
+    trace('parcel', ['attributes', 'Shape__Area'], 'lot', 'lot_area_sqft', 'lot_type')
     await link('property_has_lot','property','lot')
   }
   if (/account_nbr=[1-9]\d*$/.test(a.CAMADataSite)) {
@@ -172,6 +189,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

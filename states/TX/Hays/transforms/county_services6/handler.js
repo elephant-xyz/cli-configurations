@@ -72,7 +72,33 @@ function situs(a) {
   }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that the layer values `keys` fed `entity.field` in the work ledger. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+const attribution = map => (keys, entity, ...fields) => {
+  const kind = entity.replace(/_mail$/, '')
+  for (const key of [keys].flat()) {
+    const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings']
+      : key === 'x' || key === 'y' ? ['features', 0, 'centroid', key] : ['features', 0, 'attributes', key]
+    for (const field of fields) map('parcel', selector, { entity, field, ...(kind !== entity && { class: kind }) })
+  }
+}
+
+// Map each written situs field to its attribute. The suffix attribute may carry the type or unit. State is a constant.
+function mapSitus(from, a, address) {
+  const tail = upper(a.situs_street_sufix).split(/[ #]+/)
+  const origin = value => tail.includes(value.toUpperCase()) ? 'situs_street_sufix' : 'situs_street'
+  from('situs_num', 'normalized_address', 'street_number')
+  from('situs_street', 'normalized_address', 'street_name')
+  if (address.street_pre_directional_text) from('situs_street_prefx', 'normalized_address', 'street_pre_directional_text')
+  for (const field of ['street_suffix_type', 'unit_identifier'])
+    if (address[field]) from(origin(address[field]), 'normalized_address', field)
+  if (address.route_number) from('situs_street', 'normalized_address', 'route_number')
+  if (address.city_name) from('situs_city', 'normalized_address', 'city_name')
+  if (address.postal_code) from('situs_zip', 'normalized_address', 'postal_code')
+  if (address.plus_four_postal_code) from('situs_zip', 'normalized_address', 'plus_four_postal_code')
+}
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'parcel') throw invalidSourceRecord;
   const request = captures[0].request
@@ -112,6 +138,18 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const validPoint = (x, y) => Number.isFinite(x) && Number.isFinite(y) && x > -98.7 && x < -97.6 && y > 29.7 && y < 30.5
   if (data.spatialReference?.wkid !== 4326 || data.geometryType !== 'esriGeometryPolygon' ||
       (coords && !validPoint(coords.x, coords.y))) throw Error('Invalid Hays CAD coordinates')
+  const legalKeys = ['legal_desc', 'legal_desc2', 'legal_desc3'].filter(k => text(a[k]))
+  const from = attribution(map)
+  from('prop_id_text', 'property', 'parcel_identifier')
+  if (property.property_legal_description_text) from(legalKeys, 'property', 'property_legal_description_text')
+  if (property.property_type === 'Unit') {
+    const unitKey = upper(a.situs_street_sufix).split(/[ #]+/).includes(address.unit_identifier) ? 'situs_street_sufix' : 'situs_street'
+    from([...legalKeys, unitKey], 'property', 'property_type')
+  }
+  if (property.property_type === 'ManufacturedHome') from(legalKeys, 'property', 'property_type', 'structure_form')
+  if (property.ownership_estate_type) from(legalKeys, 'property', 'ownership_estate_type')
+  if (property.subdivision) from(legalKeys, 'property', 'subdivision')
+  mapSitus(from, a, address)
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   async function emit(type, value, name = type) {
     await writeJson(name, value)
@@ -122,12 +160,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('property', property)
   await emit('normalized_address', address)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', { township: null, range: null, section: null, block: block || null, lot: lot || null,
-    latitude: coords?.y, longitude: coords?.x })
+  if (block) from(text(a.block) ? 'block' : legalKeys, 'location', 'block')
+  if (lot) from(text(a.tract_or_lot) && /\bLOT /i.test(legal) ? 'tract_or_lot' : legalKeys, 'location', 'lot')
+  if (coords) { from('y', 'location', 'latitude'); from('x', 'location', 'longitude') }
+  const location = { township: null, range: null, section: null, block: block || null, lot: lot || null,
+    latitude: coords?.y, longitude: coords?.x }
+  // Cite the location only when it holds a source value.
+  if (coords || block || lot) await emit('location', location)
+  else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   await emit('file', { name: 'Hays CAD parcel ' + id, original_url: input.captures.sourceUrl.replaceAll('*', '%2A') })
   await link('property_has_file', 'property', 'file')
 
+  from('prop_id_text', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   const rings = feature.geometry?.rings
@@ -137,6 +182,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (!Array.isArray(ring) || ring.length < 4 || ring.some(([x, y]) => !validPoint(x, y)) ||
         ring[0][0] !== ring.at(-1)[0] || ring[0][1] !== ring.at(-1)[1])
       throw invalidSourceRecord;
+    from('rings', 'geometry', 'polygon')
     await emit('geometry', { polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })) })
     await link('parcel_has_geometry', 'parcel', 'geometry')
   }
@@ -148,6 +194,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // A mapped building footprint or common interest is not a lot area.
   const acres = property.property_type === 'LandParcel' ? a.legal_acreage ?? (lot ? mappedAcres : null) : null
   if (Number.isFinite(acres) && acres > 0) {
+    from(a.legal_acreage != null ? 'legal_acreage' : 'Shape__Area', 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type')
     await emit('lot', {
       lot_size_acre: acres, lot_area_sqft: Math.round(acres * 43560),
       lot_type: acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
@@ -164,9 +211,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   let party
   if (/^[A-Z0-9 .,'-]+ (?:LLC|INC|CORP|LLP|LP|LTD|CO)\.?$/i.test(owner) && !/\b(?:ET AL|ETUX|TRUST|AND)\b/.test(owner)) {
     party = 'company'
+    from('file_as_name', party, 'name')
     await emit(party, { name: owner, sunbiz_document_number: null })
   } else if (person && !/\b(?:ESTATE|TRUST|ETUX|ETAL|HEIRS|AND|REALTY|ASSOCIATES|BANK|COMPANY|LTD|LP|CORP|HOLDINGS|UNIVERSITY|SCHOOL|DISTRICT|COUNTY|CITY|JR|SR|III|II|LLC|INC|UNKNOWN|REDACTED|CONFIDENTIAL)\b/.test(owner)) {
     party = 'person'
+    from('file_as_name', party, 'last_name', 'first_name', ...(person[3] ? ['middle_name'] : []))
     await emit(party, { last_name: title(person[1]), first_name: title(person[2]), middle_name: title(person[3]),
       prefix_name: null, suffix_name: null, birth_date: null, us_citizenship_status: null, veteran_status: null })
   }
@@ -182,13 +231,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         !/\b(?:[NS][EW]?|[EW]|UNIT|APT|STE|SUITE)\b/.test(mail?.[3] || '') &&
         !/\b(?:UNKNOWN|TBD|NONE|UNASSIGNED|NULL|REDACTED|CONFIDENTIAL|INVALID|VACANT)\b/.test(lines[0] + ' ' + upper(a.addr_city)) &&
         /^[A-Z][A-Z '-]+$/.test(upper(a.addr_city)) && /^[A-Z]{2}$/.test(upper(a.addr_state))) {
-      await emit('normalized_address', {
+      const mailing = {
         country_code: 'US', state_code: upper(a.addr_state), city_name: upper(a.addr_city),
         postal_code: zip[1], plus_four_postal_code: zip[2] || null, street_number: (mail || route)[1],
         street_pre_directional_text: mail?.[2] || null, street_name: mail ? mail[3] : route[2] + ' ' + route[3],
         street_suffix_type: title(mail?.[4]), street_post_directional_text: null,
         unit_identifier: mail?.[5] || null, route_number: route?.[3] || null,
-      }, 'normalized_address_mail')
+      }
+      const mailFields = ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type',
+        'unit_identifier', 'route_number'].filter(field => mailing[field])
+      // A unit line joined to the street line feeds the same fields.
+      from(['addr_line1', 'addr_line2', 'addr_line3'].filter(k => upper(a[k]) && lines[0].includes(upper(a[k]))), 'normalized_address_mail', ...mailFields)
+      from('addr_state', 'normalized_address_mail', 'state_code')
+      from('addr_city', 'normalized_address_mail', 'city_name')
+      from('zip', 'normalized_address_mail', 'postal_code', ...(zip[2] ? ['plus_four_postal_code'] : []))
+      await emit('normalized_address', mailing, 'normalized_address_mail')
       await link(party + '_has_mailing_address', party, 'normalized_address_mail')
     }
   }
@@ -200,6 +257,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (values.some(v => v != null && (!Number.isFinite(v) || v < 0)))
     throw Error('Invalid Hays appraisal values')
   if (Number.isInteger(year) && year >= 1900 && year <= new Date().getUTCFullYear() + 1 && values.some(v => v != null)) {
+    from('owner_tax_yr', 'tax', 'tax_year')
+    for (const [key, field] of [['imprv_val', 'property_building_amount'], ['land_val', 'property_land_amount'], ['market', 'property_market_value_amount']])
+      if (a[key] != null) from(key, 'tax', field)
     await emit('tax', { tax_year: year, property_building_amount: a.imprv_val ?? null,
       property_land_amount: a.land_val ?? undefined, property_market_value_amount: a.market ?? undefined,
       monthly_tax_amount: null, period_start_date: null, period_end_date: null })
@@ -211,11 +271,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const iso = date && [date[3], date[1], date[2]].join('-')
   if (iso && iso > '1900-01-01' && Date.parse(iso) <= Date.now() &&
       new Date(iso).toISOString().slice(0, 10) === iso) {
+    from('Deed_Date', 'sales_history', 'ownership_transfer_date')
     await emit('sales_history', { ownership_transfer_date: iso })
     await link('property_has_sales_history', 'property', 'sales_history')
     const ref = v => /^[A-Z0-9-]+$/i.test(text(v)) && /[1-9]/.test(v) ? text(v) : undefined
     const deed = { instrument_number: ref(text(a.Number).replace(/^DOC\s*#\s*/i, '')), volume: ref(a.Volume), page: ref(a.Page) }
     if (deed.instrument_number || deed.volume || deed.page) {
+      for (const [key, field] of [['Number', 'instrument_number'], ['Volume', 'volume'], ['Page', 'page']])
+        if (deed[field]) from(key, 'deed', field)
       await emit('deed', deed)
       await link('sales_history_has_deed', 'sales_history', 'deed')
       await link('deed_has_file', 'deed', 'file')
@@ -243,6 +306,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

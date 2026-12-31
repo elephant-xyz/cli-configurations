@@ -28,8 +28,8 @@ function sales(r) {
   // The property layer reports both improved and vacant transfers.
   return rows(
     [
-      [r.SALE_DATE, r.SALE_VALUE, r.SALE_YR],
-      [r.VSALES_DATE, r.VSALE_VAL, r.VSALE_YR],
+      [r.SALE_DATE, r.SALE_VALUE, r.SALE_YR, ['SALE_DATE', 'SALE_VALUE']],
+      [r.VSALES_DATE, r.VSALE_VAL, r.VSALE_YR, ['VSALES_DATE', 'VSALE_VAL']],
     ],
     r.Legal,
   );
@@ -50,7 +50,7 @@ function countWhere(date, price) {
 
 function rows(entries, legal) {
   const result = [];
-  for (const [stamp, amount, year] of entries) {
+  for (const [stamp, amount, year, keys] of entries) {
     if (stamp == null || stamp === 0 || stamp === -9999) {
       if (amount > 0 || year > 0) throw invalidSourceRecord;
       continue;
@@ -72,10 +72,13 @@ function rows(entries, legal) {
         : null;
     const prev = result.find((x) => x.date === date);
     if (prev && prev.price !== price) throw invalidSourceRecord;
+    // Keep the attribute names behind each dated sale.
+    if (prev) prev.keys.push(keys);
     if (!prev)
       result.push({
         date,
         price,
+        keys: [keys],
         query: price
           ? { where: [countWhere(date, price)], returnCountOnly: ['true'], f: ['json'] }
           : null,
@@ -281,8 +284,24 @@ function property(pid, f) {
   return p;
 }
 
-async function mapPreparedRecord({ input, readCapture, writeRelationship, writeJson }) {
+async function mapPreparedRecord({ input, readCapture, writeRelationship, writeJson: write, map }) {
   const captures = input.captures.captures;
+  // Record which parcel attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {};
+  const writeJson = (key, value) => {
+    written[key] = value;
+    return write(key, value);
+  };
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map('parcel', ['features', 0, ...path], {
+          entity,
+          field,
+          ...(entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}),
+        });
+  };
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest);
   let seq = 0;
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + ++seq });
   async function source(name, expected) {
@@ -323,6 +342,23 @@ async function mapPreparedRecord({ input, readCapture, writeRelationship, writeJ
     await add('location', f.loc);
     await link('property_has_location', 'property', 'location');
   }
+  attr('TAXPIN', 'property', 'parcel_identifier');
+  if (f.legal) attr('Legal', 'property', 'property_legal_description_text');
+  if (f.plat) attr('Plat', 'property', 'property_legal_description_text', 'subdivision');
+  if (!f.legal && f.loc.lot) attr('LotBlk', 'property', 'property_legal_description_text');
+  attr('USE1_DESC', 'property', 'property_usage_type');
+  const dwelling = ['S.FAM.RES', 'TWIN HOME', 'TOWNHOUSE', 'CONDO', 'CONDOMINIUM', 'DUPLEX'];
+  if (!f.mixed && (dwelling.includes(f.dwell) || f.usage === 'APARTMENT'))
+    attr(dwelling.includes(f.dwell) ? 'DWELL_TYPE' : 'USE1_DESC', 'property', 'property_type');
+  attr('DWELL_TYPE', 'property', 'structure_form');
+  attr(row.YEAR_BUILT ? 'YEAR_BUILT' : 'YRBUILT', 'property', 'property_structure_built_year', 'build_status');
+  attr('FNSHD_SF', 'property', 'livable_floor_area');
+  attr('SITEADDRESS', 'normalized_address', 'street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier');
+  attr('P_CITY_ST_ZIP', 'normalized_address', 'city_name', 'postal_code', 'plus_four_postal_code');
+  attr('MUNICIPALITY', 'normalized_address', 'municipality_name');
+  attr('LotBlk', 'location', 'lot', 'block');
+  attr('PLS_LOC', 'location', 'section', 'township', 'range');
   const original_url =
     url +
     '?' +
@@ -367,6 +403,10 @@ async function mapPreparedRecord({ input, readCapture, writeRelationship, writeJ
       if (result.count === 1) sale.purchase_price_amount = s.price;
     }
     const key = await add('sales_history', sale, 'sales_history_' + i, names);
+    for (const [date, price] of s.keys) {
+      attr(date, key, 'ownership_transfer_date');
+      attr(price, key, 'purchase_price_amount');
+    }
     // Only one primary sale edge is available. Keep the evidence edges on earlier sales.
     if (!i) {
       await link('property_has_sales_history', 'property', key);
@@ -396,6 +436,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

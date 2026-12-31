@@ -172,6 +172,7 @@ export async function handler({
   readCaptureBytes,
   writeJson,
   writeRelationship,
+  map,
   reject,
   block,
 }) {
@@ -234,9 +235,9 @@ export async function handler({
   const source = 'source_http_request_assessment'
   await writeJson(source, req)
   await link('source_http_request_has_source_document', source, doc)
-  async function emit(type, name, entity, edge) {
+  async function emit(type, name, entity, edge, cite = true) {
     await writeJson(name, entity)
-    await link(type + '_has_source_http_request', name, source)
+    if (cite) await link(type + '_has_source_http_request', name, source)
     if (edge) await link('property_has_' + edge, 'property', name)
   }
   await emit('property', 'property', record.prop)
@@ -256,8 +257,11 @@ export async function handler({
       ...record.point,
     },
     'location',
+    // Without a block and lot the location holds no source value, so it cites no source.
+    !!parts,
   )
   await publish(record, emit, link)
+  attribute(record, data, map)
 }
 
 function identifier(data) {
@@ -330,5 +334,40 @@ async function publish({ site, rows, code }, emit, link) {
     await link('tax_has_file', name, 'file')
     // The group schema permits one authority relationship.
     if (tax === rows[0]) await link('tax_has_authority', name, 'tax_authority')
+  }
+}
+
+// Record which roll row value fed each written field in the work ledger. Call it only for written fields.
+function attribute({ site, prop, rows, print }, data, map) {
+  const from = (row, key, entity, ...fields) => {
+    for (const field of fields) map('assessment', [row, key], { entity, field })
+  }
+  from(0, 'swis_code', 'property', 'parcel_identifier')
+  from(0, 'print_key_code', 'property', 'parcel_identifier')
+  from(0, 'property_class', 'property', 'property_type', ...(prop.property_usage_type ? ['property_usage_type'] : []))
+  from(0, 'parcel_address_number', 'normalized_address', 'street_number')
+  // The street and suffix columns are read as one line: attribute each address part to the column its word came from.
+  const words = clean(data[0].parcel_address_street).split(' ').length
+  const total = clean([data[0].parcel_address_street, data[0].parcel_address_suff].map(clean).filter(Boolean).join(' ')).split(' ').length
+  const column = (i) => (i < words ? 'parcel_address_street' : 'parcel_address_suff')
+  const post = site.street_post_directional_text ? 1 : 0
+  const pre = site.street_pre_directional_text ? 1 : 0
+  if (post) from(0, column(total - 1), 'normalized_address', 'street_post_directional_text')
+  from(0, column(total - 1 - post), 'normalized_address', 'street_suffix_type')
+  if (pre) from(0, column(0), 'normalized_address', 'street_pre_directional_text')
+  for (const key of new Set([column(pre), column(total - 2 - post)]))
+    from(0, key, 'normalized_address', 'street_name')
+  from(0, 'municipality_name', 'normalized_address', 'municipality_name')
+  if (/^\d+(?:\.\d+)?-(\d+)-(\d+(?:\.\d+)?)$/.test(print)) from(0, 'print_key_code', 'location', 'block', 'lot')
+  from(0, 'municipality_name', 'tax_authority', 'authority_name')
+  from(0, 'municipality_code', 'tax_authority', 'authority_account_identifier')
+  for (const [i, tax] of rows.entries()) {
+    const name = 'tax_' + tax.tax_year
+    from(i, 'roll_year', name, 'tax_year')
+    from(i, 'assessment_land', name, 'property_land_amount')
+    from(i, 'assessment_total', name, 'property_assessed_value_amount')
+    if (tax.property_market_value_amount) from(i, 'full_market_value', name, 'property_market_value_amount')
+    if (tax.county_taxable_value_amount != null) from(i, 'county_taxable_value', name, 'county_taxable_value_amount')
+    if (tax.school_taxable_value_amount != null) from(i, 'school_taxable', name, 'school_taxable_value_amount')
   }
 }
