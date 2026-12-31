@@ -113,7 +113,14 @@ function lastSale(p) {
   return date
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that parcel attribute `key` (or a feature path such as ['centroid', 'x']) fed `entity.field` in the work
+// ledger. Call it only for written fields: a mapped field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = Array.isArray(key) ? ['features', 0, ...key] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('parcel', selector, { entity, field })
+}
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'parcel') throw invalidSourceRecord;
   const request = captures[0].request
@@ -124,6 +131,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
   const data = JSON.parse(await readCapture('parcel'))
   const { p, site } = parcel(data, id)
+  const from = attribution(map)
   let sequence = 0
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + ++sequence, from, to })
   async function put(type, data, name = type) {
@@ -133,6 +141,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   await writeJson('source_http_request', request)
   await put('normalized_address', site)
+  from('siteadd', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text'].filter((field) => site[field]))
+  // The unit comes from a designator in siteadd, else from sunit; when both are present they agree.
+  if (site.unit_identifier) {
+    if (/ (?:SUITE |STE |APT |UNIT |#)\s*[A-Z0-9-]+$/.test(clean(p.siteadd).replace(/\./g, '')))
+      from('siteadd', 'normalized_address', 'unit_identifier')
+    if (clean(p.sunit)) from('sunit', 'normalized_address', 'unit_identifier')
+  }
+  from('scity', 'normalized_address', 'city_name')
+  from('sstate', 'normalized_address', 'state_code')
+  from('szip', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((field) => site[field]))
   const property = {
     parcel_identifier: p.parno,
     property_legal_description_text: clean(p.legdecfull) || null,
@@ -149,6 +168,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   if (clean(p.subdivisio)) property.subdivision = clean(p.subdivisio)
   await put('property', property)
+  from('parno', 'property', 'parcel_identifier')
+  if (property.property_legal_description_text) from('legdecfull', 'property', 'property_legal_description_text')
+  from('struct', 'property', 'property_type', ...['build_status', 'number_of_units'].filter((field) => property[field]))
+  if (property.property_structure_built_year) from('structyear', 'property', 'property_structure_built_year')
+  if (property.property_usage_type)
+    from('parusedesc', 'property', 'property_usage_type', ...(property.number_of_units ? ['number_of_units'] : []))
+  if (property.subdivision) from('subdivisio', 'property', 'subdivision')
   await link('property_has_address', 'property', 'normalized_address')
   const point = data.features[0].centroid
   if (data.spatialReference?.wkid !== 4326 || !Number.isFinite(point?.x) ||
@@ -158,10 +184,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     longitude: point.x, latitude: point.y, block: null, lot: null,
     range: null, section: null, township: null,
   })
+  from(['centroid', 'x'], 'location', 'longitude')
+  from(['centroid', 'y'], 'location', 'latitude')
   await link('property_has_location', 'property', 'location')
   const date = lastSale(p)
   if (!date) throw invalidSourceRecord;
   await put('sales_history', { ownership_transfer_date: date })
+  from('saledate', 'sales_history', 'ownership_transfer_date')
   await link('property_has_sales_history', 'property', 'sales_history')
   await put('file', { name: 'Johnston County NC OneMap parcel ' + p.parno, original_url: input.captures.sourceUrl.replace(/\*/g, "%2A") })
   await link('property_has_file', 'property', 'file')
@@ -188,6 +217,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
