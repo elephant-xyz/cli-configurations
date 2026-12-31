@@ -184,12 +184,36 @@ function identify(data, id) {
     const date = day(raw)
     if (sales.length && sales[0].date <= date)
       throw invalidSourceRecord
-    sales.push({ date, ref: prefix ? clean(r.Prior_Book_Page) : '' })
+    sales.push({ date, ref: prefix ? clean(r.Prior_Book_Page) : '', field: prefix + 'Sale_Date' })
   }
   return { r, address, sales }
 }
+// Record which parcel attribute fed each written field. Call it only for written fields: a mapped field missing from
+// its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const [name, cls] = Array.isArray(entity) ? entity : [entity]
+  const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings', 0] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('parcel', selector, { entity: name, field, ...(cls ? { class: cls } : {}) })
+}
+// Attribute the written property and situs fields to the parcel attributes they came from.
+function mapParcel(from, prop, address) {
+  from('CAMA_Link', 'property', 'parcel_identifier')
+  if (prop.zoning) from('Zone', 'property', 'zoning')
+  if (prop.property_usage_type) from('State_Use_Description', 'property', 'property_usage_type', 'number_of_units')
+  if (prop.property_structure_built_year) from('AYB', 'property', 'property_structure_built_year')
+  if (prop.property_effective_built_year) from('EYB', 'property', 'property_effective_built_year')
+  if (prop.livable_floor_area) from('Living_Area', 'property', 'livable_floor_area')
+  if (prop.build_status) from('Living_Area', 'property', 'build_status'), from('AYB', 'property', 'build_status')
+  from('Location', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier'].filter((f) => address[f]))
+  from('Town_Name', 'normalized_address', 'municipality_name')
+  from('Property_City', 'normalized_address', 'city_name')
+  from('Property_Zip', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((f) => address[f]))
+}
+
 async function mapPreparedRecord({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -275,6 +299,8 @@ async function mapPreparedRecord({
     prop.livable_floor_area = String(r.Living_Area)
     if (r.AYB) prop.build_status = 'Improved'
   }
+  const from = attribution(map)
+  mapParcel(from, prop, address)
   await emit('property', prop, null)
   await emit('normalized_address', address, 'address')
   const original_url =
@@ -294,16 +320,19 @@ async function mapPreparedRecord({
   )
     throw invalidSourceRecord;
   await emit('file', { name: 'CT GISO 2025 ' + id + '.json', original_url })
-  await emit('location', {
+  // The location holds only nulls: the group requires it, but nothing in the parcel evidences it.
+  await writeJson('location', {
     block: null,
     lot: null,
     section: null,
     township: null,
     range: null,
   })
+  await link('property_has_location', 'property', 'location')
 
   for (const [i, s] of sales.entries()) {
     const row = { ownership_transfer_date: s.date }
+    from(s.field, 'sales_history_' + (i + 1), 'ownership_transfer_date')
     const key = await emit(
       'sales_history',
       row,
@@ -334,6 +363,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')
