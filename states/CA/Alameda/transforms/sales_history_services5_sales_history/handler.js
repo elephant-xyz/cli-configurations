@@ -311,10 +311,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
       'file',
     )
     await link('property_has_file', 'property', file)
-    // The group allows only one primary transfer and one primary file link.
-    if (!i) {
-      await link('property_has_sales_history', 'property', name)
-      await link('sales_history_has_file', name, file)
-    }
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, file)
   }
 }
