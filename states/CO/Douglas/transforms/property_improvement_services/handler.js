@@ -78,6 +78,75 @@ function identity(p) {
     throw Error('Invalid Douglas permit identity');
   return { request_identifier: p.PERMIT_NUMBER, issue_date: day(p.ISSUED_DATE) };
 }
+// The county's street table has 16 street types. A street such as TIGER RUN or 100 BROADWAY has none.
+function streetOf(line) {
+  const types = {
+    AVENUE: 'AVE',
+    BOULEVARD: 'BLVD',
+    CIRCLE: 'CIR',
+    COURT: 'CT',
+    DRIVE: 'DR',
+    LANE: 'LN',
+    PARKWAY: 'PKWY',
+    PLACE: 'PL',
+    ROAD: 'RD',
+    STREET: 'ST',
+    TRAIL: 'TRL',
+  };
+  const short = 'AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PKWY|PL|PT|RD|ST|TER|TRL|WAY';
+  const type = short + '|' + Object.keys(types).join('|');
+  const written = 'NORTH|SOUTH|EAST|WEST';
+  // The county writes a letter behind the house number: 100 A SAMPLE RD. N, S, E and W are directions.
+  const m =
+    /^([1-9]\d*[A-Z]?) (?:([A-DF-MO-RT-VX-Z]) (?!CAMP RD$|MORGAN BLVD$))?([A-Z0-9 '-]+?)(?: (?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+))?$/.exec(
+      line,
+    );
+  if (!m) return null;
+  // 100 E SOUTH SAMPLE DR SOUTH: the direction is written out, so E belongs to the number.
+  const twice = RegExp(`^([NSEW]) (?=(${written}) .+ (?:${type}) \\2$)`).exec(m[3]);
+  if (twice) {
+    if (m[2]) return null;
+    m[2] = twice[1];
+    m[3] = m[3].slice(2);
+  }
+  // 100 5A SAMPLE ST: 5A is a unit, 5TH is a street.
+  if (/^(?!\d*(?:1ST|2ND|3RD|\dTH) |9J RD$)\S*\d\S* /.test(m[3])) return null;
+  const place = { number: m[1] + (m[2] ?? ''), unit: m[4] };
+  // The permits repeat a last direction in front of the street: SOUTH SAMPLE DR SOUTH.
+  const rest = m[3].replace(RegExp(`^(${written}) (?=.+ (?:${type}) \\1$)`), '');
+  const typed = RegExp(
+    `^(?:([NSEW]|[NS][EW]) )?(.+?) (${type})(?: ([NSEW]|[NS][EW]|${written}))?$`,
+  ).exec(rest);
+  // 100 PB SOUTH SAMPLE DR SOUTH and 100 COUNTY ROAD do not name a street.
+  if (
+    typed &&
+    (typed[2] === 'COUNTY' || (RegExp(` ${typed[4]} `).test(typed[2]) && typed[4]?.length > 2))
+  )
+    return null;
+  if (typed && typed[2] !== 'MILKY')
+    return {
+      ...place,
+      pre: typed[1],
+      name: typed[2],
+      suffix: types[typed[3]] ?? typed[3],
+      post: typed[4]?.length > 2 ? typed[4][0] : typed[4],
+    };
+  const [, pre, name] = /^(?:([NSEW]|[NS][EW]) )?(.+)$/.exec(rest);
+  if (
+    /^(?:(?:US |STATE |COUNTY )?HIGHWAY|INTERSTATE) \d+$|^HIGHWAY [CE]470$|^MILKY WAY$|^COUNTY ROAD \d+[A-Z]?$/.test(
+      name,
+    )
+  )
+    // 100 E STATE HIGHWAY 1: E can be a direction or a letter of the number.
+    return pre ? null : { ...place, name };
+  // A type inside the name, a last number or letter, or a last direction can be a unit or a second street.
+  if (
+    /\d/.test(name.split(' ').at(-1)) ||
+    RegExp(`.\\b(?:${type})\\b|(?:^| )(?:[A-Z]|[NS][EW]|ROAD|HIGHWAY|${written})$`).test(name)
+  )
+    return null;
+  return { ...place, pre, name };
+}
 function validate(p) {
   const issued = p.ISSUED_DATE;
   for (const t of [p.APPLIED_DATE, p.COMPLETED_DATE])
@@ -96,27 +165,19 @@ function validate(p) {
     !present(p.ORIGINAL_CITY)
   )
     throw Error('Missing Douglas permit situs');
-  const line = clean(p.ORIGINAL_ADDRESS_1);
-  const m =
-    /^([1-9]\d*[A-Z]?) (?:([NSEW]|[NS][EW]) )?([A-Z0-9 '-]+?) (AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PKWY|PL|PT|RD|ST|TER|TRL|WAY|WALK|PASS|PLZ|RUN|PATH|CV|SQ|VW|TRCE)(?: ([NSEW]|[NS][EW]))?(?: (?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+))?$/.exec(
-      line,
-    );
+  const street = streetOf(clean(p.ORIGINAL_ADDRESS_1));
   const second = clean(p.ORIGINAL_ADDRESS_2);
   const unit = second.match(/^(?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+)$/)?.[1];
   if (
-    !m ||
-    /\b(?:UNIT|BLDG|APT|STE|SUITE|LOT|P O BOX)\b/.test(m[3]) ||
+    !street ||
+    /\b(?:UNIT|BLDG|APT|STE|SUITE|LOT|P O BOX)\b/.test(street.name) ||
     (second && !unit) ||
-    (unit && m[6] && unit !== m[6])
+    (unit && street.unit && unit !== street.unit)
   )
     throw Error('Ambiguous street or unit');
   return normalized({
-    number: m[1],
-    pre: m[2],
-    name: m[3],
-    suffix: m[4],
-    post: m[5],
-    unit: m[6] || unit,
+    ...street,
+    unit: street.unit || unit,
     city: clean(p.ORIGINAL_CITY),
     zip: clean(p.ORIGINAL_ZIP).replace(/^(\d{5})-(\d{4})$/, '$1$2'),
   });
