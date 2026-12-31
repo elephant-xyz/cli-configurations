@@ -56,7 +56,7 @@ function address(text, place) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const [permit, progress] = await Promise.all(['permit', 'progress'].map(async name => JSON.parse(await readCapture(name))))
   const requests = Object.fromEntries(input.captures.captures.map(({ name, request }) => [name, request]))
   if (requests.permit?.method !== 'GET' || requests.permit.url !== site || requests.progress?.url !== site + '/GetProcessingData' ||
@@ -71,7 +71,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const { issued, finaled } = progress
   const status = find(statuses, permit.status)
-  await writeJson('property_improvement', {
+  const improvement = {
     permit_number: permit.number,
     permit_issue_date: issued,
     // A completion before the issue date contradicts itself.
@@ -83,11 +83,33 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // An addition, a conversion, a legalization or a renewed permit is no new building.
     improvement_action: permit.existing && find(actions, permit.type) === 'New' ? null : find(actions, permit.type),
     contractor_type: null,
-  })
+  }
+  // Record that key `key` of a capture fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (name, key, entity, field, kind) => map(name, [key].flat(), { entity, field, ...(kind && { class: kind }) })
+  from('permit', 'number', 'property_improvement', 'permit_number')
+  if (improvement.permit_issue_date) from('progress', 'issued', 'property_improvement', 'permit_issue_date')
+  if (improvement.completion_date) {
+    from('progress', 'finaled', 'property_improvement', 'completion_date')
+    from('permit', 'status', 'property_improvement', 'completion_date')
+  }
+  if (improvement.improvement_type) from('permit', 'type', 'property_improvement', 'improvement_type')
+  if (improvement.improvement_type && permit.type === 'Wall and Fence') from('permit', 'fence', 'property_improvement', 'improvement_type')
+  if (improvement.improvement_status) from('permit', 'status', 'property_improvement', 'improvement_status')
+  if (status === 'Planned' && issued) from('progress', 'issued', 'property_improvement', 'improvement_status')
+  if (improvement.improvement_action) from('permit', 'type', 'property_improvement', 'improvement_action')
+  // The street line holds the street and unit; the place line holds the city and ZIP.
+  for (const field of ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type', 'street_post_directional_text', 'unit_identifier'])
+    if (location[field]) from('permit', 'street', 'address', field, 'normalized_address')
+  for (const field of ['city_name', 'postal_code', 'plus_four_postal_code'])
+    if (location[field]) from('permit', 'place', 'address', field, 'normalized_address')
+  await writeJson('property_improvement', improvement)
   // Without a site on the page this says the county only. The lexicon demands an address.
   await writeJson('address', location)
   await link('property_improvement_has_address', 'property_improvement', 'address')
   for (const [i, parcel_identifier] of parcels.entries()) {
+    for (const [at, number] of permit.parcels.entries())
+      if (/^(?!0000)(\d{9})(?:0000|[A-Z]\d{3})?$/.exec(number)?.[1] === parcel_identifier)
+        from('permit', ['parcels', at], 'parcel_' + (i + 1), 'parcel_identifier')
     await writeJson('parcel_' + (i + 1), { parcel_identifier })
     await link('parcel_has_property_improvement', 'parcel_' + (i + 1), 'property_improvement')
   }
