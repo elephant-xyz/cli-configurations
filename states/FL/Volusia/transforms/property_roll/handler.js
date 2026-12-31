@@ -330,7 +330,14 @@ export async function handler({
   // SFLA is the aggregate living area. Room counts cannot establish
   // per-room finish or fixture types. Commercial gross area is not SFLA.
   if (Number.isInteger(r.RES_TOTAL_SFLA) && r.RES_TOTAL_SFLA > 0) {
-    trace('layout', { size_square_feet: 'RES_TOTAL_SFLA', livable_area_sq_ft: 'RES_TOTAL_SFLA' })
+    trace('layout', {
+      size_square_feet: 'RES_TOTAL_SFLA',
+      livable_area_sq_ft: 'RES_TOTAL_SFLA',
+      // A living area is finished interior space, so these follow from SFLA too.
+      space_type: 'RES_TOTAL_SFLA',
+      is_finished: 'RES_TOTAL_SFLA',
+      is_exterior: 'RES_TOTAL_SFLA',
+    })
     await emit('layout', {
       ...emptyLayout(),
       space_type: 'Living Area',
