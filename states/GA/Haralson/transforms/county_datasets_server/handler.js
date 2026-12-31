@@ -328,6 +328,33 @@ async function mapPreparedRecord(ctx) {
       throw Error('Invalid living area');
     fields.livable_floor_area = String(a.sqft);
   }
+  // Record which record column fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, field) =>
+    ctx.map('record', ['rows', 0, 'row', key], { entity, field });
+  trace('parcel_apn', 'property', 'parcel_identifier');
+  for (const field of ['property_type', 'property_usage_type'])
+    if (fields[field]) trace('property_type', 'property', field);
+  if (a.year_built !== null) trace('year_built', 'property', 'property_structure_built_year');
+  if (a.sqft !== null) trace('sqft', 'property', 'livable_floor_area');
+  for (const field of [
+    'street_number',
+    'street_name',
+    'street_suffix_type',
+    'street_pre_directional_text',
+    'street_post_directional_text',
+    'route_number',
+  ])
+    if (site[field]) trace('street', 'normalized_address', field);
+  if (site.unit_identifier) {
+    if (separate) trace('unit', 'normalized_address', 'unit_identifier');
+    if (inline) trace('street', 'normalized_address', 'unit_identifier');
+  }
+  if (site.city_name) trace('city', 'normalized_address', 'city_name');
+  trace('state', 'normalized_address', 'state_code');
+  for (const field of ['postal_code', 'plus_four_postal_code'])
+    if (site[field]) trace('zip', 'normalized_address', field);
+  trace('lat', 'location', 'latitude');
+  trace('lng', 'location', 'longitude');
   const { property, entity, link } = writer(ctx, c);
   await property(
     fields,
@@ -345,12 +372,14 @@ async function mapPreparedRecord(ctx) {
     href,
   );
 
+  trace('parcel_apn', 'parcel', 'parcel_identifier');
   await link(
     'property_has_parcel',
     'property',
     await entity('parcel', { parcel_identifier: a.parcel_apn }),
   );
   if (a.lot_sqft !== null) {
+    for (const field of ['lot_type', 'lot_area_sqft']) trace('lot_sqft', 'lot', field);
     if (!Number.isSafeInteger(a.lot_sqft) || a.lot_sqft < 1)
       throw Error('Invalid lot area');
     await link(
@@ -388,6 +417,8 @@ async function mapPreparedRecord(ctx) {
     ? heating[a.heating_type]
     : null;
   if (heat || a.central_air === true) {
+    if (heat) trace('heating_type', 'utility', 'heating_system_type');
+    if (a.central_air === true) trace('central_air', 'utility', 'cooling_system_type');
     await link(
       'property_has_utility',
       'property',
@@ -415,6 +446,8 @@ async function mapPreparedRecord(ctx) {
   if (a.last_sold_date) {
     const sale = { ownership_transfer_date: a.last_sold_date };
     if (unique) sale.purchase_price_amount = a.last_sold_price;
+    trace('last_sold_date', 'sales_history', 'ownership_transfer_date');
+    if (unique) trace('last_sold_price', 'sales_history', 'purchase_price_amount');
     await link(
       'property_has_sales_history',
       'property',
@@ -451,6 +484,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

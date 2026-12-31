@@ -213,6 +213,37 @@ async function mapPreparedRecord(ctx) {
     INDUSTRIAL: 'Industrial',
   }[clean(a.OWN_TYPE)];
   const subdivision = /^([A-Z '-]+) - LOT (\d+[A-Z]?)$/.exec(clean(a.NAME));
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (capture, path, entity, ...fields) => {
+    const selector = ['features', 0, ...(typeof path === 'number' ? ['geometry', 'rings', path]
+      : /^[xy]$/.test(path) ? ['geometry', path] : ['attributes', path])];
+    const cls = entity.startsWith('geometry_') ? { class: 'geometry' } : {};
+    for (const field of fields) ctx.map(capture, selector, { entity, field, ...cls });
+  };
+  trace('parcel', 'PIN', 'property', 'parcel_identifier');
+  trace('site', 'CNTY_PIN', 'property', 'parcel_identifier');
+  if (type !== 'LandParcel') trace('site', 'LANDMARK', 'property', 'property_type');
+  if (use) trace('site', 'OWN_TYPE', 'property', 'property_usage_type');
+  if (subdivision) trace('site', 'NAME', 'property', 'subdivision');
+  trace('parcel', 'PIN', 'parcel', 'parcel_identifier');
+  const locality = /^([A-Z '-]+) GA (\d{5})$/.test(clean(a.City_St_Zip));
+  trace('site', 'HOUSE_NO', 'normalized_address', 'street_number');
+  if (clean(a.EXTENSION)) trace('site', 'EXTENSION', 'normalized_address', 'street_number');
+  if (addr.street_pre_directional_text) trace('site', 'PREFIX', 'normalized_address', 'street_pre_directional_text');
+  trace('site', 'STREET', 'normalized_address', 'street_name');
+  trace('site', 'Type', 'normalized_address', 'street_suffix_type');
+  if (addr.street_post_directional_text) trace('site', 'Quadrant', 'normalized_address', 'street_post_directional_text');
+  if (locality) trace('site', 'City_St_Zip', 'normalized_address', 'city_name', 'postal_code');
+  else {
+    trace('site', 'City', 'normalized_address', 'city_name');
+    trace('site', 'Zip', 'normalized_address', 'postal_code');
+  }
+  for (const entity of ['location', 'geometry_site']) {
+    trace('site', 'y', entity, 'latitude');
+    trace('site', 'x', entity, 'longitude');
+  }
+  if (subdivision) trace('site', 'NAME', 'location', 'lot');
+  trace('parcel', 'Calc_Acres', 'lot', 'lot_size_acre', 'lot_area_sqft');
   await write(
     'property',
     'property',
@@ -297,6 +328,7 @@ async function mapPreparedRecord(ctx) {
     )
       throw invalidSourceRecord;
     const key = 'geometry_parcel_' + i;
+    trace('parcel', i, key, 'polygon');
     await write('geometry', key, { polygon }, 'parcel');
     await link('parcel_has_geometry', 'parcel', key);
   }
@@ -322,6 +354,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -77,7 +77,7 @@ function reducedValue(land, building) {
   const kept = 1 - Math.min(0.1, 70000 / (land + building));
   return [land, building].reduce((sum, x) => sum + Math.max(x * kept, Math.min(x, 1000)), 0);
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   function request(key) {
     const matches = captures.filter((c) => c.name === key);
@@ -127,6 +127,34 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         'source_http_request_' + key.replace(/-/g, '_'),
       );
   }
+  // Record which parcel attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, fields, cls) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])];
+    for (const field of [].concat(fields))
+      map('parcel', selector, { entity, field, ...(cls && { class: cls }) });
+  };
+  // Map each written situs field to the address attributes it joins.
+  const situsKeys = {
+    city_name: ['SITUS_CITY'],
+    postal_code: ['SITUS_ZIP'],
+    plus_four_postal_code: ['SITUS_ZIP'],
+    street_number: ['SITUS_ADDR_NBR', 'SITUS_ADDR_NBR_SUFFIX'],
+    street_name: [
+      'SITUS_STR_NAME_PRE_MOD',
+      'SITUS_STR_NAME_PRE_TYPE',
+      'SITUS_STR_NAME',
+      'SITUS_STR_NAME_POST_MOD',
+    ],
+    street_pre_directional_text: ['SITUS_STR_NAME_PRE_DIR'],
+    street_post_directional_text: ['SITUS_STR_NAME_POST_DIR'],
+    street_suffix_type: ['SITUS_STR_NAME_POST_TYPE'],
+    unit_identifier: ['SITUS_UNIT_IDENT'],
+  };
+  const traceSitus = (entity, written, cls) => {
+    for (const [field, keys] of Object.entries(situsKeys))
+      if (written[field] != null) for (const key of keys) if (p[key]) trace(key, entity, field, cls);
+  };
+  traceSitus('normalized_address', address);
   await emit('normalized_address', 'normalized_address', address, 'parcel');
   const property = {
     parcel_identifier: id,
@@ -143,6 +171,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_structure_built_year = p.RES_ORIG_YEAR_BUILT;
     property.build_status = 'Improved';
   }
+  trace('SCHEDNUM', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text)
+    trace('LEGAL_DESC', 'property', 'property_legal_description_text');
+  if (legal) trace('LEGAL_DESC', 'property', 'subdivision');
+  if (property.zoning) trace('ZONE_10', 'property', 'zoning');
+  if (property.number_of_units) trace('TOT_UNITS', 'property', 'number_of_units');
+  if (property.property_usage_type) trace('D_CLASS_CN', 'property', 'property_usage_type');
+  if (property.property_structure_built_year)
+    trace('RES_ORIG_YEAR_BUILT', 'property', ['property_structure_built_year', 'build_status']);
   await emit('property', 'property', property, 'parcel');
   const location = {
     township: null,
@@ -162,15 +199,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     location.longitude = midpoint(0);
     location.latitude = midpoint(1);
   }
-  await emit('location', 'location', location, 'parcel');
+  if (location.lot) trace('LEGAL_DESC', 'location', ['lot', 'block']);
+  if (location.latitude != null) trace(['geometry', 'rings'], 'location', ['latitude', 'longitude']);
+  // A location with no lot, block or extent holds no source value, so it cites no request.
+  if (location.lot || location.latitude != null) await emit('location', 'location', location, 'parcel');
+  else await writeJson('location', location);
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
+  trace('SCHEDNUM', 'parcel', 'parcel_identifier');
   await emit('parcel', 'parcel', { parcel_identifier: id }, 'parcel');
   await link('property_has_parcel', 'property', 'parcel');
   if (rings?.length === 1 && layer.spatialReference?.wkid === 4326) {
     const polygon = rings[0].map(([longitude, latitude]) => ({ longitude, latitude }));
     if (polygon.length < 4 || JSON.stringify(polygon[0]) !== JSON.stringify(polygon.at(-1)))
       throw Error('Open parcel boundary');
+    trace(['geometry', 'rings', 0], 'geometry', 'polygon');
     await emit('geometry', 'geometry', { polygon }, 'parcel');
     await link('parcel_has_geometry', 'parcel', 'geometry');
   }
@@ -193,6 +236,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     lot.lot_size_acre = p.LAND_AREA / 43560;
     lot.lot_type =
       p.LAND_AREA > 10890 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre';
+    trace('LAND_AREA', 'lot', ['lot_area_sqft', 'lot_size_acre', 'lot_type']);
     await emit('lot', 'lot', lot, 'parcel');
     await link('property_has_lot', 'property', 'lot');
   }
@@ -227,6 +271,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       };
       type = 'person';
     }
+    for (const [field, v] of Object.entries(data)) if (v != null) trace('OWNER_NAME', type, field);
     await emit(type, type, data, 'parcel');
     return type;
   }
@@ -250,12 +295,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (line !== p.SITUS_ADDRESS_LINE1) {
         dest = 'normalized_address_mailing';
 
-        await emit(
-          'normalized_address',
-          dest,
-          { ...address, street_pre_directional_text: null },
-          'parcel',
-        );
+        const mailing = { ...address, street_pre_directional_text: null };
+        traceSitus(dest, mailing, 'normalized_address');
+        await emit('normalized_address', dest, mailing, 'parcel');
       }
       await link(owner + '_has_mailing_address', owner, dest);
     } else if (line && !p.OWNER_ADDRESS_LINE2 && p.OWNER_CITY && /^[A-Z]{2}$/.test(p.OWNER_STATE)) {
@@ -272,25 +314,35 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       ) {
         const dest = 'normalized_address_mailing';
 
-        await emit(
-          'normalized_address',
-          dest,
-          {
-            country_code: 'US',
-            state_code: p.OWNER_STATE,
-            city_name: p.OWNER_CITY,
-            postal_code: zip[1],
-            plus_four_postal_code: zip[2] || null,
-            street_number: m[1],
-            street_name: m[3],
-            street_pre_directional_text: m[2] || null,
-            street_post_directional_text: null,
-            street_suffix_type: m[4][0] + m[4].slice(1).toLowerCase(),
-            unit_identifier: null,
-            route_number: null,
-          },
-          'parcel',
-        );
+        const mailing = {
+          country_code: 'US',
+          state_code: p.OWNER_STATE,
+          city_name: p.OWNER_CITY,
+          postal_code: zip[1],
+          plus_four_postal_code: zip[2] || null,
+          street_number: m[1],
+          street_name: m[3],
+          street_pre_directional_text: m[2] || null,
+          street_post_directional_text: null,
+          street_suffix_type: m[4][0] + m[4].slice(1).toLowerCase(),
+          unit_identifier: null,
+          route_number: null,
+        };
+        // Map each mailing field to the owner attribute it was parsed from.
+        for (const [key, fields] of Object.entries({
+          OWNER_STATE: ['state_code'],
+          OWNER_CITY: ['city_name'],
+          OWNER_ZIP: ['postal_code', 'plus_four_postal_code'],
+          OWNER_ADDRESS_LINE1: [
+            'street_number',
+            'street_name',
+            'street_pre_directional_text',
+            'street_suffix_type',
+          ],
+        }))
+          for (const field of fields)
+            if (mailing[field] != null) trace(key, dest, field, 'normalized_address');
+        await emit('normalized_address', dest, mailing, 'parcel');
 
         await link(owner + '_has_mailing_address', owner, dest);
       }
@@ -334,6 +386,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         sale.purchase_price_amount = p.SALE_PRICE;
       evidence.push('receptions');
     }
+    trace('SALE_DATE', 'sales_history', 'ownership_transfer_date');
+    // The reception count only decides whether the price is written; the price is the parcel's.
+    if (sale.purchase_price_amount != null) trace('SALE_PRICE', 'sales_history', 'purchase_price_amount');
     await emit('sales_history', 'sales_history', sale, ...evidence);
     await link('property_has_sales_history', 'property', 'sales_history');
 
@@ -346,6 +401,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       PT: "Trustee's Deed",
     }[p.ASAL_INSTR?.split(':')[0]];
     if (kind) deed.deed_type = kind;
+    trace('RECEPTION_NUM', 'deed', 'instrument_number');
+    if (kind) trace('ASAL_INSTR', 'deed', 'deed_type');
     await emit('deed', 'deed', deed, 'parcel');
     await link('sales_history_has_deed', 'sales_history', 'deed');
   } else if (p.SALE_YEAR || p.SALE_MONTHDAY || p.SALE_PRICE > 0)
@@ -357,6 +414,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Rowhouses and duplexes are assessed by the same 2026 residential formula. One whose figures do
   // not prove the roll keeps its County record, as before; only the tax entity is left out.
   const attached = /^RESIDENTIAL-(?:ROWHOUSE|DUPLEX)$/i.test(p.D_CLASS_CN);
+  // Map the tax year to the publication edit date and each amount to its parcel attribute.
+  const traceTax = () => {
+    map('publication', ['editingInfo', 'dataLastEditDate'], { entity: 'tax', field: 'tax_year' });
+    for (const [key, fields] of Object.entries({
+      APPRAISED_TOTAL_VALUE: 'property_market_value_amount',
+      APPRAISED_LAND_VALUE: 'property_land_amount',
+      APPRAISED_IMP_VALUE: 'property_building_amount',
+      ASSESSED_TOTAL_VALUE_LOCAL: 'property_assessed_value_amount',
+      TAXABLE_AMT_LOCAL: [
+        'property_taxable_value_amount',
+        'county_taxable_value_amount',
+        'city_taxable_value_amount',
+      ],
+      EXEMPT_AMT_LOCAL: 'property_exemption_amount',
+      TAXABLE_AMT_SCH: 'school_taxable_value_amount',
+    }))
+      trace(key, 'tax', fields);
+  };
   if ((single || attached) && value > 0) {
     // The county has not assessed some homes yet: all these values are empty, and there is no tax to write.
     const unassessed = ['LOCAL', 'SCH'].every((basis) =>
@@ -431,6 +506,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (single) throw error;
     }
     if (tax) {
+      traceTax();
       await emit('tax', 'tax', tax, 'parcel', 'publication');
       await link('property_has_tax', 'property', 'tax');
     } else {

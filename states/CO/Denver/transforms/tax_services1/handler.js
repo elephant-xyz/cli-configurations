@@ -77,7 +77,7 @@ function reducedValue(land, building) {
   const kept = 1 - Math.min(0.1, 70000 / (land + building));
   return [land, building].reduce((sum, x) => sum + Math.max(x * kept, Math.min(x, 1000)), 0);
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   function request(key) {
     const matches = captures.filter((c) => c.name === key);
@@ -135,6 +135,34 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         'source_http_request_' + key.replace(/-/g, '_'),
       );
   }
+  // Record which parcel attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, fields, cls) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])];
+    for (const field of [].concat(fields))
+      map('parcel', selector, { entity, field, ...(cls && { class: cls }) });
+  };
+  // Map each written situs field to the address attributes it joins.
+  const situsKeys = {
+    city_name: ['SITUS_CITY'],
+    postal_code: ['SITUS_ZIP'],
+    plus_four_postal_code: ['SITUS_ZIP'],
+    street_number: ['SITUS_ADDR_NBR', 'SITUS_ADDR_NBR_SUFFIX'],
+    street_name: [
+      'SITUS_STR_NAME_PRE_MOD',
+      'SITUS_STR_NAME_PRE_TYPE',
+      'SITUS_STR_NAME',
+      'SITUS_STR_NAME_POST_MOD',
+    ],
+    street_pre_directional_text: ['SITUS_STR_NAME_PRE_DIR'],
+    street_post_directional_text: ['SITUS_STR_NAME_POST_DIR'],
+    street_suffix_type: ['SITUS_STR_NAME_POST_TYPE'],
+    unit_identifier: ['SITUS_UNIT_IDENT'],
+  };
+  const traceSitus = (entity, written, cls) => {
+    for (const [field, keys] of Object.entries(situsKeys))
+      if (written[field] != null) for (const key of keys) if (p[key]) trace(key, entity, field, cls);
+  };
+  traceSitus('normalized_address', address);
   await emit('normalized_address', 'normalized_address', address, 'parcel');
   const property = {
     parcel_identifier: id,
@@ -151,6 +179,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_structure_built_year = p.RES_ORIG_YEAR_BUILT;
     property.build_status = 'Improved';
   }
+  trace('SCHEDNUM', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text)
+    trace('LEGAL_DESC', 'property', 'property_legal_description_text');
+  if (legal) trace('LEGAL_DESC', 'property', 'subdivision');
+  if (property.zoning) trace('ZONE_10', 'property', 'zoning');
+  if (property.number_of_units) trace('TOT_UNITS', 'property', 'number_of_units');
+  if (property.property_usage_type) trace('D_CLASS_CN', 'property', 'property_usage_type');
+  if (property.property_structure_built_year)
+    trace('RES_ORIG_YEAR_BUILT', 'property', ['property_structure_built_year', 'build_status']);
   await emit('property', 'property', property, 'parcel');
   const location = {
     township: null,
@@ -170,7 +207,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     location.longitude = midpoint(0);
     location.latitude = midpoint(1);
   }
-  await emit('location', 'location', location, 'parcel');
+  if (location.lot) trace('LEGAL_DESC', 'location', ['lot', 'block']);
+  if (location.latitude != null) trace(['geometry', 'rings'], 'location', ['latitude', 'longitude']);
+  // A location with no lot, block or extent holds no source value, so it cites no request.
+  if (location.lot || location.latitude != null) await emit('location', 'location', location, 'parcel');
+  else await writeJson('location', location);
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
 
@@ -229,6 +270,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     period_start_date: null,
     period_end_date: null,
   };
+  // Map the tax year to the publication edit date and each amount to its parcel attribute.
+  const traceTax = () => {
+    map('publication', ['editingInfo', 'dataLastEditDate'], { entity: 'tax', field: 'tax_year' });
+    for (const [key, fields] of Object.entries({
+      APPRAISED_TOTAL_VALUE: 'property_market_value_amount',
+      APPRAISED_LAND_VALUE: 'property_land_amount',
+      APPRAISED_IMP_VALUE: 'property_building_amount',
+      ASSESSED_TOTAL_VALUE_LOCAL: 'property_assessed_value_amount',
+      TAXABLE_AMT_LOCAL: [
+        'property_taxable_value_amount',
+        'county_taxable_value_amount',
+        'city_taxable_value_amount',
+      ],
+      EXEMPT_AMT_LOCAL: 'property_exemption_amount',
+      TAXABLE_AMT_SCH: 'school_taxable_value_amount',
+    }))
+      trace(key, 'tax', fields);
+  };
+  traceTax();
   await emit('tax', 'tax', tax, 'parcel', 'publication');
   await link('property_has_tax', 'property', 'tax');
 
