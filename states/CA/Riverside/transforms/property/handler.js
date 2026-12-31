@@ -43,7 +43,7 @@ function parseAddress(line, city, postal, unit) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const request = input.captures.captures.find((entry) => entry.name === 'assessment')?.request
   if (request?.method !== 'POST' || request.url !== 'https://rivcoview.rivcoacr.org/data/ajaxcalls/db/getData.php' ||
       typeof request.body !== 'string' || !/^qtype=assessment_info&field=mv_Location%3APIN&value=\d{9}$/.test(request.body))
@@ -73,7 +73,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const selected = row.sales ?? []
   if (!Array.isArray(selected)) return reject('INVALID_SALES_HISTORY')
   const sales = new Map()
-  for (const sale of selected) {
+  for (const [at, sale] of selected.entries()) {
     if (sale?.id !== id) return reject('SALE_PARCEL_MISMATCH')
     const parts = /^(\d{2})-(\d{2})-(\d{4})$/.exec(sale.saledate)
     if (!parts) return reject('INVALID_SALE_DATE')
@@ -85,15 +85,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const entity = { ownership_transfer_date: date }
     if (price !== null && price > 0) entity.purchase_price_amount = price
     const instrument = sale.DocNumber
-    sales.set(JSON.stringify([date, price, instrument]), { date, entity, instrument })
+    sales.set(JSON.stringify([date, price, instrument]), { date, entity, instrument, at })
   }
 
   // The tax summary may lag the annual roll by several years.
   const billedYear = row.tax?.[0]?.[0] === 'Tax Year' ? Number(row.tax[1]?.[0]) : null
   const bills = new Map()
+  // The history entry that holds each year's annual roll.
+  const rolls = new Map()
   const history = row.history ?? []
   if (!Array.isArray(history)) return reject('INVALID_ASSESSMENT_HISTORY')
-  for (const entry of history) {
+  for (const [at, entry] of history.entries()) {
     if (typeof entry?.RollCaste !== 'string') return reject('INVALID_ASSESSMENT_HISTORY')
     if (entry.RollCaste !== 'Annual') continue
     if (!/^\d{4}$/.test(entry.TaxYear)) return reject('INVALID_TAX_YEAR')
@@ -107,7 +109,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const taxable = amount(entry.NetTaxable)
     if (assessed !== null) bill.property_assessed_value_amount = assessed
     if (taxable !== null) bill.property_taxable_value_amount = taxable
-    if (Object.values(bill).some((v) => v !== null)) bills.set(year, bill)
+    if (Object.values(bill).some((v) => v !== null)) {
+      bills.set(year, bill)
+      rolls.set(year, at)
+    }
   }
   const total = amount(row.taxTotal)
   if (Number.isInteger(billedYear) && billedYear >= 1000 && billedYear <= 9999 && total !== null) {
@@ -116,6 +121,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     bills.set(billedYear, bill)
   }
 
+  // Record that the assessment value at `path` fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (path, entity, ...fields) => {
+    for (const field of fields) map('assessment', [0, ...path], { entity, field })
+  }
   const link = (type, from, to) => writeRelationship({ type, name: from + '_has_' + to, from, to })
   await writeJson('source_http_request', request)
   if (input.capture_documents) {
@@ -147,6 +156,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const matches = building.details.filter((item) => item.label === label)
     return matches.length === 1 ? matches[0].value : null
   }
+  // Locate the value of a detail that detail() returned.
+  const detailPath = (label) =>
+    ['imprv', buildings.indexOf(building), 'details', building.details.findIndex((item) => item.label === label), 'value']
   const built = detail('Year Built')
   const type = detail('Building Type')
   const manufactured = /Manufactured Home/i.test(type)
@@ -167,9 +179,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       property.build_status = 'Improved'
     }
   }
+  from(['Account'], 'property', 'parcel_identifier')
+  if (legal) from(['LegalDescription'], 'property', 'property_legal_description_text')
+  if (plat) from(['LegalDescription'], 'property', 'subdivision')
+  if (dwelling) {
+    from(detailPath('Building Type'), 'property', 'property_type', 'property_usage_type')
+    if (property.structure_form) from(detailPath('Building Type'), 'property', 'structure_form')
+    if (property.property_structure_built_year)
+      from(detailPath('Year Built'), 'property', 'property_structure_built_year', 'build_status')
+  }
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
 
+  const street = ['street_number', 'street_pre_directional_text', 'street_post_directional_text', 'street_name',
+    'street_suffix_type', 'unit_identifier']
+  from(['address'], 'normalized_address', ...street.filter((field) => address[field] != null))
   await writeJson('normalized_address', address)
   await link(
     'normalized_address_has_source_http_request',
@@ -177,6 +201,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     'source_http_request',
   )
   await link('property_has_address', 'property', 'normalized_address')
+  from(['lat'], 'location', 'latitude')
+  from(['lng'], 'location', 'longitude')
+  if (plat) from(['LegalDescription'], 'location', 'lot')
   await writeJson('location', {
     latitude: lat,
     longitude: lon,
@@ -189,6 +216,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_location', 'property', 'location')
   await link('location_has_source_http_request', 'location', 'source_http_request')
 
+  from(['Account'], 'parcel', 'parcel_identifier')
   await writeJson('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
 
@@ -209,6 +237,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       first.latitude === last.latitude &&
       first.longitude === last.longitude
     ) {
+      from(['shape'], 'geometry', 'polygon')
       await writeJson('geometry', { polygon })
       await link('parcel_has_geometry', 'parcel', 'geometry')
       await link('geometry_has_source_http_request', 'geometry', 'source_http_request')
@@ -222,6 +251,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const hasFeet = Number.isSafeInteger(sqft) && sqft > 0
   if (hasAcres || hasFeet) {
     const aboveQuarter = hasAcres ? acres > 0.25 : sqft > 10890
+    if (hasAcres) from(['acreage'], 'lot', 'lot_size_acre')
+    if (hasFeet) from(['SquareFeet'], 'lot', 'lot_area_sqft')
+    from([hasAcres ? 'acreage' : 'SquareFeet'], 'lot', 'lot_type')
     await writeJson('lot', {
       lot_size_acre: hasAcres ? acres : null,
       lot_type: aboveQuarter ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
@@ -290,6 +322,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       secondary_framing_material: null,
       structural_damage_indicators: null,
     }
+    // Every building of the parcel is counted.
+    for (const at of buildings.keys()) from(['imprv', at, 'BuildingName'], 'structure', 'number_of_buildings')
     await writeJson('structure', structure)
     await link('property_has_structure', 'property', 'structure')
     await link('structure_has_source_http_request', 'structure', 'source_http_request')
@@ -318,6 +352,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (detail('Solar') === 'Yes') utility.solar_panel_present = true
     if (detail('Solar') === 'No') utility.solar_panel_present = false
     if (Object.values(utility).some((value) => value !== null)) {
+      if (utility.cooling_system_type) from(detailPath('Central Cooling'), 'utility', 'cooling_system_type')
+      if (utility.heating_system_type) from(detailPath('Central Heating'), 'utility', 'heating_system_type')
+      if (utility.solar_panel_present != null) from(detailPath('Solar'), 'utility', 'solar_panel_present')
       await writeJson('utility', utility)
       await link('property_has_utility', 'property', 'utility')
       await link('utility_has_source_http_request', 'utility', 'source_http_request')
@@ -325,20 +362,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   // County supports a property link and a recorded instrument for each sale.
   let index = 0
-  for (const { entity, instrument } of sales.values()) {
+  for (const { entity, instrument, at } of sales.values()) {
     const name = 'sales_history_' + ++index
+    from(['sales', at, 'saledate'], name, 'ownership_transfer_date')
+    if (entity.purchase_price_amount) from(['sales', at, 'SalePrice'], name, 'purchase_price_amount')
     await writeJson(name, entity)
     await link('property_has_sales_history', 'property', name)
     await link('sales_history_has_source_http_request', name, 'source_http_request')
     if (/^\d{4}-\d+$/.test(instrument)) {
       const deed = 'deed_' + index
+      from(['sales', at, 'DocNumber'], deed, 'instrument_number')
       await writeJson(deed, { instrument_number: instrument })
       await link('sales_history_has_deed', name, deed)
       await link('deed_has_source_http_request', deed, 'source_http_request')
     }
   }
+  const rollFields = { property_building_amount: 'AssessedStructure', property_land_amount: 'AssessedLand',
+    property_assessed_value_amount: 'AssessedTot', property_taxable_value_amount: 'NetTaxable' }
   for (const [year, bill] of bills) {
     const name = 'tax_' + year
+    const roll = rolls.get(year)
+    from(roll === undefined ? ['tax', 1, 0] : ['history', roll, 'TaxYear'], name, 'tax_year')
+    for (const [field, key] of Object.entries(rollFields))
+      if (bill[field] != null) from(['history', roll, key], name, field)
+    if (bill.yearly_tax_amount != null) from(['taxTotal'], name, 'yearly_tax_amount')
     await writeJson(name, {
       tax_year: year,
       monthly_tax_amount: null,
@@ -353,26 +400,34 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Bill columns mix levies and charges. Use only identifiable taxing bodies,
   // never a line-item code as an authority identifier or a charge as a tax base.
   const authorities = new Map()
+  // The bill captions (and the district, for a city) that name each body.
+  const named = new Map()
+  const captioned = (body, ...paths) => named.set(body, [...(named.get(body) ?? []), ...paths])
   const city = /^\d{3}-\d{3}\s+([A-Z ']+)$/i.exec(row.District?.trim())?.[1]
-  for (const label of row.tax?.[0]?.slice(1) ?? []) {
+  for (const [column, label] of (row.tax?.[0] ?? []).entries()) {
+    if (!column) continue
     const caption = /^\d{2}-\d{4}\s+(.+?)\s+\(\$[\d,.]+\)$/.exec(label)?.[1]
     if (!caption) continue
     const school = /^(.+ UNIFIED(?: SCHOOL)?)(?: B&I)?$/.exec(caption)
     const district = /^(CFD \d{2,4}-\d+)(?:\s|$)/.exec(caption)
-    if (school) authorities.set(school[1], 'School District')
-    else if (/ JR COLLEGE$/.test(caption)) authorities.set(caption, 'Community College District')
-    else if (district) authorities.set(district[1], 'Special District')
+    const at = ['tax', 0, column]
+    if (school) { authorities.set(school[1], 'School District'); captioned(school[1], at) }
+    else if (/ JR COLLEGE$/.test(caption)) { authorities.set(caption, 'Community College District'); captioned(caption, at) }
+    else if (district) { authorities.set(district[1], 'Special District'); captioned(district[1], at) }
     else if (
       city &&
       (caption.startsWith('CITY OF ' + city + ' ') || caption.startsWith('CITY OF ' + city + '-'))
-    )
+    ) {
       authorities.set('CITY OF ' + city, 'Municipal')
+      captioned('CITY OF ' + city, at, ['District'])
+    }
   }
 
   if (bills.has(billedYear)) {
     let count = 0
     for (const [jurisdiction_name, jurisdiction_type] of authorities) {
       const name = 'tax_jurisdiction_' + ++count
+      for (const path of named.get(jurisdiction_name)) from(path, name, 'jurisdiction_name', 'jurisdiction_type')
       await writeJson(name, { jurisdiction_name, jurisdiction_type })
       await link('tax_jurisdiction_has_source_http_request', name, 'source_http_request')
       await link('tax_has_tax_jurisdiction', 'tax_' + billedYear, name)
