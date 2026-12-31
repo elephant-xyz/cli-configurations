@@ -170,10 +170,8 @@ async function collect(id, read) {
     check(
       h?.ain === id &&
         h.pin === pin &&
-        h.uniquePropertyId === key &&
-        clean(h.propertyAddress) === clean(card.propertyAddress) &&
-        clean(h.propertyCityStateZip).replace(/-\d{4}$/, '') ===
-          clean(card.propertyCityStateZip).replace(/-\d{4}$/, ''),
+        // An earlier year may have an earlier address: VACANT LAND before the house was built.
+        h.uniquePropertyId === key,
       'History property conflict',
     );
   }
@@ -183,7 +181,10 @@ async function collect(id, read) {
   check(
     Number.isFinite(charges?.fullOriginalBill) &&
       charges.fullOriginalBill >= 0 &&
-      charges.tagShortDescription === row.tagShortDescription,
+      Number.isFinite(charges.fullAbatement) &&
+      // The bill keeps its tax district when the parcel moves to another one later. The transform
+      // compares the district with the statement.
+      /^\d+$/.test(charges.tagShortDescription),
     'Invalid tax bill or district',
   );
   const allocation = (await api('allocation', 'taxAllocation/' + key)).taxAllocationDetailsList;
@@ -215,7 +216,7 @@ async function collect(id, read) {
       undefined,
       true,
     );
-    bills.push({ year, amount, name, pdf, source });
+    bills.push({ year, amount, name, pdf, payments, source });
   }
   const payments = await api('payments', 'taxPayment/' + key);
   await addBill(current, charges.fullOriginalBill, payments, 'payments');
@@ -353,7 +354,8 @@ function binary(bytes) {
 }
 // Jefferson's text statements place the summary in the first compressed page stream.
 // The back page contains general instructions. Keep both pages in the capture.
-function statement({ year, amount, pdf }, card, charges) {
+function statement({ year, amount, pdf, payments }, card, charges) {
+  const current = year === card.taxYear;
   check(pdf.length < 3000000, 'Oversized statement');
   const raw = binary(pdf);
   const stream = /<<\s*\/Length (\d+)\s+\/Filter \[ \/FlateDecode \]\s*>>\s*stream\r?\n/.exec(raw);
@@ -375,12 +377,11 @@ function statement({ year, amount, pdf }, card, charges) {
       after('PIN:') === card.pin &&
       after('AIN:') === card.ain &&
       // The statement prints `Unit B` where the page prints `B`.
-      place(after('Property Address:')) === place(card.propertyAddress) &&
+      (!current || place(after('Property Address:')) === place(card.propertyAddress)) &&
       after('Tax Year / Payable') === String(year + 1) &&
       after('Tax Year / Payable', 2) === String(year),
     'Statement property or year mismatch',
   );
-  const current = year === card.taxYear;
   if (current) check(after('TAG:') === charges.tagShortDescription, 'Statement district mismatch');
   const numeric = (s) => Number(s.replace(/,/g, ''));
   // The printing order is the reverse of each column. Before the valuation
@@ -416,7 +417,31 @@ function statement({ year, amount, pdf }, card, charges) {
     check(credit && after('Messages', 2) === '-' + credit[1], 'Unverified exemption');
     exemption = numeric(credit[1]);
   }
-  check(Math.abs(gross - (exemption || 0) - amount) < 0.005, 'Conflicting general tax amount');
+  // The county may correct a tax later, and the statement keeps the original one. For the current
+  // year the county lists the change, for an earlier year the corrected tax. Either counts only if
+  // the payments agree: $400.00, a correction of -$400.00, $300.00.
+  const cents = (n) => Math.round(n * 100);
+  const original = cents(gross - (exemption || 0));
+  let yearly = amount;
+  if (current) {
+    check(original === cents(amount), 'Conflicting general tax amount');
+    if (charges.fullAbatement) {
+      yearly = cents(amount + charges.fullAbatement) / 100;
+      check(
+        yearly >= 0 && cents(yearly) === cents(charges.fullAmountPaid + charges.fullGeneralDue),
+        'Conflicting general tax amount',
+      );
+    }
+  } else if (original !== cents(amount)) {
+    const paid = (payments.items || []).filter((x) =>
+      /^(?:General Tax|Tax Correction)$/.test(x.paymentTypeDescription),
+    );
+    check(
+      paid.length && cents(sum(paid.map((x) => x.paymentAmount))) === cents(amount),
+      'Conflicting general tax amount',
+    );
+  }
+  const corrected = original !== cents(yearly);
   const assessed = after('Valuation', 2) === 'Assessed';
   const valuation = fields.slice(total + 1, total + (assessed ? 3 : 2));
   check(
@@ -425,16 +450,19 @@ function statement({ year, amount, pdf }, card, charges) {
   );
   const tax = {
     tax_year: year,
-    yearly_tax_amount: amount,
+    yearly_tax_amount: yearly,
     monthly_tax_amount: null,
     period_start_date: null,
     period_end_date: null,
     property_building_amount: null,
-    property_market_value_amount: numeric(valuation.at(-1)),
     millage_rate: rates[0],
   };
-  if (assessed) tax.property_assessed_value_amount = numeric(valuation[0]);
-  return { tax, exemption, fields };
+  // The statement's values and exemption are those of the original tax.
+  if (!corrected) {
+    tax.property_market_value_amount = numeric(valuation.at(-1));
+    if (assessed) tax.property_assessed_value_amount = numeric(valuation[0]);
+  }
+  return { tax, exemption: corrected ? undefined : exemption, fields };
 }
 
 // The description is one run of labeled items in a fixed order, wrapped over
@@ -452,13 +480,14 @@ function legalDescription(fields) {
   check(end > start, 'Unsupported legal description');
   const text = fields.slice(start, end).join(' ');
   // A word of a name or value is never one of the labels that follow it.
-  const word = ' (?!(?:Block|Lot|Tract|Size:|Value:)(?: |$)|KEY=)';
+  const word = ' (?!(?:Block|Lot|Tract|PlatNumber|Size:|Value:)(?: |$)|KEY=)';
   const value = `(?:${word}([\\w-]+))?`;
   const parts = new RegExp(
     '^Section (\\d+) Township (\\d+) Range (\\d+)(?: Qtr \\w+)?' +
       `(?: SubdivisionCd \\d+ SubdivisionName${word}(\\S+(?:${word}\\S+)*))?` +
-      `(?: Block${value})?(?: Lot${value})?(?: Size: \\d+)?` +
-      `(?: Tract${value})?(?: Value: [\\d.]+)?(?: KEY=\\w+)?$`,
+      `(?: Block${value})?(?: Lot${value})?(?: PlatNumber \\d+)?(?: Size: \\d+)?` +
+      `(?: Tract${value})?(?: Value:(?: [\\d.]+)?)?(?: KEY=\\w+)?` +
+      '(?: FOR FULL LEGAL DESCRIPTION CONTACT THE ASSESSORS OFFICE)?$',
   ).exec(text);
   check(parts, 'Unsupported legal description');
   const [, section, township, range, subdivision, block, lot] = parts;

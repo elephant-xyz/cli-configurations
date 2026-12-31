@@ -128,7 +128,7 @@ function statement(place) {
 async function tax(street, place) {
   const all = {
     ...answers(street),
-    taxChargeAndPayment: ok({ taxChargeAndPaymentDetails: { fullOriginalBill: 100, tagShortDescription: '0001' } }),
+    taxChargeAndPayment: ok({ taxChargeAndPaymentDetails: { fullOriginalBill: 100, fullAbatement: 0, tagShortDescription: '0001' } }),
     taxAllocation: ok({ taxAllocationDetailsList: [] }),
     taxPayment: ok({ showTaxStatementLink: true, taxChargeSummaryByYearId: 1 }),
     taxStatement: statement(place),
