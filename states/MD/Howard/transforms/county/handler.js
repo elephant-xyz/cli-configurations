@@ -172,8 +172,53 @@ const lotKeys = [
   'lot_condition_issues',
 ].join(' ')
 
+// Record which SDAT column fed each written field: a field number or a full column name. Call it only for written
+// fields: a mapped field missing from its output fails the transform.
+const attribution = (map, row) => (column, entity, ...fields) => {
+  const name =
+    typeof column === 'number'
+      ? Object.keys(row).find((k) => k.endsWith('_sdat_field_' + column))
+      : column
+  if (name in row) for (const field of fields) map('assessment', [0, name], { entity, field })
+}
+// Attribute the written property, premise address and location fields to their SDAT columns.
+function mapPremises(from, f, property, site, location) {
+  from(key, 'property', 'parcel_identifier')
+  if (property.property_type === 'Unit')
+    from('mdp_street_address_type_code_mdp_field_resityp', 'property', 'property_type')
+  for (const n of [17, 18, 19]) if (f[n]) from(n, 'property', 'property_legal_description_text')
+  if (property.subdivision) from(37, 'property', 'subdivision')
+  if (property.zoning) from(45, 'property', 'zoning')
+  if (property.property_usage_type) from(50, 'property', 'property_usage_type')
+  if (property.structure_form) {
+    if (/^Town House\b/.test(f[50])) from(50, 'property', 'structure_form')
+    if (/^STRY TH /.test(f[264])) from(264, 'property', 'structure_form')
+  }
+  if (property.number_of_units) from(239, 'property', 'number_of_units')
+  if (property.property_structure_built_year)
+    from(235, 'property', 'property_structure_built_year', 'build_status')
+  if (property.build_status && /^IMPS\b/.test(f[17])) from(17, 'property', 'build_status')
+  from(20, 'normalized_address', 'street_number')
+  if (clean(f[21])) from(21, 'normalized_address', 'street_number')
+  if (site.street_pre_directional_text) from(22, 'normalized_address', 'street_pre_directional_text')
+  from(23, 'normalized_address', 'street_name')
+  if (site.street_suffix_type) from(24, 'normalized_address', 'street_suffix_type')
+  from(25, 'normalized_address', 'city_name')
+  from(26, 'normalized_address', 'postal_code')
+  if (site.plus_four_postal_code) from(27, 'normalized_address', 'plus_four_postal_code')
+  if (site.unit_identifier) from(28, 'normalized_address', 'unit_identifier')
+  if (location.section) from(39, 'location', 'section')
+  if (location.block) from(40, 'location', 'block')
+  if (location.lot) from(41, 'location', 'lot')
+  if ('latitude' in location) {
+    from('mdp_latitude_mdp_field_digycord_converted_to_wgs84', 'location', 'latitude')
+    from('mdp_longitude_mdp_field_digxcord_converted_to_wgs84', 'location', 'longitude')
+  }
+}
+
 export async function handler({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -340,7 +385,7 @@ export async function handler({
   )
   await emit('normalized_address', site)
 
-  await emit('property', {
+  const property = {
     parcel_identifier: id,
     property_type: condo && unit ? 'Unit' : 'LandParcel',
     property_legal_description_text: [f[17], f[18], f[19]].filter(Boolean).join(' ') || null,
@@ -351,7 +396,10 @@ export async function handler({
     number_of_units: +f[239] || undefined,
     property_structure_built_year: built,
     build_status: built || /^IMPS\b/.test(f[17]) ? 'Improved' : undefined,
-  })
+  }
+  const from = attribution(map, row)
+  mapPremises(from, f, property, site, location)
+  await emit('property', property)
   await link('property_has_address', 'property', 'normalized_address')
   await emit('location', location)
   await link('property_has_location', 'property', 'location')
@@ -360,6 +408,7 @@ export async function handler({
     original_url: input.captures.sourceUrl,
   })
   await link('property_has_file', 'property', 'file')
+  from(key, 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   const area = amount(f[242])
@@ -378,6 +427,10 @@ export async function handler({
         ? 'GreaterThanOneQuarterAcre'
         : 'LessThanOrEqualToOneQuarterAcre'
     }
+    if (lot.lot_width_feet) from(244, 'lot', 'lot_width_feet')
+    if (lot.lot_length_feet) from(245, 'lot', 'lot_length_feet')
+    for (const field of ['lot_area_sqft', 'lot_size_acre', 'lot_type'])
+      if (lot[field]) from(242, 'lot', field), from(243, 'lot', field)
     await emit('lot', lot)
     await link('property_has_lot', 'property', 'lot')
   }
@@ -386,6 +439,12 @@ export async function handler({
   if (/^Brick \(/.test(f[263])) structure.exterior_wall_material_primary = 'Brick'
   if (townhouse) structure.attachment_type = 'Attached'
   if (Object.values(structure).some(Boolean)) {
+    if (structure.number_of_stories) from(described ? 264 : 240, 'structure', 'number_of_stories')
+    if (structure.exterior_wall_material_primary) from(263, 'structure', 'exterior_wall_material_primary')
+    if (structure.attachment_type) {
+      if (/^Town House\b/.test(f[50])) from(50, 'structure', 'attachment_type')
+      if (/^STRY TH /.test(f[264])) from(264, 'structure', 'attachment_type')
+    }
     await emit('structure', structure)
     await link('property_has_structure', 'property', 'structure')
   }
@@ -393,22 +452,31 @@ export async function handler({
   if (/^Public Sewer\b/.test(f[64])) utility.sewer_type = 'Public'
   if (/^Public Water\b/.test(f[63])) utility.water_source_type = 'Public'
   if (utility.water_source_type || utility.sewer_type) {
+    if (utility.sewer_type) from(64, 'utility', 'sewer_type')
+    if (utility.water_source_type) from(63, 'utility', 'water_source_type')
     await emit('utility', utility)
     await link('property_has_utility', 'property', 'utility')
   }
 
   for (const tax of taxes) {
     const name = 'tax_' + tax.tax_year
+    from(399, name, 'tax_year')
+    from(tax.tax_year === Number(f[399]) ? 172 : 161, name, 'property_assessed_value_amount')
+    if ('property_land_amount' in tax) from(164, name, 'property_land_amount')
+    if (tax.property_building_amount != null) from(165, name, 'property_building_amount')
     await emit('tax', tax, name)
     await link('property_has_tax', 'property', name)
   }
 
   for (const transfer of transfers) {
     const name = 'sales_history_' + transfer.field
+    from(transfer.field, name, 'ownership_transfer_date')
     await emit('sales_history', { ownership_transfer_date: transfer.date }, name)
 
     await link('property_has_sales_history', 'property', name)
     if (transfer.field === 89 && /^\d+$/.test(f[30]) && /^\d+$/.test(f[31]) && +f[30] && +f[31]) {
+      from(30, 'deed', 'book')
+      from(31, 'deed', 'page')
       await emit('deed', { book: f[30], page: f[31] })
       await link('sales_history_has_deed', name, 'deed')
       await link('deed_has_file', 'deed', 'file')
