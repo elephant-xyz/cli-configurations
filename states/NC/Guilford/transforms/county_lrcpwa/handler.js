@@ -709,7 +709,8 @@ async function assessment({ p, entity, link }, b) {
       'tax_jurisdiction',
       { jurisdiction_name: name, jurisdiction_type: type },
       'tax_jurisdiction_' + i,
-      field ? { jurisdiction_name: [field] } : {},
+      // The card field that names a district also decides its type.
+      field ? { jurisdiction_name: [field], jurisdiction_type: [field] } : {},
       field ? 'parcel' : null,
     )
     await link('tax_has_tax_jurisdiction', 'tax', key)
