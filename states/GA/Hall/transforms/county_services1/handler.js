@@ -265,6 +265,7 @@ async function mapPreparedRecord({
   readCapture,
   writeJson,
   writeRelationship,
+  map,
 }) {
   const caps = input.captures.captures,
     req = caps[0]?.request,
@@ -298,6 +299,16 @@ async function mapPreparedRecord({
     await writeJson(key, data)
     await link(type + '_has_source_http_request', key, source)
   }
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (path, data, entity, ...fields) => {
+    const selector = ['features', 0, ...(typeof path === 'number' ? ['geometry', 'rings', path] : ['attributes', path])]
+    const cls = entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}
+    for (const field of fields)
+      if (data[field] != null) map('parcel', selector, { entity, field, ...cls })
+  }
+  const traceStreet = (line, data, entity) =>
+    trace(line, data, entity, 'street_number', 'street_name', 'street_suffix_type',
+      'street_pre_directional_text', 'street_post_directional_text')
   const legal = clean(a.LEGAL_DESC),
     subdivision = clean(a.SUBD_NAME)
   const property = {
@@ -311,12 +322,23 @@ async function mapPreparedRecord({
     ['Residential', 'Commercial', 'Industrial', 'Agricultural'].includes(usage)
   )
     property.property_usage_type = usage
+  trace('PIN', property, 'property', 'parcel_identifier')
+  trace('LEGAL_DESC', property, 'property', 'property_legal_description_text')
+  trace('SUBD_NAME', property, 'property', 'subdivision')
+  trace('DIGCLASS_DESC', property, 'property', 'property_usage_type')
   await emit('property', property)
+  trace('PIN', { parcel_identifier: id }, 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
+  traceStreet('SITE_LOCATION', site, 'normalized_address')
+  if (clean(a.SITE_DIRECT)) trace('SITE_DIRECT', site, 'normalized_address', 'street_post_directional_text')
+  trace('SITE_CITY', site, 'normalized_address', 'city_name')
+  trace('ZIP', site, 'normalized_address', 'postal_code')
+  trace('SITE_UNIT', site, 'normalized_address', 'unit_identifier')
   await emit('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
   if (rings.length === 1) {
+    trace(0, { polygon: rings[0] }, 'geometry', 'polygon')
     await emit('geometry', {
       polygon: rings[0].map(([longitude, latitude]) => ({
         longitude,
@@ -335,18 +357,23 @@ async function mapPreparedRecord({
       : null
   if (printed && single && printed !== single)
     throw Error('Conflicting subdivision lot')
-  await emit('location', {
+  const location = {
     ...parcelPoint(rings),
     lot: printed || single,
     block: clean(/\b(?:BLK|BLOCK)\s+([A-Z0-9]+)\b/.exec(legal)?.[1]),
     township: null,
     range: null,
     section: null,
-  })
+  }
+  rings.forEach((_, i) => trace(i, location, 'location', 'latitude', 'longitude'))
+  trace(printed ? 'SUBD_LOT' : 'LEGAL_DESC', location, 'location', 'lot')
+  trace('LEGAL_DESC', location, 'location', 'block')
+  await emit('location', location)
   await link('property_has_location', 'property', 'location')
   // A deed area and a calculated GIS area are different measurements.
   const acres = a.DEED_ACRE > 0 ? a.DEED_ACRE : a.CALC_ACRE
   if (Number.isFinite(acres) && acres > 0) {
+    trace(a.DEED_ACRE > 0 ? 'DEED_ACRE' : 'CALC_ACRE', { lot_size_acre: acres, lot_area_sqft: acres, lot_type: acres }, 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type')
     await emit('lot', {
       lot_size_acre: acres,
       lot_area_sqft: Math.round(acres * 43560),
@@ -370,10 +397,20 @@ async function mapPreparedRecord({
   const party = owner(a)
   if (party) {
     const [type, data] = party
+    if (type === 'company') trace('OWNER_LASTNAME', data, type, 'name')
+    else {
+      trace('OWNER_FIRSTNAME', data, type, 'first_name')
+      trace(clean(a.OWNER_MIDDLE) ? 'OWNER_MIDDLE' : 'OWNER_FIRSTNAME', data, type, 'middle_name')
+      trace('OWNER_LASTNAME', data, type, 'last_name', 'suffix_name')
+    }
     await emit(type, data)
     await link(type + '_has_property', type, 'property')
     const mail = mailing(a)
     if (mail) {
+      traceStreet('MAILADR2', mail, 'normalized_address_mail')
+      trace('MAILADR3', mail, 'normalized_address_mail', 'unit_identifier')
+      trace('MAILCITY', mail, 'normalized_address_mail', 'city_name')
+      trace('MAILZIP', mail, 'normalized_address_mail', 'postal_code', 'plus_four_postal_code')
       await emit('normalized_address', mail, 'normalized_address_mail')
       await link(type + '_has_mailing_address', type, 'normalized_address_mail')
     }
@@ -400,6 +437,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
