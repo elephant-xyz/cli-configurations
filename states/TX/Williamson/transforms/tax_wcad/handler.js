@@ -391,6 +391,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     property_legal_description_text: clean(row.legaldescription),
     subdivision,
   };
+  // An account of legal type C (condominium) with a unit number is a Unit. The regime's reference account has no
+  // unit number and stays a LandParcel.
+  if (row.propertylegaltype === 'C' && address.unit_identifier) {
+    property.property_type = 'Unit';
+    from('certified', 'propertylegaltype', 'property', property, 'property_type');
+    from('certified', 'situsaddress', 'property', property, 'property_type');
+  }
   from('certified', 'quickrefid', 'property', property, 'parcel_identifier');
   from('certified', 'legaldescription', 'property', property, 'property_legal_description_text');
   from('certified', 'legallocationdesc', 'property', property, 'subdivision');

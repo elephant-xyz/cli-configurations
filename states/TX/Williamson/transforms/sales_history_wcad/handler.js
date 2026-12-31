@@ -421,6 +421,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     subdivision,
     property_usage_type: USAGE[clean(row.usecd)] ?? null,
   };
+  // An account of a condominium regime ("C567 - MEADOWS AT QUICK RANCH CONDO") with a unit number is a Unit.
+  // The regime's reference account has no unit number and stays a LandParcel.
+  if (/^C\d{3,6} - /.test(clean(row.cnvyname) ?? '') && address.unit_identifier) {
+    property.property_type = 'Unit';
+    from('cnvyname', 'property', property, 'property_type');
+    from('siteaddress', 'property', property, 'property_type');
+  }
   from('parcelid', 'property', property, 'parcel_identifier');
   from('cnvyname', 'property', property, 'subdivision');
   from('usecd', 'property', property, 'property_usage_type');
