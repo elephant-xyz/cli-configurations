@@ -72,6 +72,11 @@ function plat(text) {
     ? { lot: first[1], block: first[2], subdivision: first[3] }
     : { lot: last[3], block: last[2], subdivision: last[1] };
 }
+// The 2026 reduction (10%, at most $70,000) does not take land or a building below $1,000.
+function reducedValue(land, building) {
+  const kept = 1 - Math.min(0.1, 70000 / (land + building));
+  return [land, building].reduce((sum, x) => sum + Math.max(x * kept, Math.min(x, 1000)), 0);
+}
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures;
   function request(key) {
@@ -185,7 +190,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     !/^(?:SFR\b|RESIDENTIAL-(?:ROWHOUSE|DUPLEX)$)/i.test(p.D_CLASS_CN) ||
     !(value > 0) ||
     value !== p.APPRAISED_LAND_VALUE + p.APPRAISED_IMP_VALUE ||
-    Math.abs(p.ASSESSED_TOTAL_VALUE_LOCAL - (value - Math.min(value * 0.1, 70000)) * 0.068) > 10 ||
+    Math.abs(
+      p.ASSESSED_TOTAL_VALUE_LOCAL -
+        reducedValue(p.APPRAISED_LAND_VALUE, p.APPRAISED_IMP_VALUE) * 0.068,
+    ) > 10 ||
     Math.abs(p.ASSESSED_TOTAL_VALUE_SCH - value * 0.0705) > 10
   )
     throw Error('Cannot establish assessment year and bases');
