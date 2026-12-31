@@ -123,9 +123,12 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     unit_identifier: null,
   }
   if ((address.street_number ?? '') !== number.replace(/^0$/, '')) throw invalidSourceRecord
+  // A Single Family Residential Condominium is a Unit when its address carries the unit; every other land use is land.
+  const property_type =
+    upper(p.LANDUSED) === 'SINGLE FAMILY RESIDENTIAL CONDOMINIUM' && address.unit_identifier ? 'Unit' : 'LandParcel'
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type,
     property_legal_description_text: null,
     zoning: tidy(p.ZONE) || null,
   }
@@ -143,6 +146,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
   }
   from('PARCELID', 'property', 'parcel_identifier')
   if (property.zoning) from('ZONE', 'property', 'zoning')
+  if (tidy(p.LANDUSED)) from('LANDUSED', 'property', 'property_type')
   if (property.property_usage_type) from('LANDUSED', 'property', 'property_usage_type')
   if (property.property_structure_built_year)
     from('YEARBUILT', 'property', 'property_structure_built_year', 'build_status')

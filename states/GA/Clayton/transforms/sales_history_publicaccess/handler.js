@@ -363,6 +363,9 @@ async function mapPreparedRecord(ctx) {
   if (extra.property_structure_built_year)
     c.fromField('RESIDENTIAL', 'Year Built', 'property', 'property_structure_built_year')
   if (extra.build_status) c.fromField('RESIDENTIAL', '% Complete', 'property', 'build_status')
+  // The residential dwelling card is what makes the parcel Residential.
+  if (extra.property_usage_type && home['Card #'] != null)
+    c.fromField('RESIDENTIAL', 'Card #', 'property', 'property_usage_type')
   await transfers(c)
 }
 
