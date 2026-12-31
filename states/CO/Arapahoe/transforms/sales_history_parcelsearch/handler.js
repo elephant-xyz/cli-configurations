@@ -221,8 +221,16 @@ async function property(c) {
       'property_usage_type',
       'ownership_estate_type',
     );
-  else if (data.ownership_estate_type)
-    cite(at('OwnershipType'), 'property', 'ownership_estate_type');
+  else {
+    // LandParcel: the land use and legal description, read above, do not describe a condo unit.
+    cite(
+      ['LandUse', 'LegalDesc'].filter((k) => $(at(k)).length).map(at),
+      'property',
+      'property_type',
+    );
+    if (data.ownership_estate_type)
+      cite(at('OwnershipType'), 'property', 'ownership_estate_type');
+  }
   if (uses.length && uses.every((r) => r[3] === 'Single Family Residential'))
     cite(
       uses.map((r) => r[nodesOf][3]),
@@ -231,6 +239,12 @@ async function property(c) {
     );
   if (data.property_structure_built_year)
     cite(buildings[0][nodesOf]['Year Built'], 'property', 'property_structure_built_year');
+  if (data.build_status)
+    cite(
+      buildings.map((b) => b[nodesOf].number),
+      'property',
+      'build_status',
+    );
 
   await link('property_has_address', 'property', 'normalized_address');
   const location = {
