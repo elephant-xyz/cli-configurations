@@ -249,19 +249,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       data = { name, sunbiz_document_number: null };
     } else {
       // A single comma is Denver's explicit last,first separator. The county can leave two spaces
-      // after the first name. A suffix is never the middle name: DOE,JANE JR.
-      const person = name
-        .replace(/\s+/g, ' ')
-        .match(
-          /^([A-Z]+(?:[ '-][A-Z]+)*),\s*([A-Z]+)(?: (?!(?:JR|SR|II|III|IV)$)([A-Z ]+?))?(?: (JR|SR|II|III|IV))?$/,
-        );
-      if (!person || /\b(?:TRUST|ESTATE|TRUSTEE|ET AL|AND)\b/.test(name)) return;
+      // after the first name. A suffix is not a name: DOE,JANE JR or DOE JR,JANE.
+      const line = name.replace(/\s+/g, ' ');
+      const person = line.match(/^([A-Z]+(?:[ '-][A-Z]+)*),\s*([A-Z]+)((?: [A-Z]+)*)$/);
+      if (!person || /\b(?:TRUST|ESTATE|TRUSTEE|TRS|ET AL|AND)\b/.test(line)) return;
+      const isSuffix = (word) => /^(?:JR|SR|II|III|IV)$/.test(word);
+      const words = [person[1], person[3].trim()].map((part) => part.split(' '));
+      const suffixes = words.flat().filter(isSuffix);
+      const [lastName, middleName] = words.map((part) => part.filter((w) => !isSuffix(w)).join(' '));
+      if (!lastName || suffixes.length > 1) return;
       const title = (s) => s?.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()) || null;
-      const suffix = person[4] || null;
+      const suffix = suffixes[0] || null;
       data = {
-        last_name: title(person[1]),
+        last_name: title(lastName),
         first_name: title(person[2]),
-        middle_name: title(person[3]),
+        middle_name: title(middleName),
         suffix_name: suffix === 'JR' ? 'Jr.' : suffix === 'SR' ? 'Sr.' : suffix,
         birth_date: null,
         prefix_name: null,

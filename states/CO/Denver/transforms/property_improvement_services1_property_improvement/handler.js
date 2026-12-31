@@ -21,28 +21,41 @@ const types = {
   RD: 'ROAD',
   LN: 'LANE',
   CIR: 'CIRCLE',
+  TER: 'TERRACE',
+  TRL: 'TRAIL',
+  CRES: 'CRESCENT',
+  HWY: 'HIGHWAY',
 };
+const typeOf = (word) =>
+  word === 'AV' ? 'AVE' : Object.keys(types).find((t) => word === t || word === types[t]);
 const compass = { N: 'NORTH', S: 'SOUTH', E: 'EAST', W: 'WEST' };
+const placeholder =
+  /^(?:UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NONE|N\/?A|NULL|TBD|NOT ASSIGNED|VACANT|UNAVAILABLE)$/i;
+// A street name has a letter and is not a placeholder.
+const named = (name) => /[A-Z]/i.test(name || '') && !placeholder.test(name);
 // The clerk can type the direction and the street type into the name too: "S" + "S SAMPLE ST" + "ST",
 // or only there: "S SAMPLE ST". Each is read once. Any other direction or type is a conflict.
 function split(dir, name, suffix) {
   const words = name.toUpperCase().replace(/\./g, '').split(' ');
-  const type = (word) => Object.keys(types).find((t) => word === t || word === types[t]);
   if (/^[NSEW]$/.test(words[0]) && words.length > 1) {
     const first = words.shift();
     if (dir && dir.toUpperCase() !== first) return null;
     dir = first;
   } else if (dir && words.length > 1 && words[0] === compass[dir.toUpperCase()]) words.shift();
-  if (type(words.at(-1)) && words.length > 1) {
-    const last = type(words.pop());
-    if (suffix && type(suffix.toUpperCase()) !== last) return null;
-    suffix ||= last;
+  const typed = words.length > 1 && typeOf(words.at(-1));
+  if (typed) {
+    if (suffix && typeOf(suffix.toUpperCase()) !== typed) return null;
+    words.pop();
+    suffix ||= typed;
   }
-  // Anything left over is not a street name. A first ST is a saint: ST SAMPLE.
-  const rest = /^(?:[NSEW]|[NS][EW]|APPRX|BLDG|UNIT|APT|STE)$/;
-  return words.some((word, i) => (i > 0 && type(word)) || rest.test(word))
-    ? null
-    : [dir, words.join(' '), suffix];
+  const street = words.join(' ');
+  // Anything left over is not a street name. Before the type a name can have a saint (ST SAMPLE),
+  // the avenue of a parkway (6TH AVE), or a type in full (CIRCLE, WAGON TRAIL).
+  const plain = street.replace(typed === 'PKWY' ? /^ST (?=.)| AVE$/ : /^ST (?=.)/, '');
+  const rest = /^(?:[NSEW]|[NS][EW]|APPRX|BLDG|UNIT|APT|STE|SUITE|REAR|GAR|GARAGE|FL|FLR|FLOOR)$/;
+  const fine = (word) =>
+    /^[A-Z0-9'-]+$/.test(word) && !rest.test(word) && !(typed ? types[word] : typeOf(word));
+  return named(street) && plain.split(' ').every(fine) ? [dir, street, suffix] : null;
 }
 function address(r) {
   const clean = (s) => s?.trim().replace(/\s+/g, ' ') || null;
@@ -57,31 +70,25 @@ function address(r) {
       [unitType, unit],
       [unit, unitType],
     ].map((parts) => [r.ADDRESS_NUMBER, dir, name, suffix, ...parts].filter(Boolean).join(' '));
-  // The county's line leaves out a street type that is in both columns: "Sample Street" + "ST".
-  const forms = written(name).concat(
-    suffix && name ? written(name.replace(/ (?:street|avenue|ave|place|court|ct)$/i, '')) : [],
-  );
+  // The county's line can leave out a street type that is in both columns: "Sample Street" + "ST".
+  const words = name?.toUpperCase().split(' ') || [];
+  const twice =
+    words.length > 1 && suffix && typeOf(words.at(-1)) === (typeOf(suffix.toUpperCase()) || null);
+  const forms = written(name).concat(twice ? written(name.replace(/ \S+$/, '')) : []);
   const locationUnit = clean(r.LOCATION)?.match(
     /(?:\b(?:APT|STE|UNIT|SUITE)\b\s*#?\s*|#)([A-Z0-9-]+)\b/i,
   );
   if (
     !Number.isInteger(r.ADDRESS_NUMBER) ||
     r.ADDRESS_NUMBER <= 0 ||
-    !name ||
-    !/[A-Z]/i.test(name) ||
-    [name, unit].some(
-      (x) =>
-        x &&
-        /^(?:UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NONE|N\/?A|NULL|TBD|NOT ASSIGNED|VACANT|UNAVAILABLE)$/i.test(
-          x,
-        ),
-    ) ||
+    !named(name) ||
+    placeholder.test(unit || '') ||
     (unitType && !unit) ||
-    (locationUnit && locationUnit[1].toUpperCase() !== unit?.toUpperCase().replace(/^#/, '')) ||
+    (locationUnit && locationUnit[1].toUpperCase() !== unit?.toUpperCase().replace(/^# ?/, '')) ||
     !forms.includes(clean(r.ADDRESS))
   )
     throw Error('Invalid or conflicting permit address');
-  if (/^[NSEW]\.? /i.test(name) || !written(name).includes(clean(r.ADDRESS))) {
+  if (/^[NSEW]\.? /i.test(name) || twice || (dir && words[0] === compass[dir.toUpperCase()])) {
     const parts = split(dir, name, suffix);
     if (!parts) throw Error('Invalid or conflicting permit address');
     [dir, name, suffix] = parts;

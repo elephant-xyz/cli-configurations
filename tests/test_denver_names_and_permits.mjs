@@ -33,7 +33,12 @@ test('Denver permits: a direction or street type typed twice is read once', asyn
     [['100 E E. 17th Avenue AVE', 'E', 'E. 17th Avenue', 'AVE'], ['E', '17TH', 'Ave', null]],
     [['100 E E Old Sample Rd RD', 'E', 'E Old Sample Rd', 'RD'], ['E', 'OLD SAMPLE', 'Rd', null]],
     [['100 S S SAMPLE BLVD BLVD 6-K', 'S', 'S SAMPLE BLVD', 'BLVD', '', '6-K'], ['S', 'SAMPLE', 'Blvd', '6-K']],
+    [['100 S SAMPLE ST ST', 'S', 'SAMPLE ST', 'ST'], ['S', 'SAMPLE', 'St', null]],
+    [['100 S South Sample ST', 'S', 'South Sample', 'ST'], ['S', 'SAMPLE', 'St', null]],
+    [['100 S S SAMPLE AV AVE', 'S', 'S SAMPLE AV', 'AVE'], ['S', 'SAMPLE', 'Ave', null]],
+    [['100 S S SAMPLE TERRACE TER', 'S', 'S SAMPLE TERRACE', 'TER'], ['S', 'SAMPLE', 'Ter', null]],
     // The county's own line leaves out the second type.
+    [['100 N Sample DR', 'N', 'Sample Drive', 'DR'], ['N', 'SAMPLE', 'Dr', null]],
     [['100 N Sample ST', ' N', ' Sample Street', ' ST'], ['N', 'SAMPLE', 'St', null]],
     [['100 E 1st AVE', ' E', ' 1st ave', ' AVE'], ['E', '1ST', 'Ave', null]],
     [['100 E E 26th AVE', ' E', ' E 26th Ave', ' AVE'], ['E', '26TH', 'Ave', null]],
@@ -57,6 +62,11 @@ test('Denver permits: a direction and type that are only in the name come from t
 test('Denver permits: names that are fine stay as they are', async () => {
   for (const [args, expected] of [
     [['100 S SAMPLE PARK ST', 'S', 'SAMPLE PARK', 'ST'], ['S', 'SAMPLE PARK', 'St', null]],
+    [['100 N CIRCLE DRIVE DR', 'N', 'CIRCLE DRIVE', 'DR'], ['N', 'CIRCLE', 'Dr', null]],
+    [['100 W SAMPLE TRAIL DR DR', 'W', 'SAMPLE TRAIL DR', 'DR'], ['W', 'SAMPLE TRAIL', 'Dr', null]],
+    [['100 E COURT PL PL', 'E', 'COURT PL', 'PL'], ['E', 'COURT', 'Pl', null]],
+    [['100 E 6TH AVE PKWY PKWY', 'E', '6TH AVE PKWY', 'PKWY'], ['E', '6TH AVE', 'Pkwy', null]],
+    [['100 S SAMPLE CRES', 'S', 'SAMPLE', 'CRES'], ['S', 'SAMPLE', 'Cres', null]],
     [['100 SAMPLE WAY', '', 'SAMPLE WAY', ''], [null, 'SAMPLE WAY', null, null]],
     [['100 E NORTH SAMPLE AVE', 'E', 'NORTH SAMPLE', 'AVE'], ['E', 'NORTH SAMPLE', 'Ave', null]],
     [['100 Sample ST #30 APT', '', ' Sample', ' ST', ' APT', ' #30', '100/3rd flr/#30'], [null, 'SAMPLE', 'St', '#30']],
@@ -80,7 +90,28 @@ test('Denver permits: an address that contradicts itself is refused', async () =
     ['100 N Sample ST', 'N', 'Sample', 'ST', '', '', '100/#30'],
     ['100 N SAMPLE ST GAR', 'N', 'SAMPLE', 'ST', 'GAR'],
     ['100 E 59 PL', 'E', '59', 'PL'],
+    ['100 E E 59 PL', 'E', 'E 59', 'PL'],
+    ['100 E 59 PL', '', 'E 59', 'PL'],
+    ['100 E 59 PL', 'E', '59 Place', 'PL'],
+    ['100 S UNKNOWN ST', '', 'S UNKNOWN', 'ST'],
+    ['100 N Unknown ST', 'N', 'Unknown Street', 'ST'],
+    ['100 S NO ADDRESS', '', 'S NO ADDRESS', ''],
+    ['100 N UNKNOWN ST', 'N', 'UNKNOWN', 'ST'],
+    ['100 N SAMPLE ST UNKNOWN', 'N', 'SAMPLE', 'ST', '', 'UNKNOWN'],
+    ['100 E ST', '', 'E ST', ''],
+    ['100 S SAMPLE ST ANNEX ST', '', 'S SAMPLE ST ANNEX ST', ''],
+    ['100 S SAMPLE STREET ANNEX', '', 'S SAMPLE STREET ANNEX', ''],
+    ['100 S South ST', 'S', 'South Street', 'ST'],
+    ['100 S SAMPLE SUITE 200', '', 'S SAMPLE SUITE 200', ''],
+    ['100 S SAMPLE #20', '', 'S SAMPLE #20', ''],
+    ['100 S SAMPLE REAR', '', 'S SAMPLE REAR', ''],
+    ['100 S SAMPLE TER ST', '', 'S SAMPLE TER', 'ST'],
+    ['100 E 6TH AVE ST ST', 'E', '6TH AVE ST', 'ST'],
   ]) await assert.rejects(place(...args), /Invalid or conflicting permit address/, args[0])
+})
+
+test('Denver permits: a space after the unit mark is not another unit', async () => {
+  assert.equal(parts(await place('100 N Sample ST # 30', 'N', 'Sample', 'ST', '', '# 30', '100/#30')).at(-1), '# 30')
 })
 
 test('Denver permits: money given back is not a fee', async () => {
@@ -131,5 +162,8 @@ test('Denver County: spaces and suffixes after the first name', async () => {
   assert.deepEqual(await owner('SAMPLE,JANE JR'), ['Sample', 'Jane', null, 'Jr.'])
   assert.deepEqual(await owner('SAMPLE,JANE Q SR'), ['Sample', 'Jane', 'Q', 'Sr.'])
   assert.deepEqual(await owner('SAMPLE,JANE  JR'), ['Sample', 'Jane', null, 'Jr.'])
+  assert.deepEqual(await owner('SAMPLE JR,JOHN'), ['Sample', 'John', null, 'Jr.'])
+  assert.deepEqual(await owner('SAMPLE,JANE JR Q'), ['Sample', 'Jane', 'Q', 'Jr.'])
+  for (const other of ['SAMPLE,JANE  ET  AL', 'SAMPLE,JANE TRS', 'SAMPLE JR,JOHN III', 'JR,JOHN', 'JOHN SAMPLE']) assert.equal(await owner(other), undefined, other)
   assert.deepEqual(await owner('SAMPLE,JANE  ANNA IV'), ['Sample', 'Jane', 'Anna', 'IV'])
 })
