@@ -1,6 +1,6 @@
 // Join each real property account to its recorded deeds. Both members of the HCAD file are sorted by the 13-digit
-// account, so they are read side by side. The Sales History group holds one sale per record, so each day with a deed gives
-// one. An account without a deed has no recorded transfer and gives no record.
+// account, so they are read side by side. Each account gives one record with all its dated deeds. An account without one has no
+// recorded transfer and gives no record.
 // Owner names and mailing addresses stay behind: the Sales History group has no place for them.
 const accountFields = ['acct', 'yr', 'str_num', 'str', 'str_unit', 'site_addr_1', 'site_addr_2', 'site_addr_3', 'state_class', 'bld_ar', 'bld_val',
   'lgl_1', 'lgl_2', 'lgl_3', 'lgl_4']
@@ -50,7 +50,7 @@ export async function assemble({ sources, params, tools, emit }) {
   if (Object.keys(extra).length || (ids !== undefined && (!Array.isArray(ids) || !ids.length || ids.length > 60 ||
       !ids.every(id => /^\d{13}$/.test(id))))) throw Error('Expected up to 60 Harris verification accounts')
   const open = member => tools.openLines({ capture, member }, { encoding: 'latin1' })
-  const stats = { records: 0, accounts_with_sales: 0, undated_deeds: 0, accounts: { rows: 0 }, deeds: { rows: 0 }, deeds_without_account: 0 }
+  const stats = { records: 0, sale_dates: 0, undated_deeds: 0, accounts: { rows: 0 }, deeds: { rows: 0 }, deeds_without_account: 0 }
   const accountLines = open('real_acct.txt'), deedLines = open('deeds.txt')
   try {
     const roll = accounts(accountLines, accountFields, stats.accounts)
@@ -60,35 +60,27 @@ export async function assemble({ sources, params, tools, emit }) {
       if (account?.key !== deeds.key) { stats.deeds_without_account++; continue }
       if (account.lines.length > 1) throw Error('Repeated HCAD account ' + account.key)
       if (ids && !ids.includes(account.key)) continue
-      const row = record(account, account.lines[0], accountFields)
-      const days = new Map()
-      for (const { line, text } of deeds.lines) {
-        const deed = record(deeds, { text }, deedFields)
-        const date = day(deed.dos)
-        if (!date) stats.undated_deeds++
-        else if (days.has(date)) days.get(date).push({ line, deed })
-        else days.set(date, [{ line, deed }])
-      }
-      for (const [date, rows] of days) {
-        await emit({
-          record_key: account.key + ':' + date,
-          parcel: { parcel_identifier: account.key },
-          captures: [{
-            name: 'account', type: 'json', json: row,
-            provenance: { from: capture, member: 'real_acct.txt', line: account.lines[0].line },
-          }, {
-            name: 'deeds', type: 'json', json: { deeds: rows.map(({ deed }) => deed) },
-            provenance: { from: capture, member: 'deeds.txt', lines: rows.map(({ line }) => line) },
-          }],
-        })
-        stats.records++
-      }
-      stats.accounts_with_sales += days.size > 0
+      const rows = deeds.lines.map(({ line, text }) => ({ line, deed: record(deeds, { text }, deedFields) })).filter(({ deed }) => day(deed.dos))
+      stats.undated_deeds += deeds.lines.length - rows.length
+      if (!rows.length) continue
+      await emit({
+        record_key: account.key,
+        parcel: { parcel_identifier: account.key },
+        captures: [{
+          name: 'account', type: 'json', json: record(account, account.lines[0], accountFields),
+          provenance: { from: capture, member: 'real_acct.txt', line: account.lines[0].line },
+        }, {
+          name: 'deeds', type: 'json', json: { deeds: rows.map(({ deed }) => deed) },
+          provenance: { from: capture, member: 'deeds.txt', lines: rows.map(({ line }) => line) },
+        }],
+      })
+      stats.records++
+      stats.sale_dates += new Set(rows.map(({ deed }) => deed.dos)).size
     }
     // Read the rest of the roll, so that a cut file never passes for a short one.
     while (account) account = roll.next().value
     if (stats.accounts.rows < 1500000 || stats.deeds.rows < 2000000) throw Error('Incomplete HCAD file')
-    if (ids && stats.accounts_with_sales !== new Set(ids).size) throw Error('Expected a deed for every verification account')
+    if (ids && stats.records !== new Set(ids).size) throw Error('Expected a deed for every verification account')
     console.log(JSON.stringify(stats))
   } finally { accountLines.close(); deedLines.close() }
 }

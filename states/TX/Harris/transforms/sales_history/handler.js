@@ -1,4 +1,4 @@
-// One day on which a Harris County property changed hands, from the deeds the appraisal district lists for its account.
+// Every day on which a Harris County property changed hands, from the deeds the appraisal district lists for its account.
 // Texas does not disclose prices, so none is given.
 const source = 'https://download.hcad.org/data/CAMA/2026/Real_acct_owner.zip'
 
@@ -24,11 +24,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const id = account.acct
   if (requests.length !== 2 || requests.some(r => r?.method !== 'GET' || r.url !== source) || !/^\d{13}$/.test(id) || !Array.isArray(deeds) ||
       assembly?.dataset !== 'account_deeds' || assembly.assembler !== 'deeds_by_account' || !deeds.length ||
-      deeds.some(d => d.acct !== id || d.dos !== deeds[0].dos)) return reject('ACCOUNT_MISMATCH')
+      assembly.record_key !== id || deeds.some(d => d.acct !== id)) return reject('ACCOUNT_MISMATCH')
 
   // Deeds of one day are one transfer here: the group has no place for the clerk's number that tells them apart.
-  const date = deeds[0].dos.replace(/^(\d\d)\/(\d\d)\/(\d{4})$/, '$3-$1-$2')
-  if (!/^\d{4}-\d\d-\d\d$/.test(date) || assembly.record_key !== id + ':' + date) return reject('DEED_DATE_MISMATCH')
+  const sales = new Map()
+  for (const [row, { dos }] of deeds.entries()) {
+    const date = dos.replace(/^(\d\d)\/(\d\d)\/(\d{4})$/, '$3-$1-$2')
+    if (!/^\d{4}-\d\d-\d\d$/.test(date)) return reject('DEED_DATE_MISMATCH')
+    if (!sales.has(date)) sales.set(date, row)
+  }
 
   const [type, usage, condominium] = classes[account.state_class] ?? ['LandParcel', null]
   const improved = Number(account.bld_val) > 0 || Number(account.bld_ar) > 0
@@ -76,11 +80,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_location', 'property', 'location')
   await link('location_has_source_http_request', 'location', 'source_http_request')
 
-  await writeJson('sales_history', { ownership_transfer_date: date })
-  map('deeds', ['deeds', 0, 'dos'], { entity: 'sales_history', field: 'ownership_transfer_date' })
-  await link('property_has_sales_history', 'property', 'sales_history')
-  await link('sales_history_has_file', 'sales_history', 'file')
-  await link('sales_history_has_source_http_request', 'sales_history', 'source_http_request')
+  for (const [date, row] of sales) {
+    const sale = 'sales_history_' + date.replaceAll('-', '_')
+    await writeJson(sale, { ownership_transfer_date: date })
+    map('deeds', ['deeds', row, 'dos'], { entity: sale, class: 'sales_history', field: 'ownership_transfer_date' })
+    await link('property_has_sales_history', 'property', sale)
+    await link('sales_history_has_file', sale, 'file')
+    await link('sales_history_has_source_http_request', sale, 'source_http_request')
+  }
 }
 
 // site_addr_1 is the street line with the unit of str_unit as its last word: "1410 FOUNTAIN VIEW DR 116". Land without a

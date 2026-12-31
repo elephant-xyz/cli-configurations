@@ -23,5 +23,4 @@ publications:
   Sales History: [sales_history]
 publication_identities:
   HOA: [parcel_identifier]
-  # A Sales History record holds one sale. An account has one record for each deed date.
-  Sales History: [parcel_identifier, ownership_transfer_date]
+  Sales History: [parcel_identifier]
