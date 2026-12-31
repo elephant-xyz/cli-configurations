@@ -1,3 +1,8 @@
+// DOR use code: 00400 condominium units are units (the lexicon needs the unit in the address), 00200 mobile and
+// 00201 manufactured homes described as such are manufactured homes, anything else is a land parcel.
+const propertyType = (code, desc, unit) => code === '00400' && unit ? 'Unit' :
+  /^0020[01]$/.test(code) && /^(?:Mobile|Manufactured) Home$/i.test(desc.trim()) ? 'ManufacturedHome' : 'LandParcel';
+
 function readSite(site) {
   if (!site || !['ADDRESS_NUMBER', 'STREET_NAME', 'STREET_SUFFIX', 'CITY', 'ZIP_CODE', 'UNIT_TYPE', 'UNIT_IDENTIFIER']
       .every(field => typeof site[field] === 'string')) return null;
@@ -55,7 +60,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const legal = data.legal?.[0].Legal_Desc?.trim() || null;
   const plat = parsePlat(legal);
   const property = {
-    parcel_identifier: id, property_type: 'LandParcel',
+    parcel_identifier: id,
+    property_type: propertyType(data.parcel[0].Prop_Use_Code, data.parcel[0].Prop_Use_Desc, site.unit_identifier),
     property_legal_description_text: legal, subdivision: plat.subdivision,
   };
   const [section, township, range] = id.split('-');
@@ -79,6 +85,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
     await writeJson('property', property);
     cite('parcel', 0, 'Parcel_Num', 'property', property, 'parcel_identifier');
+    const use = data.parcel[0].Prop_Use_Code;
+    if (use.trim()) cite('parcel', 0, 'Prop_Use_Code', 'property', property, 'property_type');
+    if (/^0020[01]$/.test(use)) cite('parcel', 0, 'Prop_Use_Desc', 'property', property, 'property_type');
+    if (use === '00400' && site.unit_identifier) cite('site', 0, 'UNIT_IDENTIFIER', 'property', property, 'property_type');
     cite('legal', 0, 'Legal_Desc', 'property', property, 'property_legal_description_text', 'subdivision');
     await evidence('property', 'property', 'parcel');
     if (legal) await evidence('property', 'property', 'legal');
