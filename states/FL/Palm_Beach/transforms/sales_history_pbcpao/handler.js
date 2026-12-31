@@ -322,11 +322,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const cells = saleCells(i)
     cite(name, sale, cells[0], 'ownership_transfer_date')
     cite(name, sale, cells[1], 'purchase_price_amount')
-    // Both direct relationships are singular in Sales History. Every row links to its source.
-    if (!i) {
-      await link('property_has_sales_history', 'property', name)
-      await link('sales_history_has_file', name, 'file')
-    }
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
   }
   if (!sales.length) throw noPublishedTransfer;
 }
