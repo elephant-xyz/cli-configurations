@@ -36,6 +36,8 @@ test('Orange CA permits: number ranges, buildings and streets without a type', a
     '101103 W Sample St Bldg 4': ['101-103', 'W', 'SAMPLE', 'St', 'BLDG 4'],
     '100 Sample Rd Bldg 12a': ['100', null, 'SAMPLE', 'Rd', 'BLDG 12A'],
     '100 Sample Rd Bldg C': ['100', null, 'SAMPLE', 'Rd', 'BLDG C'],
+    '100 Sample Rd Bldg E': ['100', null, 'SAMPLE', 'Rd', 'BLDG E'],
+    '100 W Broadway Bldg 16': ['100', 'W', 'BROADWAY', null, 'BLDG 16'],
     '100 Sample Rd 7-12': ['100', null, 'SAMPLE', 'Rd', '7-12'],
     '100 Sample Rd B231-34': ['100', null, 'SAMPLE', 'Rd', 'B231-34'],
     '100 W Sample Mnr': ['100', 'W', 'SAMPLE', 'Mnr', null],

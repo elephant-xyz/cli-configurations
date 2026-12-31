@@ -95,8 +95,8 @@ function ending(parts, post, unit) {
     if (!rest) return { suffix, post, unit }
     if (!post && !unit && /^(?:NORTH|SOUTH|EAST|WEST)$/.test(rest))
       return { suffix, post: rest[0], unit }
-    // Two joined unit numbers (7-12) or a building.
-    if (!post && !unit && /^(?:[A-Z]?[1-9]\d{0,3}-\d{1,4}|BLDG (?:[A-Z]|[A-Z]?[1-9]\d{0,3}[A-Z]?))$/.test(rest))
+    // Two joined unit numbers (7-12).
+    if (!post && !unit && /^[A-Z]?[1-9]\d{0,3}-\d{1,4}$/.test(rest))
       return { suffix, post, unit: rest }
     if (!post && !unit && /^(?!9\d{4}$)(?:[A-Z]|(?:[A-Z]-?|[A-DF-MO-RT-VX-Z] )?\d{1,5}[A-Z]?)$/.test(rest))
       return { suffix, post, unit: rest }
@@ -113,13 +113,13 @@ const suffixOf = (word) =>
     .find((v) => v.toUpperCase() === word)
 function street(raw, city, zip = null) {
   const line = raw.trim().toUpperCase().replace(/\s+/g, ' ')
-  const match = /^([1-9]\d*(?: 1\/2)?) ([A-Z0-9' -]+?)(?: (?:APT |UNIT |STE |# ?)([A-Z0-9-]+))?$/.exec(line)
+  const match = /^([1-9]\d*(?: 1\/2)?) ([A-Z0-9' -]+?)(?: (?:(?:APT |UNIT |STE |# ?)([A-Z0-9-]+)|(BLDG (?:[A-Z]|[A-Z]?[1-9]\d{0,3}[A-Z]?))))?$/.exec(line)
   if (
     !match ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|SITUS|ADDRESS|PENDING|UNNAMED|UNDETERMINED|NOT ASSIGNED|NO STREET|NO NAME|NA|PO BOX|MULTIPLE|VARIOUS|TEST)\b/.test(
       match[2],
     ) ||
-    /\b(?:APT|UNIT|STE|SUITE|LOT)\b/.test(match[2]) ||
+    /\b(?:APT|UNIT|STE|SUITE|LOT|BLDG)\b/.test(match[2]) ||
     /^(?:NONE|NA|UNKNOWN|0+)$/.test(match[3])
   )
     throw Error('Missing or ambiguous situs')
@@ -128,7 +128,7 @@ function street(raw, city, zip = null) {
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
   let post = parts.length > 2 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
   let suffix = suffixOf(parts[parts.length - 1])
-  let unit = match[3] ?? null
+  let unit = match[3] ?? match[4] ?? null
   if (suffix && parts.length > 1) parts.pop()
   else ({ suffix, post, unit } = ending(parts, post, unit))
   if (parts.some((p) => direction.test(p) || !/[A-Z]/.test(p)))
