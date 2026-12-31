@@ -8,7 +8,7 @@ const validDate = (d) =>
   new Date(d).toISOString().slice(0, 10) === d;
 const validId = (id) => typeof id === 'string' && /^BDP\d{2}-\d+$/.test(id);
 
-async function query(tools, where, fields) {
+async function query(tools, where, fields, once) {
   const response = await tools.http.request({
     url,
     method: 'GET',
@@ -16,6 +16,7 @@ async function query(tools, where, fields) {
       where: [where],
       outFields: [fields],
       returnGeometry: ['false'],
+      ...(once && { returnDistinctValues: ['true'] }),
       f: ['json'],
     },
   });
@@ -45,6 +46,8 @@ export async function list({ tools, from, to, params = {} }) {
     seen = new Set();
   for (let day = from; day <= to; ) {
     const next = new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10);
+    // The county repeats a permit for each of its addresses or parcels, one of them 7,568 times. Ask for it once:
+    // the other permits of that day are fine, and fetch refuses the repeated one.
     const { rows } = await query(
       tools,
       "CaseOpened >= DATE '" +
@@ -53,6 +56,7 @@ export async function list({ tools, from, to, params = {} }) {
         next +
         "' AND REC_STATUS='A' AND ApplicationStatus='Permit Issued' AND RecordID_ LIKE 'BDP%'",
       'RecordID_,CaseOpened,ApplicationStatus,REC_STATUS',
+      true,
     );
     for (const row of rows) {
       const item = selector(row);
