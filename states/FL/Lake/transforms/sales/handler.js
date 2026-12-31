@@ -1,5 +1,35 @@
 import { load } from 'cheerio';
 
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ');
+    if (el.name === 'html') return ['html', ...steps].join(' > ');
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
+
+// The innermost element under scope whose text matches pattern.
+function holder($, scope, pattern) {
+  return $(scope)
+    .find('*')
+    .addBack()
+    .filter((_, el) => pattern.test($(el).text()))
+    .last()[0];
+}
+
+// Trimmed cell texts, keeping the cells for map().
+function texts($, cells) {
+  return Object.assign(
+    cells.toArray().map((el) => $(el).text().trim()),
+    { nodes: cells.toArray() },
+  );
+}
+
 function verifyRequest(input, key) {
   const captures = input.captures.captures;
   const request = captures[0]?.request;
@@ -131,10 +161,7 @@ function readSales($) {
   if (!data.length) return { reason: 'INCOMPLETE_SALES_TABLE' };
   const records = [];
   for (const row of data) {
-    const cells = $(row)
-      .find('td')
-      .toArray()
-      .map((td) => $(td).text().trim());
+    const cells = texts($, $(row).find('td'));
     const match = cells[1]?.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
     if (!match || cells.length !== 6) return { reason: 'INVALID_SALE_ROW' };
     const date = [match[3], match[1].padStart(2, '0'), match[2].padStart(2, '0')].join('-');
@@ -157,7 +184,7 @@ function readSales($) {
   return { records };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, skip, reject }) {
   const html = await readCapture('appraiser');
   if (typeof html !== 'string' || !html.trim()) throw Error('Expected Lake appraiser HTML');
   const $ = load(html);
@@ -194,6 +221,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   const appraiser = await source('appraiser');
+  const node = (label) =>
+    $('td.property_field')
+      .filter((_, el) => $(el).text().trim() === label)
+      .next()[0];
+  const parcelNode = node('Parcel Number:');
+  const legalNode = node('Property Description:');
+  const situsNode = node('Property Location:');
+  // Attribute each written field of entity to the page elements that supplied it.
+  function cite(entity, value, from) {
+    for (const [field, nodes] of Object.entries(from))
+      if (value[field] != null)
+        for (const el of [].concat(nodes)) if (el) map('appraiser', selectorOf($, el), { entity, field });
+  }
   const property = {
     parcel_identifier: id,
     property_legal_description_text: /^(?:--|N\/A|UNKNOWN)?$/i.test(field('Property Description:'))
@@ -207,12 +247,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   };
   const land = $('#cphMain_gvLandData tr')
     .toArray()
-    .map((row) =>
-      $(row)
-        .children('td')
-        .toArray()
-        .map((el) => $(el).text().trim()),
-    )
+    .map((row) => texts($, $(row).children('td')))
     .filter((row) => row.length === 9);
   const uses = land.map((row) => row[1]);
   const summaries = $('.property_building_summary');
@@ -229,9 +264,33 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_usage_type = 'Residential';
   }
   await writeJson('property', property);
+  const useNodes = land.map((row) => row.nodes[1]);
+  cite('property', property, {
+    parcel_identifier: parcelNode,
+    property_legal_description_text: legalNode,
+    ...(property.property_type === 'Unit' ? { property_type: [situsNode, legalNode] } : {}),
+    build_status: summaries.length
+      ? summaries.toArray().map((el) => $(el).closest('.property_building').children('div')[0])
+      : useNodes,
+    property_structure_built_year: holder($, summaries, /Year Built:/i),
+    property_usage_type: useNodes,
+  });
   await link('property_has_source_http_request', 'property', appraiser);
 
   await writeJson('normalized_address', address);
+  cite('normalized_address', address, {
+    city_name: situsNode,
+    postal_code: situsNode,
+    plus_four_postal_code: situsNode,
+    street_number: situsNode,
+    street_name: situsNode,
+    street_pre_directional_text: situsNode,
+    street_post_directional_text: situsNode,
+    street_suffix_type: situsNode,
+    unit_identifier: [situsNode, legalNode].filter((el) =>
+      $(el).text().toUpperCase().includes(address.unit_identifier),
+    ),
+  });
   await link('normalized_address_has_source_http_request', 'normalized_address', appraiser);
   await link('property_has_address', 'property', 'normalized_address');
   const legal = property.property_legal_description_text || '';
@@ -244,6 +303,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     section: id.slice(0, 2),
     block: block?.[1] || null,
     ...(lot ? { lot: lot[1] } : {}),
+  });
+  cite('location', { township: id, range: id, section: id, block: block?.[1], lot: lot?.[1] }, {
+    township: parcelNode,
+    range: parcelNode,
+    section: parcelNode,
+    block: legalNode,
+    lot: legalNode,
   });
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', appraiser);
@@ -260,6 +326,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const { cells, date, sale, ref, href, url } of sales.records) {
     const name = 'sales_history_' + ++count;
     await writeJson(name, sale);
+    cite(name, sale, { ownership_transfer_date: cells.nodes[1], purchase_price_amount: cells.nodes[5] });
     const file = ref && url && ref[1] === url[1] && ref[2] === url[2] ? 'file_' + count : null;
     if (file) {
       await writeJson(file, { name: cells[2] + ' ' + cells[0], original_url: href });

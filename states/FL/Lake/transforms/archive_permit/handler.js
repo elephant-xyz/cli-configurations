@@ -33,7 +33,7 @@ function situs(text) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
   if (captures.length !== 1 || captures[0].name !== 'permit' || request?.method !== 'GET' || request.url !== archive)
@@ -55,9 +55,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!address) return reject('INVALID_PROPERTY_ADDRESS')
 
   const contractor = blocks.contractor?.data
+  // Attribute each written field to the archive block fields that supplied it.
+  const cite = (entity, value, paths) => {
+    for (const [field, path] of Object.entries(paths))
+      if (value[field] != null) map('permit', ['blocks', ...path], { entity, field })
+  }
   await writeJson('normalized_address', address)
+  cite('normalized_address', address, Object.fromEntries(
+    ['city_name', 'postal_code', 'street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+      'street_post_directional_text', 'unit_identifier'].map(field => [field, ['address', 'data', 'unnormalized_address']])))
   await writeJson('parcel', { parcel_identifier: parcel })
-  await writeJson('property_improvement', {
+  cite('parcel', { parcel_identifier: parcel }, { parcel_identifier: ['parcel', 'data', 'parcel_identifier'] })
+  const improvement = {
     permit_number: permit.permit_number,
     permit_issue_date: permit.permit_issue_date ?? null,
     application_received_date: permit.application_received_date ?? null,
@@ -68,6 +77,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_action: permit.improvement_action ?? null,
     permit_required: permit.permit_required,
     ...(contractor?.name === 'OWNER/BUILDER' && { is_owner_builder: true }),
+  }
+  await writeJson('property_improvement', improvement)
+  cite('property_improvement', improvement, {
+    ...Object.fromEntries(Object.keys(improvement).filter(field => field !== 'is_owner_builder' && permit[field] != null)
+      .map(field => [field, ['permit', 'data', field]])),
+    is_owner_builder: ['contractor', 'data', 'name'],
   })
   // Only the archive is a source of this record. Its document also has the request that the publisher made, but as a
   // source here it would make the permit look like one we took from that site, see publication_priority.
@@ -79,6 +94,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permit)
   if (contractor && !/^(?:N\/A|TBD|OWNER\/BUILDER)$/.test(contractor.name)) {
     await writeJson('company', { name: contractor.name, sunbiz_document_number: contractor.sunbiz_document_number })
+    cite('company', contractor, { name: ['contractor', 'data', 'name'], sunbiz_document_number: ['contractor', 'data', 'sunbiz_document_number'] })
     await link('property_improvement_has_contractor', 'property_improvement', 'company')
   }
 }

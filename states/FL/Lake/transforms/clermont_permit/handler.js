@@ -116,7 +116,7 @@ function day(text) {
   return parts ? [parts[3], parts[1].padStart(2, '0'), parts[2].padStart(2, '0')].join('-') : null
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const permit = JSON.parse(await readCapture('permit'))
   const requests = Object.fromEntries(input.captures.captures.map(({ name, request }) => [name, request]))
   if (requests.permit?.method !== 'GET' || requests.permit.url !== url ||
@@ -133,8 +133,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const status = find(statuses, permit.status)
   const [applied, issued, finaled] = [permit.applied, permit.issued, permit.finaled].map(day)
   await writeJson('address', site(permit.address ?? '', permit.place ?? ''))
+  // Attribute each written field to the capture keys that supplied it.
+  const cite = (entity, value, keys, capture = 'permit') => {
+    for (const [field, from] of Object.entries(keys))
+      if (value[field] != null) for (const k of [].concat(from)) map(capture, [k], { entity, field })
+  }
   await writeJson('parcel', { parcel_identifier: parcel })
-  await writeJson('property_improvement', {
+  cite('parcel', { parcel_identifier: parcel }, { parcel_identifier: 'PARCEL_ID' }, 'parcel')
+  const kind = permit.type === 'ALARMS' ? ['type', 'subtype'] : 'type'
+  const improvement = {
     permit_number: permit.number,
     // An application after the issue date contradicts itself.
     application_received_date: issued && issued < applied ? null : applied,
@@ -145,6 +152,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_status: status,
     improvement_action: type === 'ROOF/REROOF' && permit.reroof ? 'Replacement' : find(actions, type),
     contractor_type: null,
+  }
+  await writeJson('property_improvement', improvement)
+  cite('property_improvement', improvement, {
+    permit_number: 'number', application_received_date: 'applied', permit_issue_date: 'issued',
+    completion_date: ['finaled', 'status'], improvement_type: kind, improvement_status: 'status',
+    improvement_action: type === 'ROOF/REROOF' && permit.reroof ? ['type', 'reroof'] : kind,
   })
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
@@ -156,6 +169,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (permit.contractor) {
     await writeJson('company', { name: permit.contractor, sunbiz_document_number: null })
+    cite('company', { name: permit.contractor }, { name: 'contractor' })
     await link('property_improvement_has_contractor', 'property_improvement', 'company')
   }
 }
