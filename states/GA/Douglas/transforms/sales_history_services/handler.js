@@ -26,7 +26,9 @@ function address(a) {
   const [number, pre, prefix, street, type, post, unitType, unit, city, zip] =
     ['HOUSENUM','PREDIR','PRETYPE','NAME','SUFTYPE','SUFDIR','UNIT','UNITNUM','CITY','ZIPCODE'].map(k => clean(a[k]))
   const line = [number, pre, prefix, street, type, post, unitType, unit].filter(Boolean).join(' ')
-  const name = [prefix, street].filter(Boolean).join(' ')
+  // Some streets have their direction in the type column: "S" + "SAMPLE" + "DR".
+  const early = !pre && /^[NSEW]$/.test(prefix)
+  const name = [early ? null : prefix, street].filter(Boolean).join(' ')
   if (clean(a.ADDRESS) !== line || (clean(a.ADDRESS_WG) && clean(a.ADDRESS_WG) !== line) || clean(a.OTHER) ||
       !/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(street) ||
       !/[A-Z]/.test(street) || placeholder.test(name) || /\b(LOT|UNIT|APT|SUITE|STE|BLDG)\b/.test(name) ||
@@ -36,8 +38,9 @@ function address(a) {
       clean(a.STATE) !== 'GA' || !/^[A-Z][A-Z '-]+$/.test(city) || placeholder.test(city) || !/^3\d{4}$/.test(zip))
     throw invalidSourceRecord;
   return {
-    street_number: number, street_name: name, street_suffix_type: suffix(type),
-    street_pre_directional_text: pre || null, street_post_directional_text: post || null,
+    // A possessive reads as the direction S. The Postal Service leaves the apostrophe out.
+    street_number: number, street_name: name.replace(/'S\b/g, 'S'), street_suffix_type: suffix(type),
+    street_pre_directional_text: pre || (early ? prefix : null), street_post_directional_text: post || null,
     unit_identifier: unit || null, city_name: city, postal_code: zip, plus_four_postal_code: null,
     county_name: 'Douglas', state_code: 'GA', country_code: 'US', route_number: null,
   }
@@ -121,10 +124,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   trace('SUBDIVISIO', property, 'property', 'subdivision')
   for (const key of zoningKeys) trace(key, property, 'property', 'zoning')
   trace('HOUSENUM', site, 'normalized_address', 'street_number')
-  if (clean(a.PRETYPE)) trace('PRETYPE', site, 'normalized_address', 'street_name')
+  if (clean(a.PRETYPE))
+    trace('PRETYPE', site, 'normalized_address', site.street_pre_directional_text === clean(a.PRETYPE) ? 'street_pre_directional_text' : 'street_name')
   trace('NAME', site, 'normalized_address', 'street_name')
   trace('SUFTYPE', site, 'normalized_address', 'street_suffix_type')
-  trace('PREDIR', site, 'normalized_address', 'street_pre_directional_text')
+  if (clean(a.PREDIR)) trace('PREDIR', site, 'normalized_address', 'street_pre_directional_text')
   trace('SUFDIR', site, 'normalized_address', 'street_post_directional_text')
   trace('UNITNUM', site, 'normalized_address', 'unit_identifier')
   trace('CITY', site, 'normalized_address', 'city_name')
