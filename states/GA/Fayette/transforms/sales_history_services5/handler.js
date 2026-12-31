@@ -311,9 +311,6 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
     }
     trace(t.field + '_SALE_DATE', facts, 'sales_history', '_' + key, 'ownership_transfer_date')
     trace(t.field + '_SALE_PRICE', facts, 'sales_history', '_' + key, 'purchase_price_amount')
-    // The same-layer count decides whether the price is written.
-    if (facts.purchase_price_amount != null)
-      map(key, ['count'], { entity: 'sales_history_' + key, field: 'purchase_price_amount', class: 'sales_history' })
     const sale = await entity('sales_history', facts, '_' + key)
     if (t.query) await link('sales_history_has_source_http_request', sale, source(key))
     if (!i) {
