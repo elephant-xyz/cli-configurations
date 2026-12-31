@@ -1,7 +1,7 @@
 const layer = 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0/query';
 const words = text => (text ?? '').toUpperCase().split(/\s+/).filter(Boolean).join(' ');
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const id = input.parcel?.parcel_identifier;
   const parts = /^(\d{2})-(\d{2})-(\d{2})-[A-Z\d]{4}-[A-Z\d]{5}-[A-Z\d]{4}$/.exec(id);
   if (!parts || id !== input.captures.request_identifier) return reject('INVALID_PARCEL_IDENTITY');
@@ -27,6 +27,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
+  // Attribute the written fields of an entity to one key of a capture. Several site rows come as an array.
+  function cite(capture, key, entity, value, ...fields) {
+    const path = capture === 'site' && Array.isArray(data.site) ? [0, key] : [key];
+    for (const field of fields) if (value[field] != null) map(capture, path, { entity, field });
+  }
   async function entity(type, name, value, ...sources) {
     await writeJson(name, value);
     for (const source of sources) await link(type + '_has_source_http_request', name, 'source_http_request_' + source);
@@ -40,20 +45,33 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const text = legal?.Legal_Desc.trim() || null;
   const plat = parsePlat(text);
   const evidence = text ? ['roll', 'legal'] : ['roll'];
-  await entity('property', 'property', {
+  const property = {
     parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: text, subdivision: plat.subdivision,
-  }, ...evidence);
+  };
+  await entity('property', 'property', property, ...evidence);
+  cite('roll', 'PARCEL_ID', 'property', property, 'parcel_identifier');
+  cite('legal', 'Legal_Desc', 'property', property, 'property_legal_description_text', 'subdivision');
   await entity('normalized_address', 'normalized_address', address, 'site');
-  await entity('location', 'location', {
+  for (const [field, columns] of siteColumns(sites[0], address))
+    for (const column of columns) cite('site', column, 'normalized_address', address, field);
+  const location = {
     section: parts[1], township: parts[2] + 'S', range: parts[3] + 'E', block: plat.block ?? null, lot: plat.lot,
-  }, ...evidence);
+  };
+  await entity('location', 'location', location, ...evidence);
+  cite('roll', 'PARCEL_ID', 'location', location, 'section', 'township', 'range');
+  cite('legal', 'Legal_Desc', 'location', location, 'block', 'lot');
   await entity('file', 'file', { name: 'Florida Statewide Parcels 2026 real property roll', original_url: layer.replace('/query', '') }, 'roll');
-  await entity('tax', 'tax_2026', {
+  const tax = {
     tax_year: 2026, property_market_value_amount: roll.JV, property_assessed_value_amount: roll.AV_NSD,
     property_taxable_value_amount: roll.TV_NSD, county_taxable_value_amount: roll.TV_NSD, school_taxable_value_amount: roll.TV_SD,
     property_land_amount: roll.LND_VAL, property_building_amount: null,
     monthly_tax_amount: null, period_start_date: null, period_end_date: null,
-  }, 'roll');
+  };
+  await entity('tax', 'tax_2026', tax, 'roll');
+  for (const [key, ...fields] of [['ASMNT_YR', 'tax_year'], ['JV', 'property_market_value_amount'],
+    ['AV_NSD', 'property_assessed_value_amount'], ['TV_NSD', 'property_taxable_value_amount', 'county_taxable_value_amount'],
+    ['TV_SD', 'school_taxable_value_amount'], ['LND_VAL', 'property_land_amount']])
+    cite('roll', key, 'tax_2026', tax, ...fields);
   await link('tax_has_file', 'tax_2026', 'file');
 }
 
@@ -71,6 +89,19 @@ function readSite(site) {
   const result = address([number, name, suffix, unit && '#' + unit].filter(Boolean).join(' '),
     site.CITY.trim().toUpperCase() + ' FL ' + site.ZIP_CODE.trim());
   return result && (result.unit_identifier || '') === unit ? result : null;
+}
+
+// The site columns behind each address field. Street tokens come from the name, then the suffix column.
+function siteColumns(raw, site) {
+  const from = [...raw.STREET_NAME.trim().split(/\s+/).map(() => 'STREET_NAME'),
+    ...raw.STREET_SUFFIX.trim().split(/\s+/).filter(Boolean).map(() => 'STREET_SUFFIX')];
+  const columns = { street_number: ['ADDRESS_NUMBER'], city_name: ['CITY'], postal_code: ['ZIP_CODE'],
+    plus_four_postal_code: ['ZIP_CODE'], unit_identifier: ['UNIT_IDENTIFIER'] };
+  if (site.street_pre_directional_text) columns.street_pre_directional_text = [from.shift()];
+  if (site.street_post_directional_text) columns.street_post_directional_text = [from.pop()];
+  if (site.street_suffix_type) columns.street_suffix_type = [from.pop()];
+  columns.street_name = [...new Set(from)];
+  return Object.entries(columns).filter(([field]) => site[field] != null);
 }
 
 function parsePlat(legal) {
