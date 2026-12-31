@@ -62,7 +62,7 @@ test('Orange CA permits: an address that can be read in two ways is refused', as
   for (const line of [
     '110100 Sample Ave', '100100 Sample Ave', '100111 Sample Ave', '100000 Sample Ave', '1001102 Sample Ave', '100110 110 Sample Ave', '100110 1/2 Sample Ave', '100110 Sample Ave 100', '100110 Sample Ave 104', '100110 Sample Ave 110',
     '100 110 Sample Ave', '100 -110 Sample Ave', '100 Sample Rd Bldg', '100 Sample Rd Bldg 0', '100 Sample Rd Bldg Maint', '100 Sample Rd Bldg 4 Unit 5',
-    '100 Bldg 4', '100 Sample Rd Lot 4', '100 Sample Rd 0-5', '100 Sample Rd 7-', '100 Sample Rd 1-2-3', '100 W Broadway 5 Unit 6',
+    '100 Bldg 4', '100 St Sample', '100 Sample Rd Lot 4', '100 Sample Rd 0-5', '100 Sample Rd 7-', '100 Sample Rd 1-2-3', '100 W Broadway 5 Unit 6',
     '100 Via Sample 4', '100 Broadway E', '100 Broadway 5 N', '100 Broadway 0', '100 Sample Blvd Original P',
   ]) {
     await assert.rejects(download(line + ' Anaheim, Ca 92805'), /site|situs|street|unit/, line)
