@@ -74,7 +74,7 @@ function parcel(data, id) {
   if (
     typeof id !== 'string' ||
     !parcelPattern.test(id) ||
-    p.stname !== 'NC' ||
+    (p.stname != null && p.stname !== 'NC') ||
     p.parno !== id ||
     p.stcntyfips !== '37195' ||
     p.nparno !== '37195_' + id ||
@@ -94,9 +94,10 @@ function parcel(data, id) {
   ]) {
     if (clean(value) && clean(value) !== clean(site[field])) throw Error('Situs component mismatch')
   }
-  // Wilson exports the seven-digit location key in saddno and the house
-  // number in saddstr. Require the latter to corroborate the full situs.
-  if (clean(p.saddstr) !== site.street_number ||
+  // Wilson exports the seven-digit location key in saddno and, in older
+  // exports, the house number in saddstr. NC OneMap now leaves saddstr (and
+  // stname) empty for every Wilson row; a present value must still agree.
+  if ((clean(p.saddstr) && clean(p.saddstr) !== site.street_number) ||
       (clean(p.saddno) && !/^[1-9]\d{6}$/.test(clean(p.saddno)) && clean(p.saddno) !== site.street_number))
     throw Error('Situs street mismatch')
   return { site, p }
