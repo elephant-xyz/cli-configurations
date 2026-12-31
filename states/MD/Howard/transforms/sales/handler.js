@@ -143,8 +143,53 @@ function sameQuery(actual, expected) {
   )
 }
 
+// Record which SDAT column fed each written field: a field number or a full column name. Call it only for written
+// fields: a mapped field missing from its output fails the transform.
+const attribution = (map, row) => (column, entity, ...fields) => {
+  const name =
+    typeof column === 'number'
+      ? Object.keys(row).find((k) => k.endsWith('_sdat_field_' + column))
+      : column
+  if (name in row) for (const field of fields) map('assessment', [0, name], { entity, field })
+}
+// Attribute the written property, premise address and location fields to their SDAT columns.
+function mapPremises(from, f, property, site, location) {
+  from(key, 'property', 'parcel_identifier')
+  if (property.property_type === 'Unit')
+    from('mdp_street_address_type_code_mdp_field_resityp', 'property', 'property_type')
+  for (const n of [17, 18, 19]) if (f[n]) from(n, 'property', 'property_legal_description_text')
+  if (property.subdivision) from(37, 'property', 'subdivision')
+  if (property.zoning) from(45, 'property', 'zoning')
+  if (property.property_usage_type) from(50, 'property', 'property_usage_type')
+  if (property.structure_form) {
+    if (/^Town House\b/.test(f[50])) from(50, 'property', 'structure_form')
+    if (/^STRY TH /.test(f[264])) from(264, 'property', 'structure_form')
+  }
+  if (property.number_of_units) from(239, 'property', 'number_of_units')
+  if (property.property_structure_built_year)
+    from(235, 'property', 'property_structure_built_year', 'build_status')
+  if (property.build_status && /^IMPS\b/.test(f[17])) from(17, 'property', 'build_status')
+  from(20, 'normalized_address', 'street_number')
+  if (clean(f[21])) from(21, 'normalized_address', 'street_number')
+  if (site.street_pre_directional_text) from(22, 'normalized_address', 'street_pre_directional_text')
+  from(23, 'normalized_address', 'street_name')
+  if (site.street_suffix_type) from(24, 'normalized_address', 'street_suffix_type')
+  from(25, 'normalized_address', 'city_name')
+  from(26, 'normalized_address', 'postal_code')
+  if (site.plus_four_postal_code) from(27, 'normalized_address', 'plus_four_postal_code')
+  if (site.unit_identifier) from(28, 'normalized_address', 'unit_identifier')
+  if (location.section) from(39, 'location', 'section')
+  if (location.block) from(40, 'location', 'block')
+  if (location.lot) from(41, 'location', 'lot')
+  if ('latitude' in location) {
+    from('mdp_latitude_mdp_field_digycord_converted_to_wgs84', 'location', 'latitude')
+    from('mdp_longitude_mdp_field_digxcord_converted_to_wgs84', 'location', 'longitude')
+  }
+}
+
 export async function handler({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -278,7 +323,7 @@ export async function handler({
   )
   await emit('normalized_address', site)
 
-  await emit('property', {
+  const property = {
     parcel_identifier: id,
     property_type: condo && unit ? 'Unit' : 'LandParcel',
     property_legal_description_text: [f[17], f[18], f[19]].filter(Boolean).join(' ') || null,
@@ -289,7 +334,10 @@ export async function handler({
     number_of_units: +f[239] || undefined,
     property_structure_built_year: built,
     build_status: built || /^IMPS\b/.test(f[17]) ? 'Improved' : undefined,
-  })
+  }
+  const from = attribution(map, row)
+  mapPremises(from, f, property, site, location)
+  await emit('property', property)
   await link('property_has_address', 'property', 'normalized_address')
   await emit('location', location)
   await link('property_has_location', 'property', 'location')
@@ -301,6 +349,7 @@ export async function handler({
 
   for (const transfer of transfers) {
     const name = 'sales_history_' + transfer.field
+    from(transfer.field, name, 'ownership_transfer_date')
     await emit('sales_history', { ownership_transfer_date: transfer.date }, name)
 
     // Both relationships are singular in Sales History. Every date links to its source.

@@ -140,6 +140,7 @@ const utilityKeys = [
 
 export async function handler({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -255,6 +256,11 @@ export async function handler({
   ].filter(([expression]) => expression.test(work))
   const action = isNew ? 'New' : actions.length === 1 ? actions[0][1] : null
 
+  // Record which permit column fed each written field. Call it only for written fields: a mapped field missing from
+  // its output fails the transform.
+  const from = (column, entity, ...fields) => {
+    for (const field of fields) map('permit', [0, column], { entity, field })
+  }
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + type + '_' + from + '_' + to })
   async function emit(type, value, name = type) {
@@ -267,9 +273,11 @@ export async function handler({
     'source_http_request',
     input.capture_documents.permit,
   )
+  from('site_address', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text', 'unit_identifier'].filter((field) => site[field]))
   await emit('normalized_address', site)
 
-  await emit('property_improvement', {
+  const improvement = {
     permit_number: id,
     permit_issue_date: issued,
     improvement_type: kind,
@@ -284,7 +292,20 @@ export async function handler({
             : null,
     contractor_type: null,
     completion_date: completion,
-  })
+  }
+  from('permit_no', 'property_improvement', 'permit_number')
+  from('permit_issue_date', 'property_improvement', 'permit_issue_date')
+  if (solar) from('desc_work', 'property_improvement', 'improvement_type')
+  else {
+    from('permit_type', 'property_improvement', 'improvement_type')
+    if (isNew) from('permit_class', 'property_improvement', 'improvement_type')
+    if (kind === 'CommercialConstruction') from('building_use', 'property_improvement', 'improvement_type')
+  }
+  if (action) from(isNew ? 'permit_type' : 'desc_work', 'property_improvement', 'improvement_action')
+  if (improvement.improvement_status)
+    from(completion ? 'use_occupancy_date' : 'permit_status', 'property_improvement', 'improvement_status')
+  if (completion) from('use_occupancy_date', 'property_improvement', 'completion_date')
+  await emit('property_improvement', improvement)
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
   await emit('file', {
     name: 'Maryland SBPRS ' + id,
@@ -298,10 +319,14 @@ export async function handler({
   if (['Public', 'Private'].includes(row.sewer_service))
     utility.sewer_type = row.sewer_service === 'Public' ? 'Public' : 'Septic'
   if (utility.water_source_type || utility.sewer_type) {
+    if (utility.water_source_type) from('water_service', 'utility', 'water_source_type')
+    if (utility.sewer_type) from('sewer_service', 'utility', 'sewer_type')
     await emit('utility', utility)
     await link('property_improvement_has_utility', 'property_improvement', 'utility')
   }
   if (apn && apn !== 'NO ID') {
+    from('acctid', 'parcel', 'parcel_identifier')
+    from('acctid', 'property', 'parcel_identifier')
     await emit('parcel', { parcel_identifier: apn })
     await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
     await emit('property', {
