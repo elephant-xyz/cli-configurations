@@ -90,7 +90,8 @@ function attribute(map, permit, site) {
       map('permit', ['features', 0, 'attributes', key], { entity, field, ...(entity === 'address' && { class: 'normalized_address' }) })
   }
   from('PERMIT_NO', 'property_improvement', permit, ['permit_number'])
-  from('ISSUED', 'property_improvement', permit, ['permit_issue_date'])
+  // Only a permit with an issue date is written, so the issue date also makes it Permitted.
+  from('ISSUED', 'property_improvement', permit, ['permit_issue_date', 'improvement_status'])
   from('APPLIED', 'property_improvement', permit, ['application_received_date'])
   from('PERMITORPROJECTTYPE', 'property_improvement', permit, ['improvement_type', 'improvement_action'])
   from('SITE_ADDR', 'address', site, ['street_number', 'street_pre_directional_text', 'street_post_directional_text',
