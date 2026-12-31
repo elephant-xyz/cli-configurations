@@ -68,17 +68,23 @@ function agreed(values) {
   return value
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const { captures, request_identifier: number } = input.captures
   const rows = []
+  // The capture and position of each row.
+  const places = new Map()
   for (const { name, request } of captures) {
     if (!request?.url.startsWith('https://data.ca.gov/api/3/action/datastore_search')) return reject('INVALID_PERMIT_REQUEST')
-    rows.push(...JSON.parse(await readCapture(name)))
+    for (const [i, row] of JSON.parse(await readCapture(name)).entries()) {
+      rows.push(row)
+      places.set(row, [name, i])
+    }
   }
   const numbers = (value) => String(value ?? '').toUpperCase().replaceAll('-', '').split(/[^A-Z0-9]+/)
   if (rows.some((row) => row.CNTY_NAME !== 'San Bernardino' || !/\d/.test(number) || !numbers(row.JURS_TRACKING_ID).includes(numbers(number).join(' ')))) return reject('PERMIT_NUMBER_MISMATCH')
   // Another year's row can lack the address.
-  const addresses = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim())).map(parseAddress)
+  const located = rows.filter((row) => !/^(?:N\/?A|NULL|NO (?:ASSOCIATED )?ADDRESS|)$/i.test(String(row.STREET_ADDRESS ?? '').trim()))
+  const addresses = located.map(parseAddress)
   // A year without the house number must agree with the year that has it.
   if (!addresses.some((entry) => entry?.street_number) || addresses.includes(null)) return reject('INVALID_SITUS_ADDRESS')
   const issues = rows.filter((row) => row.BP_ISSUE_DT1)
@@ -100,6 +106,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!day(issued) || Number(issued.slice(0, 4)) > year || Number(issued.slice(0, 4)) < year - 5 || (completed && (!day(completed) || completed < issued)))
     return reject('INCONSISTENT_PERMIT_DATES')
 
+  // Record that column `key` of each row fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (sources, key, entity, ...fields) => {
+    for (const row of sources) {
+      const [name, i] = places.get(row)
+      for (const field of fields) map(name, [i, key], { entity, field })
+    }
+  }
+  // The county, state and country are constants.
+  for (const field of ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type',
+    'street_post_directional_text', 'city_name', 'unit_identifier', 'postal_code', 'plus_four_postal_code'])
+    if (address[field] != null) from(located.filter((row, i) => addresses[i][field] != null), 'STREET_ADDRESS', 'normalized_address', field)
+  from(rows, 'JURS_TRACKING_ID', 'property_improvement', 'permit_number')
+  from(issues, 'BP_ISSUE_DT1', 'property_improvement', 'permit_issue_date')
+  const finals = rows.filter((row) => row.CO_ISSUE_DT1)
+  if (completed) from(finals, 'CO_ISSUE_DT1', 'property_improvement', 'completion_date', 'improvement_status')
+  else from(issues, 'BP_ISSUE_DT1', 'property_improvement', 'improvement_status')
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   await writeJson('normalized_address', address)
   await writeJson('property_improvement', {
@@ -110,6 +132,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // A parcel number is published only where a row prints it in full.
   const parcel = apn?.length === 9 && !apn.startsWith('0000') && rows.some((row) => String(row.APN ?? '').replaceAll('-', '').trim().startsWith(apn))
   if (parcel) {
+    from(rows.filter((row) => parcelNumber(row.APN) === apn), 'APN', 'parcel', 'parcel_identifier')
     await writeJson('parcel', { parcel_identifier: apn })
     await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   }

@@ -136,7 +136,7 @@ function structure(r) {
   }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'permit')
     throw invalidSourceRecord;
@@ -174,6 +174,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     building = structure(r)
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  // Record that permit attribute `key` fed each listed written field of `entity` in the work ledger.
+  const from = (key, entity, fields) => {
+    for (const field of [fields].flat())
+      map('permit', ['features', 0, 'attributes', key], { entity, field })
+  }
   async function emit(name, value) {
     await writeJson(name, value)
     await link(name + '_has_source_http_request', name, 'source_http_request')
@@ -184,9 +189,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'source_http_request',
     input.capture_documents.permit,
   )
+  from('StreetNumber', 'normalized_address', 'street_number')
+  from('StreetName', 'normalized_address', 'street_name')
+  if (address.street_suffix_type) from('StreetType', 'normalized_address', 'street_suffix_type')
+  from('FullAddress', 'normalized_address', ['city_name', 'postal_code'])
   await emit('normalized_address', address)
+  from('PermitNumber', 'property_improvement', 'permit_number')
+  from('ApplicationDate', 'property_improvement', 'application_received_date')
+  from('Issuance_Date', 'property_improvement', 'permit_issue_date')
+  from('Work_Type', 'property_improvement', 'improvement_action')
+  from('SubType', 'property_improvement', 'improvement_type')
+  from('RecordStatus', 'property_improvement', 'improvement_status')
+  if (permit.permit_close_date) from('StatusDate', 'property_improvement', 'permit_close_date')
   await emit('property_improvement', permit)
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
+  from('Parcel_Number', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: parcel })
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   const property = {
@@ -195,12 +212,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     property_legal_description_text: null,
   }
   if (clean(r.SubType) === 'RESIDENTIAL') property.property_usage_type = 'Residential'
+  from('Parcel_Number', 'property', 'parcel_identifier')
+  if (property.property_usage_type) from('SubType', 'property', 'property_usage_type')
   await emit('property', property)
   await link('property_has_property_improvement', 'property', 'property_improvement')
   if (building) {
+    if (building.attachment_type) {
+      if (clean(r.Detached) === 'YES') from('Detached', 'structure', 'attachment_type')
+      else from('WorkDescription', 'structure', 'attachment_type')
+    }
+    if (building.number_of_stories) from('Number_of_Stories', 'structure', 'number_of_stories')
     await emit('structure', building)
     await link('property_improvement_has_structure', 'property_improvement', 'structure')
   }
+  from('PermitNumber', 'file', 'name')
   await emit('file', {
     name: 'Berkeley building permit ' + r.PermitNumber,
     document_type: 'BuildingPermit',
@@ -231,6 +256,7 @@ export async function handler(context) {
   try {
     await mapPreparedRecord({
       ...context, input,
+      map: (...args) => { pending.push(['map', args]) },
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
     })

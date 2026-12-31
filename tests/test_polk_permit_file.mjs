@@ -41,6 +41,7 @@ async function run(permits, sites = [site()]) {
       readCapture: async () => JSON.stringify(capture.json),
       writeJson: async (name, value) => { out[name] = value },
       writeRelationship: async ({ type, from, to }) => { out.links.push([type, from, to].join(' ')) },
+      map: () => {},
       reject: reason => { out.rejected = reason },
     })
     results.push(out)

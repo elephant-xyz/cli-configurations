@@ -1,6 +1,6 @@
 const layer = 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0'
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map, skip }) {
   const capture = input.captures.captures[0]
   if (input.captures.captures.length !== 1 || capture.name !== 'roll' || capture.request?.url !== layer + '/query')
     return reject('INVALID_ROLL_CAPTURE')
@@ -22,14 +22,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const ref = 'OR ' + book + '/' + page
     if (!/^20\d\d$/.test(year) || year > a.ASMNT_YR || !/^(?:0[1-9]|1[0-2])$/.test(month) || !/^OR \d+\/\d+$/.test(ref) || sales.some(s => s.ref === ref))
       return reject('INVALID_SALE')
-    sales.push({ price, when: year + '-' + month, ref })
+    sales.push({ price, when: year + '-' + month, ref, i })
   }
   if (!sales.length) return skip('NO_PRICED_SALE')
   sales.sort((x, y) => y.when.localeCompare(x.when))
 
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
-  async function emit(type, name, value) {
+  async function emit(type, name, value, keys = {}) {
     await writeJson(name, value)
+    // Attribute each written field to the roll attributes that supplied it.
+    for (const [field, from] of Object.entries(keys))
+      if (value[field] != null) for (const k of [].concat(from)) map('roll', [k], { entity: name, field })
     await link(type + '_has_source_http_request', name, 'source_http_request')
   }
   await writeJson('source_http_request', capture.request)
@@ -40,22 +43,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_legal_description_text: /^(?:--|N\/A|UNKNOWN)?$/i.test(legal) ? null : legal,
     property_type: address.unit_identifier && /\b(?:CONDO|CONDOMINIUM)\b/i.test(legal) ? 'Unit' : 'LandParcel',
     build_status: a.NO_BULDNG > 0 ? 'Improved' : undefined,
+  }, {
+    parcel_identifier: 'PARCEL_ID', property_legal_description_text: 'S_LEGAL', build_status: 'NO_BULDNG',
+    ...(address.unit_identifier && /\b(?:CONDO|CONDOMINIUM)\b/i.test(legal) ? { property_type: ['PHY_ADDR1', 'S_LEGAL'] } : {}),
   })
-  await emit('normalized_address', 'normalized_address', address)
+  await emit('normalized_address', 'normalized_address', address, {
+    city_name: 'PHY_CITY', postal_code: 'PHY_ZIPCD', street_number: 'PHY_ADDR1', street_name: 'PHY_ADDR1',
+    street_pre_directional_text: 'PHY_ADDR1', street_post_directional_text: 'PHY_ADDR1', street_suffix_type: 'PHY_ADDR1', unit_identifier: 'PHY_ADDR1',
+  })
   await link('property_has_address', 'property', 'normalized_address')
   const lot = legal.match(/\bLOT\s+([A-Z0-9-]+)(?=\s+(?:BLK|BLOCK|PB|OR[B]?)\b|,)/i)
   const block = legal.match(/\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)(?=\s|,)/i)
   await emit('location', 'location', {
     section: id.slice(0, 2), township: id.slice(2, 4), range: id.slice(4, 6), block: block?.[1] || null, ...(lot ? { lot: lot[1] } : {}),
-  })
+  }, { section: 'PARCEL_ID', township: 'PARCEL_ID', range: 'PARCEL_ID', block: 'S_LEGAL', lot: 'S_LEGAL' })
   await link('property_has_location', 'property', 'location')
   await emit('file', 'file', {
     name: 'Florida Statewide Parcels 2026 real property roll, sales ' + sales.map(s => s.when + ' ' + s.ref + ' $' + s.price).join(', '), original_url: layer,
   })
   await link('property_has_file', 'property', 'file')
   // The roll gives the month, not the day. Only one direct property link is allowed, so it names the latest sale.
-  for (const [i, { price }] of sales.entries())
-    await emit('sales_history', 'sales_history_' + (i + 1), { ownership_transfer_date: null, purchase_price_amount: price })
+  for (const [n, { price, i }] of sales.entries())
+    await emit('sales_history', 'sales_history_' + (n + 1), { ownership_transfer_date: null, purchase_price_amount: price }, { purchase_price_amount: 'SALE_PRC' + i })
   await link('property_has_sales_history', 'property', 'sales_history_1')
   await link('sales_history_has_file', 'sales_history_1', 'file')
 }

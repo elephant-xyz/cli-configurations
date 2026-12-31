@@ -1,5 +1,6 @@
 version: 1
 sources:
+  prism_hoa: {mode: bulk, host: ipfs.filebase.io}
   ccweb: {mode: list, host: ccweb.co.fort-bend.tx.us}
   esearch:
     mode: direct
@@ -8,6 +9,7 @@ sources:
     mode: list
     host: interactivemaps.sugarlandtx.gov
 datasets:
+  hoa_homes: {sources: [prism_hoa], assemble: hoa_by_parcel}
   ccweb: {sources: [ccweb]}
   esearch:
     sources:
@@ -16,6 +18,7 @@ datasets:
     sources:
     - interactivemaps
 transforms:
+  hoa: {dataset: hoa_homes}
   mortgage_ccweb: {dataset: ccweb}
   county_esearch:
     dataset: esearch
@@ -26,6 +29,7 @@ transforms:
   property_improvement_interactivemaps:
     dataset: interactivemaps
 publications:
+  HOA: [hoa]
   Mortgage: [mortgage_ccweb]
   County:
   - county_esearch
@@ -36,5 +40,6 @@ publications:
   Property Improvement:
   - property_improvement_interactivemaps
 publication_identities:
+  HOA: [parcel_identifier]
   Mortgage: [loan_identifier]
   County: [parcel_identifier]

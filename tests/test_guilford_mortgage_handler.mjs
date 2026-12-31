@@ -26,6 +26,7 @@ async function run({ title = 'DEED OF TRUST', note = NOTE, place = PLACE, stamp 
     ocr: () => [page('Book 9000 Page 10', stamp, title), page(second, note), page('Book 9000 Page 12', place), page('Book 9000 Page 13', 'UNIFORM COVENANTS')].slice(0, count),
     writeJson: async (file, data) => { files[file] = data },
     writeRelationship: async ({ from, to }) => { files[from + ' > ' + to] = true },
+    map: () => {},
     reject: (reason) => { outcome = 'reject ' + reason }, skip: (reason) => { outcome = 'skip ' + reason },
   })
   return outcome ?? files

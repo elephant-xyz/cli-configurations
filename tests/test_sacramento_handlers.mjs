@@ -38,7 +38,8 @@ for (const transform of ['county', 'tax', 'sales_history']) {
     assert.equal(land.files.property.property_type, 'LandParcel')
     assert.equal(land.files.normalized_address.street_number, null)
     assert.equal(land.files.normalized_address.street_name, 'SAMPLE OAK')
-    assert.ok(land.links.includes('normalized_address > source_http_request_assessment'))
+    // The assessment only shows that the land is vacant; no address value is read from it.
+    assert.ok(!land.links.includes('normalized_address > source_http_request_assessment'))
     assert.equal((await parcel(transform, ' 24TH ST')).files.normalized_address.street_name, '24TH')
     assert.equal((await parcel(transform, ' 100 SAMPLE OAK RD')).files.normalized_address.street_number, '100')
     assert.equal((await parcel(transform, '100 STATE HWY 99', { unit: '0' })).files.normalized_address.street_name, 'STATE HWY 99')

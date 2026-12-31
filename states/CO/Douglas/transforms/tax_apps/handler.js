@@ -126,7 +126,7 @@ function checkCard(c, a) {
     throw Error('Conflicting street or unit');
   return normalized(parts);
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const json = async (name) => JSON.parse(await readCapture(name));
   let seq = 0;
@@ -164,6 +164,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Assessor request mismatch');
   const c = await json('card');
   const address = checkCard(c, a);
+  // Record which card or account value fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (capture, path, entity, fields, cls) => {
+    const selector = capture === 'account' ? ['hits', 'hits', 0, '_source', ...path] : path;
+    for (const field of [].concat(fields))
+      map(capture, selector, { entity, field, ...(cls && { class: cls }) });
+  };
+  for (const [field, key] of Object.entries({
+    street_number: 'address_number',
+    street_pre_directional_text: 'pre_direction_code',
+    street_name: 'street_name',
+    street_suffix_type: 'street_type',
+    street_post_directional_text: 'post_direction_code',
+    unit_identifier: 'unit_number',
+    city_name: 'city',
+  }))
+    if (address[field] != null) trace('account', ['primary_address', key], 'normalized_address', field);
+  trace('card', ['addresses', 0, 'zipCode'], 'normalized_address', 'postal_code');
+  if (address.plus_four_postal_code)
+    trace('card', ['addresses', 0, 'zipCode'], 'normalized_address', 'plus_four_postal_code');
   await save('normalized_address', 'normalized_address', address, 'account');
   await link(
     'normalized_address_has_source_http_request',
@@ -189,6 +208,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (/^Townhouse/.test(style.styleCodeDescription))
       property.structure_form = 'TownhouseRowhouse';
   }
+  trace('card', ['stateParcelNumber'], 'property', 'parcel_identifier');
+  if (property.property_legal_description_text)
+    trace('card', ['legalDescription'], 'property', 'property_legal_description_text');
+  if (property.subdivision) trace('card', ['subdivision', 'name'], 'property', 'subdivision');
+  if (property.zoning) trace('card', ['zoningCode'], 'property', 'zoning');
+  if (property.property_usage_type) trace('card', ['accountType'], 'property', 'property_usage_type');
+  const stylePath = ['buildings', 0, 'styles', 0];
+  if (property.property_structure_built_year)
+    trace('card', [...stylePath, 'builtYear'], 'property', ['property_structure_built_year', 'build_status']);
+  if (property.number_of_units) trace('card', [...stylePath, 'totalUnitCount'], 'property', 'number_of_units');
+  if (property.structure_form)
+    trace('card', [...stylePath, 'styleCodeDescription'], 'property', 'structure_form');
   await save('property', 'property', property, 'card');
   await link('property_has_address', 'property', 'normalized_address');
   const lot = clean(c.legalDescription).match(/^LOT #?([\w-]+)/)?.[1];
@@ -209,21 +240,32 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const coords = a.geo_location?.split(',').map(Number);
   if (coords && (coords.length !== 2 || coords[0] !== c.latitude || coords[1] !== c.longitude))
     throw Error('Parcel coordinates conflict');
-  await save(
-    'location',
-    'location',
-    {
-      latitude: c.latitude,
-      longitude: c.longitude,
-      lot: lot || indexedLot || null,
-      block: block || indexedBlock || null,
-      township: c.township || null,
-      range: c.range || null,
-      section: c.section || null,
-    },
-    'card',
-  );
-  await link('location_has_source_http_request', 'location', 'source_http_request_account');
+  const location = {
+    latitude: c.latitude,
+    longitude: c.longitude,
+    lot: lot || indexedLot || null,
+    block: block || indexedBlock || null,
+    township: c.township || null,
+    range: c.range || null,
+    section: c.section || null,
+  };
+  // Lot and block come from the legal text, else from the account's plat index.
+  const locationPaths = {
+    latitude: ['card', ['latitude']],
+    longitude: ['card', ['longitude']],
+    lot: lot ? ['card', ['legalDescription']] : ['account', ['subdivision', 'lot']],
+    block: block ? ['card', ['legalDescription']] : ['account', ['subdivision', 'block']],
+    township: ['card', ['township']],
+    range: ['card', ['range']],
+    section: ['card', ['section']],
+  };
+  const located = Object.keys(locationPaths).filter((field) => location[field] != null);
+  for (const field of located) trace(...locationPaths[field], 'location', field);
+  // A location with no source value cites no request.
+  if (located.length) {
+    await save('location', 'location', location, 'card');
+    await link('location_has_source_http_request', 'location', 'source_http_request_account');
+  } else await writeJson('location', location);
   await link('property_has_location', 'property', 'location');
   const years = new Map();
   for (const row of c.valuesByAbstractCode) {
@@ -311,6 +353,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         tax.property_taxable_value_amount = assessedRow.taxable_assessed_value;
     }
     const name = 'tax_' + year;
+    // Map each yearly sum to the card rows it adds and the taxable value to the account's year.
+    const at = (row) => ['valuesByAbstractCode', c.valuesByAbstractCode.indexOf(row)];
+    const fromRows = (items, key, fields) => {
+      for (const row of items) trace('card', [...at(row), key], name, fields);
+    };
+    fromRows(rows, 'taxYear', 'tax_year');
+    fromRows(rows, 'assessedValue', 'property_assessed_value_amount');
+    fromRows(rows, 'actualValue', 'property_market_value_amount');
+    if (tax.property_building_amount != null) fromRows(buildings, 'actualValue', 'property_building_amount');
+    if (tax.property_land_amount != null) fromRows(land, 'actualValue', 'property_land_amount');
+    if (tax.millage_rate != null) {
+      trace('card', [...at(first), 'millLevy'], name, 'millage_rate');
+      trace('card', [...at(first), 'alternateMillLevy'], name, 'millage_rate');
+    }
+    if (tax.county_taxable_value_amount != null) fromRows(rows, 'assessedValue', 'county_taxable_value_amount');
+    if (tax.school_taxable_value_amount != null)
+      fromRows(rows, 'alternateAssessedValue', 'school_taxable_value_amount');
+    if (tax.yearly_tax_amount != null) {
+      fromRows(rows, 'taxDollars', 'yearly_tax_amount');
+      fromRows(rows, 'alternateTaxDollars', 'yearly_tax_amount');
+    }
+    if (tax.property_taxable_value_amount != null)
+      trace('account', ['value_history', a.value_history.indexOf(assessedRow), 'taxable_assessed_value'], name, 'property_taxable_value_amount');
     await save('tax', name, tax, 'card');
     if (assessedRow) await link('tax_has_source_http_request', name, 'source_http_request_account');
     await link('property_has_tax', 'property', name);
@@ -335,6 +400,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
                 : /^Douglas County /i.test(r.name)
                   ? 'County'
                   : null;
+    const authorityPath = ['taxAuthorities', idx];
+    trace('card', [...authorityPath, 'id'], name, 'authority_account_identifier');
+    trace('card', [...authorityPath, 'name'], name, category ? ['authority_name', 'authority_category'] : 'authority_name');
     await save(
       'tax_authority',
       name,

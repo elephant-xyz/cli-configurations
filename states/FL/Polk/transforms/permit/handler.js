@@ -34,7 +34,7 @@ function category(label) {
   })[label] ?? null
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, reject }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
   const id = input.captures.request_identifier
@@ -80,6 +80,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_improvement_has_address', 'property_improvement', 'address')
   await link('property_improvement_has_source_http_request', 'property_improvement', 'source_http_request')
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permit)
+  attribute(map, permit, site)
+}
+
+// Record in the work ledger which permit attribute fed each written field. The output `address` is a normalized address.
+function attribute(map, permit, site) {
+  const from = (key, entity, record, fields) => {
+    for (const field of fields) if (record[field] != null)
+      map('permit', ['features', 0, 'attributes', key], { entity, field, ...(entity === 'address' && { class: 'normalized_address' }) })
+  }
+  from('PERMIT_NO', 'property_improvement', permit, ['permit_number'])
+  from('ISSUED', 'property_improvement', permit, ['permit_issue_date'])
+  from('APPLIED', 'property_improvement', permit, ['application_received_date'])
+  from('PERMITORPROJECTTYPE', 'property_improvement', permit, ['improvement_type', 'improvement_action'])
+  from('SITE_ADDR', 'address', site, ['street_number', 'street_pre_directional_text', 'street_post_directional_text',
+    'street_name', 'street_suffix_type', 'unit_identifier', 'route_number'])
+  from('SITE_CITY', 'address', site, ['city_name'])
+  from('SITE_ZIP', 'address', site, ['postal_code', 'plus_four_postal_code'])
 }
 
 function address(line, cityZip) {

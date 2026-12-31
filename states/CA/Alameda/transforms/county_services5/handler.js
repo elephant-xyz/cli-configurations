@@ -106,7 +106,7 @@ function sortKey(id) {
     sub.padStart(2, '0')
   )
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   function request(name) {
     const matches = captures.filter((c) => c.name === name)
@@ -169,6 +169,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     [row.BOOK, row.PAGE, row.PARCEL, row.SUB_PARCEL].map(text).filter(Boolean).join('-') !== id
   )
     throw Error('Conflicting parcel keys')
+  // Record that parcel feature path `key` (an attribute name or a path array) fed each listed written field of `entity`.
+  const from = (key, entity, fields) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])]
+    for (const field of [fields].flat()) map('parcel', selector, { entity, field })
+  }
   const site = address(row)
   if (
     text(row.SitusAddress) !==
@@ -179,9 +184,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
   )
     throw Error('Conflicting county situs')
+  const siteKeys = {
+    street_number: 'SitusStreetNumber', street_name: 'SitusStreetName', street_pre_directional_text: 'SitusStreetName',
+    street_post_directional_text: 'SitusStreetName', street_suffix_type: 'SitusStreetName', unit_identifier: 'SitusUnit',
+    city_name: 'SitusCity', postal_code: 'SitusZip', plus_four_postal_code: 'SitusZip_4',
+  }
+  for (const [field, key] of Object.entries(siteKeys)) if (site[field] != null) from(key, 'normalized_address', field)
   await emit('normalized_address', site, 'parcel')
+  from('APN', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: row.APN }, 'parcel')
-  await emit('property', propertyFor(row.APN, text(row.UseCode)), 'parcel')
+  const property = propertyFor(row.APN, text(row.UseCode))
+  from('APN', 'property', 'parcel_identifier')
+  for (const field of ['property_usage_type', 'structure_form']) if (property[field]) from('UseCode', 'property', field)
+  if (property.property_type === 'Unit') from('UseCode', 'property', 'property_type')
+  await emit('property', property, 'parcel')
   const center = feature.centroid
   if (
     !Number.isFinite(center?.x) ||
@@ -189,6 +205,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     !(center.x > -123 && center.x < -121 && center.y > 37 && center.y < 39)
   )
     throw Error('Expected Alameda geographic centroid')
+  from(['centroid', 'y'], 'location', 'latitude')
+  from(['centroid', 'x'], 'location', 'longitude')
   await emit(
     'location',
     {
@@ -219,6 +237,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Invalid parcel boundary')
   const polygon = ring.map(([longitude, latitude]) => ({ latitude, longitude }))
+  from(['geometry', 'rings'], 'geometry', 'polygon')
   await emit('geometry', { polygon }, 'parcel')
   await link('parcel_has_geometry', 'parcel', 'geometry')
   // The shared download also holds the secured rolls, which this group does not read. Record each

@@ -284,6 +284,7 @@ async function transform(json) {
     readCapture: async () => JSON.stringify(json),
     writeJson: async (key, data) => void (written[key] = data),
     writeRelationship: async ({ type, from, to }) => void links.push([type, from, to].join(' ')),
+    map: () => {},
     reject: (reason) => void rejected.push(reason),
   })
   return { written, links, rejected }

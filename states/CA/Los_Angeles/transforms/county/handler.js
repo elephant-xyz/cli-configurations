@@ -65,15 +65,7 @@ function assessor(input, parcel) {
       (input.parcel && (typeof input.parcel.parcel_identifier !== 'string' ||
         input.parcel.parcel_identifier.replace(/-/g, '') !== ain)))
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' };
-  // Some condo cards print the unit after a comma with no unit marker.
-  // Require one matching UNIT in the legal description on this same card.
-  let street = parcel.SitusStreet;
-  if (parcel.UseType === 'Condominium' && typeof street === 'string' && typeof parcel.LegalDescription === 'string') {
-    const tail = /^([^,#]+),\s*(?:NO\s+)?(\d+)\s*$/i.exec(street);
-    const units = [...parcel.LegalDescription.matchAll(/\bUNIT\s+([A-Z0-9-]+)/gi)];
-    if (tail && units.length === 1 && units[0][1] === tail[2])
-      street = tail[1] + ' UNIT ' + tail[2];
-  }
+  const street = condoStreet(parcel)?.street ?? parcel.SitusStreet;
   const situs = address(street, parcel.SitusCity, parcel.SitusZipCode);
   if (!situs?.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
       !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
@@ -115,6 +107,45 @@ function assessorProperty(parcel) {
   return property;
 }
 
+// Some condo cards print the unit after a comma with no unit marker.
+// Require one matching UNIT in the legal description on this same card.
+function condoStreet(parcel) {
+  const street = parcel.SitusStreet;
+  if (parcel.UseType !== 'Condominium' || typeof street !== 'string' || typeof parcel.LegalDescription !== 'string') return null;
+  const tail = /^([^,#]+),\s*(?:NO\s+)?(\d+)\s*$/i.exec(street);
+  const units = [...parcel.LegalDescription.matchAll(/\bUNIT\s+([A-Z0-9-]+)/gi)];
+  return tail && units.length === 1 && units[0][1] === tail[2] ? { street: tail[1] + ' UNIT ' + tail[2], unit: tail[2] } : null;
+}
+
+// Record which key of the parcel detail fed each written field. Map only written fields: a mapped field missing
+// from its output fails the transform. Returns the helper for further detail keys.
+function mapDetail(map, parcel, property, situs, location) {
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('detail', ['Parcel', ...[key].flat()], { entity, field });
+  };
+  from('AIN', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text) from('LegalDescription', 'property', 'property_legal_description_text');
+  if (property.subdivision) from('LegalDescription', 'property', 'subdivision');
+  from(property.property_type === 'Building' ? 'SqftMain' : positiveInteger(parcel.SqftLot) ? 'SqftLot' : 'UseType',
+    'property', 'property_type');
+  if (property.property_structure_built_year) from('YearBuilt', 'property', 'property_structure_built_year');
+  if (property.build_status) for (const key of ['YearBuilt', 'SqftMain']) from(key, 'property', 'build_status');
+  if (property.number_of_units) from('NumOfUnits', 'property', 'number_of_units');
+  if (property.zoning) from('ZoningPDB', 'property', 'zoning');
+  if (property.property_usage_type)
+    from(parcel.UseCode1stDigit === 'Residential' ? 'UseCode1stDigit' : 'UseType', 'property', 'property_usage_type');
+  from('SitusStreet', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text', 'unit_identifier'].filter(field => situs[field]));
+  if (situs.unit_identifier && situs.unit_identifier === condoStreet(parcel)?.unit)
+    from('LegalDescription', 'normalized_address', 'unit_identifier');
+  if (situs.city_name) from('SitusCity', 'normalized_address', 'city_name');
+  from('SitusZipCode', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter(field => situs[field]));
+  if (location.latitude != null) from('Latitude', 'location', 'latitude');
+  if (location.longitude != null) from('Longitude', 'location', 'longitude');
+  from('LegalDescription', 'location', ...['block', 'lot'].filter(field => location[field]));
+  return from;
+}
+
 function parseCapture(raw) {
   try {
     return JSON.parse(raw);
@@ -124,7 +155,7 @@ function parseCapture(raw) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures;
   const request = name => captures.find(c => c.name === name)?.request;
   if (!request('detail')) return reject('MISSING_PARCEL_DETAIL');
@@ -172,8 +203,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   };
   await writeJson('location', location);
   await link('property_has_location', 'property', 'location');
-  await link('location_has_source_http_request', 'location', detail);
-  if (!input.parcel) await writeJson('parcel', { parcel_identifier: ain });
+  // A location without coordinates, block or lot holds nothing from the detail, so it cites nothing.
+  if (Object.values(location).some(value => value != null))
+    await link('location_has_source_http_request', 'location', detail);
+  const from = mapDetail(map, parcel, property, situs, location);
+  if (!input.parcel) {
+    await writeJson('parcel', { parcel_identifier: ain });
+    from('AIN', 'parcel', 'parcel_identifier');
+  }
   await link('property_has_parcel', 'property', 'parcel');
   await link('parcel_has_source_http_request', 'parcel', detail);
 
@@ -188,6 +225,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       fence_length: null, driveway_material: null, driveway_condition: null, lot_condition_issues: null,
     });
     await link('property_has_lot', 'property', 'lot');
+    from('SqftLot', 'lot', 'lot_area_sqft', 'lot_size_acre', 'lot_type');
+    if (positiveInteger(parcel.LandWidth)) from('LandWidth', 'lot', 'lot_width_feet');
+    if (positiveInteger(parcel.LandDepth)) from('LandDepth', 'lot', 'lot_length_feet');
     await link('lot_has_source_http_request', 'lot', detail);
   }
 
@@ -217,6 +257,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       hvac_unit_issues: null,
     });
     await link('property_has_utility', 'property', 'utility');
+    if (sewer) from('LotSewer', 'utility', 'public_utility_type');
+    if (central)
+      for (const [i, part] of parts.entries())
+        if (['Central Heat', 'Central Refrigeration and Heat'].includes(part.DesignType3rdDigit))
+          from(parts === parcel.SubParts ? ['SubParts', i, 'DesignType3rdDigit'] : 'DesignType3rdDigit', 'utility', 'heating_system_type');
     await link('utility_has_source_http_request', 'utility', detail);
   }
 }

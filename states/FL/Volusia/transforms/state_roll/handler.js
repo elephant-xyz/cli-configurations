@@ -121,7 +121,7 @@ function parcel(r) {
   return property
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const { request_identifier: asked, captures } = input.captures
   const request = captures[0]?.request
   const id = /^CO_NO=74 AND PARCEL_ID='((?!0+')\d{4}[A-Z0-9]{8})'$/.exec(
@@ -171,6 +171,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
+  // Map each written field to the roll columns it was read from.
+  const trace = (type, record, sources) => {
+    for (const [field, keys] of Object.entries(sources))
+      if (record[field] != null)
+        for (const key of keys.split(' '))
+          if (r[key] != null)
+            map('roll', ['features', 0, 'attributes', key], { entity: type, field })
+  }
   const emit = async (type, record, parent = 'property', relation = `${parent}_has_${type}`) => {
     await writeJson(type, record)
     await link(type + '_has_source_http_request', type, 'source_http_request')
@@ -183,8 +191,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       'source_http_request',
       input.capture_documents.roll,
     )
+  trace('property', property, {
+    parcel_identifier: 'PARCEL_ID',
+    property_legal_description_text: 'S_LEGAL',
+    property_type: 'DOR_UC NO_BULDNG',
+    property_usage_type: 'DOR_UC',
+    build_status: 'NO_BULDNG',
+    number_of_units: 'NO_RES_UNT',
+    property_structure_built_year: 'ACT_YR_BLT',
+    property_effective_built_year: 'EFF_YR_BLT',
+  })
   await emit('property', property, null)
+  trace('normalized_address', site, {
+    street_number: 'PHY_ADDR1',
+    street_name: 'PHY_ADDR1',
+    street_pre_directional_text: 'PHY_ADDR1',
+    street_suffix_type: 'PHY_ADDR1',
+    unit_identifier: 'PHY_ADDR1',
+    city_name: 'PHY_CITY',
+    postal_code: 'PHY_ZIPCD',
+  })
   await emit('normalized_address', site, 'property', 'property_has_address')
+  trace('parcel', { parcel_identifier: id }, { parcel_identifier: 'PARCEL_ID' })
   await emit('parcel', { parcel_identifier: id })
   const part = (value, pattern) => pattern.exec(clean(value))?.[1] ?? null
   const location = {
@@ -194,14 +222,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     block: null,
     lot: null,
   }
-  if (Object.values(location).some(Boolean)) await emit('location', location)
-  if (ring)
+  if (Object.values(location).some(Boolean)) {
+    trace('location', location, { township: 'TWN', range: 'RNG', section: 'SEC' })
+    await emit('location', location)
+  }
+  if (ring) {
+    map('roll', ['features', 0, 'geometry', 'rings', 0], { entity: 'geometry', field: 'polygon' })
     await emit(
       'geometry',
       { polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })) },
       'parcel',
     )
-  if (r.LND_SQFOOT > 0) await emit('lot', { ...empty(emptyLot), lot_area_sqft: r.LND_SQFOOT })
-  if (r.NO_BULDNG > 0)
+  }
+  if (r.LND_SQFOOT > 0) {
+    trace('lot', { lot_area_sqft: r.LND_SQFOOT }, { lot_area_sqft: 'LND_SQFOOT' })
+    await emit('lot', { ...empty(emptyLot), lot_area_sqft: r.LND_SQFOOT })
+  }
+  if (r.NO_BULDNG > 0) {
+    trace('structure', { number_of_buildings: r.NO_BULDNG }, { number_of_buildings: 'NO_BULDNG' })
     await emit('structure', { ...empty(emptyStructure), number_of_buildings: r.NO_BULDNG })
+  }
 }

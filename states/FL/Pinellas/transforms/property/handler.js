@@ -65,14 +65,35 @@ function situs($) {
   }
 }
 
+// The page cells behind each table row, so map() can attribute values to them.
+const cellsOf = Symbol('cells')
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+// Situs fields read from the page, without the constants.
+const situsFields = ['city_name', 'postal_code', 'plus_four_postal_code', 'street_number', 'street_name',
+  'street_suffix_type', 'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier']
+
 function tableRows($, id, headers) {
   const table = $('[id="' + id + '"]')
   if (!table.length) return []
   const actual = table.find('thead th').toArray().map(cell => $(cell).text().trim().replace(/\s+/g,' '))
   if (table.length !== 1 || actual.join('|') !== headers) return null
-  const rows = table.find('tbody tr').toArray().map(row =>
-    $(row).children('td').toArray().map(cell => $(cell).text().trim())
-  )
+  const rows = table.find('tbody tr').toArray().map(row => {
+    const nodes = $(row).children('td').toArray()
+    const cells = nodes.map(cell => $(cell).text().trim())
+    cells[cellsOf] = nodes
+    return cells
+  })
   return rows.every(row => row.length === actual.length) ? rows : null
 }
 function amountOf(text) {
@@ -86,7 +107,7 @@ function calendarDate(year, month, day) {
   return iso
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const html = await readCapture('property-detail')
   const request = input.captures.captures.find(c => c.name === 'property-detail')?.request
   const $ = load(html)
@@ -148,10 +169,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!land) return reject('INVALID_LAND_TABLE')
 
   await writeJson('source_http_request', request)
+  const classes = {}
   async function link(type, from, to) {
     await writeRelationship({ type, name: from + '_to_' + to, from, to })
   }
   async function writeEntity(type, name, entity, linkProperty = true) {
+    classes[name] = type
     await writeJson(name, entity)
     await writeRelationship({
       type: type + '_has_source_http_request', name: name + '_source',
@@ -180,11 +203,41 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     township: township + 'S', range: range + 'E', section,
     block: plat?.[1] || null, lot: plat?.[2] || null
   })
+  // Record which page element fed each written field. Call it only for written fields.
+  const cite = (node, entity, ...fields) => {
+    if (!node) return
+    const selector = selectorOf($, node)
+    for (const field of fields) map('property-detail', selector, { entity, field, class: classes[entity] })
+  }
+  const byId = id => $('[id="' + id + '"]')[0]
+  // The visible legal description, when it reads exactly as the hidden field the value came from.
+  const legal = $('[id="lLegal"]')
+  const legalNode = legal.length === 1 && legal.text().trim() === property.property_legal_description_text ? legal[0] : null
+  cite(byId('pacel_no'), 'property', 'parcel_identifier')
+  cite(byId('tbs'), 'property', 'property_type', ...(property.build_status ? ['build_status'] : []))
+  cite(byId('property_use'), 'property', 'property_type',
+    ...['ownership_estate_type', 'property_usage_type', 'structure_form'].filter(field => property[field] != null),
+    ...(property.build_status === 'VacantLand' ? ['build_status'] : []))
+  if (/^04\d{2}\b/.test(use) && /condominium/i.test(use))
+    cite(byId('site_address'), 'property', 'property_type', ...(condo ? ['ownership_estate_type'] : []))
+  if (property.number_of_units != null)
+    cite(byId('tlu'), 'property', 'number_of_units', ...(property.structure_form ? ['structure_form'] : []))
+  if (property.property_structure_built_year != null) cite(byId('Yrb'), 'property', 'property_structure_built_year')
+  if (property.property_legal_description_text)
+    cite(legalNode, 'property', 'property_legal_description_text', ...(property.subdivision ? ['subdivision'] : []))
+  cite(byId('site_address'), 'normalized_address', ...situsFields.filter(field => address[field] != null))
+  cite(byId('pacel_no'), 'location', 'township', 'range', 'section')
+  if (plat) cite(legalNode, 'location', 'block', 'lot')
   await writeEntity('parcel', 'parcel', { parcel_identifier })
+  cite(byId('pacel_no'), 'parcel', 'parcel_identifier')
 
   function rows(table) {
-    return $(table).find('tbody tr').toArray().map(row =>
-      $(row).children('td').toArray().map(cell => $(cell).text().trim()))
+    return $(table).find('tbody tr').toArray().map(row => {
+      const nodes = $(row).children('td').toArray()
+      const cells = nodes.map(cell => $(cell).text().trim())
+      cells[cellsOf] = nodes
+      return cells
+    })
   }
   function integer(text) {
     const digits = text?.replace(/,/g, '')
@@ -204,12 +257,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const paving = rows('#tblExtraFeatures').filter(([description]) => description === 'ASPHALT')
     if (paving.length === 1) lotData.paving_type = 'Asphalt'
     await writeEntity('lot', 'lot', lotData)
+    cite(byId('sw'), 'lot', 'lot_type', 'lot_area_sqft', 'lot_size_acre')
+    if (dimensions) cite(land[0][cellsOf][1], 'lot', ...['lot_length_feet', 'lot_width_feet'].filter(field => lotData[field] != null))
+    if (lotData.paving_type) cite(paving[0][cellsOf][0], 'lot', 'paving_type')
   }
 
   // County supports multiple property transfers and their deeds. The standalone
   // sales group only has a single direct property link and no deed relationship.
   const companies = new Map()
-  async function company(label) {
+  async function company(label, node) {
     const name = label?.replace(/\s+TRE$/i, '').trim()
     if (!/\b(?:LLC|INC|LTD|CORP|AUTHORITY|BANK|APARTMENTS|INVESTORS)\.?$/i.test(name)) return null
     if (!companies.has(name)) {
@@ -217,9 +273,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       companies.set(name, key)
       await writeEntity('company', key, { name, sunbiz_document_number: null }, false)
     }
+    cite(node, companies.get(name), 'name')
     return companies.get(name)
   }
-  const owner = await company($('#first_second_owner').contents().first().text().trim())
+  const owner = await company($('#first_second_owner').contents().first().text().trim(), byId('first_second_owner'))
   if (owner) {
     await link('company_has_property', owner, 'property')
     // Keep the corporate mailing address separate from the canonical property situs.
@@ -230,12 +287,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (mailing.length === 2 && line && place && kind) {
       const parts = line[2].split(/\s+/)
       const pre = parts.length > 1 && /^(N|S|E|W|NE|NW|SE|SW)$/.test(parts[0]) ? parts.shift() : null
-      await writeEntity('normalized_address', 'normalized_address_mailing', {
+      const mailingAddress = {
         street_number: line[1], street_name: parts.join(' '), street_suffix_type: kind,
         street_pre_directional_text: pre, street_post_directional_text: null,
         unit_identifier: line[4] || null, route_number: null, country_code: 'US',
         city_name: place[1], state_code: place[2], postal_code: place[3], plus_four_postal_code: place[4] || null
-      }, false)
+      }
+      await writeEntity('normalized_address', 'normalized_address_mailing', mailingAddress, false)
+      cite(byId('mailling_add'), 'normalized_address_mailing',
+        ...[...situsFields, 'state_code'].filter(field => mailingAddress[field] != null))
       await link('company_has_mailing_address', owner, 'normalized_address_mailing')
     }
   }
@@ -244,7 +304,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const [, , , , grantor, grantee, reference] = row
     const sale = 'sales_history_' + (index + 1)
     await writeEntity('sales_history', sale, transfer)
-    for (const party of new Set([await company(grantor), await company(grantee)])) {
+    const cells = row[cellsOf]
+    cite(cells[0], sale, 'ownership_transfer_date')
+    if (transfer.purchase_price_amount != null) cite(cells[1], sale, 'purchase_price_amount')
+    for (const party of new Set([await company(grantor, cells[4]), await company(grantee, cells[5])])) {
       if (party) await link('sales_history_has_company', sale, party)
     }
     const record = reference?.match(/^(\d+)\s*\/\s*(\d+)$/)
@@ -252,6 +315,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const deed = 'deed_' + (index + 1)
     const file = 'file_' + (index + 1)
     await writeEntity('deed', deed, { book: record[1], page: record[2] }, false)
+    cite(cells[6], deed, 'book', 'page')
     await link('sales_history_has_deed', sale, deed)
     const href = $('#tblSalesHistory a').toArray().find(a => $(a).text().trim() === reference)
     const url = href && $(href).attr('href')
@@ -315,7 +379,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       })
     }
     const tables = $(element).find('table')
-    const features = Object.fromEntries(rows(tables.eq(0)).map(([key, value]) => [key?.replace(/:$/, ''), value]))
+    const featureRows = rows(tables.eq(0))
+    const features = Object.fromEntries(featureRows.map(([key, value]) => [key?.replace(/:$/, ''), value]))
+    // The value cell of each structural element, and the panel heading that names the building.
+    const featureCells = Object.fromEntries(featureRows.map(row => [row[0]?.replace(/:$/, ''), row[cellsOf][1]]))
+    const heading = $(element).prev().find('label.detail-title').toArray()
+      .find(el => new RegExp('\\bBuilding ' + index + '\\b').test($(el).text()))
     const areas = rows(tables.eq(1))
     const totals = areas.find(([label]) => /^Total Area SF/.test(label))
     if (!totals) continue
@@ -329,7 +398,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       size_square_feet: integer(gross), total_area_sq_ft: integer(gross), heated_area_sq_ft: integer(heated),
       is_finished: finished, is_exterior: false
     }
-    if (finished) await writeEntity('layout', building, layout)
+    if (finished) {
+      await writeEntity('layout', building, layout)
+      cite(heading, building, 'space_type_index', 'building_number')
+      if (layout.built_year != null) cite(featureCells['Year Built'], building, 'built_year')
+      if (layout.size_square_feet != null) cite(totals[cellsOf][2], building, 'size_square_feet', 'total_area_sq_ft')
+      if (layout.heated_area_sq_ft != null) cite(totals[cellsOf][1], building, 'heated_area_sq_ft')
+      cite(featureCells['Interior Finish'], building, 'is_finished')
+    }
+    // Structure fields and the cells that fed them, mapped once the structure is written.
+    const structureCells = [['number_of_stories', featureCells['Unit Stories']],
+      ['interior_wall_surface_material_primary', featureCells['Interior Finish']],
+      ['flooring_material_primary', featureCells['Floor Finish']], ['exterior_wall_material_primary', featureCells['Exterior Walls']],
+      ['subfloor_material', featureCells['Floor System']], ['foundation_type', featureCells['Floor System']],
+      ['roof_design_type', featureCells['Roof Frame']], ['roof_covering_material', featureCells['Roof Cover']],
+      ['number_of_buildings', byId('tbs')]]
+    const utilityCells = [['plumbing_fixture_count', featureCells.Fixtures], ['hvac_system_configuration', featureCells.Cooling]]
     const structure = {
       ...empty(structureFields), number_of_buildings: buildingCount,
       number_of_stories: integer(features['Unit Stories'])
@@ -344,12 +428,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (features['Roof Cover'] === 'Built Up/Composition') structure.roof_covering_material = 'Built-Up Roof'
     const utility = { ...empty(utilityFields), plumbing_fixture_count: integer(features.Fixtures) }
     if (features.Cooling === 'Heat & Cooling Pkg') utility.hvac_system_configuration = 'PackagedUnit'
-    for (const [label, heatedSF, grossSF] of areas) {
+    for (const area of areas) {
+      const [label, heatedSF, grossSF] = area
+      const cells = area[cellsOf]
       const code = label?.match(/\(([A-Z]+)\)/)?.[1]
       const size = integer(grossSF)
       if (!finished || !size || !code) continue
-      if (code === 'BAS' && integer(heatedSF) === size) structure.finished_base_area = size
-      if (/^US[FB]$/.test(code) && integer(heatedSF) === size) structure.finished_upper_story_area = size
+      if (code === 'BAS' && integer(heatedSF) === size) {
+        structure.finished_base_area = size
+        structureCells.push(['finished_base_area', cells[1]], ['finished_base_area', cells[2]])
+      }
+      if (/^US[FB]$/.test(code) && integer(heatedSF) === size) {
+        structure.finished_upper_story_area = size
+        structureCells.push(['finished_upper_story_area', cells[1]], ['finished_upper_story_area', cells[2]])
+      }
       const space = { OPF: 'Open Porch', GRF: 'Attached Garage' }[code]
       if (!space || !/\bFinished\b/i.test(label)) continue
       const child = building + '_' + code.toLowerCase()
@@ -358,6 +450,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         building_number: Number(index), size_square_feet: size, total_area_sq_ft: size,
         heated_area_sq_ft: integer(heatedSF), is_finished: true, is_exterior: code === 'OPF'
       }, false)
+      cite(cells[0], child, 'space_type', 'space_type_index', 'is_finished', 'is_exterior')
+      cite(heading, child, 'space_type_index', 'building_number')
+      cite(cells[2], child, 'size_square_feet', 'total_area_sq_ft')
+      if (integer(heatedSF) != null) cite(cells[1], child, 'heated_area_sq_ft')
       await link('layout_has_layout', building, child)
     }
     // Property-level structure and utility links are singular. Use each building
@@ -366,6 +462,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       const name = type + '_' + index
       if ((!finished && buildingCount !== 1) || !Object.values(data).some(v => v != null)) continue
       await writeEntity(type, name, data, buildingCount === 1)
+      for (const [field, node] of type === 'structure' ? structureCells : utilityCells)
+        if (data[field] != null) cite(node, name, field)
       if (finished) await link('layout_has_' + type, building, name)
     }
   }

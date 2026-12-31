@@ -1,6 +1,6 @@
 const layer = 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0'
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const capture = input.captures.captures[0]
   if (input.captures.captures.length !== 1 || capture.name !== 'roll' || capture.request?.url !== layer + '/query')
     return reject('INVALID_ROLL_CAPTURE')
@@ -17,8 +17,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_ASSESSMENT_AMOUNT')
 
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
-  async function emit(type, name, value) {
+  async function emit(type, name, value, keys = {}) {
     await writeJson(name, value)
+    // Attribute each written field to the roll attributes that supplied it.
+    for (const [field, from] of Object.entries(keys))
+      if (value[field] != null) for (const k of [].concat(from)) map('roll', [k], { entity: name, field })
     await link(type + '_has_source_http_request', name, 'source_http_request')
   }
   await writeJson('source_http_request', capture.request)
@@ -29,14 +32,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_legal_description_text: /^(?:--|N\/A|UNKNOWN)?$/i.test(legal) ? null : legal,
     property_type: address.unit_identifier && /\b(?:CONDO|CONDOMINIUM)\b/i.test(legal) ? 'Unit' : 'LandParcel',
     build_status: a.NO_BULDNG > 0 ? 'Improved' : undefined,
+  }, {
+    parcel_identifier: 'PARCEL_ID', property_legal_description_text: 'S_LEGAL', build_status: 'NO_BULDNG',
+    ...(address.unit_identifier && /\b(?:CONDO|CONDOMINIUM)\b/i.test(legal) ? { property_type: ['PHY_ADDR1', 'S_LEGAL'] } : {}),
   })
-  await emit('normalized_address', 'normalized_address', address)
+  await emit('normalized_address', 'normalized_address', address, {
+    city_name: 'PHY_CITY', postal_code: 'PHY_ZIPCD', street_number: 'PHY_ADDR1', street_name: 'PHY_ADDR1',
+    street_pre_directional_text: 'PHY_ADDR1', street_post_directional_text: 'PHY_ADDR1', street_suffix_type: 'PHY_ADDR1', unit_identifier: 'PHY_ADDR1',
+  })
   await link('property_has_address', 'property', 'normalized_address')
   const lot = legal.match(/\bLOT\s+([A-Z0-9-]+)(?=\s+(?:BLK|BLOCK|PB|OR[B]?)\b|,)/i)
   const block = legal.match(/\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)(?=\s|,)/i)
   await emit('location', 'location', {
     section: id.slice(0, 2), township: id.slice(2, 4), range: id.slice(4, 6), block: block?.[1] || null, ...(lot ? { lot: lot[1] } : {}),
-  })
+  }, { section: 'PARCEL_ID', township: 'PARCEL_ID', range: 'PARCEL_ID', block: 'S_LEGAL', lot: 'S_LEGAL' })
   await link('property_has_location', 'property', 'location')
   await emit('file', 'file', { name: 'Florida Statewide Parcels ' + a.ASMNT_YR + ' real property roll', original_url: layer })
   await link('property_has_file', 'property', 'file')
@@ -45,6 +54,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_taxable_value_amount: a.TV_NSD, county_taxable_value_amount: a.TV_NSD, school_taxable_value_amount: a.TV_SD,
     property_land_amount: a.LND_VAL, property_building_amount: null,
     monthly_tax_amount: null, period_start_date: null, period_end_date: null,
+  }, {
+    tax_year: 'ASMNT_YR', property_market_value_amount: 'JV', property_assessed_value_amount: 'AV_NSD',
+    property_taxable_value_amount: 'TV_NSD', county_taxable_value_amount: 'TV_NSD', school_taxable_value_amount: 'TV_SD', property_land_amount: 'LND_VAL',
   })
   await link('property_has_tax', 'property', 'tax')
   await link('tax_has_file', 'tax', 'file')

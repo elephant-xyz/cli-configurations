@@ -69,7 +69,7 @@ function validDate(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const request = input.captures.captures.find((entry) => entry.name === 'permit')?.request
   const where = request?.multiValueQueryString?.$where
   if (request?.method !== 'GET' || request.url !== 'https://corstat.coronaca.gov/resource/2agx-camz.json' ||
@@ -92,8 +92,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!validDate(permit.issued)) return reject('INVALID_ISSUE_DATE')
   if (permit.applied != null && !validDate(permit.applied)) return reject('INVALID_APPLICATION_DATE')
 
+  // Record that column `key` of the permit row fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('permit', [0, key], { entity, field })
+  }
   await writeJson('source_http_request', request)
+  from('site_apn', 'parcel', 'parcel_identifier')
   await writeJson('parcel', { parcel_identifier: id })
+  const street = ['street_number', 'street_pre_directional_text', 'street_post_directional_text', 'street_name',
+    'street_suffix_type', 'unit_identifier']
+  from('site_addr', 'normalized_address', ...street.filter((field) => address[field] != null))
+  if (address.city_name) from('site_city', 'normalized_address', 'city_name')
+  from('site_zip', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((field) => address[field] != null))
   await writeJson('normalized_address', address)
   const statuses = {
     ISSUED: 'Permitted',
@@ -104,6 +114,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     CANCELLED: 'Cancelled',
     CANCELED: 'Cancelled',
     WITHDRAWN: 'Cancelled',
+  }
+  const type = improvementType(permit)
+  from('permit_no', 'property_improvement', 'permit_number')
+  if (permit.applied != null) from('applied', 'property_improvement', 'application_received_date')
+  from('issued', 'property_improvement', 'permit_issue_date')
+  if (statuses[permit.status]) from('status', 'property_improvement', 'improvement_status')
+  if (type) {
+    // The type or the subtype that names the improvement; both when only their join does.
+    const keys = ['permittype', 'permitsubtype']
+    const named = keys.filter((key) => improvementType({ [key]: permit[key] }) === type)
+    for (const key of named.length ? named : keys.filter((key) => clean(permit[key])))
+      from(key, 'property_improvement', 'improvement_type')
   }
   await writeJson('property_improvement', {
     permit_number: permit.permit_no,

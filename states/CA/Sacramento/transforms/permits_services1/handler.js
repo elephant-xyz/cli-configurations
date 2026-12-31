@@ -78,6 +78,9 @@ function parseAddress(line, city, postal) {
   }
 }
 
+// Return the names of the fields of `object` that are written (not null).
+const present = (object, ...fields) => fields.filter(field => object[field] != null)
+
 const endpoint = 'https://services1.arcgis.com/5NARefyPVtAeuJPU/arcgis/rest/services/Permits/FeatureServer/0/query'
 
 // Pacific time under the US DST rules in force since 2007.
@@ -94,7 +97,7 @@ function issueDate(ms) {
   return { ok: true, value: new Date(ms - (daylight ? 7 : 8) * 3600000).toISOString().slice(0, 10) }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, reject }) {
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const captures = input?.captures?.captures
   if (!Array.isArray(captures)) throw Error('Expected permit capture list')
@@ -190,6 +193,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     for (const entity of entities) await link(entity + '_has_source_http_request', entity, key)
   }
 
+  // Record that attribute `key` of the permit feature fed each listed field of `entity`.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('permit', ['features', 0, 'attributes', key], { entity, field })
+  }
+  from('Application', 'property_improvement', 'permit_number')
+  if (applied) from('APPLIED_DATE', 'property_improvement', 'application_received_date')
+  from('ISSUED_DATE', 'property_improvement', 'permit_issue_date')
+  if (finaled) from('FINALED_DATE', 'property_improvement', 'permit_close_date')
+  if (type) from('ActivityCode', 'property_improvement', 'improvement_type')
+  if (status) from('Application_Status', 'property_improvement', 'improvement_status')
+  // The address, city and ZIP code share one attribute.
+  from('Address', 'normalized_address', ...present(site, 'street_number', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_name', 'street_suffix_type', 'unit_identifier', 'city_name', 'postal_code',
+    'plus_four_postal_code'))
+  from('Parcel_Number', 'parcel', 'parcel_identifier')
   await writeJson('property_improvement', {
     permit_number: record.Application,
     application_received_date: applied,

@@ -176,6 +176,16 @@ export async function handler({
   await writeJson('normalized_address', situs);
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
+  // The parcel, its township grid and the situs come from the newest sale row.
+  const first = rows[0].c.name;
+  map(first, ['PARCEL'], { entity: 'property', field: 'parcel_identifier' });
+  for (const field of ['range', 'township', 'section'])
+    map(first, ['PARCEL'], { entity: 'location', field });
+  for (const [field, value] of Object.entries(situs))
+    if (value != null && (field.startsWith('street_') || field === 'unit_identifier'))
+      map(first, ['SITUS'], { entity: 'normalized_address', field });
+  map(first, ['ZIP_CITY'], { entity: 'normalized_address', field: 'city_name' });
+  map(first, ['ZIP_CODE'], { entity: 'normalized_address', field: 'postal_code' });
   const q = captures[0].request.multiValueQueryString;
   const original_url =
     url +
