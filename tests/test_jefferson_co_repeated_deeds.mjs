@@ -1,4 +1,4 @@
-// Offline tests for deeds listed twice and years without a value in Jefferson, CO. All parcels, numbers and prices are invented.
+// Offline tests for deeds listed twice, years without a value, earlier addresses and lot areas in Jefferson, CO. All parcels, numbers and prices are invented.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runHandler } from './run_handler.mjs'
@@ -14,7 +14,7 @@ const deed = (docNumber, docDate, consideration = 0, deedTypeDescription = 'Warr
   ({ $id: String(++serial), transferId: 1000 + serial, pin: keys.pin, docNumber, docDate, deedTypeDescription, consideration, officialDocId: 0, ...more })
 
 // Download a home with these deeds and these values of earlier years.
-async function download(deeds, earlier = {}, values = [value(2025)]) {
+async function download(deeds, earlier = {}, values = [value(2025)], past = {}) {
   const answers = {
     ain: ok({ uri: 'api/ain?ain=' + id, totalCount: 1, filteredCount: 1, items: [{ ...keys, propertyAddress: place.propertyAddress, city: 'SAMPLEVILLE', postalCode: '80000', tagShortDescription: '0001' }] }),
     property: ok({ propertyDetails: { ...keys, ...place, addressNumber: 100, taxYear: 2025, hasHistory: true, ownerList: [] } }),
@@ -23,7 +23,7 @@ async function download(deeds, earlier = {}, values = [value(2025)]) {
     inventoryImprovement: ok({ inventoryImprovementDetailsList: [] }),
     inventoryExtraFeature: ok({ inventoryExtraFeatureDetailsList: [] }),
     value: ok({ valueDetailsList: values }),
-    propertyHistory: ok({ propertyHistoryDetails: { ...keys, ...place, assessmentYears: Object.keys(earlier).map(y => ({ value: Number(y), name: y })) } }),
+    propertyHistory: ok({ propertyHistoryDetails: { ...keys, ...place, ...past, assessmentYears: Object.keys(earlier).map(y => ({ value: Number(y), name: y })) } }),
     valueHistory: path => ok({ valueHistoryDetailsList: earlier[path.at(-1)] }),
     authorityMillLevy: ok({ authorityMillLevyDetailsList: [levy(2025)] }),
     authorityMillLevyHistory: path => ok({ authorityMillLevyHistoryDetailsList: [levy(Number(path.at(-1)), 'History')] }),
@@ -92,4 +92,38 @@ test('Jefferson County: a year with the value of another year or two values, or 
   }
   await assert.rejects(download(deeds, { 2024: [value(2024)] }, []), /Invalid assessment roll/)
   await assert.rejects(run(COUNTY, swap(good, 'values', { valueDetailsList: [] })), /Invalid assessment roll/)
+})
+
+test('Jefferson County: the history may keep an earlier address, the published one is current', async () => {
+  const deeds = [deed('2015000001', '2015-05-05T00:00:00', 200000)]
+  const usual = (await home(deeds, { 2024: [value(2024)] }))[1]
+  for (const past of [{ propertyAddress: 'VACANT LAND', propertyCityStateZip: ', CO ' }, { propertyAddress: '700 SAMPLE ST' }, { propertyCityStateZip: 'OTHERVILLE, CO 80001' }]) {
+    const result = (await home(deeds, { 2024: [value(2024)] }, undefined, past))[1]
+    assert.equal(result.files.normalized_address.street_number, '100')
+    assert.deepEqual(result.files.normalized_address, usual.files.normalized_address)
+    assert.deepEqual(named(result, 'tax'), named(usual, 'tax'))
+    assert.deepEqual(result.links, usual.links)
+  }
+})
+
+test('Jefferson County: a history without the numbers of this parcel is refused', async () => {
+  const deeds = [deed('2015000001', '2015-05-05T00:00:00', 200000)]
+  const good = await download(deeds, { 2024: [value(2024)] })
+  for (const key of Object.keys(keys)) for (const [other, reason] of [[null, /History property conflict/], ['other', /Conflicting parcel identifier/]]) {
+    await assert.rejects(download(deeds, { 2024: [value(2024)] }, undefined, { [key]: other }), reason)
+    const history = { ...good.rolls.body.propertyHistoryDetails, [key]: other }
+    await assert.rejects(run(COUNTY, swap(good, 'rolls', { propertyHistoryDetails: history })), reason)
+  }
+})
+
+test('Jefferson County: a lot area is written in whole square feet', async () => {
+  const good = await download([deed('2015000001', '2015-05-05T00:00:00', 200000)])
+  const lot = async land => {
+    const { files, mapped } = await run(COUNTY, swap(good, 'legal', { legalDescriptionDetailsList: [{ ...good.legal.body.legalDescriptionDetailsList[0], ...land }] }))
+    return files.lot && [files.lot.lot_area_sqft, files.lot.lot_size_acre, files.lot.lot_type, mapped.some(m => m.field === 'lot_area_sqft')]
+  }
+  assert.deepEqual(await lot({ landSquareFeet: 1542459.6, landAcres: 35.41 }), [1542460, 35.41, 'GreaterThanOneQuarterAcre', true])
+  assert.deepEqual(await lot({ landSquareFeet: 8000, landAcres: 0.184 }), [8000, 0.184, 'LessThanOrEqualToOneQuarterAcre', true])
+  for (const landSquareFeet of [0, 0.4, null, undefined]) assert.deepEqual(await lot({ landSquareFeet, landAcres: 1 }), [null, 1, 'GreaterThanOneQuarterAcre', false])
+  assert.equal(await lot({ landSquareFeet: 0, landAcres: 0 }), undefined)
 })

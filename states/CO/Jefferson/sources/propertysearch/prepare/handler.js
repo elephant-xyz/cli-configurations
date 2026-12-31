@@ -131,10 +131,8 @@ async function collect(id, read) {
     check(
       h?.ain === id &&
         h.pin === pin &&
-        h.uniquePropertyId === key &&
-        clean(h.propertyAddress) === clean(card.propertyAddress) &&
-        clean(h.propertyCityStateZip).replace(/-\d{4}$/, '') ===
-          clean(card.propertyCityStateZip).replace(/-\d{4}$/, ''),
+        // The history may keep an earlier address: VACANT LAND before the house was built.
+        h.uniquePropertyId === key,
       'History property conflict',
     );
   }

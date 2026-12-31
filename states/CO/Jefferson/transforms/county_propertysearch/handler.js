@@ -131,10 +131,8 @@ async function collect(id, read) {
     check(
       h?.ain === id &&
         h.pin === pin &&
-        h.uniquePropertyId === key &&
-        clean(h.propertyAddress) === clean(card.propertyAddress) &&
-        clean(h.propertyCityStateZip).replace(/-\d{4}$/, '') ===
-          clean(card.propertyCityStateZip).replace(/-\d{4}$/, ''),
+        // The history may keep an earlier address: VACANT LAND before the house was built.
+        h.uniquePropertyId === key,
       'History property conflict',
     );
   }
@@ -495,7 +493,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_parcel', 'property', 'parcel');
   await file('card', 'Jefferson County assessor property record');
   if (legal.length === 1) {
-    const { landSquareFeet: area, landAcres: acres } = legal[0];
+    const { landSquareFeet, landAcres: acres } = legal[0];
+    // Large lots can have a part of a square foot: 1542459.6.
+    const area = Math.round(landSquareFeet);
     if (area > 0 || acres > 0) {
       const lot = {
         ...{
