@@ -29,6 +29,7 @@ async function run({ title = 'DEED OF TRUST', note = NOTE, place = PLACE, larger
     },
     writeJson: async (file, data) => { files[file] = data },
     writeRelationship: async ({ from, to }) => { files[from + ' > ' + to] = true },
+    map: () => {},
     reject: (reason) => { outcome = 'reject ' + reason }, skip: (reason) => { outcome = 'skip ' + reason },
   })
   return outcome ?? { ...files, sheets }
