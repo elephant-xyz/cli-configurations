@@ -180,6 +180,7 @@ async function mapPreparedRecord({
   readCapture,
   writeJson,
   writeRelationship,
+  map,
 }) {
   const [capture, ...other] = input.captures.captures
   const request = capture?.request,
@@ -255,6 +256,30 @@ async function mapPreparedRecord({
       'source_http_request',
       input.capture_documents.parcel,
     )
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (path, data, entity, ...fields) => {
+    const selector = ['features', 0, ...(path === 0 ? ['geometry', 'rings', 0] : ['attributes', path])]
+    const cls = entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}
+    for (const field of fields)
+      if (data[field] != null) map('parcel', selector, { entity, field, ...cls })
+  }
+  trace('PARCEL_NO_1', property, 'property', 'parcel_identifier')
+  trace('LEGAL_DESC', property, 'property', 'property_legal_description_text')
+  trace('SUBD_NAME', property, 'property', 'subdivision')
+  trace('ZONINGCODE', property, 'property', 'zoning')
+  trace('DIGCLASS', property, 'property', 'property_usage_type')
+  trace('HOUSE_NO', site, 'normalized_address', 'street_number')
+  trace('STREET_NAM', site, 'normalized_address', 'street_name')
+  trace('STTYPE', site, 'normalized_address', 'street_suffix_type')
+  trace('STDIRECT', site, 'normalized_address', 'street_post_directional_text')
+  trace('UNIT', site, 'normalized_address', 'unit_identifier')
+  trace('SITE_ZIP', site, 'normalized_address', 'postal_code', 'plus_four_postal_code')
+  trace('LOT_INFO', location, 'location', 'lot')
+  trace(0, location, 'location', 'latitude', 'longitude')
+  if (sale) {
+    trace('SALEDATE', sale, 'sales_history', 'ownership_transfer_date')
+    trace('SALEPRICE', sale, 'sales_history', 'purchase_price_amount')
+  }
   await entity('property', property)
   await entity('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
@@ -274,6 +299,8 @@ async function mapPreparedRecord({
     file_format: null,
   })
   await link('property_has_file', 'property', 'file')
+  trace('PARCEL_NO_1', { parcel_identifier: id }, 'parcel', 'parcel_identifier')
+  trace(0, { polygon: ring }, 'geometry', 'polygon')
   await entity('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   await entity('geometry', {
@@ -284,6 +311,8 @@ async function mapPreparedRecord({
   if (acres != null && (!Number.isFinite(acres) || acres < 0))
     throw Error('Invalid parcel acreage')
   if (acres > 0) {
+    trace('TOTALACRES_1', { lot_size_acre: acres, lot_area_sqft: acres, lot_type: acres }, 'lot',
+      'lot_size_acre', 'lot_area_sqft', 'lot_type')
     await entity('lot', {
       lot_size_acre: acres,
       lot_area_sqft: Math.round(acres * 43560),
@@ -310,16 +339,25 @@ async function mapPreparedRecord({
     // The DBF DEEDPAGE field is two fixed-width five-character columns.
     const ref = /^([ 0-9]{5})([ 0-9]{5})$/.exec(a.DEEDPAGE)
     if (ref && ref.slice(1).every((x) => /^ *\d+$/.test(x) && Number(x) > 0)) {
+      trace('DEEDPAGE', { book: 1, page: 1 }, 'deed', 'book', 'page')
       await entity('deed', { book: ref[1].trim(), page: ref[2].trim() })
       await link('sales_history_has_deed', 'sales_history', 'deed')
     }
   }
   const owners = parseOwners(clean(a.LASTNAME)),
     mailing = mailingAddress(a)
-  if (owners.length && mailing)
+  if (owners.length && mailing) {
+    const line = ['ADDRESS1', 'ADDRESS2', 'ADDRESS3'].find((k) => clean(a[k]))
+    trace(line, mailing, 'normalized_address_mail', 'street_number', 'street_name',
+      'street_suffix_type', 'street_pre_directional_text', 'unit_identifier')
+    trace('CITY', mailing, 'normalized_address_mail', 'city_name')
+    trace('STATE', mailing, 'normalized_address_mail', 'state_code')
+    trace('ZIP', mailing, 'normalized_address_mail', 'postal_code', 'plus_four_postal_code')
     await entity('normalized_address_mail', mailing, 'normalized_address')
+  }
   for (const [i, [type, party]] of owners.entries()) {
     const name = type + '_' + (i + 1)
+    trace('LASTNAME', party, name, 'name', 'last_name', 'first_name', 'middle_name')
     await entity(name, party, type)
     await link(type + '_has_property', name, 'property')
     if (mailing)
@@ -420,6 +458,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

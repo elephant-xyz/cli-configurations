@@ -260,6 +260,16 @@ async function mapPreparedRecord(ctx) {
     await link(type + '_has_source_http_request', key, source(from))
     return key
   }
+  // Record which attribute, point or ring fed each written field. Map only written fields.
+  const trace = (capture, path, data, entity, ...fields) => {
+    const selector = ['features', 0, ...(typeof path === 'number' ? ['geometry', 'rings', path]
+      : /^[xy]$/.test(path) ? ['geometry', path] : ['attributes', path])]
+    const cls = { geometry_point: 'geometry', person_second: 'person', normalized_address_mail: 'normalized_address' }[entity]
+    for (const field of fields)
+      if (data[field] != null) ctx.map(capture, selector, { entity, field, ...(cls ? { class: cls } : {}) })
+  }
+  const streetFields = ['street_name', 'street_pre_directional_text', 'street_post_directional_text',
+    'street_suffix_type', 'route_number']
   const record = parcel(await read('parcel', request(9, "PARCEL_NO='" + id + "'")), id)
   const { a, rings } = record
   const z = zoning(await read('zoning', request(14, "TAX_ID='" + id + "'")), id)
@@ -292,11 +302,24 @@ async function mapPreparedRecord(ctx) {
     if (named && !/\b(?:TRACT|PLAT|ACRES|PB|PG|PART|BLK)\b/.test(named[1]))
       property.subdivision = named[1]
   }
+  trace('parcel', 'PARCEL_NO', property, 'property', 'parcel_identifier')
+  trace('parcel', 'LEGAL_DESC', property, 'property', 'property_legal_description_text', 'subdivision')
+  trace('parcel', 'DIGCLASS', property, 'property', 'property_usage_type')
+  trace('zoning', 'ZONING', property, 'property', 'zoning')
+  trace('parcel', 'PARCEL_NO', { parcel_identifier: id }, 'parcel', 'parcel_identifier')
+  trace('parcel', 'STREET_NAM', address, 'normalized_address', ...streetFields)
+  trace('parcel', 'HOUSE_NO', address, 'normalized_address', 'street_number')
+  trace('situs', 'PostalCity', address, 'normalized_address', 'city_name')
+  trace('situs', 'ZipCode', address, 'normalized_address', 'postal_code')
+  trace('situs', 'Unit', address, 'normalized_address', 'unit_identifier')
+  trace('situs', 'Post_Code4', address, 'normalized_address', 'plus_four_postal_code')
   await emit('property', property)
   if (property.zoning) await link('property_has_source_http_request', 'property', source('zoning'))
   await link('property_has_parcel', 'property', await emit('parcel', { parcel_identifier: id }))
   await link('property_has_address', 'property', await emit('normalized_address', address))
   if (point) {
+    trace('situs', 'y', point, 'geometry_point', 'latitude')
+    trace('situs', 'x', point, 'geometry_point', 'longitude')
     await link('normalized_address_has_source_http_request', 'normalized_address', source('situs'))
     await link(
       'normalized_address_has_geometry',
@@ -304,6 +327,7 @@ async function mapPreparedRecord(ctx) {
       await emit('geometry', point, 'situs', 'geometry_point'),
     )
   }
+  if (rings.length === 1) trace('parcel', 0, { polygon: rings }, 'geometry', 'polygon')
   if (rings.length === 1)
     await link(
       'parcel_has_geometry',
@@ -313,21 +337,25 @@ async function mapPreparedRecord(ctx) {
       }),
     )
   {
-    await link(
-      'property_has_location',
-      'property',
-      await emit('location', {
-        ...point,
-        lot: lot?.[1] || null,
-        block: lot?.[2] || null,
-        section: null,
-        township: null,
-        range: null,
-      }),
-    )
+    const location = {
+      ...point,
+      lot: lot?.[1] || null,
+      block: lot?.[2] || null,
+      section: null,
+      township: null,
+      range: null,
+    }
+    trace('situs', 'y', location, 'location', 'latitude')
+    trace('situs', 'x', location, 'location', 'longitude')
+    trace('parcel', 'LEGAL_DESC', location, 'location', 'lot', 'block')
+    // Cite the parcel only when the location holds a value read from a source.
+    if (Object.values(location).some((v) => v != null)) await emit('location', location)
+    else await ctx.writeJson('location', location)
+    await link('property_has_location', 'property', 'location')
     if (point) await link('location_has_source_http_request', 'location', source('situs'))
   }
-  if (Number.isFinite(a.TOTALACRES) && a.TOTALACRES > 0)
+  if (Number.isFinite(a.TOTALACRES) && a.TOTALACRES > 0) {
+    trace('parcel', 'TOTALACRES', { lot_size_acre: 1, lot_area_sqft: 1 }, 'lot', 'lot_size_acre', 'lot_area_sqft')
     await link(
       'property_has_lot',
       'property',
@@ -347,6 +375,7 @@ async function mapPreparedRecord(ctx) {
         lot_condition_issues: null,
       }),
     )
+  }
   const query = get('parcel').request.multiValueQueryString
   const original_url =
     base +
@@ -365,12 +394,12 @@ async function mapPreparedRecord(ctx) {
       file_format: null,
     }),
   )
-  await owners(a, emit, link)
+  await owners(a, emit, link, trace, streetFields)
 }
 
 // LASTNAME is surname-first. Leave joint, fiduciary and continued names
 // in the original record when the separate identities are unclear.
-async function owners(a, emit, link) {
+async function owners(a, emit, link, trace, streetFields) {
   const names = clean(a.LASTNAME).split(' & ')
   if (
     names.length > 2 ||
@@ -411,6 +440,7 @@ async function owners(a, emit, link) {
       veteran_status: null,
     }
   } else return
+  trace('parcel', 'LASTNAME', owner, type, 'name', 'last_name', 'first_name', 'middle_name')
   const keys = [await emit(type, owner)]
   // Only parse a second name when the record repeats the surname in full.
   if (
@@ -426,8 +456,10 @@ async function owners(a, emit, link) {
       .split(' ')
     words.pop()
     const other = { ...owner, first_name: words[0], middle_name: words[1] || null }
-    if (other.first_name !== owner.first_name)
+    if (other.first_name !== owner.first_name) {
+      trace('parcel', 'LASTNAME', other, 'person_second', 'last_name', 'first_name', 'middle_name')
       keys.push(await emit('person', other, 'parcel', 'person_second'))
+    }
   }
   for (const key of keys) await link(type + '_has_property', key, 'property')
   const street = /^([1-9]\d*[A-Z]?) (.+)$/.exec(clean(a.ADDRESS2))
@@ -458,6 +490,9 @@ async function owners(a, emit, link) {
     state_code: 'GA',
     unit_identifier: null,
   }
+  trace('parcel', 'ADDRESS2', mail, 'normalized_address_mail', 'street_number', ...streetFields)
+  trace('parcel', 'CITY', mail, 'normalized_address_mail', 'city_name')
+  trace('parcel', 'ZIP', mail, 'normalized_address_mail', 'postal_code', 'plus_four_postal_code')
   const key = await emit('normalized_address', mail, 'parcel', 'normalized_address_mail')
   for (const owner of keys) await link(type + '_has_mailing_address', owner, key)
 }
@@ -482,6 +517,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

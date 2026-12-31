@@ -26,6 +26,7 @@ async function run(pages, { count = 20, name = `sd-12015-101-${count}-20261223` 
     },
     writeJson: async (file, data) => { files[file] = data },
     writeRelationship: async ({ from, to }) => { files[from + ' > ' + to] = true },
+    map: () => {},
     reject: (reason) => { outcome = 'reject ' + reason }, skip: (reason) => { outcome = 'skip ' + reason },
   })
   return outcome ?? { ...files, asked }

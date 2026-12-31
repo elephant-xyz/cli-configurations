@@ -180,6 +180,7 @@ async function mapPreparedRecord({
   readCapture,
   writeJson,
   writeRelationship,
+  map,
 }) {
   const [capture, ...other] = input.captures.captures
   const request = capture?.request,
@@ -255,6 +256,30 @@ async function mapPreparedRecord({
       'source_http_request',
       input.capture_documents.parcel,
     )
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (path, data, entity, ...fields) => {
+    const selector = ['features', 0, ...(path === 0 ? ['geometry', 'rings', 0] : ['attributes', path])]
+    const cls = entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}
+    for (const field of fields)
+      if (data[field] != null) map('parcel', selector, { entity, field, ...cls })
+  }
+  trace('PARCEL_NO_1', property, 'property', 'parcel_identifier')
+  trace('LEGAL_DESC', property, 'property', 'property_legal_description_text')
+  trace('SUBD_NAME', property, 'property', 'subdivision')
+  trace('ZONINGCODE', property, 'property', 'zoning')
+  trace('DIGCLASS', property, 'property', 'property_usage_type')
+  trace('HOUSE_NO', site, 'normalized_address', 'street_number')
+  trace('STREET_NAM', site, 'normalized_address', 'street_name')
+  trace('STTYPE', site, 'normalized_address', 'street_suffix_type')
+  trace('STDIRECT', site, 'normalized_address', 'street_post_directional_text')
+  trace('UNIT', site, 'normalized_address', 'unit_identifier')
+  trace('SITE_ZIP', site, 'normalized_address', 'postal_code', 'plus_four_postal_code')
+  trace('LOT_INFO', location, 'location', 'lot')
+  trace(0, location, 'location', 'latitude', 'longitude')
+  if (sale) {
+    trace('SALEDATE', sale, 'sales_history', 'ownership_transfer_date')
+    trace('SALEPRICE', sale, 'sales_history', 'purchase_price_amount')
+  }
   await entity('property', property)
   await entity('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
@@ -300,6 +325,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')

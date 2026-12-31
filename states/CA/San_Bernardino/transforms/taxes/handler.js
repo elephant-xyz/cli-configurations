@@ -96,7 +96,7 @@ function unitOf(p) {
   return unit && !/^0+$/.test(unit) ? unit : undefined
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, skip, reject }) {
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const captures = input.captures?.captures
@@ -206,6 +206,39 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (x >= -180 && x < 0 && y > 0 && y <= 90) Object.assign(location, { longitude: x, latitude: y })
   if (!location.lot && !location.block && location.longitude == null)
     return reject('MISSING_ASSESSOR_LOCATION')
+  // Record that `key` of a report row fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (list, row, key, entity, ...fields) => {
+    const at = list === 'parcelMainData' ? 0 : report[list].indexOf(row)
+    for (const field of fields) map('report', [list, at, key], { entity, field })
+  }
+  const main = (key, entity, ...fields) => from('parcelMainData', p, key, entity, ...fields)
+  main('f_PARCEL_NBR', 'property', 'parcel_identifier')
+  if (publicText(p.p_LEGL_LEGAL_DESC)) main('p_LEGL_LEGAL_DESC', 'property', 'property_legal_description_text')
+  if (residential) main('p_USE_CODE', 'property', 'property_usage_type')
+  if (home && Number(home.sfr_SFRS_SIZE) > 0) from('sfrCharacteristicsList', home, 'sfr_SFRS_SIZE', 'property', 'build_status')
+  if (/^(?:18|19|20)\d{2}$/.test(year))
+    from('sfrCharacteristicsList', home, 'sfr_SFRS_CONST_YEAR', 'property', 'property_structure_built_year')
+  if (tract) main('p_LEGL_TRACT', 'property', 'subdivision')
+  if (publicText(land?.lc_LAND_ZONING)) from('landCharacteristicsList', land, 'lc_LAND_ZONING', 'property', 'zoning')
+  // The street name can also hold the direction, street type, post direction and unit.
+  if (situs.street_number) main('f_STREET_NBR', 'normalized_address', 'street_number')
+  main('f_STREET_NAME', 'normalized_address', 'street_name')
+  if (situs.street_pre_directional_text)
+    main(text(p.f_STREET_DIR) ? 'f_STREET_DIR' : 'f_STREET_NAME', 'normalized_address', 'street_pre_directional_text')
+  if (situs.street_suffix_type)
+    main(text(p.f_STREET_SUFF) ? 'f_STREET_SUFF' : 'f_STREET_NAME', 'normalized_address', 'street_suffix_type')
+  if (situs.street_post_directional_text) main('f_STREET_NAME', 'normalized_address', 'street_post_directional_text')
+  if (situs.unit_identifier)
+    main(text(p.f_STREET_QUAL) ? 'f_STREET_QUAL' : 'f_STREET_NAME', 'normalized_address', 'unit_identifier')
+  main('f_CITY', 'normalized_address', 'city_name')
+  if (situs.postal_code) main('f_ZIP_CODE', 'normalized_address', 'postal_code')
+  if (situs.plus_four_postal_code) main('f_ZIP_CODE', 'normalized_address', 'plus_four_postal_code')
+  if (location.block) main('p_LEGL_BLOCK', 'location', 'block')
+  if (location.lot) main('p_LEGL_LOT', 'location', 'lot')
+  if (location.longitude != null) {
+    main('p_CoordinateX', 'location', 'longitude')
+    main('p_CoordinateY', 'location', 'latitude')
+  }
   const req = 'source_http_request_report'
   await writeJson(req, capture.request)
   await link('source_http_request_has_source_document', req, input.capture_documents.report)
@@ -237,6 +270,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const homeowner = amount(row.rvh_HOXValue),
       special = amount(row.rvh_SpecialExemptionsValue)
     const name = 'tax_' + year
+    const roll = (key, ...fields) => from('rollValueHistoryList', row, key, name, ...fields)
+    roll('rvh_RollYear', 'tax_year')
+    if (amount(row.rvh_ImprovementValue) != null) roll('rvh_ImprovementValue', 'property_building_amount')
+    if (amount(row.rvh_LandValue) != null) roll('rvh_LandValue', 'property_land_amount')
+    roll('rvh_TotalValue', 'property_assessed_value_amount')
+    roll('rvh_NetValue', 'property_taxable_value_amount')
+    if (homeowner != null && special != null) {
+      roll('rvh_HOXValue', 'property_exemption_amount')
+      roll('rvh_SpecialExemptionsValue', 'property_exemption_amount')
+    }
     await writeJson(name, {
       tax_year: Number(year),
       period_start_date: null,
@@ -250,6 +293,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
     if (homeowner > 0) {
       const exemption = 'tax_exemption_' + year
+      from('rollValueHistoryList', row, 'rvh_RollYear', exemption, 'tax_year')
+      from('rollValueHistoryList', row, 'rvh_HOXValue', exemption, 'exemption_value')
+      from('rollValueHistoryList', row, 'rvh_NetValue', exemption, 'taxable_value_amount')
       await writeJson(exemption, {
         tax_year: Number(year),
         exemption_value: homeowner,
@@ -271,6 +317,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (latestExemption)
     await link('tax_has_exemptions', latestExemption.name, latestExemption.exemption)
   if (/\|\s*ASSESSED BY COUNTY$/i.test(p.p_TAX_STATUS)) {
+    // The name and category are constants, not values read from the report, so the authority cites no source.
     await writeJson('tax_authority', {
       authority_name: 'San Bernardino County',
       authority_category: 'County',
@@ -278,6 +325,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
     await link('property_has_tax_authority', 'property', 'tax_authority')
     await link('tax_has_authority', 'tax_' + latestYear, 'tax_authority')
-    await link('tax_authority_has_source_http_request', 'tax_authority', req)
   }
 }

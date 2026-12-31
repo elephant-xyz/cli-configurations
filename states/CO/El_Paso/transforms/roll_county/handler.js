@@ -232,7 +232,30 @@ function spaces(b, structure) {
   return layouts;
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+// Record that roll column `key` fed `entity.field` in the work ledger. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  for (const field of fields) map('roll', [key], { entity, field });
+};
+
+// Map the property and address fields parsed from the roll row.
+function mapRollProperty(from, row, property, site) {
+  from('PARCEL', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text) from('PARTIALLEGAL', 'property', 'property_legal_description_text');
+  if (property.subdivision) from('PARTIALLEGAL', 'property', 'subdivision');
+  if (property.zoning) from('ZONING', 'property', 'zoning');
+  if (property.property_structure_built_year) from('YearBlt', 'property', 'property_structure_built_year', 'build_status');
+  if (property.number_of_units) from('UNITS', 'property', 'number_of_units');
+  if (property.structure_form) from('RESSTYLE', 'property', 'structure_form');
+  if (property.property_usage_type) {
+    from('LANDCODEDESCR', 'property', 'property_usage_type');
+    if (row.IMPSTATEDESCR?.trim()) from('IMPSTATEDESCR', 'property', 'property_usage_type');
+  }
+  from('LOCATION', 'normalized_address', ...['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier'].filter((field) => site[field]));
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures;
   const roll = captures.find((c) => c.name === 'roll');
   const request = roll?.request;
@@ -254,6 +277,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const site = situs(row);
   if (site.reason) return reject(site.reason);
   const property = parcelProperty(row);
+  const from = attribution(map);
+  mapRollProperty(from, row, property, site);
+  from('PARCEL', 'parcel', 'parcel_identifier');
   await writeJson('source_http_request', request);
   await writeJson('property', property);
   await writeJson('parcel', { parcel_identifier: id });
@@ -271,7 +297,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       to: 'source_http_request',
     });
   }
-  async function attach(type, name, data, from = 'property') {
+  async function attach(type, name, data, from = 'property', cite = true) {
     await writeJson(name, data);
     await writeRelationship({
       type: from + '_has_' + type,
@@ -279,7 +305,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       from,
       to: name,
     });
-    await writeRelationship({
+    if (cite) await writeRelationship({
       type: type + '_has_source_http_request',
       name: 'rel_source_' + name,
       from: name,
@@ -287,13 +313,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     });
   }
   const lot = lotSize(row.Acreage);
-  if (lot) await attach('lot', 'lot', lot);
+  if (lot) {
+    from('Acreage', 'lot', 'lot_type', 'lot_area_sqft', 'lot_size_acre');
+    await attach('lot', 'lot', lot);
+  }
   if (row.IMPCOUNT.trim() === '1' && row.IMPLOCALDESCR.trim() === 'SINGLE FAMILY RESIDENTIAL') {
     const structure = structureFor(row);
-    await attach('structure', 'structure', structure);
+    if (structure.finished_basement_area != null) from('FinishedBSMT', 'structure', 'finished_basement_area');
+    if (structure.unfinished_basement_area != null)
+      for (const key of ['TotalBSMT', 'FinishedBSMT']) from(key, 'structure', 'unfinished_basement_area');
+    if (structure.number_of_stories != null) from('RESSTYLE', 'structure', 'number_of_stories');
+    // A structure without basement or story values holds nothing from the roll: keep it, but do not cite the roll.
+    const held = ['finished_basement_area', 'unfinished_basement_area', 'number_of_stories'].some((f) => structure[f] != null);
+    await attach('structure', 'structure', structure, 'property', held);
     const layouts = spaces(row, structure);
     for (const [index, layout] of layouts.entries()) {
       const name = 'layout_' + (index + 1);
+      from('TotalBSMT', name, 'space_type', 'size_square_feet', 'is_finished');
+      from('FinishedBSMT', name, 'is_finished');
       await attach('layout', name, layout);
       await writeRelationship({
         type: 'layout_has_structure',
@@ -304,7 +341,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
   }
   await writeJson('normalized_address', site);
-  await writeJson('location', location(property.property_legal_description_text));
+  const place = location(property.property_legal_description_text);
+  for (const field of ['lot', 'block']) if (place[field]) from('PARTIALLEGAL', 'location', field);
+  await writeJson('location', place);
   for (const [key, to] of [
     ['address', 'normalized_address'],
     ['location', 'location'],
@@ -315,7 +354,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       from: 'property',
       to,
     });
-    await writeRelationship({
+    // A location without lot or block holds nothing from the roll: keep it, but do not cite the roll.
+    if (to === 'normalized_address' || place.lot || place.block) await writeRelationship({
       type: to + '_has_source_http_request',
       name: 'rel_source_' + key,
       from: to,

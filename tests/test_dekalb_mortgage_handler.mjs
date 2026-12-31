@@ -31,6 +31,7 @@ async function run(pages, { stamp = (n) => `2026000001 DEED BOOK 32937 PG ${317 
     },
     writeJson: async (name, data) => { files[name] = data },
     writeRelationship: async ({ from, to }) => { files[from + ' > ' + to] = true },
+    map: () => {},
     reject: (reason) => { outcome = 'reject ' + reason }, skip: (reason) => { outcome = 'skip ' + reason },
   })
   return outcome ?? files

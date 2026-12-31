@@ -201,6 +201,23 @@ async function mapPreparedRecord(ctx) {
     ring[0].join() !== ring.at(-1).join()
   )
     throw invalidSourceRecord;
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (key, entity, fields, cls) => {
+    const selector = ['features', 0, ...(key === 'rings' ? ['geometry', 'rings', 0] : ['attributes', key])]
+    for (const field of [].concat(fields))
+      ctx.map('parcel', selector, { entity, field, ...(cls && { class: cls }) })
+  }
+  const written = (data, fields) => fields.filter((field) => data[field] != null)
+  const streetFields = ['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'route_number']
+  trace('PARCEL_NO', 'property', 'parcel_identifier')
+  if (legal) trace('LEGAL_DESC', 'property', 'property_legal_description_text')
+  if (subdivision) trace('LEGAL_DESC', 'property', 'subdivision')
+  if (property.property_type === 'Condominium') trace('FTR_CODE', 'property', 'property_type')
+  trace('PAR_ADD', 'normalized_address', written(site, streetFields))
+  if (site.unit_identifier) trace('unit', 'normalized_address', 'unit_identifier')
+  trace('PARCEL_NO', 'parcel', 'parcel_identifier')
+  trace('rings', 'geometry', 'polygon')
   await entity('property', property, req)
   await link('property_has_address', 'property', await entity('normalized_address', site, req))
   await link('property_has_parcel', 'property', await entity('parcel', { parcel_identifier: id }, req))
@@ -218,15 +235,13 @@ async function mapPreparedRecord(ctx) {
     'property',
     await file('Athens-Clarke County parcel ' + id, url, query(id), req),
   )
-  await link(
-    'property_has_location',
-    'property',
-    await entity(
-      'location',
-      { ...center(ring), lot, block, section: null, township: null, range: null },
-      req,
-    ),
-  )
+  const location = { ...center(ring), lot, block, section: null, township: null, range: null }
+  trace('rings', 'location', written(location, ['latitude', 'longitude']))
+  trace('LEGAL_DESC', 'location', written(location, ['lot', 'block']))
+  // Cite the source only when the location holds a value read from it.
+  const located = written(location, ['latitude', 'longitude', 'lot', 'block']).length
+  if (!located) await ctx.writeJson('location', location)
+  await link('property_has_location', 'property', located ? await entity('location', location, req) : 'location')
   // Native Georgia West state plane (EPSG:2240), US survey feet. Keep the
   // published acreage separate from projected polygon area where available.
   if (!Number.isFinite(a.Shape__Area) || a.Shape__Area < 1 || !Number.isFinite(a.ACRES) || a.ACRES < 0)
@@ -247,8 +262,12 @@ async function mapPreparedRecord(ctx) {
     driveway_condition: null,
     lot_condition_issues: null,
   }
-  if (a.FTR_CODE === 'PARCEL') await link('property_has_lot', 'property', await entity('lot', land, req))
-  await owners(a, req, entity, link)
+  if (a.FTR_CODE === 'PARCEL') {
+    trace('Shape__Area', 'lot', 'lot_area_sqft')
+    trace(a.ACRES ? 'ACRES' : 'Shape__Area', 'lot', 'lot_size_acre')
+    await link('property_has_lot', 'property', await entity('lot', land, req))
+  }
+  await owners(a, req, entity, link, (key, entity, data, fields, cls) => trace(key, entity, written(data, fields), cls))
 }
 function person(first, last, middle) {
   const title = (s) => (s ? s.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()) : null)
@@ -263,11 +282,13 @@ function person(first, last, middle) {
     veteran_status: null,
   }
 }
-async function owners(a, req, entity, link) {
+async function owners(a, req, entity, link, trace) {
+  const names = ['first_name', 'last_name', 'middle_name']
   const name = clean(a.OWNER_NAME)
   if (!name || invalid.test(name)) return
   const keys = []
   if (/\b(?:LLC|INC|CORP|LP|LTD)$/.test(name) && !/ & | AND /.test(name)) {
+    trace('OWNER_NAME', 'company', { name }, ['name'])
     keys.push(await entity('company', { name, sunbiz_document_number: null }, req))
   } else {
     // Clarke indexes individuals surname first. Split only unambiguous
@@ -281,11 +302,16 @@ async function owners(a, req, entity, link) {
     const pair = /^([A-Z'-]+) ([A-Z'-]+) ([A-Z]) & ([A-Z'-]+) ([A-Z]) \1 JTROS$/.exec(name)
     const one = /^([A-Z'-]+) ([A-Z'-]+)(?: ([A-Z'-]+))?$/.exec(name)
     if (pair) {
+      trace('OWNER_NAME', 'person_1', person(pair[2], pair[1], pair[3]), names)
+      trace('OWNER_NAME', 'person_2', person(pair[4], pair[1], pair[5]), names)
       keys.push(
         await entity('person', person(pair[2], pair[1], pair[3]), req, '_1'),
         await entity('person', person(pair[4], pair[1], pair[5]), req, '_2'),
       )
-    } else if (one) keys.push(await entity('person', person(one[2], one[1], one[3]), req))
+    } else if (one) {
+      trace('OWNER_NAME', 'person', person(one[2], one[1], one[3]), names)
+      keys.push(await entity('person', person(one[2], one[1], one[3]), req))
+    }
   }
   if (!keys.length) return
   let mail
@@ -301,7 +327,15 @@ async function owners(a, req, entity, link) {
       /* Unsupported mailing formats do not invalidate situs. */
     }
   }
-  if (mail) await entity('normalized_address', mail, req, '_mail')
+  if (mail) {
+    const as = (key, fields) => trace(key, 'normalized_address_mail', mail, fields, 'normalized_address')
+    as('OWNER_ADD', ['street_number', 'street_name', 'street_pre_directional_text',
+      'street_post_directional_text', 'street_suffix_type', 'route_number', 'unit_identifier'])
+    as('CITY', ['city_name'])
+    as('STATE', ['state_code'])
+    as('ZIP', ['postal_code', 'plus_four_postal_code'])
+    await entity('normalized_address', mail, req, '_mail')
+  }
   for (const k of keys) {
     const type = k.split('_')[0]
     await link(type + '_has_property', k, 'property')
@@ -375,6 +409,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

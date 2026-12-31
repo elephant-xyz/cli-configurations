@@ -39,7 +39,7 @@ function address(street,city,state,zip) {
   };
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures, provenance = captures[0].provenance;
   if (captures.length!==1 || captures[0].name!=='bill' || captures[0].request.method!=='POST' || captures[0].request.url!==url) throw invalidSourceRecord;
   let row;
@@ -53,27 +53,35 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   const source = 'source_http_request_bill';
   const link = (type,from,to) => writeRelationship({ type, from, to, name:'relationship_'+from+'_'+to });
-  async function add(type,data,key=type) {
+  // Write an entity, cite the file, and attribute each written field to the row keys it came from.
+  async function add(type,data,key=type,from={}) {
     await writeJson(key,data);
     await link(type+'_has_source_http_request',key,source);
+    for (const [field,keys] of Object.entries(from))
+      if (data[field]!=null) for (const k of keys) map('bill',[k],{entity:key,field,class:type});
     return key;
   }
   await writeJson(source,request);
   await link('source_http_request_has_source_document',source,input.capture_documents.bill);
-  await add('normalized_address',{...site,county_name:'Marion'});
+  await add('normalized_address',{...site,county_name:'Marion'},undefined,{city_name:['city'],postal_code:['zip'],plus_four_postal_code:['zip'],
+    street_number:['street'],street_pre_directional_text:['street'],street_name:['street'],street_suffix_type:['street'],
+    street_post_directional_text:['street'],unit_identifier:['street']});
 
   const improved = +row.improvements>0;
   await add('property',{parcel_identifier:id,property_type:improved?'Building':'LandParcel',property_legal_description_text:null,
-    property_structure_built_year:null,...(improved?{build_status:'Improved'}:{})});
+    property_structure_built_year:null,...(improved?{build_status:'Improved'}:{})},undefined,
+    {parcel_identifier:['parcel'],property_type:['improvements'],build_status:['improvements']});
   await link('property_has_address','property','normalized_address');
-  await add('location',{township:null,range:null,section:null,block:null,lot:null}); // the group requires one
+  // The group requires one. It holds nothing from the file, so it does not cite it.
+  await writeJson('location',{township:null,range:null,section:null,block:null,lot:null});
   await link('property_has_location','property','location');
   await add('file',{name:'Marion County tax billing file, assessment year 2025, payable 2026',original_url:url});
   await link('property_has_file','property','file');
   // The net value in the file differs from the assessor's page, so it and the deductions stay out.
   const amount = v => /^\d+$/.test(v) ? +v : null;
   await add('tax',{tax_year:2025,property_land_amount:amount(row.land),property_building_amount:amount(row.improvements),
-    property_assessed_value_amount:amount(row.total),yearly_tax_amount:/^\d+$/.test(row.due) ? row.due/100 : null,monthly_tax_amount:null,period_start_date:null,period_end_date:null});
+    property_assessed_value_amount:amount(row.total),yearly_tax_amount:/^\d+$/.test(row.due) ? row.due/100 : null,monthly_tax_amount:null,period_start_date:null,period_end_date:null},
+    undefined,{property_land_amount:['land'],property_building_amount:['improvements'],property_assessed_value_amount:['total'],yearly_tax_amount:['due']});
   await link('property_has_tax','property','tax');
   await link('tax_has_file','tax','file');
 }
@@ -97,6 +105,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

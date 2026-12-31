@@ -43,7 +43,7 @@ function street(v) {
       .join(' ')
   );
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const requests = new Map();
   for (const { name, request } of input.captures.captures) {
     if (
@@ -191,6 +191,23 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     unit_identifier: unit,
     route_number: null,
   };
+  // Record which layer attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (capture, at, key, entity, fields) => {
+    const selector = ['features', at, ...(Array.isArray(key) ? key : ['attributes', key])];
+    for (const field of [].concat(fields)) map(capture, selector, { entity, field });
+  };
+  for (const [key, fields] of Object.entries({
+    LOCCITY: ['city_name'],
+    LOCZIP: ['postal_code', 'plus_four_postal_code'],
+    STREETNO: ['street_number'],
+    STREETNAME: ['street_name'],
+    STREETDIR: ['street_pre_directional_text'],
+    STREETPOSTDIR: glued ? [] : ['street_post_directional_text'],
+    STREETSUF: ['street_suffix_type', ...(glued ? ['street_post_directional_text'] : [])],
+    STREETALP: ['unit_identifier'],
+  }))
+    for (const field of fields)
+      if (site[field] != null) trace('parcels', 0, key, 'normalized_address', field);
   await entity('normalized_address', site, 'parcels', 'addresses');
 
   const property = {
@@ -204,20 +221,29 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   const legal = upper(p.LEGAL);
   // Several places for one address, such as the buildings of a farm, leave the point unknown.
-  const places = new Map(
-    (own.length ? own : points).map(({ geometry: g }) => [g?.x + ' ' + g?.y, g]),
-  );
+  const at = own.length ? own : points;
+  const places = new Map(at.map(({ geometry: g }) => [g?.x + ' ' + g?.y, g]));
   const { x, y } = (places.size === 1 && [...places.values()][0]) || { x: null, y: null };
   if (
     places.size === 1 &&
     (!Number.isFinite(x) || !Number.isFinite(y) || !(x >= -106 && x <= -103 && y >= 39 && y <= 41))
   )
     throw invalidSourceRecord;
+  const lot = legal.match(/\bLOT[: ]+([\w-]+)/)?.[1] ?? null;
+  const block = legal.match(/\bBL(?:OC)?K[: ]+([\w-]+)/)?.[1] ?? null;
+  if (lot != null) trace('parcels', 0, 'LEGAL', 'location', 'lot');
+  if (block != null) trace('parcels', 0, 'LEGAL', 'location', 'block');
+  const tracePlace = (name) => {
+    if (places.size !== 1) return;
+    trace('addresses', points.indexOf(at[0]), ['geometry', 'x'], name, 'longitude');
+    trace('addresses', points.indexOf(at[0]), ['geometry', 'y'], name, 'latitude');
+  };
+  tracePlace('location');
   await entity(
     'location',
     {
-      lot: legal.match(/\bLOT[: ]+([\w-]+)/)?.[1] ?? null,
-      block: legal.match(/\bBL(?:OC)?K[: ]+([\w-]+)/)?.[1] ?? null,
+      lot,
+      block,
       township: null,
       section: null,
       range: null,
@@ -233,6 +259,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
 
   const sales = await gis('Property_Sales');
+  // Keep each sale's row position: the rows are sorted below.
+  const saleRow = new Map(sales.map((r, i) => [r, i]));
   const docs = sales.map((r) => r.recptno);
   if (
     docs.some((d) => typeof d !== 'string' || !/^[A-Z0-9-]+$/.test(d)) ||
@@ -292,10 +320,18 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (counts.get(r.recptno) === 1 && Number.isFinite(r.salep) && r.salep >= 0)
       value.purchase_price_amount = r.salep;
     const name = 'sales_history_' + (index + 1);
+    // The reception count only decides whether the price is written; the price is the sale row's.
+    trace('property-sales', saleRow.get(r), 'saledt', name, 'ownership_transfer_date');
+    if (value.purchase_price_amount != null)
+      trace('property-sales', saleRow.get(r), 'salep', name, 'purchase_price_amount');
     await entity(name, value, 'property-sales', 'receptions');
     return name;
   }
 
+  trace('parcels', 0, 'PARCELNB', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text)
+    trace('parcels', 0, 'LEGAL', 'property', 'property_legal_description_text');
+  if (property.subdivision) trace('parcels', 0, 'SUBNAME', 'property', 'subdivision');
   await entity('property', property, 'parcels');
   await attachLocation();
   if (!sales.length) throw noPublishedTransfer;
@@ -357,6 +393,9 @@ export async function handler(context) {
       },
       writeRelationship: (...args) => {
         pending.push(['writeRelationship', args]);
+      },
+      map: (...args) => {
+        pending.push(['map', args]);
       },
     });
   } catch (error) {

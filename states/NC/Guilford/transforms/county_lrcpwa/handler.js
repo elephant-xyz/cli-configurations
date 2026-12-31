@@ -20,7 +20,7 @@ const clean = (s) =>
     .toUpperCase()
 const title = (s) => (s ? s.replace(/ *- */g, '-').toLowerCase().replace(/(^|[ '-])[a-z]/g, (c) => c.toUpperCase()) : null)
 
-async function context({ input, readCapture, writeJson, writeRelationship }) {
+async function context({ input, map, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   const captures = input.captures.captures
   const request = (name) => captures.find((c) => c.name === name).request
@@ -30,10 +30,23 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     await writeJson(key(name), request)
     await link('source_http_request_has_source_document', key(name), input.capture_documents[name])
   }
-  async function entity(type, data, name = type, source = 'parcel') {
+  // Write an entity, cite `source` unless it is null, and record which card keys fed its fields.
+  async function entity(type, data, name = type, sources = {}, source = 'parcel') {
     await writeJson(name, data)
-    await link(type + '_has_source_http_request', name, key(source))
+    if (source) await link(type + '_has_source_http_request', name, key(source))
+    from(type, name, data, sources)
     return name
+  }
+  // Map each written field of `name` to the land card keys listed for it. Null fields and empty keys map nothing.
+  function from(type, name, data, sources) {
+    for (const [field, paths] of Object.entries(sources)) {
+      if (data[field] == null) continue
+      for (const path of paths) {
+        const keys = [path].flat()
+        const value = keys.reduce((o, k) => o?.[k], p)
+        if (value != null && value !== '') map('parcel', keys, { entity: name, field, class: type })
+      }
+    }
   }
 
   if (!captures.some(c => c.name === 'parcel')) throw invalidSourceRecord
@@ -121,10 +134,25 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     postal_code: placed && /^(?!00000)\d{5}$/.test(p.physicalAddressZip) ? p.physicalAddressZip : null,
     plus_four_postal_code: placed && /^\d{4}$/.test(p.physicalAddressPlus) ? p.physicalAddressPlus : null,
   }
-  await entity('normalized_address', address)
+  const situs = situsFrom(p)
+  await entity('normalized_address', address, 'normalized_address', situs)
   if (legacy) await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
-  return { p, id, address, baseStreet, entity, link, request, captures, json, key }
+  return { p, id, address, situs, baseStreet, entity, link, request, captures, json, key }
 }
+
+// The land card keys each situs address field comes from.
+const situsFrom = (p) => ({
+  street_number: ['physicalAddressStreetNumber'],
+  street_name: ['physicalAddressStreetName'],
+  // A compass token split from the street name comes from the name.
+  street_pre_directional_text: [p.physicalAddressDirectionPrefix ? 'physicalAddressDirectionPrefix' : 'physicalAddressStreetName'],
+  street_post_directional_text: ['physicalAddressDirectionSuffix'],
+  street_suffix_type: ['physicalAddressStreetType'],
+  unit_identifier: ['physicalAddressStreetMisc'],
+  city_name: ['physicalAddressCity'],
+  postal_code: ['physicalAddressZip'],
+  plus_four_postal_code: ['physicalAddressPlus'],
+})
 
 async function property({ p, id, entity, link, request }) {
   const b = p.buildings.length === 1 ? p.buildings[0] : null
@@ -142,10 +170,22 @@ async function property({ p, id, entity, link, request }) {
     if (Number(b.percentComplete) === 100) data.build_status = 'Improved'
     if (/TOWNHOME/.test(b.description)) data.structure_form = 'TownhouseRowhouse'
   }
-  await entity('property', data)
+  const cards = p.buildings.length ? 'buildings' : 'sectionBuildings'
+  await entity('property', data, 'property', {
+    parcel_identifier: ['pin', 'pinExt'],
+    property_legal_description_text: ['propertyDescription'],
+    property_type: [[cards, 0, 'buildingCardNumber']],
+    zoning: ['zoning'],
+    property_usage_type: ['landClass'],
+    number_of_units: [['buildings', 0, 'units']],
+    property_structure_built_year: [['buildings', 0, 'yearBuilt']],
+    property_effective_built_year: [['buildings', 0, 'effectiveYear']],
+    build_status: [['buildings', 0, 'percentComplete']],
+    structure_form: [['buildings', 0, 'description']],
+  })
   await link('property_has_address', 'property', 'normalized_address')
   // NC civil townships and plat sections are not PLSS coordinates.
-  await entity('location', {
+  const location = {
     township: null,
     range: null,
     section: null,
@@ -154,7 +194,10 @@ async function property({ p, id, entity, link, request }) {
       /\b(?:LO:|LOT ) *([A-Z0-9-]+)/.exec(p.propertyDescription)?.[1] ??
       /^(\d+) (?:S\d|PB ?\d|B\d)/.exec(p.propertyDescription)?.[1] ??
       null,
-  })
+  }
+  // The group requires a location. Cite the card only when the location holds a value read from it.
+  const legal = { block: ['propertyDescription'], lot: ['propertyDescription'] }
+  await entity('location', location, 'location', legal, location.block || location.lot ? 'parcel' : null)
   await link('property_has_location', 'property', 'location')
   await entity('file', {
     name: 'Guilford NCPTS land record ' + id,
@@ -229,16 +272,39 @@ function structure(b) {
   return data
 }
 
+// Keys of the one building card (buildings[0]) and of the miscellaneous improvements counted with it.
+const card = (field) => ['buildings', 0, field]
+const additionsFrom = (b, pattern) => b.additions.flatMap((a, k) => (pattern.test(a.code) ? [card('additions').concat(k, 'area')] : []))
+const outbuildingsFrom = (p) =>
+  p.miscImprovements.flatMap((m, k) => (['STORAGE BUILDING', 'GARAGE'].includes(m.item) ? [['miscImprovements', k, 'item']] : []))
+
 async function construction({ p, entity, link }, b) {
   await entity('layout', {
     ...layout(b, 1, 'Building', true, false),
     heated_area_sq_ft: b.heatedArea,
     built_year: Number(b.yearBuilt),
+  }, 'layout', {
+    building_number: [card('buildingCardNumber')],
+    space_type: [card('description')],
+    is_finished: [card('percentComplete')],
+    heated_area_sq_ft: [card('heatedArea')],
+    built_year: [card('yearBuilt')],
   })
   await entity('structure', {
     ...structure(b),
     number_of_buildings:
       1 + p.miscImprovements.filter((m) => ['STORAGE BUILDING', 'GARAGE'].includes(m.item)).length,
+  }, 'structure', {
+    number_of_stories: [card('style')],
+    exterior_wall_material_primary: [card('exterior')],
+    finished_upper_story_area: additionsFrom(b, /^FUS/),
+    finished_basement_area: additionsFrom(b, /^FBM/),
+    unfinished_basement_area: additionsFrom(b, /^UBM/),
+    unfinished_upper_story_area: additionsFrom(b, /^(UAT|UUS)/),
+    finished_base_area: [card('mainBodyFootprintArea')],
+    foundation_type: [...additionsFrom(b, /^(UBM|FBM)/), card('mainBodyFootprintArea')],
+    attachment_type: [card('description')],
+    number_of_buildings: [card('buildingCardNumber'), ...outbuildingsFrom(p)],
   })
   await entity('utility', {
     ...blanks(
@@ -249,6 +315,10 @@ async function construction({ p, entity, link }, b) {
       { 'HEAT PUMP': 'HeatPump', BASEBOARD: 'Baseboard', 'FORCED AIR-DUCTED': 'Central' }[b.heating] ??
       null,
     plumbing_fixture_count: b.totalFixtures,
+  }, 'utility', {
+    cooling_system_type: [card('airConditioning')],
+    heating_system_type: [card('heating')],
+    plumbing_fixture_count: [card('totalFixtures')],
   })
   for (const type of ['layout', 'structure', 'utility'])
     await link('property_has_' + type, 'property', type)
@@ -302,7 +372,7 @@ const day = (stamp) => /^\d{4}-\d\d-\d\d/.test(stamp) && !/^(1899-12-3[01]|1900-
 // Multiple owner history rows can refer to a single recorded deed.
 function transfers(p) {
   const listed = new Map()
-  for (const row of p.deeds.map((d) => ({ ...d, deedDate: day(d.deedDate) }))) {
+  for (const row of p.deeds.map((d, at) => ({ ...d, at, deedDate: day(d.deedDate) }))) {
     if (/DEATH CERT|ANNEXATION|^ERROR$|DEED OF TRUST|PLAT|CORRECTION|SATISFACTION/.test(row.deedType))
       continue
     if (!/DEED|QUITCLAIM|CONVEYANCE|TRANSFER/.test(row.deedType)) continue
@@ -322,44 +392,62 @@ function transfers(p) {
     const prices = new Set(all.map((row) => row.salePrice).filter((price) => price > 0))
     // A date or a price that differs between the rows is unknown. The sale stands.
     const t = { dates, date: dates.size === 1 ? [...dates][0] : null, price: prices.size === 1 ? [...prices][0] : undefined,
-      repriced: prices.size > 1, mixed: rows.some((row) => row.deedType !== rows[0].deedType), owners: new Set(), row: rows[0] }
-    for (const row of rows) for (const name of partyNames(row.ownerName)) t.owners.add(name)
+      repriced: prices.size > 1, mixed: rows.some((row) => row.deedType !== rows[0].deedType), owners: new Set(), row: rows[0], rows, all }
+    t.named = new Map()
+    for (const row of rows) for (const name of partyNames(row.ownerName)) {
+      t.owners.add(name)
+      t.named.set(name, [...(t.named.get(name) ?? []), ['deeds', row.at, 'ownerName']])
+    }
     byDeed.set(key, t)
   }
   const lines = [
-    [day(p.packageSaleDate), p.packageSalePrice],
-    [day(p.landSaleDate), p.landSalePrice],
+    [day(p.packageSaleDate), p.packageSalePrice, 'package'],
+    [day(p.landSaleDate), p.landSalePrice, 'land'],
   ].filter(([date, price]) => date && price > 0)
-  for (const [date, price] of lines) {
+  for (const [date, price, line] of lines) {
     let same = [...byDeed.values()].filter((t) => t.dates?.has(date))
     // An undated deed belongs to the line of its price, if there is only one of each.
     const undated = [...byDeed.values()].filter((t) => t.dates?.size === 0 && t.price === price)
     if (!same.length && undated.length === 1 && lines.every((l) => l[1] !== price || l[0] === date)) same = undated
     // The sale line of the parcel says which of two dates is the sale's.
-    if (same.length === 1) same[0].date = date
+    if (same.length === 1) Object.assign(same[0], { date, dateLine: line })
     if (same.some((t) => t.price === price)) continue
-    if (same.length === 1) same[0].price = same[0].price || same[0].repriced ? undefined : price
-    else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set() })
+    if (same.length === 1) {
+      same[0].price = same[0].price || same[0].repriced ? undefined : price
+      if (same[0].price !== undefined) same[0].priceLine = line
+    } else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set(), dateLine: line, priceLine: line })
   }
   return Array.from(byDeed.values()).sort((a, b) =>
     (b.date ?? '').localeCompare(a.date ?? '') || a.row.seq - b.row.seq,
   )
 }
+// The card keys a transfer's date and price come from: its deed rows, or the sale line of the parcel that settled them.
+const saleFrom = (t) => ({
+  ownership_transfer_date: [
+    ...(t.rows ?? []).filter((row) => row.deedDate === t.date).map((row) => ['deeds', row.at, 'deedDate']),
+    ...(t.dateLine ? [t.dateLine + 'SaleDate'] : []),
+  ],
+  purchase_price_amount: t.priceLine
+    ? [t.priceLine + 'SalePrice']
+    : (t.all ?? []).filter((row) => row.salePrice === t.price).map((row) => ['deeds', row.at, 'salePrice']),
+})
 
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
   /\b(?:AND|OR|AS|OF|FOR|TRUST|(?:CO)?TRUSTEES?|TRS?|ESTATE|HEIRS|ESTAT|LIFE|LIVING|ETALS?|TRT|DDS|(?:IR)?REVOCABLE|FAMILY|AKA|FBO|CLUB|TOWN(?:SHIP)?|EXECUT(?:OR|RIX)|ADMINISTRAT(?:OR|RIX)|GUARDIAN|CUSTODIAN|SURVIVORSHIP|DIOCESE|EMPLOYEES|COUNTY|CITY|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CO|LLP|LP|BANK|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|REALTORS?|RESTAURANT|DESIGNS|KIDS|UNIT)\b|, (?:WIFE|HUSBAND|JR|SR|BROTHERS)\b|, \S.* IRA$/
 
-async function ownership({ p, address, entity, link }) {
+async function ownership({ p, address, situs, entity, link }) {
   const parties = new Map()
-  async function party(key, owner) {
+  // `origin` is the owner entry ['owners', n] for a current owner, else the deed rows that name the party.
+  async function party(key, owner, origin) {
     // The register puts ENTPAKA or ENTPDBA in the middle of some names and cuts them there.
     if (/\bENTP(?:AKA|DBA)\b/.test(key)) return
     if (parties.has(key)) return parties.get(key)
-    let type, value
+    let type, value, sources
     if (owner?.businessName || company.test(key)) {
       type = 'company'
       value = { name: key, sunbiz_document_number: null }
+      sources = { name: owner ? [[...origin, 'completeName']] : origin }
     } else {
       const m = /^([A-Z '-]+), *([A-Z'-]+)(?: ([A-Z '.-]+))?$/.exec(key)
       if (!owner && !m) return
@@ -368,8 +456,8 @@ async function ownership({ p, address, entity, link }) {
       const last = owner ? owner.lastName : m[1]
       // Many names carry the suffix after the middle name. More than two middle
       // names are a second person.
-      const [, middle, suffix = owner?.nameSuffix] =
-        /^(.*?)(?:(?:^| )(JR|SR|II|III|IV))?$/.exec(clean(clean(owner ? owner.middleName : m[3]).replace(tenure, '')))
+      const split = /^(.*?)(?:(?:^| )(JR|SR|II|III|IV))?$/.exec(clean(clean(owner ? owner.middleName : m[3]).replace(tenure, '')))
+      const [, middle, suffix = owner?.nameSuffix] = split
       if (!first || !last || / (?:JR|SR)$/i.test(first) || middle.split(' ').length > 2) return
       // The register has a few names with a stray quote.
       const [first_name, last_name, middle_name] = [first, last, middle].map((v) => title(clean(v).replace(/['-]+$/, '')))
@@ -386,17 +474,20 @@ async function ownership({ p, address, entity, link }) {
         us_citizenship_status: null,
         veteran_status: null,
       }
+      const at = (field) => (owner ? [[...origin, field]] : origin)
+      sources = { first_name: at('firstName'), last_name: at('lastName'), middle_name: at('middleName'),
+        suffix_name: at(split[2] ? 'middleName' : 'nameSuffix') }
     }
-    const name = await entity(type, value, type + '_' + parties.size)
+    const name = await entity(type, value, type + '_' + parties.size, sources)
     const who = { type, name }
     parties.set(key, who)
     return who
   }
 
   const current = []
-  for (const owner of p.owners)
+  for (const [n, owner] of p.owners.entries())
     for (const name of partyNames(owner.completeName, owner.businessName)) {
-      const who = await party(name, owner)
+      const who = await party(name, owner, ['owners', n])
       if (who && !current.includes(who)) current.push(who)
     }
   let mail
@@ -404,7 +495,8 @@ async function ownership({ p, address, entity, link }) {
   // The mail of many owners goes to the property. Then the street is known.
   const { street_number, street_name, street_suffix_type, street_pre_directional_text,
     street_post_directional_text, unit_identifier } = address
-  const street = clean(p.mailingAddress1) === clean(p.propertyAddress1)
+  const atProperty = clean(p.mailingAddress1) === clean(p.propertyAddress1)
+  const street = atProperty
     ? { street_number, street_name, street_suffix_type, street_pre_directional_text, street_post_directional_text, unit_identifier }
     : m && !/^[NSEW]\b(?! [A-Z]\b)|^[NS] [EW]\b|\b[NS][EW]\b|\b[NSEW]$/.test(m[3]) && {
         street_number: m[1],
@@ -440,6 +532,14 @@ async function ownership({ p, address, entity, link }) {
         plus_four_postal_code: /^\d{4}$/.test(p.mailingAddressZipPlus) ? p.mailingAddressZipPlus : null,
       },
       'normalized_address_mail',
+      {
+        // A mailing street that is the property's comes from the situs keys, otherwise from the mailing line.
+        ...(atProperty ? situs : Object.fromEntries(Object.keys(street).map((field) => [field, ['mailingAddress1']]))),
+        city_name: ['mailingAddressCity'],
+        state_code: ['mailingAddressState'],
+        postal_code: ['mailingAddressZip'],
+        plus_four_postal_code: ['mailingAddressZipPlus'],
+      },
     )
   }
   for (const who of current) {
@@ -452,6 +552,7 @@ async function ownership({ p, address, entity, link }) {
       'sales_history',
       { ownership_transfer_date: t.date, purchase_price_amount: t.price },
       'sales_history_' + i,
+      saleFrom(t),
     )
     await link('property_has_sales_history', 'property', sale)
     const r = t.row
@@ -472,11 +573,17 @@ async function ownership({ p, address, entity, link }) {
           instrument_number: r.documentNumber || undefined,
         },
         'deed_' + i,
+        {
+          book: [['deeds', r.at, 'book']],
+          page: [['deeds', r.at, 'page']],
+          deed_type: (t.mixed ? t.rows : [r]).map((row) => ['deeds', row.at, 'deedType']),
+          instrument_number: [['deeds', r.at, 'documentNumber']],
+        },
       )
       await link('sales_history_has_deed', sale, deed)
     }
     for (const name of t.owners) {
-      const who = await party(name)
+      const who = await party(name, undefined, t.named.get(name))
       if (who) await link('sales_history_has_' + who.type, sale, who.name)
     }
   }
@@ -484,19 +591,19 @@ async function ownership({ p, address, entity, link }) {
 
 async function spaces({ p, entity, link }, b) {
   let index = 1
-  async function add(type, finished, exterior, area, year) {
+  async function add(type, finished, exterior, area, year, sources) {
     const data = layout(b, ++index, type, finished, exterior, area)
     if (year) data.built_year = Number(year)
-    const name = await entity('layout', data, 'layout_' + index)
+    const name = await entity('layout', data, 'layout_' + index, { building_number: [card('buildingCardNumber')], ...sources })
     await link('layout_has_layout', 'layout', name)
     await link('property_has_layout', 'property', name)
   }
-  for (const [type, count] of [
-    ['Bedroom', b.bedrooms],
-    ['Full Bathroom', b.bathFull],
-    ['Half Bathroom / Powder Room', b.bathHalf],
+  for (const [type, count, field] of [
+    ['Bedroom', b.bedrooms, 'bedrooms'],
+    ['Full Bathroom', b.bathFull, 'bathFull'],
+    ['Half Bathroom / Powder Room', b.bathHalf, 'bathHalf'],
   ])
-    for (let j = 0; j < count; j++) await add(type, true, false)
+    for (let j = 0; j < count; j++) await add(type, true, false, null, null, { space_type: [card(field)] })
   const codes = {
     FUS: ['Second Floor', true, false],
     FGR0: ['Attached Garage', true, false],
@@ -510,15 +617,21 @@ async function spaces({ p, entity, link }, b) {
     FBM0: ['Basement', true, false],
     UAT0: ['Attic', false, false],
   }
-  for (const a of b.additions) {
+  for (const [k, a] of b.additions.entries()) {
     const spec = codes[a.code]
-    if (spec) await add(...spec, a.area)
+    const code = card('additions').concat(k, 'code')
+    if (spec) await add(...spec, a.area, undefined,
+      { space_type: [code], is_finished: [code], is_exterior: [code], size_square_feet: [card('additions').concat(k, 'area')] })
   }
-  for (const m of p.miscImprovements) {
+  for (const [k, m] of p.miscImprovements.entries()) {
     const size = /^(\d+)x(\d+)$/i.exec(m.units)
     const area = size && m.unitDescription === 'DIMENSIONS' ? Number(size[1]) * Number(size[2]) : null
     if (m.item === 'STORAGE BUILDING' || m.item === 'GARAGE')
-      await add(m.item === 'GARAGE' ? 'Detached Garage' : 'Shed', false, true, area, m.yearBuilt)
+      await add(m.item === 'GARAGE' ? 'Detached Garage' : 'Shed', false, true, area, m.yearBuilt, {
+        space_type: [['miscImprovements', k, 'item']],
+        size_square_feet: [['miscImprovements', k, 'units']],
+        built_year: [['miscImprovements', k, 'yearBuilt']],
+      })
   }
 }
 
@@ -531,6 +644,19 @@ function buildingValue(p) {
       misc < 0 || gross < misc) return null
   return gross - misc
 }
+
+// The land card keys each tax field comes from.
+const assessedFrom = (p) => ({
+  tax_year: ['taxYear'],
+  property_assessed_value_amount: ['totalPropertyValue', ...(p.otherExempt ? ['otherExempt'] : [])],
+  property_land_amount: [p.totalDeferredValue ? 'landUseValue' : 'totalLandValueAssessed'],
+  property_building_amount: ['totalBuildingValueAssessed',
+    ...(p.totalMiscImprovementValueAssessed ? ['totalMiscImprovementValueAssessed'] : [])],
+  property_exemption_amount: ['otherExempt'],
+  property_taxable_value_amount: ['totalPropertyValue'],
+  building_depreciated_value_amount: [['buildings', 0, 'totalDepreciatedValue']],
+  building_replacement_cost_amount: [['buildings', 0, 'totalAdjustedReplacementValue']],
+})
 
 // The total value of the card is what is left after the use-value or historic
 // deferral and the exemption. Farm land is assessed at its use value.
@@ -568,20 +694,23 @@ async function assessment({ p, entity, link }, b) {
     monthly_tax_amount: null,
     period_start_date: null,
     period_end_date: null,
-  })
+  }, 'tax', assessedFrom(p))
   await link('property_has_tax', 'property', 'tax')
   const districts = [
     ['Guilford', 'County'],
-    [p.city, 'Municipal'],
-    [p.fireDistrict, 'Fire District'],
+    [p.city, 'Municipal', 'city'],
+    [p.fireDistrict, 'Fire District', 'fireDistrict'],
   ]
-  for (const name of p.specialDistrict?.split(',') || []) districts.push([name, 'Special District'])
-  for (const [i, [name, type]] of districts.entries()) {
+  for (const name of p.specialDistrict?.split(',') || []) districts.push([name, 'Special District', 'specialDistrict'])
+  for (const [i, [name, type, field]] of districts.entries()) {
     if (!name) continue
+    // The county itself is a constant of this source, not read from the card, so it cites no source.
     const key = await entity(
       'tax_jurisdiction',
       { jurisdiction_name: name, jurisdiction_type: type },
       'tax_jurisdiction_' + i,
+      field ? { jurisdiction_name: [field] } : {},
+      field ? 'parcel' : null,
     )
     await link('tax_has_tax_jurisdiction', 'tax', key)
   }
@@ -591,7 +720,7 @@ async function mapPreparedRecord(helpers) {
   const ctx = await context(helpers)
   const { p, id, entity, link } = ctx
   await property(ctx)
-  await entity('parcel', { parcel_identifier: id })
+  await entity('parcel', { parcel_identifier: id }, 'parcel', { parcel_identifier: ['pin', 'pinExt'] })
   await link('property_has_parcel', 'property', 'parcel')
   if (p.acreage > 0) {
     await entity('lot', {
@@ -608,7 +737,7 @@ async function mapPreparedRecord(helpers) {
       driveway_material: null,
       driveway_condition: null,
       lot_condition_issues: null,
-    })
+    }, 'lot', { lot_size_acre: ['acreage'], lot_area_sqft: ['acreage'], lot_type: ['acreage'] })
     await link('property_has_lot', 'property', 'lot')
   }
   await ownership(ctx)
@@ -645,6 +774,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

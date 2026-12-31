@@ -95,17 +95,26 @@ export async function handler(ctx) {
 
   const source = 'source_http_request_search'
   const link = (type, from, to) => ctx.writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
-  const put = async (name, value) => {
+  const put = async (name, value, cite = true) => {
     await ctx.writeJson(name, value)
-    await link(name + '_has_source_http_request', name, source)
+    if (cite) await link(name + '_has_source_http_request', name, source)
+  }
+  // Record which key of the parcel's bill supplied each written field.
+  const from = (key, entity, ...names) => {
+    for (const field of names) ctx.map('search', [0, key], { entity, field })
   }
   await ctx.writeJson(source, request)
   await link('source_http_request_has_source_document', source, ctx.input.capture_documents.search)
   await put('property', { parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: null })
   await put('normalized_address', situs)
+  from('ParcelNumber', 'property', 'parcel_identifier')
+  from('PhysAddress', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'].filter((field) => situs[field] != null))
   await link('property_has_address', 'property', 'normalized_address')
-  await put('location', { township: null, range: null, section: null, block: null, lot: null })
+  // The search reports no legal text, so the location holds no value from it and cites no source.
+  await put('location', { township: null, range: null, section: null, block: null, lot: null }, false)
   await link('property_has_location', 'property', 'location')
   await put('parcel', { parcel_identifier: id })
+  from('ParcelNumber', 'parcel', 'parcel_identifier')
   await link('property_has_parcel', 'property', 'parcel')
 }

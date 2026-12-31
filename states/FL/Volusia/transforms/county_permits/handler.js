@@ -79,6 +79,12 @@ const cancelledPermit =
   /^(?:[\W\d]|COUNTY )*(?:CANCEL|VOID)|(?:[-(/*.]|\b(?:PERMIT|FOLDER)(?: WAS| IS)?) *(?:CANCEL(?:L?ED)?|VOID(?:ED)?)\b(?! PERMIT| APPLICATION| FILL)|\b(?:CANCELL?ED|VOID)$/
 const otherPermit = /\b(?:ORIGINAL|OLD|PRIOR|LAST|REPLACES)\b|#\d/
 
+// Whether the description names a kind of work.
+const named = (row) => {
+  const subject = clean(row.WORK_DESC).toUpperCase().replace(filler, '')
+  return descriptions.find(([pattern]) => pattern.test(subject))?.[1] != null
+}
+
 function permitOf(row, exported) {
   // An unusable date is left out, the permit is kept. 1905-03-14 is the bare number 1900.
   const date = (value) => (value && value >= '1910' && value <= exported ? value : null)
@@ -174,7 +180,7 @@ function propertyOf(parcel) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const captures = input.captures.captures
   const { name, request, provenance } = captures[0] ?? {}
   if (
@@ -209,15 +215,58 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     'source_http_request',
     input.capture_documents.permits,
   )
-  await emit('normalized_address', address(situs[0]))
+  // Map each written field of an entity to the export columns it was read from.
+  const trace = (entity, record, path, row, sources) => {
+    for (const [field, keys] of Object.entries(sources))
+      if (record[field] != null)
+        for (const key of keys.split(' '))
+          if (clean(row?.[key])) map('permits', [...path, key], { entity, field })
+  }
+  const site = address(situs[0])
+  const siteSources = {
+    street_number: 'ADRNO',
+    street_name: 'ADRSTR',
+    street_pre_directional_text: 'ADRDIR',
+    street_post_directional_text: 'ADRSUF2',
+    street_suffix_type: 'ADRSUF',
+    unit_identifier: 'UNITNO',
+    city_name: 'CITYNAME',
+    postal_code: 'ZIP1',
+  }
+  // A site without any value from the export is written for the group, but not cited.
+  if (Object.keys(siteSources).some((field) => site[field] != null)) {
+    trace('normalized_address', site, ['situs', 0], situs[0], siteSources)
+    await emit('normalized_address', site)
+  } else await writeJson('normalized_address', site)
   // The appraiser no longer lists some parcels; its own key is the only number left.
   const owner = parcel ? 'property' : 'parcel'
-  await emit(owner, parcel ? propertyOf(parcel) : { parcel_identifier: key })
+  const ownerRecord = parcel ? propertyOf(parcel) : { parcel_identifier: key }
+  if (parcel)
+    trace('property', ownerRecord, ['parcel'], parcel, {
+      parcel_identifier: 'ALT_ID',
+      property_type: 'LUC APRBLDG',
+      number_of_units: 'LIVUNIT',
+    })
+  else trace('parcel', ownerRecord, ['permits', 0], permits[0], { parcel_identifier: 'PARID' })
+  await emit(owner, ownerRecord)
 
   const companies = new Map()
   for (const [i, row] of permits.entries()) {
     const file = 'property_improvement_' + (i + 1)
-    await emit('property_improvement', permitOf(row, exported), file)
+    const permit = permitOf(row, exported)
+    // The type comes from the appraiser's reason code, or else from the description.
+    const kind = !reasons[row.WHY] && named(row) ? 'WORK_DESC' : 'WHY'
+    trace(file, permit, ['permits', i], row, {
+      permit_number: 'NUM',
+      permit_issue_date: 'PERMDT',
+      improvement_type: kind,
+      improvement_action: kind,
+      completion_date: 'COMPL_DATE',
+      is_owner_builder: 'CONTRACTOR',
+      ...(permit.improvement_status === 'Cancelled' && { improvement_status: 'WORK_DESC' }),
+      ...(permit.improvement_status === 'Completed' && { improvement_status: 'COMPL_DATE' }),
+    })
+    await emit('property_improvement', permit, file)
     await link(owner + '_has_property_improvement', owner, file)
     // The lexicon allows one address for each group, and all permits here are on the same parcel.
     if (!i) await link('property_improvement_has_address', file, 'normalized_address')
@@ -230,6 +279,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       continue
     if (!companies.has(contractor)) {
       companies.set(contractor, 'company_' + (companies.size + 1))
+      map('permits', ['permits', i, 'CONTRACTOR'], {
+        entity: companies.get(contractor),
+        field: 'name',
+      })
       await emit(
         'company',
         { name: contractor, sunbiz_document_number: null },

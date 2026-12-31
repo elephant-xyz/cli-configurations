@@ -36,6 +36,16 @@ async function run({ no = '100', name = 'SAMPLE', type = 'ST', post = null, unit
   assert.deepEqual(groups[0].files.location, groups[1].files.location)
   const { normalized_address: a, location, geometry } = groups[0].files
   assert.equal(geometry?.latitude ?? null, location.latitude)
+  // The work ledger names the row and the column that each value was read from.
+  for (const { files, mapped } of groups) for (const { capture, selector, entity, field } of mapped) {
+    if (!['normalized_address', 'location', 'geometry'].includes(entity)) continue
+    const value = selector.reduce((v, k) => v[k], captures[capture].body)
+    assert.ok(String(value ?? '').trim(), entity + '.' + field)
+    assert.notEqual(files[entity][field] ?? null, null, entity + '.' + field)
+    if (/itude$/.test(field)) assert.equal(files[entity][field], value)
+    else if (field === 'street_post_directional_text') assert.ok(String(value).endsWith(files[entity][field]), 'direction')
+  }
+  for (const { files, mapped } of groups) for (const field of ['unit_identifier', 'street_post_directional_text']) assert.equal(mapped.some(x => x.field === field), files.normalized_address[field] !== null, field)
   return [a.street_number, a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier, location.latitude]
 }
 const plain = ['100', 'SAMPLE', 'St', null, null, 39.9]

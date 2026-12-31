@@ -37,7 +37,7 @@ function legalLot(legalText, lotField, blockField) {
   return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: /^(?!A\d{4}\b)(?:S\d+ - )?([^,#]+),\s*(?:BLOCK|LOT)\b/i.exec(legalText)?.[1] ?? null }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   if (captures.length !== 2) throw invalidSourceRecord;
   const requests = Object.create(null)
@@ -60,6 +60,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   async function emit(type, key, record, ...sources) {
     await writeJson(key, record)
     for (const cap of sources) await source(type, key, cap)
+  }
+  // Attribute the written fields of an entity to the key of the capture row that supplied them.
+  const cite = (cap, row, key, entity, record, fields, type) => {
+    for (const field of fields)
+      if (record[field] != null) map(cap, ['results', row, key], { entity, field, ...(type && { class: type }) })
   }
   const request = requests.roll
   const id = request?.json?.pid?.value
@@ -95,6 +100,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const year = Math.max(...roll.map((x) => Number(x.pYear)))
   const owners = roll.filter((x) => Number(x.pYear) === year)
   const current = owners[0]
+  const at = roll.indexOf(current)
   // Use only MCAD's property address, from its component fields. The formatted line must agree with them.
   function situsOf(x) {
     const [number, prefix, name, suffix, secondary, city, state, zip] = [
@@ -169,7 +175,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const { subdivision, ...position } = legalLot(current.legalDescription, current.lot, current.block)
   if (subdivision) property.subdivision = subdivision
   await emit('property', 'property', property, 'roll')
+  cite('roll', at, 'pid', 'property', property, ['parcel_identifier'])
+  cite('roll', at, 'legalDescription', 'property', property, ['property_legal_description_text', 'subdivision'])
+  cite('roll', at, 'zoning', 'property', property, ['zoning'])
   await emit('normalized_address', 'normalized_address', situs, 'roll')
+  for (const [key, fields] of [
+    ['streetNum', ['street_number']],
+    ['streetPrefix', ['street_pre_directional_text']],
+    ['streetName', ['street_name']],
+    ['streetSuffix', ['street_suffix_type']],
+    ['streetSecondary', ['street_post_directional_text', 'unit_identifier']],
+    ['city', ['city_name']],
+    ['state', ['state_code']],
+    ['zip', ['postal_code', 'plus_four_postal_code']],
+  ])
+    cite('roll', at, key, 'normalized_address', situs, fields)
   const location = {
     ...position,
     range: null,
@@ -185,7 +205,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     location.latitude = Number(current.latitude)
     location.longitude = Number(current.longitude)
   }
-  await emit('location', 'location', location, 'roll')
+  // A location without lot, block or coordinates holds nothing read from the roll, so it cites no source.
+  if (['lot', 'block', 'latitude', 'longitude'].some((k) => location[k] != null)) {
+    await emit('location', 'location', location, 'roll')
+    for (const key of ['lot', 'block', 'latitude', 'longitude']) cite('roll', at, key, 'location', location, [key])
+  } else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   await link('property_has_address', 'property', 'normalized_address')
   await emit(
@@ -229,6 +253,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   for (const [index, day] of dates.entries()) {
     const sale = 'sales_history_' + (index + 1)
     await emit('sales_history', sale, { ownership_transfer_date: day }, 'deeds')
+    for (const row of days.get(day))
+      map('deeds', ['results', deeds.indexOf(row), 'deedDt'], { entity: sale, field: 'ownership_transfer_date' })
     // The Sales History schema permits one primary link. Other transfer dates retain source links.
     if (index === 0) {
       await link('property_has_sales_history', 'property', sale)
@@ -258,6 +284,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

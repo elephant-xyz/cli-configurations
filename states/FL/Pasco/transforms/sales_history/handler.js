@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio';
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject, map }) {
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
@@ -18,6 +18,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_CAPTURE_SET');
   }
   const $ = cheerio.load(await readCapture('parcel'));
+  // Attribute the written fields of an entity to the page element that supplied them.
+  function cite(node, entity, value, ...fields) {
+    const path = typeof node === 'string' ? node : selectorOf($, node);
+    for (const field of fields) if (value[field] != null) map('parcel', path, { entity, field });
+  }
   const selector = input.captures.request_identifier;
   const id = $('#lblParcelID').text().trim();
   if (
@@ -74,7 +79,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!iso && !month) return reject('INVALID_SALE_DATE');
     // A month and year can order records but do not establish a transfer day.
     const period = iso ? iso.slice(0, 7) : month[2] + '-' + month[1].padStart(2, '0');
-    transfers.push({ period, iso, price, file });
+    transfers.push({ period, iso, price, file, cells: { date: $(row).children('th')[0], price: cells.last()[0] } });
   }
   if ([...references.untyped].some((reference) => /[1-9]/.test(reference) && references.typed.has(reference)))
     return reject('CONFLICTING_SALE_REFERENCES');
@@ -84,27 +89,34 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const description = $('#lblLegalDescription').text().trim();
   const legal = description && !description.endsWith('[...]') ? description : null;
   const plat = parsePlat(legal);
-  await writeJson('property', {
+  const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: legal,
     subdivision: plat.subdivision,
-  });
+  };
+  await writeJson('property', property);
+  cite('#lblParcelID', 'property', property, 'parcel_identifier');
+  cite('#lblLegalDescription', 'property', property, 'property_legal_description_text', 'subdivision');
   await link('property_has_source_http_request', 'property', request);
 
   // Only a single physical address can establish the site.
   await writeJson('normalized_address', normalized);
+  cite('#lblPhysicalAddress', 'normalized_address', normalized, ...situsFields);
   await link('property_has_address', 'property', 'normalized_address');
   await link('normalized_address_has_source_http_request', 'normalized_address', request);
 
   const [section, township, range] = id.split('-');
-  await writeJson('location', {
+  const location = {
     section,
     township: township + 'S',
     range: range + 'E',
     block: plat.block ?? null,
     lot: plat.lot,
-  });
+  };
+  await writeJson('location', location);
+  cite('#lblParcelID', 'location', location, 'section', 'township', 'range');
+  cite('#lblLegalDescription', 'location', location, 'block', 'lot');
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', request);
 
@@ -116,16 +128,35 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   transfers.sort((a, b) => b.period.localeCompare(a.period));
   for (const [index, transfer] of transfers.entries()) {
     const sale = 'sales_history_' + (index + 1);
-    await writeJson(sale, {
+    const value = {
       ownership_transfer_date: transfer.iso,
       purchase_price_amount: transfer.price,
-    });
+    };
+    await writeJson(sale, value);
+    cite(transfer.cells.date, sale, value, 'ownership_transfer_date');
+    cite(transfer.cells.price, sale, value, 'purchase_price_amount');
     // The property relationship is singular. Preserve the other rows and source references.
     if (index === 0) await link('property_has_sales_history', 'property', sale);
     if (index === 0 && transfer.file) await link('sales_history_has_file', sale, transfer.file);
     await link('sales_history_has_source_http_request', sale, request);
   }
 }
+
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1) return ['#' + id, ...steps].join(' > ');
+    if (el.name === 'html') return ['html', ...steps].join(' > ');
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
+
+// Address fields read from the situs line, without the constants.
+const situsFields = ['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+  'street_post_directional_text', 'city_name', 'postal_code', 'plus_four_postal_code', 'unit_identifier'];
 
 function parsePlat(legal) {
   const match = /^(.+?) PB \d+ PGS? \d+(?:-\d+)?(?: BLOCK (\w+))? LOT (\w+)(?: OR \d+ PG \d+)?$/i.exec(

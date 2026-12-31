@@ -59,7 +59,7 @@ function address(r) {
     route_number: null,
   };
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const manifest = input.captures;
   if (manifest.captures.length !== 1 || manifest.captures[0].name !== 'permit')
     throw Error('Expected one permit capture');
@@ -129,10 +129,37 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(type, data);
     await link(type + '_has_source_http_request', type, 'source_http_request_permit');
   }
+  // Record which permit attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, fields) => {
+    for (const field of [].concat(fields))
+      map('permit', ['features', 0, 'attributes', key], { entity, field });
+  };
+  for (const [key, field] of Object.entries({
+    ADDRESS_NUMBER: 'street_number',
+    ADDRESS_STREETDIR: 'street_pre_directional_text',
+    ADDRESS_STREETNAME: 'street_name',
+    ADDRESS_STREETTYPE: 'street_suffix_type',
+    ADDRESS_UNIT: 'unit_identifier',
+  }))
+    if (site[field] != null) trace(key, 'normalized_address', field);
   await emit('normalized_address', site);
+  trace('PERMIT_NUM', 'property_improvement', ['permit_number', 'improvement_type']);
+  if (action === 'Addition') trace('CLASS', 'property_improvement', 'improvement_type');
+  if (action)
+    trace(code === 'DEMO' ? 'PERMIT_NUM' : 'CLASS', 'property_improvement', 'improvement_action');
+  if (received) trace('DATE_RECEIVED', 'property_improvement', 'application_received_date');
+  trace('DATE_ISSUED', 'property_improvement', 'permit_issue_date');
+  if (closed) trace('FINAL_DATE', 'property_improvement', 'permit_close_date');
+  // The status reads the cancel date, else the final date, else the issue date alone.
+  const status = cancelled ? 'CANCEL' : closed ? 'FINAL_DATE' : 'DATE_ISSUED';
+  trace(status, 'property_improvement', 'improvement_status');
+  if (owner) trace('CONTRACTOR_NAME', 'property_improvement', ['contractor_type', 'is_owner_builder']);
+  if (improvement.fee != null) trace('PERMIT_FEE', 'property_improvement', 'fee');
   await emit('property_improvement', improvement);
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address');
   if (schedule) {
+    trace('SCHEDNUM', 'parcel', 'parcel_identifier');
+    trace('SCHEDNUM', 'property', 'parcel_identifier');
     await emit('parcel', { parcel_identifier: schedule });
     await emit('property', {
       parcel_identifier: schedule,
@@ -143,6 +170,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_property_improvement', 'property', 'property_improvement');
   }
   if (/\b(?:INC|LLC|CORP|CORPORATION|COMPANY|LTD)\b/i.test(contractor)) {
+    trace('CONTRACTOR_NAME', 'company', 'name');
     await emit('company', { name: contractor, sunbiz_document_number: null });
     await link('property_improvement_has_contractor', 'property_improvement', 'company');
   }

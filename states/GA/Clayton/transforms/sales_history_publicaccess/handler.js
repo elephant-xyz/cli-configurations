@@ -4,6 +4,26 @@ const tidy = (s) =>
     .replace(/\s+/g, ' ')
     .trim()
 const upper = (s) => tidy(s).toUpperCase()
+// The cells each table row came from, so map() can attribute values to them.
+const cellsOf = Symbol('cells')
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+// The value cell of the last row with this label, the one Object.fromEntries keeps.
+function cellOf(rows, label) {
+  let cell
+  for (const row of rows || []) if (row[0] === label) cell = row[cellsOf][1]
+  return cell
+}
 function street(line) {
   const tokens = upper(line).replace(/\./g, '').split(' ')
   const street_number = tokens.shift()
@@ -77,7 +97,7 @@ function number(value) {
 }
 
 const root = 'https://publicaccess.claytoncountyga.gov'
-async function cards({ input, readCapture, writeJson, writeRelationship }) {
+async function cards({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const required = ['residential', 'report', 'transfers']
   const names = new Set(captures.map((c) => c.name))
@@ -88,12 +108,14 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
   )
     throw invalidSourceRecord;
   const req = (n) => captures.find((c) => c.name === n).request
+  const docs = {}, heads = {}, origin = {}, classes = {}
   const tables = {}
   let id, year, site, primary, moreBuildings
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const source = (n) => 'source_http_request_' + n.replace(/-/g, '_')
   async function emit(type, name, fields, ...sources) {
+    classes[name] = type
     await writeJson(name, fields)
     for (const n of sources) await link(type + '_has_source_http_request', name, source(n))
   }
@@ -106,12 +128,14 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     if (key === 'report' || key === 'transfers') continue
     const q = request.multiValueQueryString
     const $ = load(await readCapture(key))
+    docs[key] = $
     const prior = /^dek-profile-(\d{4})$/.exec(key)?.[1]
     const mode = prior ? 'dek_profile' : key.replace(/-/g, '_')
     const pin = $('#hdXPin').attr('value')
     const line = $('h1 td.DataletHeaderBottom[align="right"]')
     const current = upper(line.text())
     const y = $('#hdXTaxYr').attr('value')
+    heads[key] = { site: line[0], pin: $('h1 td.DataletHeaderTop').first()[0] }
     if (
       request.url !== root + '/Datalets/Datalet.aspx' ||
       !/^\d{5}[A-Z]? [A-Z0-9]{4,7}$/.test(pin) ||
@@ -151,16 +175,16 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       $(div)
         .find('table[id] tr')
         .each((_, tr) => {
-          const cells = $(tr)
-            .children('td')
-            .toArray()
-            .map((td) => tidy($(td).text()))
+          const tds = $(tr).children('td').toArray()
+          const cells = tds.map((td) => tidy($(td).text()))
+          cells[cellsOf] = tds
           if (cells.some(Boolean)) rows.push(cells)
         })
       if (sections[key] || (!prior && tables[key])) throw Error('Duplicate section ' + key)
       sections[key] = rows
       if (!prior) tables[key] = rows
     })
+    if (!prior) for (const name in sections) origin[name] = key
     if (mode === 'residential') {
       // The site says when a parcel has no residential card.
       if (!sections.RESIDENTIAL && !/-- No Data --/.test($('.holder').text())) throw invalidSourceRecord;
@@ -169,6 +193,25 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
   }
   if (!id || !year) throw invalidSourceRecord;
   const fields = (k) => Object.fromEntries(tables[k] || [])
+  // Attribute entity fields to the page cells that supplied them. Call after the entity's emit.
+  const cite = (key, nodes, entity, ...names) => {
+    for (const node of [nodes].flat()) {
+      if (!node) throw Error('Missing source cell for ' + entity)
+      const selector = selectorOf(docs[key], node)
+      for (const field of names) map(key, selector, { entity, field, class: classes[entity] })
+    }
+  }
+  // A labelled field of a current-year section, or one cell of a section row.
+  const fromField = (section, label, entity, ...names) =>
+    cite(origin[section], cellOf(tables[section], label), entity, ...names)
+  const fromCell = (section, row, column, entity, ...names) =>
+    cite(origin[section], row[cellsOf][column], entity, ...names)
+  // The parcel header: the situs street and the PARID line.
+  const fromHead = (key, part, entity, ...names) => cite(key, heads[key][part], entity, ...names)
+  // Street fields read from a line, without the constants.
+  const present = (value, ...names) => names.filter((n) => value[n] != null)
+  const streetFields = ['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text']
 
   // The right-hand parcel header supplies the situs street. The owner table gives mailing data only.
   await emit(
@@ -187,6 +230,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     },
     primary,
   )
+  fromHead(primary, 'site', 'normalized_address', ...present(street(site), ...streetFields))
   async function property(extra = {}, ...sources) {
     await emit(
       'property',
@@ -199,22 +243,21 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       },
       ...new Set([primary, ...sources]),
     )
+    // Every cited page shows the parcel number in its header.
+    for (const n of new Set([primary, ...sources])) fromHead(n.replace(/_/g, '-'), 'pin', 'property', 'parcel_identifier')
     await link('property_has_address', 'property', 'normalized_address')
-    // Required location relation. The header gives no survey or plat fields.
-    await emit(
-      'location',
-      'location',
-      { township: null, range: null, section: null, block: null },
-      primary,
-    )
+    // Required location relation. The header gives no survey or plat fields,
+    // so the empty location cites no source.
+    await emit('location', 'location', { township: null, range: null, section: null, block: null })
     await link('property_has_location', 'property', 'location')
   }
 
-  return { fields, hasBuilding: Boolean(tables.RESIDENTIAL), moreBuildings, year: +year, property, id, emit, link, req, readCapture }
+  return { fields, hasBuilding: Boolean(tables.RESIDENTIAL), moreBuildings, year: +year, property, id, emit, link, req, readCapture,
+    fromField }
 }
 
 // CSVSales includes separate instruments even when dates and consideration coincide.
-async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit, link }) {
+async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit, link, fromField }) {
   const report = req('report'),
     download = req('transfers')
   const q = report.multiValueQueryString
@@ -294,6 +337,11 @@ async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit
       'transfers',
       ...(i === 0 && day ? ['residential'] : []),
     )
+    // Values read from the Sales CSV cannot be attributed. The summary that repeats them can.
+    if (i === 0 && day) {
+      fromField('APPEAL_SALE_INFO', 'Latest Sale Date', name, 'ownership_transfer_date')
+      if (price !== null) fromField('APPEAL_SALE_INFO', 'Sale Price', name, 'purchase_price_amount')
+    }
     if (i === 0) await link('property_has_sales_history', 'property', name)
     if (i === 0) await link('sales_history_has_file', name, 'file')
   }
@@ -305,12 +353,16 @@ async function mapPreparedRecord(ctx) {
   if (c.hasBuilding && number(home.Year) !== c.year) throw invalidSourceRecord;
   // Only the first building's card is captured. It does not speak for the others.
   const built = c.moreBuildings ? null : number(home['Year Built'])
-  await c.property({
+  const extra = {
     // Without a residential card the parcel can be vacant, commercial or public.
     ...(c.hasBuilding ? { property_usage_type: 'Residential' } : {}),
     ...(built > 0 && built <= c.year ? { property_structure_built_year: built } : {}),
     ...(!c.moreBuildings && home['% Complete'] === '100%' ? { build_status: 'Improved' } : {}),
-  })
+  }
+  await c.property(extra)
+  if (extra.property_structure_built_year)
+    c.fromField('RESIDENTIAL', 'Year Built', 'property', 'property_structure_built_year')
+  if (extra.build_status) c.fromField('RESIDENTIAL', '% Complete', 'property', 'build_status')
   await transfers(c)
 }
 
@@ -333,17 +385,20 @@ async function transformReport(context) {
 
   // Validate the complete record before any host writes. Host failures propagate.
   const pending = []
+  const mapped = []
   try {
     await mapPreparedRecord({
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { mapped.push(args) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
     throw error
   }
   for (const [method, args] of pending) await context[method](...args)
+  for (const args of mapped) await context.map(...args)
 }
 
 // Read only this report's captures. Keep original request objects and map
@@ -372,5 +427,6 @@ export async function handler(context) {
     input: { ...context.input, capture_documents: documents, captures: { ...archive, captures } },
     readCapture: name => context.readCapture(resolve(name)),
     readCaptureBytes: name => context.readCaptureBytes(resolve(name)),
+    map: (name, ...args) => context.map(resolve(name), ...args),
   })
 }

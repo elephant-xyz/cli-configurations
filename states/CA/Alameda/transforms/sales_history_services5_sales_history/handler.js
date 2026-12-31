@@ -117,9 +117,10 @@ function checkAddress(previous, next) {
 
 // Both party roles may repeat for a single recording.
 function history(entries) {
-  const records = new Map()
+  const records = new Map(),
+    rows = new Map()
   let site, designator
-  for (const { attributes: r } of entries) {
+  for (const [index, { attributes: r }] of entries.entries()) {
     if (
       text(r.state_cd) !== 'CA' ||
       (text(r.unit_desig) && !text(r.unit_num)) ||
@@ -181,6 +182,8 @@ function history(entries) {
     if (records.has(instrument) && JSON.stringify(records.get(instrument)) !== JSON.stringify(item))
       throw Error('Conflicting transfer rows')
     records.set(instrument, item)
+    // Remember the first feature that carried each transfer.
+    if (!rows.has(instrument)) rows.set(instrument, index)
   }
 
   const sales = [...records.values()].sort(
@@ -188,9 +191,9 @@ function history(entries) {
       b.sale.ownership_transfer_date.localeCompare(a.sale.ownership_transfer_date) ||
       b.instrument.localeCompare(a.instrument),
   )
-  return { sales, site }
+  return { sales, site, rows }
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   function request(name) {
     const matches = captures.filter((c) => c.name === name)
@@ -244,23 +247,46 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const { features: entries } = await features('sales', transfers)
   if (!entries.length) throw Error('No published transfers')
-  const { sales, site } = history(entries)
+  const { sales, site, rows } = history(entries)
   const use = sales[0].use
-
+  // Record that attribute `key` of transfer feature `index` fed each listed written field of `entity`.
+  const from = (index, key, entity, fields) => {
+    for (const field of [fields].flat())
+      map('sales', ['features', index, 'attributes', key], { entity, field })
+  }
+  // The situs is the same on every row; the first row supplied it.
+  const lead = entries[0].attributes,
+    or = (key) => (text(lead[key]) ? key : 'street_name')
+  const siteKeys = {
+    street_number: 'street_num', street_name: 'street_name', street_pre_directional_text: or('pre_dir'),
+    street_post_directional_text: or('post_dir'), street_suffix_type: or('street_suffix'),
+    unit_identifier: 'unit_num', city_name: 'city_name', postal_code: 'zip_cd',
+  }
+  for (const [field, key] of Object.entries(siteKeys))
+    if (site[field] != null) from(0, key, 'normalized_address', field)
   await emit('normalized_address', site, 'sales')
-  await emit(
-    'property',
-    propertyFor(entries[0].attributes.apn.trim(), use, site.unit_identifier),
-    'sales',
-  )
-  // Required relationship. The table provides neither coordinates nor a legal location.
-  await emit('location', { block: null, section: null, township: null, range: null }, 'sales')
+  const property = propertyFor(entries[0].attributes.apn.trim(), use, site.unit_identifier)
+  const latest = rows.get(sales[0].instrument)
+  from(0, 'apn', 'property', 'parcel_identifier')
+  for (const field of ['property_usage_type', 'structure_form'])
+    if (property[field]) from(latest, 'use_cd', 'property', field)
+  if (property.property_type === 'Unit') from(latest, 'use_cd', 'property', 'property_type')
+  await emit('property', property, 'sales')
+  // Required relationship. The table provides neither coordinates nor a legal location, so the
+  // empty location cites no source.
+  await writeJson('location', { block: null, section: null, township: null, range: null })
   await link('property_has_location', 'property', 'location')
   await link('property_has_address', 'property', 'normalized_address')
   for (const [i, { instrument, recorded, sale, series, unrecorded }] of sales.entries()) {
     const name = 'sales_history_' + instrument,
       file = 'file_' + instrument
+    const row = rows.get(instrument)
+    from(row, 'transfer_dt', name, 'ownership_transfer_date')
+    if (sale.purchase_price_amount != null) from(row, 'value_from_trans_tax', name, 'purchase_price_amount')
     await emit(name, sale, 'sales', 'sales_history')
+    from(row, unrecorded ? 'doc_series' : 'doc_prefix', file, 'name')
+    from(row, unrecorded ? 'doc_dt' : 'doc_series', file, 'name')
+    if (!unrecorded) from(row, 'doc_dt', file, 'name')
     await emit(
       file,
       {

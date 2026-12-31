@@ -131,7 +131,7 @@ const statuses = {
 };
 const day = (value) => (value ? /^\d{4}-\d\d-\d\d(?=T00:00:00\.000$)/.exec(value)[0] : null);
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const row = JSON.parse(await readCapture('permit'));
   const source = input.captures.captures[0].request;
   const doc = input.capture_documents.permit;
@@ -172,8 +172,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('normalized_address', situs);
   await link('normalized_address_has_source_http_request', 'normalized_address', 'source_http_request');
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address');
+  // Each field comes from the permit row's column. A null field maps nothing.
+  const cell = (column, entity, field) => map('permit', [column], { entity, field });
+  const fields = [
+    ['permit_number', 'permit_number'],
+    ['issue_permit_date', 'permit_issue_date'],
+    ['final_date', 'final_inspection_date'],
+    ['application_type', 'improvement_type'],
+    ['worktype', 'improvement_type', row.worktype in byWork],
+    ['worktype', 'improvement_action'],
+    ['application_status', 'improvement_status'],
+  ];
+  for (const [column, field, used = true] of fields)
+    if (permit[field] != null && used) cell(column, 'property_improvement', field);
+  for (const [field, value] of Object.entries(situs))
+    if (value != null && (field.startsWith('street_') || field === 'unit_identifier'))
+      cell('permit_address', 'normalized_address', field);
   if (parcel) {
     await writeJson('parcel', { parcel_identifier: parcel });
+    cell('parcel_number', 'parcel', 'parcel_identifier');
     await link('parcel_has_source_http_request', 'parcel', 'source_http_request');
     await link('parcel_has_property_improvement', 'parcel', 'property_improvement');
   }

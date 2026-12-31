@@ -75,6 +75,15 @@ function category({ permit_type: type = '', permit_group: group, work_desc, sola
   return /\breplace\b[^.;]*\b(?:windows?|doors?)\b|\b(?:windows?|doors?)(?: *\(\d+\))?\s*change[- ]?out\b/i.test(work(work_desc)) ? 'ExteriorOpeningsAndFinishes' : 'GeneralBuilding';
 }
 
+// The row keys that decided category(): the trade, the solar flag, the group and for alterations the description.
+function categoryKeys({ permit_type: type = '', permit_group: group, solar }) {
+  if (/solar/i.test(type)) return ['permit_type'];
+  if (solar === 'Y') return ['solar'];
+  if (/pool|spa\b|^Bldg-Addition|demolition|plumb|electrical|mechanical|hvac|fire sprinkler|grading/i.test(type)) return ['permit_type'];
+  return /alter|repair/i.test(type) && !/relocation/i.test(type) ?
+    ['permit_group', 'permit_type', 'work_desc'] : ['permit_group', 'permit_type'];
+}
+
 function action(row) {
   const text = work(row.work_desc);
   if (/\bnew\b/i.test(row.permit_type)) return 'New';
@@ -93,11 +102,19 @@ const day = (value, from = '') => {
   return date && date >= from && date <= today ? date : null;
 };
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const capture = input.captures.captures[0];
   // The list saves the city's answer for one permit, an array. The pages give the row itself.
-  const [row, ...others] = [JSON.parse(await readCapture(capture.name))].flat();
+  const parsed = JSON.parse(await readCapture(capture.name));
+  const [row, ...others] = [parsed].flat();
   if (!row?.permit_nbr || others.length) return reject('INVALID_PERMIT_RECORD');
+  // Record which row key fed each written field. Map only written fields: a mapped field missing fails the transform.
+  const from = (key, entity, ...fields) => {
+    if (row[key] == null || row[key] === '') return;
+    for (const field of fields)
+      map(capture.name, [...(Array.isArray(parsed) ? [0] : []), key], { entity, field,
+        ...({ permit: { class: 'property_improvement' }, address: { class: 'normalized_address' } })[entity] });
+  };
   // LADBS gives a primary street and ZIP. Planning districts do not establish a postal city.
   const normalized = address(row.primary_address, row.zip_code);
   if (!normalized) return reject('INVALID_PERMIT_ADDRESS');
@@ -112,8 +129,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const document = input.capture_documents?.[capture.name];
   if (document) await link('source_http_request_has_source_document', source, document);
   await writeJson(place, normalized);
+  from('primary_address', place, ...['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type',
+    'street_post_directional_text', 'unit_identifier'].filter(field => normalized[field]));
+  from('zip_code', place, ...['postal_code', 'plus_four_postal_code'].filter(field => normalized[field]));
   await link('normalized_address_has_source_http_request', place, source);
-  await writeJson(name, {
+  const permit = {
     permit_number: row.permit_nbr, permit_issue_date: issued,
     application_received_date: submitted && submitted <= issued ? submitted : null,
     improvement_type: category(row), improvement_action: action(row),
@@ -121,11 +141,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       row.status_desc === 'Issued' ? 'Permitted' : null,
     permit_close_date: finaled || row.status_desc === 'Permit Closed' ? day(row.status_date, issued) : null,
     completion_date: null, contractor_type: null,
-  });
+  };
+  await writeJson(name, permit);
+  from('permit_nbr', name, 'permit_number');
+  if (permit.permit_issue_date) from('issue_date', name, 'permit_issue_date');
+  if (permit.application_received_date) from('submitted_date', name, 'application_received_date');
+  if (permit.improvement_type) for (const key of categoryKeys(row)) from(key, name, 'improvement_type');
+  if (permit.improvement_action)
+    from(/\bnew\b|addition|demolition/i.test(row.permit_type) ? 'permit_type' : 'work_desc', name, 'improvement_action');
+  if (permit.improvement_status) from('status_desc', name, 'improvement_status');
+  if (permit.permit_close_date) for (const key of ['status_desc', 'status_date']) from(key, name, 'permit_close_date');
   await link('property_improvement_has_source_http_request', name, source);
   await link('property_improvement_has_address', name, place);
   if (/^(?!(\d)\1{9})\d{10}$/.test(row.apn)) {
     await writeJson('parcel', { parcel_identifier: row.apn });
+    from('apn', 'parcel', 'parcel_identifier');
     await link('parcel_has_property_improvement', 'parcel', name);
     await link('parcel_has_source_http_request', 'parcel', source);
   }
@@ -184,6 +214,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (composition) structure.roof_material_type = 'Composition';
     const building = 'structure';
     await writeJson(building, structure);
+    from('work_desc', building, ...['number_of_stories', 'roof_material_type'].filter(field => structure[field]));
     await link('property_improvement_has_structure', name, building);
     await link('structure_has_source_http_request', building, source);
   }
