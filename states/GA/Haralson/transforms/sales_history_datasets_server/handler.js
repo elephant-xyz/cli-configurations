@@ -327,6 +327,39 @@ async function mapPreparedRecord(ctx) {
       throw Error('Invalid living area');
     fields.livable_floor_area = String(a.sqft);
   }
+  // Record which record column fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, field, capture = 'record') =>
+    ctx.map(capture, capture === 'record' ? ['rows', 0, 'row', key] : [key], { entity, field });
+  trace('parcel_apn', 'property', 'parcel_identifier');
+  for (const field of ['property_type', 'property_usage_type'])
+    if (fields[field]) trace('property_type', 'property', field);
+  if (a.year_built !== null) trace('year_built', 'property', 'property_structure_built_year');
+  if (a.sqft !== null) trace('sqft', 'property', 'livable_floor_area');
+  for (const field of [
+    'street_number',
+    'street_name',
+    'street_suffix_type',
+    'street_pre_directional_text',
+    'street_post_directional_text',
+    'route_number',
+  ])
+    if (site[field]) trace('street', 'normalized_address', field);
+  if (site.unit_identifier) {
+    if (separate) trace('unit', 'normalized_address', 'unit_identifier');
+    if (inline) trace('street', 'normalized_address', 'unit_identifier');
+  }
+  if (site.city_name) trace('city', 'normalized_address', 'city_name');
+  trace('state', 'normalized_address', 'state_code');
+  for (const field of ['postal_code', 'plus_four_postal_code'])
+    if (site[field]) trace('zip', 'normalized_address', field);
+  trace('lat', 'location', 'latitude');
+  trace('lng', 'location', 'longitude');
+  trace('last_sold_date', 'sales_history', 'ownership_transfer_date');
+  if (unique) {
+    trace('last_sold_price', 'sales_history', 'purchase_price_amount');
+    // The sale count decides whether the price is written.
+    trace('num_rows_total', 'sales_history', 'purchase_price_amount', 'count');
+  }
   const { property, entity, link } = writer(ctx, c);
   await property(
     fields,
@@ -381,6 +414,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
