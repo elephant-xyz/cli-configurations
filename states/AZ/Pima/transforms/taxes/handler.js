@@ -100,8 +100,27 @@ function inBuilding(raw) {
   return address && !address.unit_identifier ? { ...address, unit_identifier: parts[2] } : null
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    const index = (el.parent?.children || []).filter((c) => c.type === 'tag').indexOf(el) + 1
+    steps.unshift(el.name + ':nth-child(' + index + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const $ = load(await readCapture('inquiry'))
+  // Record which page element supplied each written field. Call it only for written fields.
+  const from = (node, entity, value, ...fields) => {
+    for (const field of fields)
+      if (value[field] != null) map('inquiry', selectorOf($, node), { entity, field })
+  }
   const id = $('h4 b').first().text().trim()
   if (!/^\d{8}[A-Z0-9]$/.test(id)) return reject('INVALID_PARCEL_ID')
   const recordsCaptured = input.captures?.captures
@@ -130,11 +149,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const years = new Set()
   for (const panel of $('.yearlyCollapse').toArray()) {
     const fields = Object.create(null)
+    const cells = Object.create(null)
     for (const header of $(panel).find('.card-header').toArray()) {
       const key = $(header).text().trim()
       if (!['STATE CODE', 'TOTAL TAX', 'TAX YEAR'].includes(key)) continue
       if (Object.hasOwn(fields, key)) return reject('DUPLICATE_TAX_FIELD')
-      fields[key] = $(header).next('.card-body').text().trim()
+      cells[key] = $(header).next('.card-body')
+      fields[key] = cells[key].text().trim()
     }
     const year = fields['TAX YEAR']
     if (!/^\$?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/.test(fields['TOTAL TAX']))
@@ -145,33 +166,39 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
     if (!Number.isFinite(Number(amount))) return reject('INVALID_TOTAL_TAX')
     years.add(year)
-    bills.push({ panel, year, amount })
+    bills.push({ panel, year, amount, cells })
   }
   if (!years.size) return reject('MISSING_TAX_BILLS')
-  const legal =
-    $('h6.card-title')
-      .filter((_, el) => $(el).text().trim() === 'LEGAL DESCRIPTION')
-      .first()
-      .next('p')
-      .text()
-      .trim() || null
+  const legalCell = $('h6.card-title')
+    .filter((_, el) => $(el).text().trim() === 'LEGAL DESCRIPTION')
+    .first()
+    .next('p')
+  const legal = legalCell.text().trim() || null
   const description = plat(legal?.replace(/\s*SQ\d{11}\s*$/, '').trim())
   const lot = description?.[2] ?? /\bLOT\s+(\d+[A-Z]?)\s*(?:SQ\d{11})?$/i.exec(legal)?.[1] ?? null
-  await writeJson('property', {
+  const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: legal,
     subdivision: description?.[1] ?? null,
-  })
+  }
+  from($('h4 b').first()[0], 'property', property, 'parcel_identifier')
+  from(legalCell[0], 'property', property, 'property_legal_description_text', 'subdivision')
+  await writeJson('property', property)
   const sourceUrl = 'https://www.to.pima.gov/propertyInquiry/?stateCode=' + id
+  // The printed situs supplies every address field but the county, state and country constants.
+  from(site[0], 'normalized_address', address, 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier')
   await writeJson('normalized_address', address)
-  await writeJson('location', {
+  const location = {
     township: null,
     range: null,
     section: null,
     lot,
     block: description?.[3] ?? null,
-  })
+  }
+  from(legalCell[0], 'location', location, 'lot', 'block')
+  await writeJson('location', location)
   await writeJson('file', {
     name: 'Pima County Treasurer real estate tax history',
     original_url: sourceUrl,
@@ -186,6 +213,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   const authority = $('title').text().trim()
   if (/^Pima County Treasurer['’]s Office$/i.test(authority)) {
+    from($('title')[0], 'tax_authority', { authority_name: authority }, 'authority_name')
     await writeJson('tax_authority', {
       authority_name: authority,
       authority_category: 'County',
@@ -198,8 +226,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       to: 'tax_authority',
     })
   }
-  for (const { panel, year, amount } of bills) {
+  for (const { panel, year, amount, cells } of bills) {
     const name = 'tax_' + year
+    map('inquiry', selectorOf($, cells['TAX YEAR'][0]), { entity: name, field: 'tax_year' })
+    map('inquiry', selectorOf($, cells['TOTAL TAX'][0]), { entity: name, field: 'yearly_tax_amount' })
     await writeJson(name, {
       tax_year: Number(year),
       yearly_tax_amount: Number(amount),
