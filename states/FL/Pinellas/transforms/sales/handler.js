@@ -170,7 +170,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     sales.push(sale)
     rowOf.set(sale, row)
   }
-  // The standalone Sales History schema has a single property_has_sales_history link.
   sales.sort((a, b) => a.ownership_transfer_date < b.ownership_transfer_date ? 1 :
     a.ownership_transfer_date > b.ownership_transfer_date ? -1 : 0)
   const primary = sales.find(sale => sale.purchase_price_amount != null) ?? sales[0]
@@ -246,9 +245,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const [index, sale] of sales.entries()) {
     if (sale === primary) continue
     const name = 'sales_history_' + (index + 1)
-    await writeJson(name, sale)
+    await writeEntity('sales_history', name, sale)
     saleCells(name, sale)
-    await writeRelationship({ type: 'sales_history_has_source_http_request', name: name + '_source', from: name, to: 'source_http_request' })
+    await writeRelationship({ type: 'sales_history_has_file', name: name + '_file', from: name, to: 'file' })
   }
   await writeRelationship({ type: 'sales_history_has_file', name: 'sale_file', from: 'sales_history', to: 'file' })
 }
