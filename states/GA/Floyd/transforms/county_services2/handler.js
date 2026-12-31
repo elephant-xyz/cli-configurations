@@ -708,9 +708,6 @@ async function mapPreparedRecord({ input, writeJson, writeRelationship, readCapt
     const row = rows.indexOf(t.row)
     trace('SALEDATE', facts, 'sales_history', ref, ['ownership_transfer_date'], row)
     trace('SALEPRICE', facts, 'sales_history', ref, ['purchase_price_amount'], row)
-    // The same-layer count decides whether the price is written.
-    if (facts.purchase_price_amount != null)
-      map(t.name, ['count'], { entity: 'sales_history' + ref, field: 'purchase_price_amount', class: 'sales_history' })
     const sale = await entity('sales_history', facts, ref)
     await link('property_has_sales_history', 'property', sale)
     if (t.check) await link('sales_history_has_source_http_request', sale, source(t.name))
