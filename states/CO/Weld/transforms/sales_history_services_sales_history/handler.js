@@ -281,8 +281,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         map('ledger', [...at, 'salep'], { entity: key, field: 'purchase_price_amount' });
     }
     await add('sales_history', key, sale, ...row.sources);
-    // Only the latest transfer can take the singular direct relationship.
-    if (i === 0) await link('property_has_sales_history', 'property', key);
+    await link('property_has_sales_history', 'property', key);
   }
   for (const source of ['sales', 'ledger']) {
     const request = captures.find((c) => c.name === source).request;
@@ -301,6 +300,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       source,
     );
     await link('property_has_file', 'property', name);
-    if (source === ordered[0].origin) await link('sales_history_has_file', 'sales_history', name);
+    // A sale cites the file of the source it was read from.
+    for (const [i, { origin }] of ordered.entries())
+      if (source === origin) await link('sales_history_has_file', i === 0 ? 'sales_history' : 'sales_history_' + i, name);
   }
 }
