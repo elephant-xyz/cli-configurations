@@ -39,6 +39,7 @@ for (const group of ['county_services', 'sales_history_services']) {
     assert.deepEqual(await street({ PREDIR: 'N', NAME: 'SAMPLE' }), ['N', 'SAMPLE', 'Dr', ['PREDIR'], ['NAME']])
     assert.deepEqual(await street({ PRETYPE: 'OLD', NAME: 'SAMPLE' }), [null, 'OLD SAMPLE', 'Dr', [], ['PRETYPE', 'NAME']])
     // Two directions: nothing is moved.
+    assert.deepEqual(await street({ PREDIR: 'N', PRETYPE: 'N', NAME: 'SAMPLE' }), ['N', 'N SAMPLE', 'Dr', ['PREDIR'], ['PRETYPE', 'NAME']])
     assert.deepEqual(await street({ PREDIR: 'N', PRETYPE: 'S', NAME: 'SAMPLE' }), ['N', 'S SAMPLE', 'Dr', ['PREDIR'], ['PRETYPE', 'NAME']])
   })
 
@@ -48,5 +49,6 @@ for (const group of ['county_services', 'sales_history_services']) {
     assert.equal(await refused({ ADDRESS: '100 SAMPLES DR' }), true)
     assert.equal(await refused({ NAME: "UNKNOWN'S" }), true)
     assert.equal(await refused({ PRETYPE: 'S', NAME: 'UNKNOWN' }), true)
+    assert.equal(await refused({ PRETYPE: 'N', NAME: 'A' }), true)
   })
 }

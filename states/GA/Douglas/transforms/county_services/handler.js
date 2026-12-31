@@ -31,7 +31,7 @@ function address(a) {
   const name = [early ? null : prefix, street].filter(Boolean).join(' ')
   if (clean(a.ADDRESS) !== line || (clean(a.ADDRESS_WG) && clean(a.ADDRESS_WG) !== line) || clean(a.OTHER) ||
       !/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(street) ||
-      !/[A-Z]/.test(street) || placeholder.test(name) || /\b(LOT|UNIT|APT|SUITE|STE|BLDG)\b/.test(name) ||
+      !/[A-Z]/.test(street) || placeholder.test([prefix, street].join(' ').trim()) || /\b(LOT|UNIT|APT|SUITE|STE|BLDG)\b/.test(name) ||
       !suffix(type) || ![pre,post].every(v => !v || /^(?:N|S|W|E|NE|NW|SE|SW)$/.test(v)) ||
       (unitType && !/^(?:APT|UNIT|SUITE|STE|#)$/.test(unitType)) || (unitType && !unit) ||
       (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || placeholder.test(unit) || /^0+$/.test(unit))) ||
@@ -125,7 +125,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   for (const key of zoningKeys) trace(key, property, 'property', 'zoning')
   trace('HOUSENUM', site, 'normalized_address', 'street_number')
   if (clean(a.PRETYPE))
-    trace('PRETYPE', site, 'normalized_address', site.street_pre_directional_text === clean(a.PRETYPE) ? 'street_pre_directional_text' : 'street_name')
+    trace('PRETYPE', site, 'normalized_address', !clean(a.PREDIR) && site.street_pre_directional_text === clean(a.PRETYPE) ? 'street_pre_directional_text' : 'street_name')
   trace('NAME', site, 'normalized_address', 'street_name')
   trace('SUFTYPE', site, 'normalized_address', 'street_suffix_type')
   if (clean(a.PREDIR)) trace('PREDIR', site, 'normalized_address', 'street_pre_directional_text')
