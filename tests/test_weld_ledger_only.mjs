@@ -79,6 +79,22 @@ test('reads the sales of the land, not those of a mobile home on it', async () =
   await assert.rejects(publish({ points: [mapped], change: alone }), /Missing or ambiguous account/)
 })
 
+test('publishes no price of the land that may include the home', async () => {
+  const home = (day, price) => ({ ...mapped, ...mobile, RECEPTIONNO: '6000000', SALEDATE: at(day), SALEPRICE: price })
+  const read = async (points, ledger = [deed]) => sales(await publish({ points, ledger, covered: { 3000000: 2 } }))
+  // One deal, two receptions, the same price: the date stays, the price goes.
+  for (const day of ['1985-05-05', '1985-04-01', '1985-07-04']) assert.deepEqual(await read([mapped, home(day, 50000)]), [['1985-05-05', undefined]], day)
+  // Another price, or the same price long after, is another deal.
+  for (const [day, price] of [['1985-05-05', 9000], ['1985-07-05', 50000], ['1985-03-05', 50000]]) assert.deepEqual(await read([mapped, home(day, price)]), [['1985-05-05', 50000]], day)
+  // One reception for both, as the map or the count of the ledger says.
+  assert.deepEqual(await read([{ ...mapped, AccountsInSale: 2 }, { ...home('1985-05-05', 50000), RECEPTIONNO: '3000000' }]), [['1985-05-05', undefined]])
+  assert.deepEqual(sales(await publish({ points: [home('1985-05-05', 50000)], accounts: [{ ...mapped }], covered: { 3000000: 2 } })), [['1985-05-05', undefined]])
+  // A price that only the ledger has is not counted on the map: left out next to a home.
+  const older = { ...deed, recptno: '2000000', saledt: at('1980-01-02'), salep: 30000 }
+  assert.deepEqual(await read([mapped, home('2020-02-02', 9000)], [deed, older]), [['1985-05-05', 50000], ['1980-01-02', undefined]])
+  assert.deepEqual(await read([mapped], [deed, older]), [['1985-05-05', 50000], ['1980-01-02', 30000]])
+})
+
 test('publishes no price that covers several accounts or that the county excludes', async () => {
   assert.deepEqual(sales(await publish({ covered: { 3000000: 2 } })), [['1985-05-05', undefined]])
   assert.deepEqual(sales(await publish({ ledger: [{ ...deed, excludereason: 'WOL' }] })), [['1985-05-05', undefined]])

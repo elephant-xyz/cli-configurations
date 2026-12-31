@@ -106,6 +106,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const siteRows = await layer(site, path, 'PARCELNO');
   // A mobile home on the parcel has an account and sales of its own (M...).
   const own = siteRows.filter((r) => !/^M\d+$/.test(r.ACCOUNTNO));
+  const homes = mapped ? siteRows.filter((r) => !own.includes(r)) : [];
   const points = mapped ? own : [];
   const accounts = mapped ? [] : own;
   if (mapped ? !own.length : own.length !== 1) throw Error('Missing or ambiguous account');
@@ -307,13 +308,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const [i, row] of ordered.entries()) {
     const sale = { ownership_transfer_date: day(row.SALEDATE) };
     // Multi-account consideration belongs to the transaction as a whole. The county's own numbers
-    // (X0000001) do not tell whether a sale covers more accounts.
+    // (X0000001) do not tell whether a sale covers more accounts. Land and home sold together have
+    // two receptions with the same price, the price of both. A home on the map says that such deals
+    // exist here, so a price that only the ledger has is left out too: nothing counts its accounts.
+    const withHome = homes.some(
+      (h) => h.SALEPRICE === row.SALEPRICE && Math.abs(h.SALEDATE - row.SALEDATE) <= 60 * 864e5,
+    );
     if (
+      !withHome &&
       (row.AccountsInSale === 1 ||
         (row.origin === 'ledger' &&
           !row.excluded &&
           !row.RECEPTIONNO.startsWith('X') &&
-          (covered.get(row.RECEPTIONNO) ?? 1) === 1)) &&
+          (covered.get(row.RECEPTIONNO) ?? (homes.length ? 0 : 1)) === 1)) &&
       Number.isFinite(row.SALEPRICE) &&
       row.SALEPRICE > 0
     )

@@ -85,7 +85,7 @@ export async function fetch({ input, tools }) {
     });
     if ((!rows.length && !optional) || rows.some((r) => r[key] !== value))
       throw Error('Incomplete or mismatched ' + name);
-    // A mobile home on the parcel has an account of its own (M...).
+    // A mobile home on the parcel has an account of its own (M...). Ledger rows have no ACCOUNTNO.
     const own = rows.filter((r) => !/^M\d+$/.test(r.ACCOUNTNO));
     if (own.length || name === 'ledger') await tools.capture.save(name, reply);
     return own;
