@@ -87,6 +87,12 @@ function situs(line, second = '', city = '', zip = '') {
     country_code: 'US',
   }
 }
+// Type a parcel by its Florida DOR use code: 02 mobile home, 04 condominium and 05 cooperative units, else land.
+// A Unit must carry its unit number, so a unit whose situs has none stays LandParcel.
+function typeOf(code, address) {
+  const type = { 2: 'ManufacturedHome', 4: 'Unit', 5: 'Unit' }[Number(code)] || 'LandParcel'
+  return type === 'Unit' && !address.unit_identifier ? 'LandParcel' : type
+}
 const url =
   'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0/query'
 const where = (id) => "CO_NO=52 AND PARCEL_ID='" + id + "'"
@@ -148,7 +154,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   const built = r.ACT_YR_BLT > 0 && r.ACT_YR_BLT <= r.ASMNT_YR ? r.ACT_YR_BLT : undefined
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: typeOf(clean(r.DOR_UC), address),
     property_legal_description_text: clean(r.S_LEGAL) || null,
     property_structure_built_year: built,
     property_effective_built_year: r.EFF_YR_BLT > 0 && r.EFF_YR_BLT <= r.ASMNT_YR ? r.EFF_YR_BLT : undefined,
@@ -157,6 +163,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
     number_of_units: r.NO_RES_UNT > 0 ? r.NO_RES_UNT : undefined,
   }
   from('PARCEL_ID', 'property', 'parcel_identifier')
+  if (clean(r.DOR_UC)) from('DOR_UC', 'property', 'property_type')
   for (const [k, f] of [
     ['S_LEGAL', 'property_legal_description_text'],
     ['ACT_YR_BLT', 'property_structure_built_year'],
