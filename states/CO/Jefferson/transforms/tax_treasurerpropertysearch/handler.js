@@ -645,6 +645,8 @@ export async function handler({
     const [when, amount] = billSources(bills[i]);
     cite(...when, row, 'tax_year');
     cite(...amount, row, 'yearly_tax_amount');
+    if (!i && charges.fullAbatement)
+      cite('charges', ['taxChargeAndPaymentDetails', 'fullAbatement'], row, 'yearly_tax_amount');
     await link('property_has_tax', 'property', row);
     const file = await emit(
       'file',
