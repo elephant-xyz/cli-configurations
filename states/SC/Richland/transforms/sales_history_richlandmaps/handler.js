@@ -70,7 +70,7 @@ function address(number, line, city, state, zip) {
   }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const request = (name) => input.captures.captures.find((c) => c.name === name).request
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   async function source(name) {
@@ -91,6 +91,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const values = new Set($('Parcel > ' + k).toArray().map((el) => $(el).text().trim()))
     return values.size === 1 ? [...values][0] : ''
   }
+  // Record which parcel tag fed each written field. A mapped field missing from its output fails the transform.
+  const fromParcel = (keys, entity, value, ...fields) => {
+    const tags = [].concat(keys).filter((k) => field(k) && field(k) !== 'NA')
+    for (const f of fields)
+      if (value[f] != null) for (const k of tags) map('parcel', 'parcel > ' + k.toLowerCase(), { entity, field: f })
+  }
+  // The legal description tags whose text holds `pattern`, or all of them when it spans several.
+  const legalTags = ['Legal_Desc', 'Legal_De_1', 'Legal_De_2', 'Legal_De_3']
+  const legalFrom = (pattern) => {
+    const tags = legalTags.filter((k) => field(k) && field(k) !== 'NA')
+    const hit = tags.filter((k) => pattern.test(clean(field(k))))
+    return hit.length ? hit : tags
+  }
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const id = field('TMS'),
     site = street(field('Address'))
   const req = request('parcel')
@@ -161,6 +175,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   const parcelSource = await source('parcel')
+  fromParcel('Address_Nu', 'normalized_address', situs, 'street_number')
+  fromParcel('Zillow_Addr', 'normalized_address', situs, 'city_name', 'postal_code')
+  fromParcel(situs.street_pre_directional_text && field('Address_Di') ? 'Address_Di' : 'Address_Na', 'normalized_address', situs, 'street_pre_directional_text')
+  fromParcel(['Address_Na', ...(situs.street_pre_directional_text ? [] : ['Address_Di'])], 'normalized_address', situs, 'street_name')
+  fromParcel('Address_Na', 'normalized_address', situs, 'street_post_directional_text', 'street_suffix_type')
+  fromParcel(door ? legalFrom(new RegExp('\\b(?:APT|UNIT) ' + escape(door) + '\\b')) : 'Address_Na', 'normalized_address', situs, 'unit_identifier')
   await emit('normalized_address', 'normalized_address', situs, parcelSource)
   const year = Number(field('Bldg1_YrBu'))
   const property = {
@@ -176,6 +196,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (sub) property.subdivision = sub
   const zoning = [field('Zoning_Pri'), field('Zoning_Sec')].filter(Boolean).join(', ')
   if (zoning) property.zoning = zoning
+  fromParcel('TMS', 'property', property, 'parcel_identifier')
+  fromParcel(legalTags, 'property', property, 'property_legal_description_text')
+  fromParcel('Bldg1_YrBu', 'property', property, 'property_structure_built_year', 'build_status')
+  if (sub) fromParcel(legalFrom(new RegExp('#SU:?\\s*' + escape(sub))), 'property', property, 'subdivision')
+  fromParcel(['Zoning_Pri', 'Zoning_Sec'], 'property', property, 'zoning')
   await emit('property', 'property', property, parcelSource)
   await link('property_has_address', 'property', 'normalized_address')
   const location = {
@@ -185,7 +210,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     section: null,
     range: null,
   }
-  await emit('location', 'location', location, parcelSource)
+  if (location.lot) fromParcel(legalFrom(new RegExp('^LOT\\s+' + escape(location.lot) + '\\b')), 'location', location, 'lot')
+  if (location.block) fromParcel(legalFrom(new RegExp('\\bBLOCK\\s+' + escape(location.block) + '\\b')), 'location', location, 'block')
+  // A location without a lot or a block holds nothing read from the parcel: do not cite it.
+  if (location.lot || location.block) await emit('location', 'location', location, parcelSource)
+  else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   await emit(
     'file',
@@ -214,12 +243,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     .filter(Boolean)
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date))
   // The history can lack the latest sale. Take it when the page and the map layer name the same one.
+  const latest = new Set()
   const lastDate = Date.parse(field('Last_Sale_') + ' UTC')
   const lastPrice = Number(field('Last_Sale1').replace(/[$,]/g, ''))
   const last = lastDate ? new Date(lastDate).toISOString().slice(0, 10) : null
   if (last && last.replace(/-/g, '') === row.Sale_Date && lastPrice === Number(row.Sale_Price)) {
     const same = sales.filter((sale) => sale.ownership_transfer_date === last)
-    if (!same.length) sales.push({ ownership_transfer_date: last, ...(lastPrice > 0 && { purchase_price_amount: lastPrice }) })
+    if (!same.length) {
+      sales.push({ ownership_transfer_date: last, ...(lastPrice > 0 && { purchase_price_amount: lastPrice }) })
+      latest.add(sales.at(-1))
+    }
     // The history and the latest sale state different prices for one day: none is certain.
     else if (!same.some((sale) => (sale.purchase_price_amount ?? 0) === lastPrice))
       for (const sale of same) delete sale.purchase_price_amount
@@ -228,6 +261,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (!sales.length) throw noPublishedTransfer;
   for (const [i, sale] of sales.entries()) {
     const key = 'sales_history_' + (i + 1)
+    // MarkSeries holds the whole history in one tag: it is the smallest unit that fed a transfer.
+    if (latest.has(sale)) {
+      fromParcel('Last_Sale_', key, sale, 'ownership_transfer_date')
+      fromParcel('Last_Sale1', key, sale, 'purchase_price_amount')
+    } else fromParcel('MarkSeries', key, sale, 'ownership_transfer_date', 'purchase_price_amount', 'sale_type')
     await emit('sales_history', key, sale, parcelSource)
     if (i === 0) {
       await link('property_has_sales_history', 'property', key)
@@ -258,6 +296,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')
