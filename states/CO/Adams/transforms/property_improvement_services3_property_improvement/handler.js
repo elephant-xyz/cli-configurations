@@ -41,6 +41,49 @@ function work(row) {
   return { improvement_action, improvement_type };
 }
 
+const types = {
+  ...{ AV: 'AVE', AVENUE: 'AVE', BOULEVARD: 'BLVD', CIRCLE: 'CIR', COURT: 'CT', CRT: 'CT' },
+  ...{ DRIVE: 'DR', LANE: 'LN', PLACE: 'PL', ROAD: 'RD', STREET: 'ST' },
+};
+for (const type of ['AVE', 'BLVD', 'CIR', 'CT', 'DR', 'LN', 'PKWY', 'PL', 'RD', 'ST', 'WAY'])
+  types[type] = type;
+const directions = { N: 'N', S: 'S', E: 'E', W: 'W', NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
+// The county gives these streets no type.
+const typeless =
+  /^(?:(?:HIGHWAY|HWY|INTERSTATE) (?:\d+|E-470)|I-\d+|VALLEY HIGHWAY|EXPLORADOR CALLE)$/;
+// Some permits have the whole street in its name: `E. 1st Ave #2` with no direction and no type.
+function streetOf(row) {
+  let direction = upper(row.StreetDirection);
+  let type = upper(row.StreetSuffix);
+  // `PKYN` is Parkway North.
+  const post = /^PKY([NS])$/.exec(type)?.[1] ?? null;
+  if (post) type = 'PKWY';
+  const [, text, numbered, plain] =
+    /^(.+?)(?: ?# ?([A-Z0-9]+(?:-[A-Z0-9]+)*)| (\d+-\d+))?$/.exec(upper(row.StreetName)) ?? [];
+  if (!text) return;
+  const words = text
+    .replace(/^([NSEW])\. ?/, '$1 ')
+    .replace(/\.(?= |$)/g, '')
+    .split(' ');
+  const first = directions[words[0]];
+  // `E St` is a street with the name E.
+  if (first && words.length > (type ? 1 : 2)) {
+    if (direction && direction !== first) return;
+    direction = first;
+    words.shift();
+  }
+  const last = types[words.at(-1)];
+  if (last && words.length > 1 && (!type || type === last)) {
+    type = last;
+    words.pop();
+  }
+  // `1st Ave` with the type `St` is neither.
+  if (words.length > 1 && types[words.at(-1)] === 'AVE') return;
+  const name = words.join(' ');
+  if (!type && !typeless.test(name)) return;
+  return { direction, name, type, post, unit: numbered ?? plain ?? null };
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures;
   const request = captures[0]?.request;
@@ -67,17 +110,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Permit identity, date or status mismatch');
   const number = String(row.HouseNumber),
-    direction = upper(row.StreetDirection),
-    name = upper(row.StreetName),
-    suffix = upper(row.StreetSuffix);
-  const line = [number, direction, name, suffix].filter(Boolean).join(' ');
+    street = streetOf(row);
+  const line = upper(
+    [number, row.StreetDirection, row.StreetName, row.StreetSuffix].map(clean).join(' '),
+  );
   if (
     !/^[1-9]\d*$/.test(number) ||
-    !/[A-Z]/.test(name) ||
-    !/^[A-Z0-9 '-]+$/.test(name) ||
-    !/^[A-Z]+$/.test(suffix) ||
-    (direction && !/^(?:[NS]?[EW]|N|S)$/.test(direction)) ||
-    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|NO ADDRESS|UNNAMED|NOT ASSIGNED|UNIT|APT|STE|SUITE|SPACE|LOT)\b/.test(
+    !street ||
+    !/[A-Z]/.test(street.name) ||
+    !/^[A-Z0-9 '-]+$/.test(street.name) ||
+    !/^[A-Z]*$/.test(street.type) ||
+    (street.direction && !/^(?:[NS]?[EW]|N|S)$/.test(street.direction)) ||
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|NO ADDRESS|UNNAMED|NOT ASSIGNED|UNIT|APT|STE|SUITE|SPACE|LOT|BUILDING|BLDG)\b/.test(
       line,
     ) ||
     line !== upper(row.CombinedAddress)
@@ -109,22 +153,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     postal_code: null,
     plus_four_postal_code: null,
     street_number: number,
-    street_name: name,
-    street_pre_directional_text: direction || null,
-    street_post_directional_text: null,
-    street_suffix_type: suffix[0] + suffix.slice(1).toLowerCase(),
-    unit_identifier: null,
+    street_name: street.name,
+    street_pre_directional_text: street.direction || null,
+    street_post_directional_text: street.post,
+    street_suffix_type: street.type ? street.type[0] + street.type.slice(1).toLowerCase() : null,
+    unit_identifier: street.unit,
     route_number: null,
   });
   await link('property_improvement_has_address', item, 'normalized_address');
   // M0000001 is the account of a mobile home, not a parcel.
-  if (row.Parcel_ && !/^M\d{7}$/.test(row.Parcel_)) {
-    if (typeof row.Parcel_ !== 'string' || !/^(?!0{13})[A-Z0-9]{13}$/.test(row.Parcel_))
-      throw Error('Invalid permit parcel');
-    await entity('parcel', { parcel_identifier: row.Parcel_ });
+  const parcel = upper(row.Parcel_);
+  if (parcel && !/^(?:M\d{7}|N\/?A|TBD)$/.test(parcel)) {
+    if (!/^(?!0{13})[A-Z0-9]{13}$/.test(parcel)) throw Error('Invalid permit parcel');
+    await entity('parcel', { parcel_identifier: parcel });
     await link('parcel_has_property_improvement', 'parcel', item);
     const property = {
-      parcel_identifier: row.Parcel_,
+      parcel_identifier: parcel,
       property_type: 'LandParcel',
       property_legal_description_text: null,
       subdivision: clean(row.Subdivision) || null,
