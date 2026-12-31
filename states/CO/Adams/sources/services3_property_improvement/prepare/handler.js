@@ -1,6 +1,9 @@
 // Eye on Adams publishes case opening dates (UTC), not permit issue dates.
 const url =
   'https://services3.arcgis.com/4PNQOtAivErR7nbT/ArcGIS/rest/services/Building_Permits_Eye_On_Adams/FeatureServer/0/query';
+// A finished permit was issued too. `Closed`, `Case Closed` and `Closed, Approved` do not say so:
+// some with `Case Closed` were refunded or cancelled.
+const statuses = ['Permit Issued', 'Case Finaled', 'C of O Issued', 'CO Issued'];
 const validDate = (d) =>
   typeof d === 'string' &&
   /^\d{4}-\d\d-\d\d$/.test(d) &&
@@ -28,12 +31,12 @@ async function query(tools, where, fields, once) {
 }
 function selector(row) {
   if (
-    row.ApplicationStatus !== 'Permit Issued' ||
+    !statuses.includes(row.ApplicationStatus) ||
     row.REC_STATUS !== 'A' ||
     !validId(row.RecordID_) ||
     !Number.isSafeInteger(row.CaseOpened)
   )
-    throw Error('Expected an active issued permit');
+    throw Error('Expected an active issued or finished permit');
   return {
     request_identifier: row.RecordID_,
     case_opened: new Date(row.CaseOpened).toISOString().slice(0, 10),
@@ -54,7 +57,9 @@ export async function list({ tools, from, to, params = {} }) {
         day +
         "' AND CaseOpened < DATE '" +
         next +
-        "' AND REC_STATUS='A' AND ApplicationStatus='Permit Issued' AND RecordID_ LIKE 'BDP%'",
+        "' AND REC_STATUS='A' AND ApplicationStatus IN ('" +
+        statuses.join("','") +
+        "') AND RecordID_ LIKE 'BDP%'",
       'RecordID_,CaseOpened,ApplicationStatus,REC_STATUS',
       true,
     );

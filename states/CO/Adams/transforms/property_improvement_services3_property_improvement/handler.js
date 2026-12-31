@@ -7,6 +7,15 @@ const clean = (value) =>
     .replace(/\s+/g, ' ');
 const upper = (value) => clean(value).toUpperCase();
 
+// A finished permit was issued too. `Closed`, `Case Closed` and `Closed, Approved` do not say so:
+// some with `Case Closed` were refunded or cancelled.
+const statuses = new Map([
+  ['Permit Issued', 'Permitted'],
+  ['Case Finaled', 'Completed'],
+  ['C of O Issued', 'Completed'],
+  ['CO Issued', 'Completed'],
+]);
+
 function work(row) {
   const text = upper([row.TypeOfWork, row.Description].join(' '));
   // Name the text attributes a pattern matched in.
@@ -123,12 +132,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     !/^BDP\d{2}-\d+$/.test(id) ||
     id !== input.captures.request_identifier ||
     request.multiValueQueryString?.where?.join() !== "RecordID_='" + id + "'" ||
-    row.ApplicationStatus !== 'Permit Issued' ||
+    !statuses.has(row.ApplicationStatus) ||
     row.REC_STATUS !== 'A' ||
     !Number.isSafeInteger(row.CaseOpened) ||
     new Date(row.CaseOpened).toISOString().slice(0, 4) !== row.Year
   )
     throw Error('Permit identity, date or status mismatch');
+  const status = statuses.get(row.ApplicationStatus);
+  // The county also closes permits without work as `Case Finaled`, and says so in the text.
+  if (
+    status === 'Completed' &&
+    /^\W*VOID\b|\b(?:WITHDRAWN|PERMIT CANCELL?ED|DUPLICATE PERMIT)\b/.test(upper(row.Description))
+  )
+    throw Error('Finished permit without work');
   const number = String(row.HouseNumber),
     street = streetOf(row);
   const line = upper(
@@ -170,7 +186,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // CaseOpened identifies the search day. There is no issuance or completion date.
   await entity(item, {
     permit_number: id,
-    improvement_status: 'Permitted',
+    improvement_status: status,
     ...kind,
     completion_date: null,
     contractor_type: null,
