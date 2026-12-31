@@ -226,9 +226,8 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     await emit(sale, { ownership_transfer_date: null, purchase_price_amount: price }, [
       ['SALE_PRC' + i, 'purchase_price_amount'],
     ])
-    // The group permits one direct sale and one sale file. Both slots retain source links.
-    if (index === 1) await link('property_has_sales_history', 'property', sale)
-    if (index === 1) await link('sales_history_has_file', sale, 'file')
+    await link('property_has_sales_history', 'property', sale)
+    await link('sales_history_has_file', sale, 'file')
   }
 }
 
