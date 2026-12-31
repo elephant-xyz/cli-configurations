@@ -2,21 +2,31 @@ version: 1
 sources:
   services1: {mode: direct, host: services1.arcgis.com}
   services1_property_improvement: {mode: list, host: services1.arcgis.com}
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   services1: {sources: [services1]}
   services1_property_improvement: {sources: [services1_property_improvement]}
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county_services1: {dataset: services1}
   tax_services1: {dataset: services1}
   sales_history_services1: {dataset: services1}
   property_improvement_services1_property_improvement: {dataset: services1_property_improvement}
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [county_services1]
   Tax: [tax_services1]
   Sales History: [sales_history_services1]
   Property Improvement: [property_improvement_services1_property_improvement]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+  HOA: [parcel_identifier]

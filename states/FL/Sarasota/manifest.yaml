@@ -3,15 +3,25 @@ sources:
   services:
     mode: list
     host: services.arcgis.com
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   services:
     sources:
     - services
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   property_improvement_services:
     dataset: services
+  hoa:
+    dataset: hoa_homes
 publications:
   Property Improvement:
   - property_improvement_services
+  HOA: [hoa]
 publication_identities:
   Property Improvement: [parcel_identifier, permit_number]
+  HOA: [parcel_identifier]

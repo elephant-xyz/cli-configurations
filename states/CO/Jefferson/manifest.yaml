@@ -2,18 +2,28 @@ version: 1
 sources:
   propertysearch: {mode: direct, host: propertysearch.jeffco.us}
   treasurerpropertysearch: {mode: direct, host: treasurerpropertysearch.jeffco.us}
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   propertysearch: {sources: [propertysearch]}
   treasurerpropertysearch: {sources: [treasurerpropertysearch]}
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county_propertysearch: {dataset: propertysearch}
   tax_treasurerpropertysearch: {dataset: treasurerpropertysearch}
   sales_history_propertysearch: {dataset: propertysearch}
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [county_propertysearch]
   Tax: [tax_treasurerpropertysearch]
   Sales History: [sales_history_propertysearch]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
+  HOA: [parcel_identifier]
