@@ -39,7 +39,8 @@ function localDay(value) {
   return new Date(t - hours * 3600000).toISOString().slice(0, 10)
 }
 
-function address(r) {
+// `keys` receives the MainAddressInfo field that supplied each street part.
+function address(r, keys = {}) {
   const a = r.MainAddressInfo
   const words = (value) => clean(value).replace(/,/g, ' ').replace(/\s+/g, ' ').trim()
   if (
@@ -65,7 +66,9 @@ function address(r) {
   const field = clean(a.UnitOrSuite).replace(/^(?:SUITE|STE|UNIT|APT|#) ?/, '')
   if (!number || (number[2] && field)) throw invalidSourceRecord
   const unit = number[2] || field || null
+  keys.unit_identifier = number[2] ? 'AddressLine1' : 'UnitOrSuite'
   let pre = clean(a.PreDirection).replace(/\./g, '')
+  keys.street_pre_directional_text = pre ? 'PreDirection' : 'AddressLine2'
   const post = clean(a.PostDirection).replace(/\./g, '')
   // "U" marks utility work next to a site. A single direction letter is either a unit or a direction.
   if (unit === 'U' || (number[2] && !pre && /^[NSEW]$/.test(unit))) throw invalidSourceRecord
@@ -73,6 +76,8 @@ function address(r) {
   if (!pre && street.length > 2 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(street[0])) pre = street.shift()
   const suffix = street.length > 1 ? suffixOf(street[street.length - 1]) : null
   if (suffix) street.pop()
+  keys.street_suffix_type = clean(a.StreetType) ? 'StreetType' : 'AddressLine2'
+  keys.street_name = suffix || !clean(a.StreetType) ? ['AddressLine2'] : ['AddressLine2', 'StreetType']
   const name = street.join(' ')
   // Older permits shorten two town names. The parcel records spell them out.
   const city = clean(a.City).replace(/\./g, '').replace(/^MT HOLLY$/, 'MOUNT HOLLY').replace(/^KINGS MTN$/, 'KINGS MOUNTAIN')
@@ -142,7 +147,12 @@ const statuses = {
   'STOP WORK ORDER': 'OnHold',
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that field `path` of the permit detail fed `entity.field`. Call it only for written fields.
+const attribution = (map) => (path, entity, ...fields) => {
+  for (const field of fields) map('permit', ['Result', ...[].concat(path)], { entity, field })
+}
+
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'permit') throw invalidSourceRecord
   const request = captures[0].request
@@ -164,7 +174,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const type = clean(r.PermitType)
   const applied = localDay(r.ApplyDate)
   const closed = localDay(r.FinalizeDate)
-  const place = address(r)
+  const keys = {}
+  const place = address(r, keys)
 
   let sequence = 0
   const link = (kind, from, to) => writeRelationship({ type: kind, name: 'rel_' + ++sequence, from, to })
@@ -190,6 +201,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     ...(/^OWNER /.test(type) ? { is_owner_builder: true } : {}),
   })
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
+  const from = attribution(map)
+  const at = (key) => ['MainAddressInfo', key]
+  from(at('AddressLine1'), 'normalized_address', 'street_number')
+  for (const key of keys.street_name) from(at(key), 'normalized_address', 'street_name')
+  for (const field of ['unit_identifier', 'street_pre_directional_text', 'street_suffix_type'])
+    if (place[field]) from(at(keys[field]), 'normalized_address', field)
+  if (place.street_post_directional_text) from(at('PostDirection'), 'normalized_address', 'street_post_directional_text')
+  from(at('City'), 'normalized_address', 'city_name')
+  from(at('State'), 'normalized_address', 'state_code')
+  from(at('PostalCode'), 'normalized_address', 'postal_code', ...(place.plus_four_postal_code ? ['plus_four_postal_code'] : []))
+  from('PermitNumber', 'property_improvement', 'permit_number')
+  from('IssueDate', 'property_improvement', 'permit_issue_date')
+  if (applied && applied <= issued) from('ApplyDate', 'property_improvement', 'application_received_date')
+  if (closed && closed >= issued) from('FinalizeDate', 'property_improvement', 'permit_close_date')
+  if (pick(types, type)) from('PermitType', 'property_improvement', 'improvement_type')
+  if (pick(actions, type)) from('PermitType', 'property_improvement', 'improvement_action')
+  if (/^OWNER /.test(type)) from('PermitType', 'property_improvement', 'is_owner_builder')
+  if (statuses[clean(r.PermitStatus)]) from('PermitStatus', 'property_improvement', 'improvement_status')
   await put('file', {
     name: 'Gaston County permit ' + r.PermitNumber,
     document_type: 'BuildingPermit',
@@ -217,6 +246,7 @@ export async function handler(context) {
       ...context,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
