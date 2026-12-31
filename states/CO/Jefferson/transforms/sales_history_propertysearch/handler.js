@@ -138,13 +138,13 @@ async function collect(id, read) {
   const legal = await list('legal', 'legalDescription');
   check(legal.length > 0, 'No legal description');
   const result = { id, card, address, legal };
-  result.sales = await list('transfers', 'transfer');
-  const documents = new Set();
-  for (const sale of result.sales) {
+  // The county can list one deed twice, with only another transferId and time of day. That is one
+  // transfer. The same number with another day, type or price stays a conflict.
+  const documents = new Map();
+  result.sales = (await list('transfers', 'transfer')).filter((sale) => {
     check(
       typeof sale.docNumber === 'string' &&
         clean(sale.docNumber) &&
-        !documents.has(sale.docNumber) &&
         /^\d{4}-\d{2}-\d{2}T/.test(sale.docDate) &&
         Number.isFinite(Date.parse(sale.docDate)) &&
         new Date(sale.docDate.slice(0, 10)).toISOString().slice(0, 10) ===
@@ -153,8 +153,17 @@ async function collect(id, read) {
           (Number.isFinite(sale.consideration) && sale.consideration >= 0)),
       'Invalid or duplicate transfer',
     );
-    documents.add(sale.docNumber);
-  }
+    const deed = JSON.stringify({
+      ...sale,
+      $id: null,
+      transferId: null,
+      docDate: sale.docDate.slice(0, 10),
+    });
+    const listed = documents.get(sale.docNumber);
+    check(!listed || listed === deed, 'Invalid or duplicate transfer');
+    documents.set(sale.docNumber, deed);
+    return !listed;
+  });
   return result;
 }
 // Fields read from the source, without the constants.
