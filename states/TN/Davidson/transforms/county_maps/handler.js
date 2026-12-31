@@ -124,7 +124,7 @@ function person(given, family) {
     veteran_status: null,
   }
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const parcel = captures.find((c) => c.name.startsWith('parcel-'))
   const id = parcel?.name.slice(7).toUpperCase()
@@ -172,6 +172,25 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     ...(fraction ? { street_number: clean(p.PropHouse + ' ' + fraction) } : {}),
     county_name: 'Davidson',
   }
+  // Record which parcel attribute fed each written field. Call it only for written fields: a mapped field missing
+  // from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings'] : ['features', 0, 'attributes', key]
+    for (const field of fields) map(parcel.name, selector, { entity, field })
+  }
+  // Record which key of history row `i` in capture `kind` fed each written field.
+  const fromRow = (kind, i, key, entity, fields, cls) => {
+    for (const field of fields) map(kind, [i, key], { entity, field, ...(cls ? { class: cls } : {}) })
+  }
+  const written = (value, ...fields) => fields.filter(field => value[field] != null)
+  from('PropHouse', 'normalized_address', 'street_number')
+  if (fraction) from('PropFraction', 'normalized_address', 'street_number')
+  from('PropStreet', 'normalized_address', ...written(situs, 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text'))
+  if (situs.unit_identifier) from('PropSuite', 'normalized_address', 'unit_identifier')
+  from('PropCity', 'normalized_address', 'city_name')
+  from('PropState', 'normalized_address', 'state_code')
+  from('PropZip', 'normalized_address', ...written(situs, 'postal_code', 'plus_four_postal_code'))
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
   const sources = {}
@@ -228,6 +247,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   if (propertyType) property.property_usage_type = 'Residential'
   if (plat && !/\b(?:LOT|LOTS|PT|PART|TRACT)\b/.test(plat[3])) property.subdivision = plat[3]
+  from('STANPAR', 'property', 'parcel_identifier')
+  if (use) from('LUDesc', 'property', 'property_type', ...written(property, 'property_usage_type'))
+  from('LegalDesc', 'property', ...written(property, 'property_legal_description_text', 'subdivision'))
+  if (property.zoning) from('Zoning', 'property', 'zoning')
+  from('STANPAR', 'parcel', 'parcel_identifier')
   await entity('property', 'property', property, parcel.name)
   await entity('parcel', 'parcel', { parcel_identifier: id }, parcel.name)
   await link('property_has_parcel', 'property', 'parcel')
@@ -252,7 +276,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       lot.lot_size_acre = acres
       lot.lot_area_sqft = Math.round(acres * 43560)
       lot.lot_type = acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre'
+      from(p.Acres != null ? 'Acres' : 'DeededAcreage', 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type')
     }
+    if (lot.lot_length_feet) from('Front', 'lot', 'lot_length_feet')
+    if (lot.lot_width_feet) from('Side', 'lot', 'lot_width_feet')
     await entity('lot', 'lot', lot, parcel.name)
     await link('property_has_lot', 'property', 'lot')
   }
@@ -262,17 +289,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const polygon = rings[0].map(([longitude, latitude]) => ({ longitude, latitude }))
     if (polygon.length < 4 || JSON.stringify(polygon[0]) !== JSON.stringify(polygon.at(-1)))
       throw Error('Invalid parcel ring')
+    from('rings', 'geometry', 'polygon')
     await entity('geometry', 'geometry', { polygon }, parcel.name)
     await link('parcel_has_geometry', 'parcel', 'geometry')
   }
 
   await link('property_has_address', 'property', 'normalized_address')
-  await entity(
-    'location',
-    'location',
-    { lot: plat?.[1] ?? null, block: plat?.[2] ?? null, section: null, township: null, range: null },
-    parcel.name,
-  )
+  // The group requires a location. Cite the layer only when the location holds a lot or block from it.
+  const location = { lot: plat?.[1] ?? null, block: plat?.[2] ?? null, section: null, township: null, range: null }
+  from('LegalDesc', 'location', ...written(location, 'lot', 'block'))
+  if (location.lot || location.block) await entity('location', 'location', location, parcel.name)
+  else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   // Historical assessment columns are shifted in this service: e.g. landAssessValue
   // repeats totalApprValue. Use only the validated appraisal breakdown, plus
@@ -312,12 +339,18 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (seen.has(key)) continue
     seen.add(key)
     const name = 'tax_' + i
+    fromRow('assessment', i, 'effectiveDate', name, ['tax_year'])
+    fromRow('assessment', i, 'landApprValue', name, ['property_land_amount'])
+    fromRow('assessment', i, 'improveApprValue', name, ['property_building_amount'])
+    fromRow('assessment', i, 'totalApprValue', name, ['property_market_value_amount'])
+    if ('property_assessed_value_amount' in tax) from('TotlAssd', name, 'property_assessed_value_amount')
     await entity('tax', name, tax, ...sources)
     await link('property_has_tax', 'property', name)
     if (r.status === 'Current' && p.TaxDist) {
       const districts = { USD: 'Urban Service District', GSD: 'General Service District' }
       const district = districts[clean(p.TaxDist)]
       if (district) {
+        from('TaxDist', 'tax_jurisdiction', 'jurisdiction_name')
         await entity(
           'tax_jurisdiction',
           'tax_jurisdiction',
@@ -343,6 +376,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     )
       throw invalidSourceRecord;
     const name = 'sales_history_' + i
+    fromRow('owner', i, 'ownerDate', name, ['ownership_transfer_date'])
+    if (sale.purchase_price_amount) fromRow('owner', i, 'saleAmount', name, ['purchase_price_amount'])
     await entity('sales_history', name, sale, 'owner')
     await link('property_has_sales_history', 'property', name)
     const doc = /^([A-Z]+)-(\d{8}) (\d{7})$/.exec(r.ownerDocument)
@@ -353,6 +388,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       if (doc[1] === 'QC') deed.deed_type = 'Quitclaim Deed'
       if (doc[1] === 'TR') deed.deed_type = "Trustee's Deed"
       const key = 'deed_' + i
+      fromRow('owner', i, 'ownerDocument', key, Object.keys(deed))
       await entity('deed', key, deed, 'owner')
       await link('sales_history_has_deed', name, key)
       // Preserve the exact Metro-provided Register reference. Do not follow
@@ -366,6 +402,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         throw Error('Conflicting Metro deed reference')
       if (url) {
         const file = 'file_' + i
+        fromRow('owner', i, 'ownerDocumentHref', file, ['name', 'original_url'])
         await entity('file', file, { name: label, original_url: url }, 'owner')
         await link('deed_has_file', key, file)
       }
@@ -402,12 +439,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         owner = person(given, family)
       }
       if (!owner) continue
+      fromRow('owner', i, 'ownerName', key, written(owner, ...Object.keys(owner)), type)
       await entity(type, key, owner, 'owner')
       await link('sales_history_has_' + type, name, key)
       if (current) await link(type + '_has_property', key, 'property')
       if (mail) {
         const addr = 'normalized_address_mailing_' + i
         if (!mailSaved) {
+          fromRow('owner', i, 'ownerAddress', addr, written(mail, ...Object.keys(mail)).filter(field => field !== 'country_code'),
+            'normalized_address')
           await entity('normalized_address', addr, mail, 'owner')
           mailSaved = true
         }
@@ -437,6 +477,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
