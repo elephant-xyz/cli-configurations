@@ -121,16 +121,27 @@ function address(line, attached = false) {
   }
 }
 // CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+// Each page is searched for its ids once, and each node's path is made once.
+const pages = new WeakMap()
 function selectorOf($, node) {
-  const steps = []
-  for (let el = node; el && el.type === 'tag'; el = el.parent) {
-    const id = el.attribs?.id
-    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
-      return ['#' + id, ...steps].join(' > ')
-    if (el.name === 'html') return ['html', ...steps].join(' > ')
-    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  let page = pages.get($)
+  if (!page) {
+    pages.set($, (page = { ids: new Map(), paths: new Map() }))
+    for (const { attribs } of $('[id]').get()) page.ids.set(attribs.id, (page.ids.get(attribs.id) ?? 0) + 1)
   }
-  return ['html', ...steps].join(' > ')
+  const pathOf = (el) => {
+    if (el?.type !== 'tag') return 'html'
+    let path = page.paths.get(el)
+    if (path === undefined) {
+      const id = el.attribs?.id
+      if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && page.ids.get(id) === 1) path = '#' + id
+      else if (el.name === 'html') path = 'html'
+      else path = pathOf(el.parent) + ' > ' + el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')'
+      page.paths.set(el, path)
+    }
+    return path
+  }
+  return pathOf(node)
 }
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
