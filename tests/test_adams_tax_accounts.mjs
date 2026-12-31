@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import * as cheerio from 'cheerio'
 import { fetch } from '../states/CO/Adams/sources/www/prepare/handler.js'
 import { runCli } from './run_cli.mjs'
 
@@ -29,6 +28,21 @@ const view = (account, action) => '<html><body><div id="accountLinks"><a href=\'
   tx: '<table class="account">' + tr(['2025', 'Tax Charge', '1/8/26', '$300.00', '$0.00']) + '</table>',
 }[action] + '</body></html>'
 
+// The host gives cheerio to the download. This stand-in reads the flat synthetic pages above.
+const text = html => html.replace(/<[^>]*>/g, '')
+const inside = (html, tag) => html.match(new RegExp('<' + tag + '\\b[^>]*>(.*?)</' + tag + '>', 's'))?.[1] ?? ''
+const load = html => {
+  const node = part => ({ attr: () => part.match(/href='([^']*)'/)?.[1], text: () => text(part), find: tag => node(inside(part, tag)), children: () => node(inside(part, 'span')) })
+  const $ = target => {
+    const found = { input: /<input name="guest" value="true">/g, a: /<a href='account\.jsp\?account=.*?<\/a>/gs, '.': /<div class="d-table-row">.*?<\/div>/gs }[/^(?:input|a|\.)/.exec(target)?.[0]]
+    if (!found || target.startsWith('<')) return node(target)
+    const parts = html.match(found) ?? []
+    return { length: parts.length, toArray: () => parts }
+  }
+  $.root = () => node(html)
+  return $
+}
+
 // Download the parcel, and give the saved pages to the transform.
 async function download(page) {
   const saved = {}
@@ -42,7 +56,7 @@ async function download(page) {
     },
     request: async ({ url }) => reply(url, '', 302, { location: 'searchResults.jsp?searchId=1' }),
   }
-  await fetch({ input: { parcel_id: ID }, tools: { cheerio, http, capture: { save: async (name, r) => {
+  await fetch({ input: { parcel_id: ID }, tools: { cheerio: { load }, http, capture: { save: async (name, r) => {
     const { origin, pathname, searchParams } = new URL(r.url)
     saved[name] = { request: { method: 'GET', url: origin + pathname, multiValueQueryString: Object.fromEntries([...searchParams].map(([k, v]) => [k, [v]])) }, body: r.text() }
   } } } })

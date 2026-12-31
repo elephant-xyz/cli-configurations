@@ -45,7 +45,7 @@ export async function fetch({ input, tools, params = {} }) {
   // equipment of a business (P) or a mobile home (M). Only the real property is the parcel's.
   const results = $('a[href^="account.jsp?account="]').toArray();
   const accounts = results
-    .map((a) => $(a).attr('href').match(/^account\.jsp\?account=(R\d+)$/)?.[1])
+    .map((a) => /^account\.jsp\?account=(R\d+)$/.exec($(a).attr('href'))?.[1])
     .filter(Boolean);
   const account = accounts[0];
   const found = $.root()
