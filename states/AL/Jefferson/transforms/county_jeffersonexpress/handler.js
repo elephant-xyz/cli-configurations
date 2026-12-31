@@ -101,7 +101,26 @@ function assessedLot(lot, legal) {
   const named = lots.join(' & ').match(/\d+[A-Z]?/g) || []
   return named.includes(first) ? [...new Set(lots)].join(' & ') : lot.replace(/[&-]+$/, '')
 }
-async function assessment({ input, readCapture, writeJson, writeRelationship }) {
+// Record that `path` in capture `name` fed `fields` of entity `key`, of class `type`. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+const attribution = (map) => (name, path, type, key, ...fields) => {
+  for (const field of fields) map(name, path, { entity: key, field, class: type })
+}
+// Attribute a written situs or mailing address to the card columns it came from.
+function mapAddress(from, name, key, address, columns) {
+  const [line, second, city, state, zip] = columns
+  const parts = ['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+    'street_post_directional_text'].filter((f) => address[f])
+  from(name, [0, line], 'normalized_address', key, ...parts)
+  if (address.unit_identifier) {
+    const inline = /(?:^|\s)(?:APT\.?|UNIT|STE\.?|SUITE|#)\s*#?([A-Z0-9-]+)$/.test(upper(address.line))
+    from(name, [0, inline ? line : second], 'normalized_address', key, 'unit_identifier')
+  }
+  if (address.city_name) from(name, [0, city], 'normalized_address', key, 'city_name')
+  from(name, [0, state], 'normalized_address', key, 'state_code')
+  from(name, [0, zip], 'normalized_address', key, ...['postal_code', 'plus_four_postal_code'].filter((f) => address[f]))
+}
+async function assessment({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (new Set(captures.map((c) => c.name)).size !== captures.length)
     throw invalidSourceRecord;
@@ -157,6 +176,7 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
   if (cards.length !== 1) throw invalidSourceRecord
   const current = cards[0],
     address = situs(current)
+  const from = attribution(map)
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const source = (name) => 'source_http_request_' + name.replace(/-/g, '_')
@@ -173,9 +193,14 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
     await writeJson(name, fields)
     for (const n of sources) await link(type + '_has_source_http_request', name, source(n))
   }
+  mapAddress(from, 'current', 'normalized_address', { ...address, line: current.PropAddr1 },
+    ['PropAddr1', 'PropAddr2', 'PropCity', 'PropState', 'PropZip'])
   await emit('normalized_address', 'normalized_address', address, 'current')
   async function property(extra = {}, ...sources) {
     const legal = tidy(current.MetesBounds)
+    from('current', [0, 'ParcelNo'], 'property', 'property', 'parcel_identifier')
+    if (legal) from('current', [0, 'MetesBounds'], 'property', 'property', 'property_legal_description_text')
+    if (tidy(current.SubDiv1)) from('current', [0, 'SubDiv1'], 'property', 'property', 'subdivision')
     await emit(
       'property',
       'property',
@@ -193,26 +218,32 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
     const field = (v) => (tidy(v) && !/^0+(\.0+)?$/.test(tidy(v)) ? tidy(v) : null)
     const printedLot = /\bLOTS?\s+([0-9]+[A-Z]?)(?=\s|$)/i.exec(legal)?.[1]
     const lot1 = field(current.Lot1)
-    const lot =
-      (printedLot && lot1 && printedLot !== lot1 && assessedLot(lot1, legal)) ||
-      /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(legal)?.[1] ||
-      [field(current.Lot1), field(current.Lot2)].filter(Boolean).join(' & ') ||
-      null
-    await emit(
-      'location',
-      'location',
-      {
-        lot,
-        block: field(current.Block1) || /\bBLK (\w+)/.exec(legal)?.[1] || null,
-        section: field(current.Sec1),
-        township: field(current.Township1),
-        range: field(current.Range1),
-      },
-      'current',
-    )
+    const assessed = printedLot && lot1 && printedLot !== lot1 && assessedLot(lot1, legal)
+    const listed = /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(legal)?.[1]
+    const lots = [field(current.Lot1), field(current.Lot2)].filter(Boolean).join(' & ')
+    const lot = assessed || listed || lots || null
+    const location = {
+      lot,
+      block: field(current.Block1) || /\bBLK (\w+)/.exec(legal)?.[1] || null,
+      section: field(current.Sec1),
+      township: field(current.Township1),
+      range: field(current.Range1),
+    }
+    const card = (key, ...fields) => from('current', [0, key], 'location', 'location', ...fields)
+    if (assessed) {
+      card('Lot1', 'lot')
+      if (/[&-]$/.test(lot1)) card('MetesBounds', 'lot')
+    } else if (listed) card('MetesBounds', 'lot')
+    else for (const key of ['Lot1', 'Lot2']) if (field(current[key])) card(key, 'lot')
+    if (location.block) card(field(current.Block1) ? 'Block1' : 'MetesBounds', 'block')
+    for (const [key, f] of [['Sec1', 'section'], ['Township1', 'township'], ['Range1', 'range']])
+      if (location[f]) card(key, f)
+    // Cite the card only when the location holds a value read from it.
+    const cited = Object.values(location).some((v) => v != null)
+    await emit('location', 'location', location, ...(cited ? ['current'] : []))
     await link('property_has_location', 'property', 'location')
   }
-  return { id, req, emit, link, rows, year, years, current, address, property }
+  return { id, req, emit, link, rows, year, years, current, address, property, from }
 }
 function party(value, lastFirst = false) {
   const name = tidy(value)
@@ -253,6 +284,7 @@ async function transfers(c, onDeed) {
     deeds.some((d) => !Number.isSafeInteger(d.Id))
   )
     throw invalidSourceRecord;
+  const row = new Map(deeds.map((d, k) => [d, k]))
   deeds.sort((a, b) => b.SaleDate.localeCompare(a.SaleDate))
   for (const [i, d] of deeds.entries()) {
     if (d.InstrNum != null && typeof d.InstrNum !== 'string') throw Error('Invalid instrument type')
@@ -262,6 +294,8 @@ async function transfers(c, onDeed) {
     if (!/^\d{4}-\d\d-\d\d$/.test(date) || new Date(date).toISOString().slice(0, 10) !== date)
       throw invalidSourceRecord;
     const sale = 'sales_history_' + i
+    c.from('deeds', [row.get(d), 'SaleDate'], 'sales_history', sale, 'ownership_transfer_date')
+    if (d.SalePrice > 0) c.from('deeds', [row.get(d), 'SalePrice'], 'sales_history', sale, 'purchase_price_amount')
     await c.emit(
       'sales_history',
       sale,
@@ -297,6 +331,7 @@ async function transfers(c, onDeed) {
     await onDeed(
       d,
       i,
+      row.get(d),
       sale,
       instrument,
       instrument && d.DeedUrl?.startsWith('https://landmarkweb.jccal.org/LandmarkWeb/search/index?')
@@ -369,8 +404,14 @@ async function details(c) {
   const misc = await c.rows('misc', 'MiscImpDetail', c.year)
   if (misc.some((m) => !buildings.some((b) => m.BldgId === b.Id && m.BldgNo === b.BldgNo)))
     throw invalidSourceRecord;
+  c.from('current', [0, 'ParcelNo'], 'parcel', 'parcel', 'parcel_identifier')
   await c.emit('parcel', 'parcel', { parcel_identifier: c.id }, 'current')
   const extra = propertyDetails(buildings)
+  const only = (column, ...fields) => c.from('buildings', [0, column], 'property', 'property', ...fields)
+  if (extra.property_structure_built_year) only('YrBuilt', 'property_structure_built_year', 'build_status')
+  if (extra.property_usage_type) only('BldgTypeDesc', 'property_usage_type')
+  if (extra.structure_form) only('BldgTypeDesc', 'structure_form')
+  if (extra.number_of_units) only(/^(DUPLEX|SINGLE FAMILY)$/.test(upper(buildings[0].BldgTypeDesc)) ? 'BldgTypeDesc' : 'NumApts', 'number_of_units')
   await c.property(extra, 'buildings')
   await c.link('property_has_parcel', 'property', 'parcel')
   if (buildings.reduce((sum, b) => sum + b.TotalValue, 0) !== c.current.TotalBldgValue)
@@ -389,7 +430,7 @@ async function details(c) {
     )
       throw Error('Conflicting building area')
     const main = 'property_improvement_' + i
-    async function improvement(key, type, action, source) {
+    async function improvement(key, type, action, ...source) {
       await c.emit(
         'property_improvement',
         key,
@@ -400,7 +441,7 @@ async function details(c) {
           contractor_type: null,
           completion_date: null,
         },
-        source,
+        ...source,
       )
       await c.link('property_has_property_improvement', 'property', key)
     }
@@ -409,9 +450,12 @@ async function details(c) {
     if (!positive(b.YrBuilt) || !positive(b.TotalArea))
       throw Error('Missing construction year or area')
     const construction = residential(b) ? 'ResidentialConstruction' : 'GeneralBuilding'
+    const bldg = (column, type, key, ...fields) => c.from('buildings', [i, column], type, key, ...fields)
+    bldg('BldgTypeDesc', 'property_improvement', main, 'improvement_type')
     await improvement(main, construction, 'New', 'buildings')
     if (b.YrRemodeled > 0) {
       const remodel = main + '_remodel'
+      bldg('BldgTypeDesc', 'property_improvement', remodel, 'improvement_type')
       await improvement(remodel, construction, 'Alteration', 'buildings')
     }
     const index = {}
@@ -468,6 +512,13 @@ async function details(c) {
       await c.link('property_has_layout', 'property', key)
       if (key !== building) await c.link('layout_has_layout', building, key)
     }
+    bldg('YrBuilt', 'layout', building, 'built_year')
+    bldg('BldgNo', 'layout', building, 'building_number')
+    if (wholeFeet(b.TotalArea)) bldg('TotalArea', 'layout', building, 'total_area_sq_ft')
+    if (wholeFeet(b.TotalLivingArea)) bldg('TotalLivingArea', 'layout', building, 'livable_area_sq_ft')
+    if (wholeFeet(b.TotalHCArea)) bldg('TotalHCArea', 'layout', building, 'area_under_air_sq_ft')
+    // Each room exists because the building's count column says so.
+    const room = (column, key) => bldg(column, 'layout', key, 'space_type', 'building_number')
     await space(
       'Building',
       building,
@@ -479,22 +530,28 @@ async function details(c) {
       },
       'buildings',
     )
-    for (let j = 0; j < b.NumBedrooms; j++)
+    for (let j = 0; j < b.NumBedrooms; j++) {
+      room('NumBedrooms', 'layout_bed_' + i + '_' + j)
       await space('Bedroom', 'layout_bed_' + i + '_' + j, { is_exterior: false }, 'buildings')
-    for (let j = 0; j < Math.floor(b.NumBaths); j++)
+    }
+    for (let j = 0; j < Math.floor(b.NumBaths); j++) {
+      room('NumBaths', 'layout_bath_' + i + '_' + j)
       await space(
         'Full Bathroom',
         'layout_bath_' + i + '_' + j,
         { is_exterior: false },
         'buildings',
       )
-    if (b.NumBaths % 1 === 0.5)
+    }
+    if (b.NumBaths % 1 === 0.5) {
+      room('NumBaths', 'layout_half_' + i)
       await space(
         'Half Bathroom / Powder Room',
         'layout_half_' + i,
         { is_exterior: false },
         'buildings',
       )
+    }
     const structure = {
       architectural_style_type: null,
       attachment_type: null,
@@ -546,11 +603,14 @@ async function details(c) {
       structure.finished_base_area = wholeFeet(b.GroundFloorArea)
       structure.finished_upper_story_area = wholeFeet(b.UpperFloorArea)
     }
-    const category = (name) =>
-      materials
-        .filter((m) => m.Category === name)
-        .sort((a, b) => b.Usage - a.Usage)
-        .map((m) => upper(m.SubCategory))
+    const ranked = (name) =>
+      [...materials.entries()]
+        .filter(([, m]) => m.Category === name)
+        .sort(([, a], [, b]) => b.Usage - a.Usage)
+    const category = (name) => ranked(name).map(([, m]) => upper(m.SubCategory))
+    // Attribute `fields` to the `n`th material of a category, by usage.
+    const material = (type, key, name, n, ...fields) =>
+      c.from(units, [ranked(name)[n][0], 'SubCategory'], type, key, ...fields)
     const walls = category('EXTERIOR WALLS')
     const cladding = (s) =>
       ({
@@ -573,14 +633,21 @@ async function details(c) {
       : /^PLASTER/.test(finish)
         ? 'Plaster'
         : null
+    const basements = []
     for (const [j, p] of parts.entries()) {
       const label = upper(p.AppDesc)
       const type = spaceFor(label, PART_SPACES)
       const finished = type && partFinished(label, type)
       // Leave out a part whose space or finish the label does not say. The building still stands.
       if (!type || finished === null) continue
-      if (type === 'Basement' && label.includes('NO FINISH'))
+      if (type === 'Basement' && label.includes('NO FINISH')) {
         structure.unfinished_basement_area = (structure.unfinished_basement_area || 0) + Math.round(p.Area)
+        basements.push(j)
+      }
+      const key = 'layout_appendage_' + i + '_' + j
+      c.from(app, [j, 'AppDesc'], 'layout', key, 'space_type', 'is_exterior', 'is_finished')
+      c.from(app, [j, 'BldgNo'], 'layout', key, 'building_number')
+      if (positive(p.Area)) c.from(app, [j, 'Area'], 'layout', key, 'size_square_feet')
       await space(
         type,
         'layout_appendage_' + i + '_' + j,
@@ -594,10 +661,16 @@ async function details(c) {
     }
     for (const [j, m] of misc.entries()) {
       if (m.BldgId !== b.Id) continue
-      await improvement(main + '_misc_' + j, 'GeneralBuilding', null, 'misc')
+      // A misc improvement holds only constants: write it without citing the misc capture.
+      await improvement(main + '_misc_' + j, 'GeneralBuilding', null)
       const type = spaceFor(upper(m.SubCategory), ACCESSORY_SPACES)
       // Paving, fences and similar items are improvements, not spaces.
       if (!type) continue
+      const accessory = (column, ...fields) => c.from('misc', [j, column], 'layout', 'layout_misc_' + j, ...fields)
+      accessory('SubCategory', 'space_type', 'is_exterior')
+      accessory('BldgNo', 'building_number')
+      if (positive(m.Size)) accessory('Size', 'size_square_feet')
+      if (positive(m.YrBuilt)) accessory('YrBuilt', 'built_year')
       await space(
         type,
         'layout_misc_' + j,
@@ -611,6 +684,22 @@ async function details(c) {
       )
     }
     const key = 'structure_' + i
+    for (const k of buildings.keys()) c.from('buildings', [k, 'BldgNo'], 'structure', key, 'number_of_buildings')
+    if (structure.number_of_stories) bldg('NumStories', 'structure', key, 'number_of_stories')
+    if (structure.finished_base_area) bldg('GroundFloorArea', 'structure', key, 'finished_base_area')
+    if (structure.finished_upper_story_area) bldg('UpperFloorArea', 'structure', key, 'finished_upper_story_area')
+    if (structure.exterior_wall_material_primary)
+      material('structure', key, 'EXTERIOR WALLS', 0, 'exterior_wall_material_primary')
+    if (structure.exterior_wall_material_secondary)
+      material('structure', key, 'EXTERIOR WALLS', 1, 'exterior_wall_material_secondary')
+    for (const [name, field] of [['FOUNDATION', 'foundation_type'], ['ROOF TYPE', 'roof_design_type'],
+      ['ROOF MATERIAL', 'roof_material_type'], ['FLOORS', 'flooring_material_primary'],
+      ['INTERIOR FINISH', 'interior_wall_surface_material_primary']])
+      if (structure[field]) material('structure', key, name, 0, field)
+    for (const j of basements) {
+      c.from(app, [j, 'Area'], 'structure', key, 'unfinished_basement_area')
+      c.from(app, [j, 'AppDesc'], 'structure', key, 'unfinished_basement_area')
+    }
     await c.emit('structure', key, structure, 'buildings', units, app)
     await c.link('layout_has_structure', building, key)
     if (i === 0) await c.link('property_has_structure', 'property', key)
@@ -645,6 +734,12 @@ async function details(c) {
       utility.plumbing_fixture_count
     ) {
       const key = 'utility_' + i
+      if (utility.heating_system_type) {
+        const k = features.findIndex((f) => f.SubCategory === 'HEAT/AC FHA/AC')
+        c.from(ext, [k, 'SubCategory'], 'utility', key, 'heating_system_type', 'cooling_system_type')
+      }
+      if (utility.plumbing_fixture_quality) material('utility', key, 'PLUMBING', 0, 'plumbing_fixture_quality')
+      if (utility.plumbing_fixture_count) bldg('NumFixtures', 'utility', key, 'plumbing_fixture_count')
       await c.emit('utility', key, utility, units, ext, 'buildings')
       await c.link('layout_has_utility', building, key)
       if (i === 0) await c.link('property_has_utility', 'property', key)
@@ -661,6 +756,14 @@ function assessmentValues(r) {
     property_assessed_value_amount: r.AssessedValue ?? undefined,
     property_taxable_value_amount: r.TaxableValue ?? undefined,
   }
+}
+// The card columns behind each assessment value.
+const assessmentColumns = {
+  property_building_amount: 'TotalBldgValue',
+  property_land_amount: 'TotalLandValue',
+  property_market_value_amount: 'FinalValue',
+  property_assessed_value_amount: 'AssessedValue',
+  property_taxable_value_amount: 'TaxableValue',
 }
 const cents = (value) => Math.round(value * 100) / 100
 // Keep the portal's parcel-wide TaxableValue separate from the assessed
@@ -685,6 +788,9 @@ async function charges(c, card, tax, edges) {
     throw Error('Tax distribution mismatch')
   const active = items.filter((r) => Number(r.MillageRate) > 0)
   const taxable = (r) => r.ItemValue - r.ItemExmtValue
+  const key = 'tax_current'
+  const item = (r, column, type, name, ...fields) =>
+    c.from(source, [items.indexOf(r), column], type, name, ...fields)
   if (
     active.some(
       (r) =>
@@ -693,9 +799,12 @@ async function charges(c, card, tax, edges) {
   )
     throw Error('Inconsistent tax basis')
   if (active.length) {
-    if (active.every((r) => r.ItemExmtValue === active[0].ItemExmtValue))
+    if (active.every((r) => r.ItemExmtValue === active[0].ItemExmtValue)) {
       tax.property_exemption_amount = active[0].ItemExmtValue
+      for (const r of active) item(r, 'ItemExmtValue', 'tax', key, 'property_exemption_amount')
+    }
     tax.millage_rate = Number(active.reduce((sum, r) => sum + Number(r.MillageRate), 0).toFixed(6))
+    for (const r of active) item(r, 'MillageRate', 'tax', key, 'millage_rate')
     for (const [pattern, field] of [
       [/^CITY$/, 'city_taxable_value_amount'],
       [/^COUNTY$/, 'county_taxable_value_amount'],
@@ -703,6 +812,9 @@ async function charges(c, card, tax, edges) {
     ]) {
       const values = new Set(active.filter((r) => pattern.test(r.MillageType)).map(taxable))
       if (values.size === 1) tax[field] = [...values][0]
+      if (values.size === 1)
+        for (const r of active.filter((r) => pattern.test(r.MillageType)))
+          for (const column of ['ItemValue', 'ItemExmtValue']) item(r, column, 'tax', key, field)
     }
   }
   for (const [i, r] of active.entries()) {
@@ -714,11 +826,22 @@ async function charges(c, card, tax, edges) {
     const entity = 'tax_jurisdiction'
     const name = entity + '_' + i
     if (card.RecordYear === c.year && title) {
-      await c.emit(entity, name, { jurisdiction_name: title, jurisdiction_type: category }, source)
+      // State and county jurisdictions are constants, not read from the distribution: cite only a city's.
+      if (type === 'CITY') item(r, 'MunDesc', entity, name, 'jurisdiction_name')
+      await c.emit(
+        entity,
+        name,
+        { jurisdiction_name: title, jurisdiction_type: category },
+        ...(type === 'CITY' ? [source] : []),
+      )
       edges.push(['tax_has_tax_jurisdiction', name])
     }
     if (r.ItemExmtValue > 0) {
       const exemption = 'tax_exemption_' + card.RecordYear + '_' + i
+      item(r, 'RecordYear', 'tax_exemption', exemption, 'tax_year')
+      item(r, 'ItemExmtValue', 'tax_exemption', exemption, 'exemption_value', 'taxable_value_amount')
+      item(r, 'ItemValue', 'tax_exemption', exemption, 'taxable_value_amount')
+      item(r, 'MillageRate', 'tax_exemption', exemption, 'tax_rate')
       await c.emit(
         'tax_exemption',
         exemption,
@@ -761,6 +884,8 @@ async function owners(c) {
       postal_code: postal[1],
       plus_four_postal_code: postal[2] && postal[2] !== '0000' ? postal[2] : null,
     }
+    mapAddress(c.from, 'current', 'normalized_address_mail', { ...address, line: row.Address1 },
+      ['Address1', 'Address2', 'City', 'State', 'Zip'])
     await c.emit('normalized_address', 'normalized_address_mail', address, 'current')
   }
   const names = upper(row.MigratedOwners).split(' & ')
@@ -770,6 +895,7 @@ async function owners(c) {
     const p = party(value, true)
     if (!p) continue
     const key = p[0] + '_owner_' + i
+    c.from('current', [0, 'MigratedOwners'], p[0], key, ...Object.keys(p[1]).filter((f) => p[1][f] != null))
     await c.emit(p[0], key, p[1], 'current')
     await c.link(p[0] + '_has_property', key, 'property')
     if (address) await c.link(p[0] + '_has_mailing_address', key, 'normalized_address_mail')
@@ -816,6 +942,10 @@ async function mapPreparedRecord(ctx) {
       lot.lot_length_feet = Number(dimensions[1])
       lot.lot_width_feet = Number(dimensions[2])
     }
+    if (squareFeet) c.from('current', [0, 'Sqft'], 'lot', 'lot', 'lot_area_sqft')
+    const acreage = positive(current.AppraisedAcreage) ? 'AppraisedAcreage' : 'Acreage'
+    if (acres) c.from('current', [0, acreage], 'lot', 'lot', 'lot_size_acre', 'lot_type')
+    if (dimensions) c.from('land', [0, 'LotSize'], 'lot', 'lot', 'lot_length_feet', 'lot_width_feet')
     await emit('lot', 'lot', lot, 'current', 'land')
     await link('property_has_lot', 'property', 'lot')
   }
@@ -840,12 +970,24 @@ async function mapPreparedRecord(ctx) {
   }
   const edges = []
   const sources = await charges(c, current, annual, edges)
+  c.from('current', [0, 'RecordYear'], 'tax', 'tax_current', 'tax_year')
+  for (const [field, column] of Object.entries(assessmentColumns))
+    if (annual[field] != null) c.from('current', [0, column], 'tax', 'tax_current', field)
+  if (annual.yearly_tax_amount != null) c.from('current', [0, 'TotalTax'], 'tax', 'tax_current', 'yearly_tax_amount')
+  if (annual.building_replacement_cost_amount != null)
+    for (const k of buildings.keys()) {
+      c.from('buildings', [k, 'ReplCost'], 'tax', 'tax_current', 'building_replacement_cost_amount')
+      c.from('buildings', [k, 'Value'], 'tax', 'tax_current', 'building_depreciated_value_amount')
+    }
   await emit('tax', 'tax_current', annual, 'current', 'buildings', ...sources)
   await link('property_has_tax', 'property', 'tax_current')
   for (const [type, to] of edges) await link(type, 'tax_current', to)
-  await transfers(c, async (d, i, sale, instrument, file) => {
+  await transfers(c, async (d, i, k, sale, instrument, file) => {
     const key = 'deed_' + i
     if (instrument) {
+      c.from('deeds', [k, 'InstrNum'], 'deed', key, 'instrument_number')
+      if (tidy(d.DBook)) c.from('deeds', [k, 'DBook'], 'deed', key, 'book')
+      if (tidy(d.DPage) && tidy(d.DPage) !== '0') c.from('deeds', [k, 'DPage'], 'deed', key, 'page')
       await emit(
         'deed',
         key,
@@ -863,6 +1005,8 @@ async function mapPreparedRecord(ctx) {
       const p = party(value, true)
       if (!p) continue
       const name = p[0] + '_transfer_' + i + '_' + j
+      for (const column of ['Grantor', 'Grantee'])
+        if (d[column] === value) c.from('deeds', [k, column], p[0], name, ...Object.keys(p[1]).filter((f) => p[1][f] != null))
       await emit(p[0], name, p[1], 'deeds')
       await link('sales_history_has_' + p[0], sale, name)
     }
@@ -889,6 +1033,7 @@ async function transformReport(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
@@ -923,5 +1068,6 @@ export async function handler(context) {
     input: { ...context.input, capture_documents: documents, captures: { ...archive, captures } },
     readCapture: name => context.readCapture(resolve(name)),
     readCaptureBytes: name => context.readCaptureBytes(resolve(name)),
+    map: (name, ...args) => context.map(resolve(name), ...args),
   })
 }
