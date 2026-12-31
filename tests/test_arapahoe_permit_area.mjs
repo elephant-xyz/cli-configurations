@@ -72,12 +72,12 @@ test('Arapahoe County: an address north of Colfax Ave is in Adams, whatever its 
 })
 
 test('Arapahoe County: a permit number can have a short middle part', async () => {
-  for (const Permit_ of ['23-8-000-00', '23-82-000-00', '24-1200-000-00', '20-1234567-000-00']) {
+  for (const Permit_ of ['20-1-000-00', '20-12-000-00', '20-1234-000-00', '20-1234567-000-00']) {
     const feature = permit(-104.7, 39.65, { Permit_ })
     assert.deepEqual(await listed(feature), [Permit_])
     assert.equal((await run(await page(feature), Permit_)).files.property_improvement.permit_number, Permit_)
   }
-  for (const Permit_ of ['23--000-00', '23-12345678-000-00', '3-82-000-00', '23-82-000', '23-82A-000-00']) {
+  for (const Permit_ of ['20--000-00', '20-12345678-000-00', '3-12-000-00', '20-12-000', '20-12A-000-00']) {
     const feature = permit(-104.7, 39.65, { Permit_ })
     assert.deepEqual(await listed(feature), [], Permit_)
     await assert.rejects(fetch({ input: row({ request_identifier: Permit_ }), tools: server(feature).tools }), /unchanged Aurora permit list row/)
