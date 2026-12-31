@@ -1,5 +1,10 @@
 import * as cheerio from 'cheerio';
 
+// DOR class: 00400 condominium units are units (the lexicon needs the unit in the address), 00200 mobile and
+// 00201 manufactured homes are manufactured homes, anything else is a land parcel.
+const propertyType = (use, unit) => /^00400-Condominium$/i.test(use) && unit ? 'Unit' :
+  /^0020[01]-(?:Mobile|Manufactured) Home$/i.test(use) ? 'ManufacturedHome' : 'LandParcel';
+
 export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject, map }) {
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
@@ -89,15 +94,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const description = $('#lblLegalDescription').text().trim();
   const legal = description && !description.endsWith('[...]') ? description : null;
   const plat = parsePlat(legal);
+  const use = $('#lblDORClass').text().trim();
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: propertyType(use, normalized.unit_identifier),
     property_legal_description_text: legal,
     subdivision: plat.subdivision,
   };
   await writeJson('property', property);
   cite('#lblParcelID', 'property', property, 'parcel_identifier');
   cite('#lblLegalDescription', 'property', property, 'property_legal_description_text', 'subdivision');
+  if (use) cite('#lblDORClass', 'property', property, 'property_type');
+  if (/^00400-/.test(use) && normalized.unit_identifier) cite('#lblPhysicalAddress', 'property', property, 'property_type');
   await link('property_has_source_http_request', 'property', request);
 
   // Only a single physical address can establish the site.

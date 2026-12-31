@@ -1,5 +1,10 @@
 import * as cheerio from 'cheerio';
 
+// DOR class: 00400 condominium units are units (the lexicon needs the unit in the address), 00200 mobile and
+// 00201 manufactured homes are manufactured homes, anything else is a land parcel.
+const propertyType = (use, unit) => /^00400-Condominium$/i.test(use) && unit ? 'Unit' :
+  /^0020[01]-(?:Mobile|Manufactured) Home$/i.test(use) ? 'ManufacturedHome' : 'LandParcel';
+
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
@@ -76,13 +81,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const normalized = situs($);
   if (!normalized) return reject('INVALID_SITUS');
+  property.property_type = propertyType(use, normalized.unit_identifier);
   const request = await source('parcel');
   await writeJson('property', property);
   cite('parcel', $, '#lblParcelID', 'property', property, 'parcel_identifier');
   // The legal description page has the full text when the card truncates it.
   const [legalCapture, legalSource] = legal ? ['legal', '#ContentPlaceHolder1_legalDesc'] : ['parcel', '#lblLegalDescription'];
   cite(legalCapture, null, legalSource, 'property', property, 'property_legal_description_text', 'subdivision');
-  cite('parcel', $, '#lblDORClass', 'property', property, 'property_usage_type', 'structure_form');
+  cite('parcel', $, '#lblDORClass', 'property', property, 'property_usage_type', 'structure_form', ...(use ? ['property_type'] : []));
+  if (/^00400-/.test(use) && normalized.unit_identifier) cite('parcel', $, '#lblPhysicalAddress', 'property', property, 'property_type');
   for (const cell of zoneCells) cite('parcel', $, cell, 'property', property, 'zoning');
   cite('parcel', $, '#lblBuildingYearBuilt', 'property', property, 'property_structure_built_year', 'build_status');
   await writeJson('parcel', { parcel_identifier: id });
@@ -186,7 +193,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         };
         await writeJson(exemption, record);
         cite('parcel', $, '#lbl_tax_year', [exemption, 'tax_exemption'], record, 'tax_year');
-        cite('parcel', $, '#lbl' + basis + kind, [exemption, 'tax_exemption'], record, 'exemption_value');
+        cite('parcel', $, '#lbl' + basis + kind, [exemption, 'tax_exemption'], record, 'exemption_value', 'exemption_type');
         cite('parcel', $, '#lblValue' + basis + 'Taxable', [exemption, 'tax_exemption'], record, 'taxable_value_amount');
         await link('tax_jurisdiction_has_tax_exemption', jurisdiction, exemption);
         await link('tax_exemption_has_source_http_request', exemption, request);
