@@ -112,6 +112,18 @@ function location(card, legal) {
   return location;
 }
 
+// Assessor use codes: a lone condo unit building, or industrial condominium land without buildings, with a unit
+// number is a Unit; a lone manufactured home building is a ManufacturedHome.
+function cardPropertyType(card, site) {
+  const uses = card.parcel.sections[1]?.[0] ?? [];
+  const buildings = card.parcel.sections[2]?.[0] ?? [];
+  const use = buildings.length === 1 ? buildings[0].CountyUseDescription : null;
+  const condoLand = !buildings.length && uses.length > 0 && uses.every((u) => u.CountyUseDescription === 'INDUSTRIAL CONDOMINIUMS');
+  if (site.unit_identifier && (use === 'CONDO UNIT' || condoLand)) return 'Unit';
+  if (use === 'MANUFACTURED HOME') return 'ManufacturedHome';
+  return 'LandParcel';
+}
+
 function parcelProperty(card) {
   const {
     id,
@@ -337,6 +349,14 @@ function mapCardProperty({ from, section }, card, property, site) {
   if (property.structure_form) from(building('ResStyle'), 'property', 'structure_form');
   if (property.property_usage_type)
     for (const index of card.parcel.sections[1][0].keys()) from(section(1, 0, index, 'CountyUseDescription'), 'property', 'property_usage_type');
+  // The use codes cardPropertyType reads, and the unit number of a Unit.
+  const buildings = card.parcel.sections[2]?.[0] ?? [];
+  const named = (u) => typeof u.CountyUseDescription === 'string' && u.CountyUseDescription.trim();
+  if (buildings.length === 1 && named(buildings[0])) from(building('CountyUseDescription'), 'property', 'property_type');
+  if (!buildings.length)
+    for (const [index, use] of (card.parcel.sections[1]?.[0] ?? []).entries())
+      if (named(use)) from(section(1, 0, index, 'CountyUseDescription'), 'property', 'property_type');
+  if (property.property_type === 'Unit') from(['parcel', 'header', 'header_address'], 'property', 'property_type');
   const street = ['street_number', 'street_name', 'street_pre_directional_text', 'street_post_directional_text',
     'street_suffix_type', 'unit_identifier'].filter((field) => site[field]);
   from(['parcel', 'header', 'header_address'], 'normalized_address', ...street);
@@ -373,6 +393,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (site.reason) return reject(site.reason);
   const property = parcelProperty(card);
   if (property.reason) return reject(property.reason);
+  property.property_type = cardPropertyType(card, site);
   const sections = card.parcel.sections;
   const mapping = cardAttribution(map, card);
   const { from, section } = mapping;
@@ -433,7 +454,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const layouts = spaces(buildings[0], structure);
     for (const [index, layout] of layouts.entries()) {
       const name = 'layout_' + (index + 1);
-      basement('TotalBSMT')(name, 'space_type', 'size_square_feet');
+      basement('TotalBSMT')(name, 'space_type', 'size_square_feet', 'is_exterior');
       basement('TotalBSMT', 'FinishedBSMT')(name, 'is_finished');
       await attach('layout', name, layout);
       await writeRelationship({

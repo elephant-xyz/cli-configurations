@@ -72,6 +72,15 @@ function location(legal) {
   };
 }
 
+// Roll improvement codes: a lone condominium improvement with a unit number is a Unit; a lone manufactured
+// housing improvement is a ManufacturedHome.
+function rollPropertyType(row, site) {
+  const use = row.IMPCOUNT.trim() === '1' ? row.IMPSTATEDESCR?.trim() : null;
+  if (site.unit_identifier && /^(?:CONDOMINIUMS|COMMERCIAL CONDO|INDUSTRIAL CONDOMINIUMS)$/.test(use)) return 'Unit';
+  if (use === 'MANUFACTURED HOUSING') return 'ManufacturedHome';
+  return 'LandParcel';
+}
+
 function parcelProperty(row) {
   // The export labels this text as partial. Do not reconstruct extra lines.
   const legal = row.PARTIALLEGAL.trim() || null;
@@ -251,6 +260,9 @@ function mapRollProperty(from, row, property, site) {
     from('LANDCODEDESCR', 'property', 'property_usage_type');
     if (row.IMPSTATEDESCR?.trim()) from('IMPSTATEDESCR', 'property', 'property_usage_type');
   }
+  // The improvement code rollPropertyType reads, and the unit number of a Unit.
+  if (row.IMPCOUNT.trim() === '1' && row.IMPSTATEDESCR?.trim()) from('IMPSTATEDESCR', 'property', 'property_type');
+  if (property.property_type === 'Unit') from('LOCATION', 'property', 'property_type');
   from('LOCATION', 'normalized_address', ...['street_number', 'street_name', 'street_pre_directional_text',
     'street_post_directional_text', 'street_suffix_type', 'unit_identifier'].filter((field) => site[field]));
 }
@@ -277,6 +289,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const site = situs(row);
   if (site.reason) return reject(site.reason);
   const property = parcelProperty(row);
+  property.property_type = rollPropertyType(row, site);
   const from = attribution(map);
   mapRollProperty(from, row, property, site);
   from('PARCEL', 'parcel', 'parcel_identifier');
@@ -329,7 +342,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const layouts = spaces(row, structure);
     for (const [index, layout] of layouts.entries()) {
       const name = 'layout_' + (index + 1);
-      from('TotalBSMT', name, 'space_type', 'size_square_feet', 'is_finished');
+      from('TotalBSMT', name, 'space_type', 'size_square_feet', 'is_finished', 'is_exterior');
       from('FinishedBSMT', name, 'is_finished');
       await attach('layout', name, layout);
       await writeRelationship({
