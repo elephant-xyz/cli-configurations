@@ -85,6 +85,7 @@ function siteAddress(raw) {
 }
 async function mapPreparedRecord({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -112,6 +113,11 @@ async function mapPreparedRecord({
     )
   }
 
+  // Record that element #`key` of receipt page `source` fed each written field of `entity`.
+  // Call it only for written fields: a mapped field missing from its output fails the transform.
+  const from = (source, key, entity, ...fields) => {
+    for (const field of fields) map(source, '#' + key, { entity, field })
+  }
   const id = requests.search1?.body?.match(/&searchQuery=(\d{10})&/)?.[1]
   if (
     !id ||
@@ -177,16 +183,12 @@ async function mapPreparedRecord({
     bills.length !== captures.filter((c) => c.name.startsWith('bill')).length
   )
     throw invalidSourceRecord
-  await emit(
-    'tax_authority',
-    'tax_authority',
-    {
-      authority_name: 'York County',
-      authority_category: 'County',
-      authority_account_identifier: null,
-    },
-    'search1',
-  )
+  // The authority is a constant, not read from the source, so it cites no page.
+  await writeJson('tax_authority', {
+    authority_name: 'York County',
+    authority_category: 'County',
+    authority_account_identifier: null,
+  })
   await link('property_has_tax_authority', 'property', 'tax_authority')
 
   if (new Set(bills.map((b) => b.receiptNumber)).size !== bills.length)
@@ -221,6 +223,13 @@ async function mapPreparedRecord({
       throw invalidSourceRecord
     const year = Number(row.taxYear)
     if (!Number.isInteger(year) || year < 1800) throw invalidSourceRecord
+    if (!i) from(source, 'parcelNumber', 'property', 'parcel_identifier')
+    const key = 'tax_' + (i + 1),
+      file = 'file_' + (i + 1)
+    from(source, 'taxYear', key, 'tax_year')
+    from(source, 'assessedValue', key, 'property_assessed_value_amount')
+    from(source, 'baseTaxes', key, 'yearly_tax_amount')
+    from(source, 'baseCredits', key, 'yearly_tax_amount')
 
     const tax = {
       tax_year: year,
@@ -258,8 +267,6 @@ async function mapPreparedRecord({
       )
         throw conflictingSite
     }
-    const key = 'tax_' + (i + 1),
-      file = 'file_' + (i + 1)
     await emit('tax', key, tax, source)
     await emit(
       'file',
@@ -287,21 +294,25 @@ async function mapPreparedRecord({
     for (const [key, value] of Object.entries(site.a))
       if ((value !== null || key === 'unit_identifier') && a[key] !== value)
         throw conflictingSite
-  await emit(
-    'location',
-    'location',
-    {
-      lot,
-      block: null,
-      township: null,
-      range: null,
-      section: null,
-      latitude: null,
-      longitude: null,
-    },
-    lotSource,
-  )
+  const location = {
+    lot,
+    block: null,
+    township: null,
+    range: null,
+    section: null,
+    latitude: null,
+    longitude: null,
+  }
+  // The group requires a location. Cite the receipt only when the location holds a value read from it.
+  if (lot) {
+    from(lotSource, 'propertyDescription', 'location', 'lot')
+    await emit('location', 'location', location, lotSource)
+  } else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
+  for (const site of sites)
+    for (const [key, value] of Object.entries(site.a))
+      if (value !== null && !['country_code', 'state_code', 'county_name'].includes(key))
+        from(site.source, 'propertyDescription', 'normalized_address', key)
   await writeJson('normalized_address', a)
   for (const site of sites)
     await link(
@@ -339,6 +350,9 @@ export async function handler(context) {
       },
       writeRelationship: (...args) => {
         pending.push(['writeRelationship', args])
+      },
+      map: (...args) => {
+        pending.push(['map', args])
       },
     })
   } catch (error) {
