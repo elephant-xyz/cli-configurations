@@ -6,7 +6,6 @@ import { runCli } from './run_cli.mjs'
 // All names, numbers and amounts are invented.
 const ID = '0171900000001'
 const REAL = 'R0000001'
-const BASE = 'https://www.adcotax.com/treasurer/treasurerweb/'
 const LEGAL = 'SUB:SAMPLE ESTATES FILING NO 1 BLK:2 LOT:3'
 const tr = cells => '<tr>' + cells.map(c => '<td>' + c + '</td>').join('') + '</tr>'
 const field = (label, value) => '<div class="d-table-row"><span class="label">' + label + '</span><fieldset>' + value + '</fieldset></div>'
@@ -77,6 +76,7 @@ test('Adams tax: a parcel without exactly one real property, or an incomplete li
   const good = await download(search([REAL]))
   for (const page of [
     search([], 'No accounts found'), search(['P0000002']), search([REAL, 'R0000002']), search([REAL, 'R0000002', 'P0000002']),
+    search([REAL, 'R0000002A']), search([REAL, 'r0000002']), search([REAL, 'X0000002']), search([REAL, 'P0000002&x=R0000002']),
     search([REAL, ['P0000002', '0171900000002']]), search([[REAL, '0171900000002'], 'P0000002']),
     search([REAL, 'P0000002'], '12 items found, displaying all items.'), search([REAL, 'P0000002'], '12 items found, displaying 1 to 2.'), search([REAL, 'P0000002'], '2 items found, displaying 1 to 2.'),
     search([REAL, 'P0000002'], count(1)), search([REAL], '2 items found, displaying all items.'), search([REAL, 'P0000002'], ''),

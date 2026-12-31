@@ -37,6 +37,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const $ = cheerio.load(await readCapture('search'));
   // One parcel can have several accounts: the real property (R0000001) and, for example, the
   // equipment of a business (P) or a mobile home (M). Only the real property is the parcel's.
+  // An account written in another way is refused: it could be a second real property.
+  const known = /^account\.jsp\?account=[EMOPRW]\d+$/;
   const results = $('a[href^="account.jsp?account="]');
   const result = results.filter((_, a) => /=R\d+$/.test($(a).attr('href')));
   const account = result.attr('href')?.match(/^account\.jsp\?account=(R\d+)$/)?.[1];
@@ -48,7 +50,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     !account ||
     result.length !== 1 ||
     !/^[A-Z0-9]{13}$/.test(id) ||
-    results.toArray().some((a) => clean($(a).find('font').text()) !== id) ||
+    results
+      .toArray()
+      .some((a) => !known.test($(a).attr('href')) || clean($(a).find('font').text()) !== id) ||
     (/^One/i.test(found) ? 1 : parseInt(found)) !== results.length ||
     clean(result.closest('tr').children('td').first().text()).replace(/^ACCOUNT\s*/, '') !== account
   )

@@ -43,6 +43,8 @@ export async function fetch({ input, tools, params = {} }) {
   const $ = tools.cheerio.load(search.text());
   // One parcel can have several accounts: the real property (R0000001) and, for example, the
   // equipment of a business (P) or a mobile home (M). Only the real property is the parcel's.
+  // An account written in another way is refused: it could be a second real property.
+  const known = /^account\.jsp\?account=[EMOPRW]\d+$/;
   const results = $('a[href^="account.jsp?account="]').toArray();
   const accounts = results
     .map((a) => /^account\.jsp\?account=(R\d+)$/.exec($(a).attr('href'))?.[1])
@@ -53,7 +55,7 @@ export async function fetch({ input, tools, params = {} }) {
     .match(/(One item|\d+ items) found(?:, displaying all items)?\./i)?.[1];
   if (
     accounts.length !== 1 ||
-    results.some((a) => $(a).find('font').text().trim() !== id) ||
+    results.some((a) => !known.test($(a).attr('href')) || $(a).find('font').text().trim() !== id) ||
     (/^One/i.test(found) ? 1 : parseInt(found)) !== results.length
   )
     throw Error('Missing or ambiguous tax parcel');
