@@ -184,12 +184,35 @@ function identify(data, id) {
     const date = day(raw)
     if (sales.length && sales[0].date <= date)
       throw invalidSourceRecord
-    sales.push({ date, ref: prefix ? clean(r.Prior_Book_Page) : '' })
+    sales.push({ date, ref: prefix ? clean(r.Prior_Book_Page) : '', field: prefix + 'Sale_Date' })
   }
   return { r, address, sales }
 }
+// Record which parcel attribute fed each written field. Call it only for written fields: a mapped field missing from
+// its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings', 0] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('parcel', selector, { entity, field })
+}
+// Attribute the written property and situs fields to the parcel attributes they came from.
+function mapParcel(from, prop, address) {
+  from('CAMA_Link', 'property', 'parcel_identifier')
+  if (prop.zoning) from('Zone', 'property', 'zoning')
+  if (prop.property_usage_type) from('State_Use_Description', 'property', 'property_usage_type', 'number_of_units')
+  if (prop.property_structure_built_year) from('AYB', 'property', 'property_structure_built_year')
+  if (prop.property_effective_built_year) from('EYB', 'property', 'property_effective_built_year')
+  if (prop.livable_floor_area) from('Living_Area', 'property', 'livable_floor_area')
+  if (prop.build_status) from('Living_Area', 'property', 'build_status'), from('AYB', 'property', 'build_status')
+  from('Location', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier'].filter((f) => address[f]))
+  from('Town_Name', 'normalized_address', 'municipality_name')
+  from('Property_City', 'normalized_address', 'city_name')
+  from('Property_Zip', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((f) => address[f]))
+}
+
 async function mapPreparedRecord({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -275,6 +298,8 @@ async function mapPreparedRecord({
     prop.livable_floor_area = String(r.Living_Area)
     if (r.AYB) prop.build_status = 'Improved'
   }
+  const from = attribution(map)
+  mapParcel(from, prop, address)
   await emit('property', prop, null)
   await emit('normalized_address', address, 'address')
   const original_url =
@@ -294,13 +319,16 @@ async function mapPreparedRecord({
   )
     throw invalidSourceRecord;
   await emit('file', { name: 'CT GISO 2025 ' + id + '.json', original_url })
-  await emit('location', {
+  // The location holds only nulls: the group requires it, but nothing in the parcel evidences it.
+  await writeJson('location', {
     block: null,
     lot: null,
     section: null,
     township: null,
     range: null,
   })
+  await link('property_has_location', 'property', 'location')
+  from('CAMA_Link', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: r.CAMA_Link })
   const rings = data.features[0].geometry?.rings
   if (data.spatialReference?.wkid !== 4326 || !rings?.length)
@@ -313,6 +341,7 @@ async function mapPreparedRecord({
       ring.some(([x, y]) => !(x > -74 && x < -73 && y > 40.9 && y < 41.8))
     )
       throw invalidSourceRecord;
+    from('rings', 'geometry', 'polygon')
     await emit(
       'geometry',
       {
@@ -324,6 +353,7 @@ async function mapPreparedRecord({
   }
   const empty = (names) =>
     Object.fromEntries(names.split(' ').map((k) => [k, null]))
+  if (r.Land_Acres > 0) from('Land_Acres', 'lot', 'lot_size_acre')
   if (r.Land_Acres > 0)
     await emit('lot', {
       ...empty(
@@ -342,6 +372,8 @@ async function mapPreparedRecord({
       'flooring_material_type size_square_feet has_windows window_design_type window_material_type window_treatment_type furnished paint_condition flooring_wear clutter_level visible_damage countertop_material cabinet_style fixture_finish_quality design_style natural_light_quality decor_elements pool_type pool_equipment spa_type safety_features view_type lighting_features condition_issues pool_condition pool_surface_type pool_water_quality',
     )
     const interior = { ...layout, is_exterior: false, is_finished: true }
+    from('AYB', 'layout', 'built_year')
+    from('Living_Area', 'layout', 'livable_area_sq_ft')
     await emit('layout', {
       ...interior,
       space_type: 'Building',
@@ -359,18 +391,16 @@ async function mapPreparedRecord({
       if (!Number.isSafeInteger(count) || count < 0 || count > 50)
         throw invalidSourceRecord
       for (let n = 0; n < count; n++) {
-        const key = await emit(
-          'layout',
-          { ...interior, space_type, space_type_index: '1.' + ++i },
-          null,
-          'layout_room_' + i,
-        )
+        // A room holds only constants (a count says how many rooms, not what each holds): do not cite it.
+        const key = 'layout_room_' + ++i
+        await writeJson(key, { ...interior, space_type, space_type_index: '1.' + i })
         await link('layout_has_layout', 'layout', key)
       }
     }
   }
   for (const [i, s] of sales.entries()) {
     const row = { ownership_transfer_date: s.date }
+    from(s.field, 'sales_history_' + (i + 1), 'ownership_transfer_date')
     const key = await emit(
       'sales_history',
       row,
@@ -379,6 +409,7 @@ async function mapPreparedRecord({
     )
     const ref = /^(\d+)\/(\d+)$/.exec(s.ref)
     if (ref && +ref[1] && +ref[2]) {
+      from('Prior_Book_Page', 'deed_' + (i + 1), 'book', 'page')
       const deed = await emit(
         'deed',
         { book: ref[1], page: ref[2] },
@@ -410,6 +441,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
