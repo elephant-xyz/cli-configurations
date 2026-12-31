@@ -31,6 +31,17 @@ function situs(p) {
   }
 }
 
+// The catalog column each written address field came from.
+function situsColumns(p, address) {
+  const post = address.street_post_directional_text
+  return [
+    ['city_name', 'STR_CITY'], ['postal_code', 'STR_ZIP'], ['plus_four_postal_code', 'STR_ZIP'],
+    ['street_number', 'STR_NUM'], ['street_number', p.STR_NUM_SFX && 'STR_NUM_SFX'], ['street_name', 'STR_NAME'],
+    ['street_suffix_type', 'STR_SFX'], ['street_pre_directional_text', 'STR_PFX'], ['unit_identifier', 'STR_UNIT'],
+    ['street_post_directional_text', p.STR_SFX_DIR ? 'STR_SFX_DIR' : p.STR_SFX === post ? 'STR_SFX' : 'STR_NAME']
+  ].filter(([field, column]) => column && address[field] != null)
+}
+
 const permitTypes = {
   POOL: 'PoolSpaInstallation', 'SPA/JAC/HT': 'PoolSpaInstallation', DOCK: 'DockAndShore',
   'SEA WALL': 'DockAndShore', FENCE: 'Fencing', 'WINDOWS/DOORS': 'ExteriorOpeningsAndFinishes',
@@ -44,7 +55,7 @@ function date(value) {
 }
 
 const directory = 'https://www.pcpao.gov/tools-data/data-downloads/raw-database-files'
-export async function handler({input, readCapture, writeJson, writeRelationship, reject}) {
+export async function handler({input, readCapture, writeJson, writeRelationship, reject, map}) {
   const caps = input.captures.captures
   if (caps.length !== 3 || caps.map(c=>c.name).sort().join(',') !== 'permit,property,release')
     return reject('INVALID_CATALOG_CAPTURE')
@@ -94,6 +105,16 @@ export async function handler({input, readCapture, writeJson, writeRelationship,
   await writeJson('property_improvement',improvement)
   await writeJson('normalized_address',site)
   await writeJson('parcel',{parcel_identifier})
+  // Record which catalog cell fed each written field. Call it only for written fields.
+  const from = (capture, selector, entity, ...fields) => {
+    for (const field of fields) map(capture, selector, { entity, field })
+  }
+  from('permit', [2], 'property_improvement', 'permit_number')
+  from('permit', [7], 'property_improvement', 'permit_issue_date')
+  if (improvement.improvement_type) from('permit', [4], 'property_improvement', 'improvement_type')
+  if (closed) from('permit', [8], 'property_improvement', 'permit_close_date')
+  for (const [field, column] of situsColumns(p, site)) from('property', [column], 'normalized_address', field)
+  from('property', ['STRAP'], 'parcel', 'parcel_identifier')
   await link('property_improvement_has_address','property_improvement','normalized_address')
   await link('parcel_has_property_improvement','parcel','property_improvement')
   for (const c of caps) {
