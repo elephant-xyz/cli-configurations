@@ -101,7 +101,26 @@ function assessedLot(lot, legal) {
   const named = lots.join(' & ').match(/\d+[A-Z]?/g) || []
   return named.includes(first) ? [...new Set(lots)].join(' & ') : lot.replace(/[&-]+$/, '')
 }
-async function assessment({ input, readCapture, writeJson, writeRelationship }) {
+// Record that `path` in capture `name` fed `fields` of entity `key`, of class `type`. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+const attribution = (map) => (name, path, type, key, ...fields) => {
+  for (const field of fields) map(name, path, { entity: key, field, class: type })
+}
+// Attribute a written situs or mailing address to the card columns it came from.
+function mapAddress(from, name, key, address, columns) {
+  const [line, second, city, state, zip] = columns
+  const parts = ['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+    'street_post_directional_text'].filter((f) => address[f])
+  from(name, [0, line], 'normalized_address', key, ...parts)
+  if (address.unit_identifier) {
+    const inline = /(?:^|\s)(?:APT\.?|UNIT|STE\.?|SUITE|#)\s*#?([A-Z0-9-]+)$/.test(upper(address.line))
+    from(name, [0, inline ? line : second], 'normalized_address', key, 'unit_identifier')
+  }
+  if (address.city_name) from(name, [0, city], 'normalized_address', key, 'city_name')
+  from(name, [0, state], 'normalized_address', key, 'state_code')
+  from(name, [0, zip], 'normalized_address', key, ...['postal_code', 'plus_four_postal_code'].filter((f) => address[f]))
+}
+async function assessment({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (new Set(captures.map((c) => c.name)).size !== captures.length)
     throw invalidSourceRecord;
@@ -157,6 +176,7 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
   if (cards.length !== 1) throw invalidSourceRecord
   const current = cards[0],
     address = situs(current)
+  const from = attribution(map)
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const source = (name) => 'source_http_request_' + name.replace(/-/g, '_')
@@ -173,9 +193,14 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
     await writeJson(name, fields)
     for (const n of sources) await link(type + '_has_source_http_request', name, source(n))
   }
+  mapAddress(from, 'current', 'normalized_address', { ...address, line: current.PropAddr1 },
+    ['PropAddr1', 'PropAddr2', 'PropCity', 'PropState', 'PropZip'])
   await emit('normalized_address', 'normalized_address', address, 'current')
   async function property(extra = {}, ...sources) {
     const legal = tidy(current.MetesBounds)
+    from('current', [0, 'ParcelNo'], 'property', 'property', 'parcel_identifier')
+    if (legal) from('current', [0, 'MetesBounds'], 'property', 'property', 'property_legal_description_text')
+    if (tidy(current.SubDiv1)) from('current', [0, 'SubDiv1'], 'property', 'property', 'subdivision')
     await emit(
       'property',
       'property',
@@ -193,26 +218,32 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
     const field = (v) => (tidy(v) && !/^0+(\.0+)?$/.test(tidy(v)) ? tidy(v) : null)
     const printedLot = /\bLOTS?\s+([0-9]+[A-Z]?)(?=\s|$)/i.exec(legal)?.[1]
     const lot1 = field(current.Lot1)
-    const lot =
-      (printedLot && lot1 && printedLot !== lot1 && assessedLot(lot1, legal)) ||
-      /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(legal)?.[1] ||
-      [field(current.Lot1), field(current.Lot2)].filter(Boolean).join(' & ') ||
-      null
-    await emit(
-      'location',
-      'location',
-      {
-        lot,
-        block: field(current.Block1) || /\bBLK (\w+)/.exec(legal)?.[1] || null,
-        section: field(current.Sec1),
-        township: field(current.Township1),
-        range: field(current.Range1),
-      },
-      'current',
-    )
+    const assessed = printedLot && lot1 && printedLot !== lot1 && assessedLot(lot1, legal)
+    const listed = /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(legal)?.[1]
+    const lots = [field(current.Lot1), field(current.Lot2)].filter(Boolean).join(' & ')
+    const lot = assessed || listed || lots || null
+    const location = {
+      lot,
+      block: field(current.Block1) || /\bBLK (\w+)/.exec(legal)?.[1] || null,
+      section: field(current.Sec1),
+      township: field(current.Township1),
+      range: field(current.Range1),
+    }
+    const card = (key, ...fields) => from('current', [0, key], 'location', 'location', ...fields)
+    if (assessed) {
+      card('Lot1', 'lot')
+      if (/[&-]$/.test(lot1)) card('MetesBounds', 'lot')
+    } else if (listed) card('MetesBounds', 'lot')
+    else for (const key of ['Lot1', 'Lot2']) if (field(current[key])) card(key, 'lot')
+    if (location.block) card(field(current.Block1) ? 'Block1' : 'MetesBounds', 'block')
+    for (const [key, f] of [['Sec1', 'section'], ['Township1', 'township'], ['Range1', 'range']])
+      if (location[f]) card(key, f)
+    // Cite the card only when the location holds a value read from it.
+    const cited = Object.values(location).some((v) => v != null)
+    await emit('location', 'location', location, ...(cited ? ['current'] : []))
     await link('property_has_location', 'property', 'location')
   }
-  return { id, req, emit, link, rows, year, years, current, address, property }
+  return { id, req, emit, link, rows, year, years, current, address, property, from }
 }
 function assessmentValues(r) {
   return {
@@ -224,6 +255,14 @@ function assessmentValues(r) {
   }
 }
 const cents = (value) => Math.round(value * 100) / 100
+// The card columns behind each assessment value.
+const assessmentColumns = {
+  property_building_amount: 'TotalBldgValue',
+  property_land_amount: 'TotalLandValue',
+  property_market_value_amount: 'FinalValue',
+  property_assessed_value_amount: 'AssessedValue',
+  property_taxable_value_amount: 'TaxableValue',
+}
 // Keep the portal's parcel-wide TaxableValue separate from the assessed
 // base after jurisdiction-specific exemptions. Rates are mills per $1,000.
 async function charges(c, card, tax, edges) {
@@ -246,6 +285,9 @@ async function charges(c, card, tax, edges) {
     throw Error('Tax distribution mismatch')
   const active = items.filter((r) => Number(r.MillageRate) > 0)
   const taxable = (r) => r.ItemValue - r.ItemExmtValue
+  const key = 'tax_' + card.RecordYear
+  const item = (r, column, type, name, ...fields) =>
+    c.from(source, [items.indexOf(r), column], type, name, ...fields)
   if (
     active.some(
       (r) =>
@@ -254,9 +296,12 @@ async function charges(c, card, tax, edges) {
   )
     throw Error('Inconsistent tax basis')
   if (active.length) {
-    if (active.every((r) => r.ItemExmtValue === active[0].ItemExmtValue))
+    if (active.every((r) => r.ItemExmtValue === active[0].ItemExmtValue)) {
       tax.property_exemption_amount = active[0].ItemExmtValue
+      for (const r of active) item(r, 'ItemExmtValue', 'tax', key, 'property_exemption_amount')
+    }
     tax.millage_rate = Number(active.reduce((sum, r) => sum + Number(r.MillageRate), 0).toFixed(6))
+    for (const r of active) item(r, 'MillageRate', 'tax', key, 'millage_rate')
     for (const [pattern, field] of [
       [/^CITY$/, 'city_taxable_value_amount'],
       [/^COUNTY$/, 'county_taxable_value_amount'],
@@ -264,6 +309,9 @@ async function charges(c, card, tax, edges) {
     ]) {
       const values = new Set(active.filter((r) => pattern.test(r.MillageType)).map(taxable))
       if (values.size === 1) tax[field] = [...values][0]
+      if (values.size === 1)
+        for (const r of active.filter((r) => pattern.test(r.MillageType)))
+          for (const column of ['ItemValue', 'ItemExmtValue']) item(r, column, 'tax', key, field)
     }
   }
   for (const [i, r] of active.entries()) {
@@ -275,11 +323,15 @@ async function charges(c, card, tax, edges) {
     const entity = 'tax_authority'
     const name = entity + '_' + i
     if (card.RecordYear === c.year && title) {
+      // The county authority is a constant linked to the property: do not cite it. A city's name and the
+      // state authority's category come from its distribution row; the citation is the state authority's only link.
+      if (type === 'CITY') item(r, 'MunDesc', entity, name, 'authority_name')
+      if (type === 'STATE') item(r, 'MillageType', entity, name, 'authority_category')
       await c.emit(
         entity,
         name,
         { authority_name: title, authority_category: category, authority_account_identifier: null },
-        source,
+        ...(type === 'COUNTY' ? [] : [source]),
       )
       if (type === 'COUNTY') {
         await c.link('property_has_tax_authority', 'property', name)
@@ -288,6 +340,10 @@ async function charges(c, card, tax, edges) {
     }
     if (r.ItemExmtValue > 0) {
       const exemption = 'tax_exemption_' + card.RecordYear + '_' + i
+      item(r, 'RecordYear', 'tax_exemption', exemption, 'tax_year')
+      item(r, 'ItemExmtValue', 'tax_exemption', exemption, 'exemption_value', 'taxable_value_amount')
+      item(r, 'ItemValue', 'tax_exemption', exemption, 'taxable_value_amount')
+      item(r, 'MillageRate', 'tax_exemption', exemption, 'tax_rate')
       await c.emit(
         'tax_exemption',
         exemption,
@@ -330,28 +386,42 @@ async function mapPreparedRecord(ctx) {
         },
         sources: new Set(),
         edges: [],
+        offers: [],
       })
     const r = records.get(y)
     r.sources.add(source)
     return r.fields
   }
+  // Note that `path` in capture `name` holds `value` for `field` of year `y`. A year's field maps to every capture
+  // that holds its final value.
+  function offer(y, name, path, field, value) {
+    records.get(y).offers.push([name, path, field, value])
+  }
+  function offerValues(y, name, row, r) {
+    offer(y, name, [row, 'RecordYear'], 'tax_year', r.RecordYear)
+    for (const [field, column] of Object.entries(assessmentColumns))
+      offer(y, name, [row, column], field, r[column])
+  }
   // The ownership roll includes preliminary valuations beyond the collection year.
   const rolls = new Set()
   const receipts = new Map()
   if (c.req('payments')?.json?.recordyear !== c.year) throw invalidSourceRecord;
-  for (const r of await c.rows('rolls', 'OwnershipHistory')) {
+  for (const [k, r] of (await c.rows('rolls', 'OwnershipHistory')).entries()) {
     if (rolls.has(r.RecordYear)) throw Error('Duplicate assessment year')
     rolls.add(r.RecordYear)
     Object.assign(entry(r.RecordYear, 'rolls'), assessmentValues(r))
+    offerValues(r.RecordYear, 'rolls', k, r)
   }
   const payments = await c.rows('payments', 'TaxPmts')
   if (!rolls.size || !payments.length) throw invalidSourceRecord
-  for (const r of payments) {
+  for (const [k, r] of payments.entries()) {
     if (!Number.isFinite(r.TotalTax) || r.TotalTax < 0) throw Error('Missing annual tax')
     if (receipts.has(r.RecordYear)) throw Error('Ambiguous annual receipts')
     receipts.set(r.RecordYear, r.ReceiptNo)
     const tax = entry(r.RecordYear, 'payments')
     tax.yearly_tax_amount = cents(r.TotalTax)
+    offer(r.RecordYear, 'payments', [k, 'RecordYear'], 'tax_year', r.RecordYear)
+    offer(r.RecordYear, 'payments', [k, 'TotalTax'], 'yearly_tax_amount', cents(r.TotalTax))
   }
   for (const { RecordYear: y } of c.years) {
     const name = y === c.year ? 'current' : 'year-' + y
@@ -377,11 +447,15 @@ async function mapPreparedRecord(ctx) {
     if (Object.entries(fields).some(([k, v]) => tax[k] != null && v !== tax[k]))
       throw invalidSourceRecord;
     Object.assign(tax, fields)
+    offerValues(y, name, 0, r)
+    if (Number.isFinite(r.TotalTax)) offer(y, name, [0, 'TotalTax'], 'yearly_tax_amount', cents(r.TotalTax))
     for (const source of await charges(c, r, tax, records.get(y).edges)) entry(y, source)
     if (tax.yearly_tax_amount == null && Number.isFinite(r.TotalTax))
       tax.yearly_tax_amount = cents(r.TotalTax)
   }
-  for (const [year, { fields, sources, edges }] of records) {
+  for (const [year, { fields, sources, edges, offers }] of records) {
+    for (const [name, path, field, value] of offers)
+      if (fields[field] != null && fields[field] === value) c.from(name, path, 'tax', 'tax_' + year, field)
     await c.emit('tax', 'tax_' + year, fields, ...sources)
     for (const [type, to] of edges) await c.link(type, 'tax_' + year, to)
     if (sources.has('payments')) await c.link('tax_has_file', 'tax_' + year, 'file')
@@ -409,6 +483,7 @@ async function transformReport(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
@@ -443,5 +518,6 @@ export async function handler(context) {
     input: { ...context.input, capture_documents: documents, captures: { ...archive, captures } },
     readCapture: name => context.readCapture(resolve(name)),
     readCaptureBytes: name => context.readCaptureBytes(resolve(name)),
+    map: (name, ...args) => context.map(resolve(name), ...args),
   })
 }
