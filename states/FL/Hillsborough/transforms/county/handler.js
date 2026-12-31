@@ -889,6 +889,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       period_end_date: null,
     }, parcelReqName);
     rel('property_has_tax', 'property', taxName);
+    mappedNotes.push({ entity: taxName, capture: parcelCapName, path: ['tax_year'], fields: ['tax_year'], cls: null });
     noteA(taxName, ['property_market_value_amount'], 'JUST');
     noteA(taxName, ['property_assessed_value_amount'], 'ASD_VAL');
     noteA(taxName, ['property_taxable_value_amount'], 'TAX_VAL');
@@ -901,10 +902,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   // ---------- exemptions (layer 3) ----------
   if (exemptionRows.length && taxName) {
+    // Leave the jurisdiction uncited: its values are constants, not read from a source.
     const jurName = ent('tax_jurisdiction_1', {
       jurisdiction_name: 'Hillsborough County',
       jurisdiction_type: 'County',
-    }, exemptionRows[0].reqName);
+    }, null);
     rel('tax_has_tax_jurisdiction', taxName, jurName);
     for (const { row: x, capName, reqName, i } of exemptionRows) {
       const ecode = str(x.EX_CODE);
@@ -917,6 +919,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (exVal != null) eObj.exemption_value = exVal;
       const en = ent(next('tax_exemption'), eObj, reqName);
       rel('tax_jurisdiction_has_tax_exemption', jurName, en);
+      if (exYear === exYearNum) note(en, ['tax_year'], capName, i, ['EX_YEAR']);
+      else mappedNotes.push({ entity: en, capture: parcelCapName, path: ['tax_year'], fields: ['tax_year'], cls: null });
       note(en, ['exemption_type'], capName, i, ['EX_CODE']);
       note(en, ['exemption_value'], capName, i, ['EX_VALUE']);
     }
@@ -1043,7 +1047,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (owners.length) {
     let holding = saleNames[0];
     if (!holding) {
-      holding = ent(next('sales_history'), { ownership_transfer_date: null }, parcelReqName);
+      // Leave the all-null holding record uncited: it carries no source value.
+      holding = ent(next('sales_history'), { ownership_transfer_date: null }, null);
       rel('property_has_sales_history', 'property', holding);
     }
     const mailingAddr = buildNormalizedMailingAddress(a);
@@ -1088,7 +1093,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, obj);
     entityMap.set(name, obj);
     const cls = clsOverride || name.replace(/(_\d+)+$/, '');
-    rel(`${cls}_has_source_http_request`, name, reqName);
+    if (reqName) rel(`${cls}_has_source_http_request`, name, reqName);
   }
   for (const r of relationships) {
     await writeRelationship(r);
