@@ -39,6 +39,7 @@ async function run(vision, livetext = vision, index = {}) {
     ocr: () => split(vision).map((text, i) => ({ vision: text, livetext: split(livetext)[i] })),
     writeJson: async (name, data) => { out[name] = data },
     writeRelationship: async () => {},
+    map: () => {},
     reject: reason => { rejected = reason },
   })
   const a = out.normalized_address
