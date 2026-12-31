@@ -416,6 +416,8 @@ async function buildings(c) {
     'land',
   )
   c.fromField('RESIDENTIAL', '% Complete', 'property', 'build_status')
+  // The residential dwelling card is what makes the parcel Residential.
+  c.fromField('RESIDENTIAL', 'Card #', 'property', 'property_usage_type')
   c.fromField('RESIDENTIAL', 'Year Built', 'property', 'property_structure_built_year')
   if (land.Zoning) c.fromField('LAND_MAIN', 'Zoning', 'property', 'zoning')
   if (detached) c.fromField('PERMITS', 'Permit Type', 'property', 'structure_form')
@@ -529,6 +531,8 @@ async function buildings(c) {
     c.fromField('RESIDENTIAL', '% Complete', name, 'is_finished')
   }
   card('layout')
+  // The dwelling card is the interior Building space.
+  c.fromField('RESIDENTIAL', 'Card #', 'layout', 'space_type', 'is_exterior')
   c.fromField('RESIDENTIAL', 'Year Built', 'layout', 'built_year')
   c.fromField('RESIDENTIAL', 'Living Area', 'layout', 'livable_area_sq_ft')
   await link('property_has_layout', 'property', 'layout')
@@ -555,7 +559,7 @@ async function buildings(c) {
         'residential',
       )
       card(name)
-      c.fromField('RESIDENTIAL', label, name, 'space_type', 'space_type_index')
+      c.fromField('RESIDENTIAL', label, name, 'space_type', 'space_type_index', 'is_exterior')
       await link('property_has_layout', 'property', name)
       await link('layout_has_layout', 'layout', name)
     }
