@@ -270,6 +270,8 @@ export async function handler({
       map('permit', ['features', 0, 'attributes', key], { entity, field })
   }
   from('PermitNumber', 'property_improvement', 'permit_number')
+  // Permitted: only rows whose STATUS is APPROVED get this far.
+  from('STATUS', 'property_improvement', 'improvement_status')
   if (received) from('DateReceived', 'property_improvement', 'application_received_date')
   if (issue) from('FinGradPermit', 'property_improvement', 'permit_issue_date')
   if ('fee' in item) from('FeeDue', 'property_improvement', 'fee')
