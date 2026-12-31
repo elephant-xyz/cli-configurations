@@ -35,6 +35,8 @@ test('reads a street that the geocoder writes another way', async () => {
 test('reads the unit after the street', async () => {
   for (const unit of ['B', '1', '201']) assert.deepEqual(place(await publish(['100', 'FIFTH', 'St'], '100 5th St', { unit })), ['100', 'FIFTH', 'St', unit])
   assert.deepEqual(place(await publish(['100', 'SAMPLE', 'St'], '', { unit: 'C' })), ['100', 'SAMPLE', 'St', 'C'])
+  const { mapped } = await publish(['100', 'SAMPLE', 'St'], '', { unit: 'C' })
+  assert.deepEqual(mapped.filter(x => x.field === 'unit_identifier').map(x => x.selector.at(-1)), ['FullAddress'])
   assert.deepEqual(place(await publish(['100', 'SAMPLE', 'St'], '100 Sample St', { unit: '1', homes: null })), ['100', 'SAMPLE', 'St', '1'])
   // A permit for a whole building is not for one unit. Without a unit it is read.
   assert.equal((await publish(['100', 'SAMPLE', 'St'], '100 Sample St', { unit: '1', homes: 50 })).kind, 'reject')

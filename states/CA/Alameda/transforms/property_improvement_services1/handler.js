@@ -216,6 +216,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
   from('StreetNumber', 'normalized_address', 'street_number')
   from('StreetName', 'normalized_address', 'street_name')
   if (address.street_suffix_type) from('StreetType', 'normalized_address', 'street_suffix_type')
+  if (address.unit_identifier) from('FullAddress', 'normalized_address', 'unit_identifier')
   from('FullAddress', 'normalized_address', ['city_name', 'postal_code'])
   await emit('normalized_address', address)
   from('PermitNumber', 'property_improvement', 'permit_number')
