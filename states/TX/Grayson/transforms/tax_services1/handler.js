@@ -78,7 +78,32 @@ function situs(a) {
   }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that the layer values `keys` fed `entity.field` in the work ledger. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+const attribution = map => (keys, entity, ...fields) => {
+  const kind = entity.replace(/_mail$/, '')
+  for (const key of [keys].flat()) {
+    const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings']
+      : key === 'x' || key === 'y' ? ['features', 0, 'centroid', key] : ['features', 0, 'attributes', key]
+    for (const field of fields) map('parcel', selector, { entity, field, ...(kind !== entity && { class: kind }) })
+  }
+}
+
+// Map each written situs field to its attribute. SitusStreet may carry the type, route and unit. State is a constant.
+function mapSitus(from, a, address) {
+  from('SitusNumber', 'normalized_address', 'street_number')
+  from('SitusStreet', 'normalized_address', 'street_name')
+  if (address.street_pre_directional_text) from('SitusStreetPrefix', 'normalized_address', 'street_pre_directional_text')
+  if (address.street_suffix_type)
+    from(upper(a.SitusStreetSufix) ? 'SitusStreetSufix' : 'SitusStreet', 'normalized_address', 'street_suffix_type')
+  for (const field of ['unit_identifier', 'route_number'])
+    if (address[field]) from('SitusStreet', 'normalized_address', field)
+  if (address.city_name) from('SitusCity', 'normalized_address', 'city_name')
+  if (address.postal_code) from('SitusZip', 'normalized_address', 'postal_code')
+  if (address.plus_four_postal_code) from('SitusZip', 'normalized_address', 'plus_four_postal_code')
+}
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'parcel') throw invalidSourceRecord;
   const request = captures[0].request
@@ -113,6 +138,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const validPoint = (x, y) => Number.isFinite(x) && Number.isFinite(y) && x > -97 && x < -96.3 && y > 33.35 && y < 34
   if (data.spatialReference?.wkid !== 4326 || data.geometryType !== 'esriGeometryPolygon' ||
       (coords && !validPoint(coords.x, coords.y))) throw Error('Invalid Grayson CAD coordinates')
+  const from = attribution(map)
+  from('prop_id_text', 'property', 'parcel_identifier')
+  if (property.property_legal_description_text) from('LegalDescription', 'property', 'property_legal_description_text')
+  if (property.property_type === 'Unit') from(['LegalDescription', 'SitusStreet'], 'property', 'property_type')
+  if (property.subdivision) from('LegalDescription', 'property', 'subdivision')
+  mapSitus(from, a, address)
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   async function emit(type, value, name = type) {
     await writeJson(name, value)
@@ -123,8 +154,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('property', property)
   await emit('normalized_address', address)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', { township: null, range: null, section: null, block: block || null, lot: lot || null,
-      latitude: coords?.y, longitude: coords?.x })
+  if (block) from(text(a.Block) ? 'Block' : 'LegalDescription', 'location', 'block')
+  if (lot) from(text(a.TractOrLot) ? 'TractOrLot' : 'LegalDescription', 'location', 'lot')
+  if (coords) { from('y', 'location', 'latitude'); from('x', 'location', 'longitude') }
+  const location = { township: null, range: null, section: null, block: block || null, lot: lot || null,
+      latitude: coords?.y, longitude: coords?.x }
+  // Cite the location only when it holds a source value.
+  if (coords || block || lot) await emit('location', location)
+  else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   await emit('file', { name: 'Grayson CAD parcel ' + id, original_url: input.captures.sourceUrl })
   await link('property_has_file', 'property', 'file')
@@ -136,6 +173,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       (values.every(v => v != null) && Math.abs(a.MarketValue - a.LandValue - a.ImprovementValue) > 0.01))
     throw Error('Invalid or inconsistent Grayson appraisal values')
   if (Number.isInteger(year) && year >= 1900 && year <= new Date().getUTCFullYear() + 1 && values.some(v => v != null)) {
+    from('Year', 'tax', 'tax_year')
+    for (const [key, field] of [['ImprovementValue', 'property_building_amount'], ['LandValue', 'property_land_amount'], ['MarketValue', 'property_market_value_amount']])
+      if (a[key] != null) from(key, 'tax', field)
     await emit('tax', { tax_year: year, property_building_amount: a.ImprovementValue ?? null,
       property_land_amount: a.LandValue ?? undefined, property_market_value_amount: a.MarketValue ?? undefined,
       monthly_tax_amount: null, period_start_date: null, period_end_date: null })
@@ -165,6 +205,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

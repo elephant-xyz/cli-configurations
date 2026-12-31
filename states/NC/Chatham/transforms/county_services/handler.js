@@ -90,6 +90,13 @@ function parcel(data, id) {
     throw Error('Situs street mismatch')
   return { site, p }
 }
+// Record that parcel attribute `key` (or a feature path such as ['centroid', 'x']) fed `entity.field` in the work
+// ledger. Call it only for written fields: a mapped field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = Array.isArray(key) ? ['features', 0, ...key] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('parcel', selector, { entity, field })
+}
+
 function context({ input, writeJson, writeRelationship }) {
   const caps = input.captures.captures,
     used = new Set()
@@ -142,7 +149,7 @@ function lot(acres, area) {
   }
 }
 
-async function boundary(data, put, link) {
+async function boundary(data, put, link, from) {
   const rings = data.features[0].geometry?.rings
   if (data.spatialReference?.wkid !== 4326 || !rings?.length) throw invalidSourceRecord;
   // A single polygon array cannot represent multiple components or holes.
@@ -158,6 +165,7 @@ async function boundary(data, put, link) {
   )
     throw Error('Invalid parcel ring')
   await put('geometry', { polygon: points.map(([longitude, latitude]) => ({ longitude, latitude })) })
+  from(['geometry', 'rings', 0], 'geometry', 'polygon')
   await link('parcel_has_geometry', 'parcel', 'geometry')
 }
 
@@ -188,15 +196,20 @@ function ownerParty(raw) {
     },
   ]
 }
-function parties(put, link) {
+function parties(put, link, from) {
   const cache = new Map()
+  // `names` pairs each owner name with the parcel attribute it was read from.
   return async function add(names, sale) {
-    for (const raw of new Set(names.map(clean))) {
+    const sources = new Map()
+    for (const [name, attr] of names) sources.set(clean(name), [...(sources.get(clean(name)) || []), attr])
+    for (const raw of sources.keys()) {
       const party = ownerParty(raw)
       if (!party) continue
       const [type, entity] = party
       const key = JSON.stringify(entity)
       if (!cache.has(key)) cache.set(key, await put(type, entity, 'parcel', type + '_' + (cache.size + 1)))
+      const fields = Object.keys(entity).filter((field) => entity[field] && field !== 'sunbiz_document_number')
+      for (const attr of new Set(sources.get(raw))) from(attr, cache.get(key), ...fields)
       if (sale) await link('sales_history_has_' + type, sale, cache.get(key))
       else await link(type + '_has_property', cache.get(key), 'property')
     }
@@ -205,6 +218,7 @@ function parties(put, link) {
 
 async function mapPreparedRecord(helpers) {
   const { caps, put, link, verify, finish } = context(helpers)
+  const from = attribution(helpers.map)
   const req = caps[0]?.request,
     q = req?.multiValueQueryString
   const id = /^stcntyfips='37037' AND parno='(\d{7})'$/.exec(q?.where?.[0])?.[1]
@@ -232,11 +246,27 @@ async function mapPreparedRecord(helpers) {
     property.property_structure_built_year = p.structyear
   }
   await put('property', property)
+  from('parno', 'property', 'parcel_identifier')
+  from('struct', 'property', 'property_type', ...(property.build_status ? ['build_status'] : []))
+  if (property.property_legal_description_text) from('legdecfull', 'property', 'property_legal_description_text')
+  if (property.subdivision) from('subdivisio', 'property', 'subdivision')
+  if (property.property_structure_built_year) from('structyear', 'property', 'property_structure_built_year')
   await put('normalized_address', site)
+  from('siteadd', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text'].filter((field) => site[field]))
+  // The unit comes from a designator in siteadd or from sunit; when both are present they agree.
+  if (site.unit_identifier) {
+    if (/ (?:UNIT |APT |STE |SUITE |#\s*)[A-Z0-9-]+$/.test(clean(p.siteadd).replace(/\./g, '')))
+      from('siteadd', 'normalized_address', 'unit_identifier')
+    if (clean(p.sunit)) from('sunit', 'normalized_address', 'unit_identifier')
+  }
+  if (site.city_name) from('scity', 'normalized_address', 'city_name')
+  from('szip', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((field) => site[field]))
   await link('property_has_address', 'property', 'normalized_address')
   await put('parcel', { parcel_identifier: id })
+  from('parno', 'parcel', 'parcel_identifier')
   await link('property_has_parcel', 'property', 'parcel')
-  await boundary(data, put, link)
+  await boundary(data, put, link, from)
   const point = data.features[0].centroid
   if (
     !Number.isFinite(point?.x) ||
@@ -247,7 +277,7 @@ async function mapPreparedRecord(helpers) {
     point.y > 37
   )
     throw Error('Invalid WGS84 centroid')
-  await put('location', {
+  const location = {
     longitude: point.x,
     latitude: point.y,
     lot: /^LOT ([A-Z0-9-]+)\b/.exec(clean(p.legdecfull))?.[1] || null,
@@ -255,14 +285,22 @@ async function mapPreparedRecord(helpers) {
     section: null,
     range: null,
     township: null,
-  })
+  }
+  await put('location', location)
+  from(['centroid', 'x'], 'location', 'longitude')
+  from(['centroid', 'y'], 'location', 'latitude')
+  from('legdecfull', 'location', ...['lot', 'block'].filter((field) => location[field]))
   await link('property_has_location', 'property', 'location')
   const acres = p.recareano > 0 ? p.recareano : p.gisacres
   if (acres > 0 || p.Shape__Area > 0) {
     await put('lot', lot(acres, p.Shape__Area))
+    if (acres > 0) from(p.recareano > 0 ? 'recareano' : 'gisacres', 'lot', 'lot_size_acre', 'lot_type')
+    if (p.Shape__Area > 0) from('Shape__Area', 'lot', 'lot_area_sqft')
     await link('property_has_lot', 'property', 'lot')
   }
-  await parties(put, link)([p.ownname, p.ownname2].flatMap((s) => clean(s).split(';')))
+  await parties(put, link, from)(
+    ['ownname', 'ownname2'].flatMap((attr) => clean(p[attr]).split(';').map((name) => [name, attr])),
+  )
   // transfdate records conversion, not a sale. No assessment year is published.
   if (
     Number.isSafeInteger(p.saledate) &&
@@ -274,10 +312,12 @@ async function mapPreparedRecord(helpers) {
     if (clean(p.saledatetx) && clean(p.saledatetx).replace(/-/g, '') !== date.replace(/-/g, ''))
       throw invalidSourceRecord;
     await put('sales_history', { ownership_transfer_date: date })
+    from('saledate', 'sales_history', 'ownership_transfer_date')
     await link('property_has_sales_history', 'property', 'sales_history')
     const ref = /^DEED BOOK\/PAGE (\d+)\/(\d+)$/.exec(clean(p.sourceref))
     if (ref) {
       await put('deed', { book: ref[1], page: ref[2] })
+      from('sourceref', 'deed', 'book', 'page')
       await link('sales_history_has_deed', 'sales_history', 'deed')
     }
   }
@@ -304,6 +344,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

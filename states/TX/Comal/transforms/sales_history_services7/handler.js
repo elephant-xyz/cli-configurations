@@ -72,7 +72,34 @@ function situs(a) {
     city_name: city, postal_code: zip?.[1] || null, plus_four_postal_code: zip?.[2] || null }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that the layer values `keys` fed `entity.field` in the work ledger. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+const attribution = map => (keys, entity, ...fields) => {
+  const kind = entity.replace(/_mail$/, '')
+  for (const key of [keys].flat()) {
+    const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings']
+      : key === 'x' || key === 'y' ? ['features', 0, 'centroid', key] : ['features', 0, 'attributes', key]
+    for (const field of fields) map('parcel', selector, { entity, field, ...(kind !== entity && { class: kind }) })
+  }
+}
+
+// Map each written situs field to its attribute. The suffix attribute may carry the type, direction or unit.
+function mapSitus(from, a, address) {
+  const tail = upper(a.situs_street_sufix).split(/[ #]+/)
+  const origin = value => tail.includes(value.toUpperCase()) ? 'situs_street_sufix' : 'situs_street'
+  from('situs_num', 'normalized_address', 'street_number')
+  from('situs_street', 'normalized_address', 'street_name')
+  if (address.street_pre_directional_text)
+    from(upper(a.situs_street_prefx) ? 'situs_street_prefx' : 'situs_street', 'normalized_address', 'street_pre_directional_text')
+  for (const field of ['street_suffix_type', 'street_post_directional_text', 'unit_identifier'])
+    if (address[field]) from(origin(address[field]), 'normalized_address', field)
+  from('situs_state', 'normalized_address', 'state_code')
+  if (address.city_name) from('situs_city', 'normalized_address', 'city_name')
+  if (address.postal_code) from('situs_zip', 'normalized_address', 'postal_code')
+  if (address.plus_four_postal_code) from('situs_zip', 'normalized_address', 'plus_four_postal_code')
+}
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   if (!input.capture_documents?.parcel || captures.length !== 1 || captures[0].name !== 'parcel') throw invalidSourceRecord;
   const request = captures[0].request
@@ -99,6 +126,16 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const validPoint = (x, y) => Number.isFinite(x) && Number.isFinite(y) && x > -98.8 && x < -97.8 && y > 29.4 && y < 30.2
   if (data.spatialReference?.wkid !== 4326 || data.geometryType !== 'esriGeometryPolygon' ||
       (coords && !validPoint(coords.x, coords.y))) throw Error('Invalid Comal CAD coordinates')
+  const legalKeys = ['legal_desc', 'legal_desc2', 'legal_desc3'].filter(k => text(a[k]))
+  const from = attribution(map)
+  from('prop_id_text', 'property', 'parcel_identifier')
+  if (property.property_legal_description_text) from(legalKeys, 'property', 'property_legal_description_text')
+  if (property.property_type === 'Unit') {
+    const unitKey = upper(a.situs_street_sufix).split(/[ #]+/).includes(address.unit_identifier) ? 'situs_street_sufix' : 'situs_street'
+    from([...legalKeys, unitKey], 'property', 'property_type')
+  }
+  if (property.subdivision) from(legalKeys, 'property', 'subdivision')
+  mapSitus(from, a, address)
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   async function emit(type, value, name = type) {
     await writeJson(name, value)
@@ -110,6 +147,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('normalized_address', address)
   await link('property_has_address', 'property', 'normalized_address')
   if (coords || block || lot) {
+    if (block) from('block', 'location', 'block')
+    if (lot) from('tract_or_lot', 'location', 'lot')
+    if (coords) { from('y', 'location', 'latitude'); from('x', 'location', 'longitude') }
     await emit('location', { township: null, range: null, section: null, block: block || null, lot: lot || null,
       latitude: coords?.y, longitude: coords?.x })
     await link('property_has_location', 'property', 'location')
@@ -122,6 +162,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const iso = date && [date[3], date[1], date[2]].join('-')
   if (iso && iso > '1900-01-01' && Date.parse(iso) <= Date.now() &&
       new Date(iso).toISOString().slice(0, 10) === iso) {
+    from('Deed_Date', 'sales_history', 'ownership_transfer_date')
     await emit('sales_history', { ownership_transfer_date: iso })
     await link('property_has_sales_history', 'property', 'sales_history')
     await link('sales_history_has_file', 'sales_history', 'file')
@@ -148,6 +189,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

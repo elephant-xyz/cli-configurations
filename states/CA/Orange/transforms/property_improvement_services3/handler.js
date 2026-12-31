@@ -149,7 +149,12 @@ function work(a) {
   else if (/^addition\b/i.test(a.typeofwork)) action = 'Addition'
   return { improvement_type: type, improvement_action: action }
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Record that permit attribute `key` fed `entity.field` in the work ledger. Call it only for written fields.
+const attribution = (map) => (key, entity, ...fields) => {
+  for (const field of fields) map('permit', ['features', 0, 'attributes', key], { entity, field })
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
+  const from = attribution(map)
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   async function source(name, url) {
@@ -172,7 +177,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link(name + '_has_source_http_request', name, evidence)
   }
   await entity('normalized_address', address)
+  from('address', 'normalized_address', ...Object.keys(address).filter(
+    (k) => address[k] != null && !['country_code', 'state_code', 'county_name'].includes(k)))
   await entity('parcel', { parcel_identifier: a.parcel })
+  from('parcel', 'parcel', 'parcel_identifier')
   const usage = /^Residential\b/i.test(a.comres)
     ? 'Residential'
     : /^Commercial\b/i.test(a.comres)
@@ -184,6 +192,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: 'LandParcel',
     property_legal_description_text: null,
   })
+  from('parcel', 'property', 'parcel_identifier')
+  if (usage) from('comres', 'property', 'property_usage_type')
   await entity('property_improvement', {
     permit_number: key.permit_number,
     permit_issue_date: key.issued,
@@ -195,6 +205,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     is_owner_builder: a.ownerbuilder === 'Yes' ? true : a.ownerbuilder === 'No' ? false : null,
     ...work(a),
   })
+  const improvement = (key, ...fields) => from(key, 'property_improvement', ...fields)
+  improvement('casenumber', 'permit_number')
+  improvement('permitissued', 'permit_issue_date')
+  if (applied) improvement('applicationreceived', 'application_received_date')
+  if (final) improvement('permitfinalized', 'permit_close_date')
+  if (statuses[a.casestatus]) improvement('casestatus', 'improvement_status')
+  if (a.ownerbuilder === 'Yes' || a.ownerbuilder === 'No') improvement('ownerbuilder', 'is_owner_builder')
+  // The work type and description together decide the category and action.
+  for (const key of ['typeofwork', 'description'].filter((k) => a[k]?.trim())) {
+    improvement(key, 'improvement_type')
+    if (work(a).improvement_action) improvement(key, 'improvement_action')
+  }
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   await link('property_has_property_improvement', 'property', 'property_improvement')
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
@@ -218,10 +240,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     !/\b(?:OWNER|UNKNOWN|TBD)\b/i.test(contractor)
   ) {
     await entity('company', { name: contractor, sunbiz_document_number: null })
+    from('contractorsname', 'company', 'name')
     await link('property_improvement_has_contractor', 'property_improvement', 'company')
     const phone = a.contractorsphone?.replace(/[-() .]/g, '')
     if (/^[2-9]\d{2}[2-9]\d{6}$/.test(phone)) {
       await entity('communication', { phone_number: '+1' + phone, email_address: null })
+      from('contractorsphone', 'communication', 'phone_number')
       await link('company_has_communication', 'company', 'communication')
     }
   }

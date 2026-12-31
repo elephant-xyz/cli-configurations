@@ -146,13 +146,28 @@ async function output({ input, writeJson, writeRelationship }, primary) {
   }
   return { link, requests, put, key }
 }
-async function ownership(names, put, link) {
+// Record that parcel attribute `key` (or a feature path such as ['centroid', 'x']) fed `entity.field` in the work
+// ledger. Call it only for written fields: a mapped field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = Array.isArray(key) ? ['features', 0, ...key] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('parcel', selector, { entity, field })
+}
+// `names` pairs each owner name with the parcel attribute it was read from.
+async function ownership(names, put, link, from) {
   const title = (x) => x.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase())
   let seq = 0
-  for (const name of new Set(names.map(clean))) {
+  const sources = new Map()
+  for (const [raw, attr] of names) sources.set(clean(raw), [...(sources.get(clean(raw)) || []), attr])
+  const mapped = (name, id, entity) => {
+    const fields = Object.keys(entity).filter((field) => entity[field] && field !== 'sunbiz_document_number')
+    for (const attr of new Set(sources.get(name))) from(attr, id, ...fields)
+  }
+  for (const name of sources.keys()) {
     if (!name || missing.test(name)) continue
     if (/\b(?:INC|LLC|LP|LLP|CORP|ASSOCIATION|COMPANY|LTD)\.?$/.test(name)) {
-      const id = await put('company', { name, sunbiz_document_number: null }, 'company_' + ++seq)
+      const company = { name, sunbiz_document_number: null }
+      const id = await put('company', company, 'company_' + ++seq)
+      mapped(name, id, company)
       await link('company_has_property', id, 'property')
       continue
     }
@@ -168,20 +183,18 @@ async function ownership(names, put, link) {
     if (suffix) parts.pop()
     if (parts.length < 2 || parts.length > 4 || parts.some((x) => !/^[A-Z][A-Z'-]*$/.test(x))) continue
     const [last, first, ...middle] = parts
-    const id = await put(
-      'person',
-      {
-        first_name: title(first),
-        last_name: title(last),
-        middle_name: middle.length ? title(middle.join(' ')) : null,
-        birth_date: null,
-        prefix_name: null,
-        suffix_name: suffix,
-        us_citizenship_status: null,
-        veteran_status: null,
-      },
-      'person_' + ++seq,
-    )
+    const person = {
+      first_name: title(first),
+      last_name: title(last),
+      middle_name: middle.length ? title(middle.join(' ')) : null,
+      birth_date: null,
+      prefix_name: null,
+      suffix_name: suffix,
+      us_citizenship_status: null,
+      veteran_status: null,
+    }
+    const id = await put('person', person, 'person_' + ++seq)
+    mapped(name, id, person)
     await link('person_has_property', id, 'property')
   }
 }
@@ -201,8 +214,29 @@ async function mapPreparedRecord(helpers) {
     throw invalidSourceRecord;
   const data = JSON.parse(await readCapture('parcel'))
   const { p, site, property, location } = parcel(data, id)
+  const from = attribution(helpers.map)
   await put('normalized_address', site)
+  from('siteadd', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text'].filter((field) => site[field]))
+  // The unit comes from a designator in siteadd or from sunit; when both are present they agree.
+  const units = []
+  if (site.unit_identifier) {
+    if (/^(.+?) (?:UNIT |STE |SUITE |APT |#)\s*([A-Z0-9-]+)$/.test(clean(p.siteadd))) units.push('siteadd')
+    if (clean(p.sunit)) units.push('sunit')
+  }
+  for (const attr of units) from(attr, 'normalized_address', 'unit_identifier')
+  if (site.city_name) from('scity', 'normalized_address', 'city_name')
+  from('szip', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((field) => site[field]))
   await put('property', property)
+  from('parno', 'property', 'parcel_identifier')
+  // A unit designator makes the property a Unit; otherwise struct decides.
+  if (units.length) for (const attr of units) from(attr, 'property', 'property_type')
+  else from('struct', 'property', 'property_type')
+  if (property.build_status) from('struct', 'property', 'build_status')
+  if (property.property_legal_description_text) from('legdecfull', 'property', 'property_legal_description_text')
+  if (property.subdivision) from('subdivisio', 'property', 'subdivision')
+  if (property.property_usage_type) from('parusedesc', 'property', 'property_usage_type')
+  if (property.property_structure_built_year) from('structyear', 'property', 'property_structure_built_year')
   await link('property_has_address', 'property', 'normalized_address')
   const point = data.features[0].centroid
   await put('location', {
@@ -215,8 +249,11 @@ async function mapPreparedRecord(helpers) {
     range: null,
     ...location,
   })
+  from(['centroid', 'x'], 'location', 'longitude')
+  from(['centroid', 'y'], 'location', 'latitude')
   await link('property_has_location', 'property', 'location')
   await put('parcel', { parcel_identifier: id })
+  from('parno', 'parcel', 'parcel_identifier')
   await link('property_has_parcel', 'property', 'parcel')
   const rings = data.features[0].geometry.rings
   // A single polygon cannot express holes or multiple boundaries.
@@ -232,6 +269,7 @@ async function mapPreparedRecord(helpers) {
     )
       throw invalidSourceRecord;
     await put('geometry', { polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })) })
+    from(['geometry', 'rings', 0], 'geometry', 'polygon')
     await link('parcel_has_geometry', 'parcel', 'geometry')
   }
   const acres = p.recareano > 0 ? p.recareano : p.gisacres
@@ -253,12 +291,15 @@ async function mapPreparedRecord(helpers) {
       driveway_condition: null,
       lot_condition_issues: null,
     })
+    if (acres > 0) from(p.recareano > 0 ? 'recareano' : 'gisacres', 'lot', 'lot_size_acre', 'lot_type')
+    if (sqft > 0) from('Shape__Area', 'lot', 'lot_area_sqft')
     await link('property_has_lot', 'property', 'lot')
   }
   await ownership(
-    [p.ownname, p.ownname2].flatMap((n) => clean(n).split(';')),
+    ['ownname', 'ownname2'].flatMap((attr) => clean(p[attr]).split(';').map((name) => [name, attr])),
     put,
     link,
+    from,
   )
 }
 
@@ -282,6 +323,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -104,6 +104,20 @@ function address(row) {
   }
 }
 
+// The parcel attributes that feed each written field of the property and its site address.
+const propertyKeys = {
+  parcel_identifier: ['apn'], property_legal_description_text: ['legldesc'], subdivision: ['subname'],
+  number_of_units: ['unitqty'], build_status: ['total_lvg_area'], zoning: ['nucleus_zone_cd'],
+  property_usage_type: ['nucleus_use_cd'], structure_form: ['nucleus_use_cd'],
+}
+const addressKeys = (row) => ({
+  city_name: ['situs_community'],
+  street_number: ['situs_address', ...(row.situs_fraction?.trim() ? ['situs_fraction'] : []),
+    ...(row.nucleus_situs_thru_nbr > row.situs_address ? ['nucleus_situs_thru_nbr'] : [])],
+  street_name: ['situs_street'], street_pre_directional_text: ['situs_pre_dir'], street_post_directional_text: ['situs_post_dir'],
+  street_suffix_type: ['situs_suffix'], unit_identifier: ['situs_suite'], postal_code: ['situs_zip'], plus_four_postal_code: ['situs_zip'],
+})
+
 function requestFor(input, name) {
   const hits = input.captures.captures.filter((c) => c.name === name)
   if (hits.length !== 1 || hits[0].request.method !== 'GET' || !input.capture_documents[name])
@@ -111,7 +125,7 @@ function requestFor(input, name) {
   return hits[0].request
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const body = await readCapture('parcel')
   let data
   try {
@@ -168,11 +182,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('source_http_request_has_source_document', stem, input.capture_documents[name])
     return stem
   }
+  // Record that parcel attribute `key` (or a feature path) fed the written fields of `entity` in the work ledger.
+  // Map only written fields: a mapped field missing from its output fails the transform.
+  const from = (key, entity, fields, cls) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])]
+    for (const field of [fields].flat()) map('parcel', selector, { entity, field, ...(cls && { class: cls }) })
+  }
+  // Map each non-null field of a written record to the attributes listed for it.
+  const fromAll = (entity, record, keys) => {
+    for (const [field, names] of Object.entries(keys))
+      if (record[field] != null) for (const key of names) from(key, entity, field)
+  }
   const parcelSource = await source('parcel')
+  fromAll('normalized_address', siteAddress, addressKeys(row))
   await writeJson('normalized_address', siteAddress)
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
-  await writeJson('property', parcelProperty(row))
-  await writeJson('location', {
+  const property = parcelProperty(row)
+  fromAll('property', property, propertyKeys)
+  await writeJson('property', property)
+  const location = {
     longitude: center.x,
     latitude: center.y,
     township: null,
@@ -180,11 +208,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     section: null,
     block: null,
     lot: /^LOT\s+(\d+[A-Z]?)(?=\s|\*|\\|$)/i.exec(row.legldesc?.trim())?.[1] ?? null,
-  })
+  }
+  fromAll('location', location, { longitude: [['centroid', 'x']], latitude: [['centroid', 'y']], lot: ['legldesc'] })
+  await writeJson('location', location)
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_location', 'property', 'location')
   await link('location_has_source_http_request', 'location', parcelSource)
   await link('property_has_source_http_request', 'property', parcelSource)
+  from('apn', 'parcel', 'parcel_identifier')
   await writeJson('parcel', { parcel_identifier: row.apn })
   await link('property_has_parcel', 'property', 'parcel')
   await link('parcel_has_source_http_request', 'parcel', parcelSource)
@@ -199,6 +230,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     !/^7[67]/.test(row.apn)
   const area = acres ? acres * 43560 : single ? row.SHAPE__Area : null
   if (Number.isFinite(area) && Math.round(area) > 0) {
+    from(acres ? 'acreage' : 'SHAPE__Area', 'lot', ['lot_size_acre', 'lot_area_sqft', 'lot_type'])
     await writeJson('lot', {
       lot_size_acre: acres ?? area / 43560,
       lot_area_sqft: Math.round(area),
@@ -220,6 +252,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const frame = { A: 'Steel Frame', C: 'Masonry', D: 'Wood Frame' }[row.qual_class_shape?.[0]]
   if (frame) {
+    from('qual_class_shape', 'structure', 'primary_framing_material')
     await writeJson('structure', {
       architectural_style_type: null,
       attachment_type: null,
@@ -268,7 +301,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_structure', 'property', 'structure')
     await link('structure_has_source_http_request', 'structure', parcelSource)
   }
-  async function improvement(name, type) {
+  async function improvement(name, type, key) {
+    from(key, name, ['improvement_type', ...(type === 'BuildingAddition' ? ['improvement_action'] : [])], 'property_improvement')
     await writeJson(name, {
       improvement_type: type,
       ...(type === 'BuildingAddition' && { improvement_action: 'Addition' }),
@@ -286,8 +320,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     row.addition_area < 99999 &&
     row.addition_area <= row.total_lvg_area
   )
-    await improvement('property_improvement_addition', 'BuildingAddition')
-  if (row.pool === 'Y') await improvement('property_improvement_pool', 'PoolSpaInstallation')
+    await improvement('property_improvement_addition', 'BuildingAddition', 'addition_area')
+  if (row.pool === 'Y') await improvement('property_improvement_pool', 'PoolSpaInstallation', 'pool')
 
   // Keep the assessor's grant deed reference verbatim, including leading
   // zeros. Only County has the sales_history_has_deed relationship.
@@ -312,6 +346,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
       await link('property_has_file', 'property', 'file')
       await link('file_has_source_http_request', 'file', parcelSource)
+      from('docdate', 'sales_history', 'ownership_transfer_date')
+      from('doctype', 'deed', 'deed_type')
+      from('docnmbr', 'deed', 'instrument_number')
       await writeJson('sales_history', { ownership_transfer_date: recorded })
       await writeJson('deed', { deed_type: 'Grant Deed', instrument_number: doc })
       await link('property_has_sales_history', 'property', 'sales_history')
@@ -325,6 +362,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The GIS snapshot has no roll year. Only the separate secured roll
   // supplies a dated assessment, exemptions and the net taxable value.
   if ([row.asr_land, row.asr_impr, row.asr_total].every((v) => Number.isFinite(v) && v >= 0)) {
+    from('asr_land', 'tax', 'property_land_amount')
+    from('asr_impr', 'tax', 'property_building_amount')
+    from('asr_total', 'tax', 'property_assessed_value_amount')
     await writeJson('tax', {
       tax_year: null,
       property_land_amount: row.asr_land,
@@ -358,6 +398,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       VS: 'Vista',
     }[row.situs_juris]
     if (typeof jurisdiction === 'string') {
+      from('situs_juris', 'tax_jurisdiction', ['jurisdiction_name', 'jurisdiction_type'])
       await writeJson('tax_jurisdiction', {
         jurisdiction_name: jurisdiction,
         jurisdiction_type: row.situs_juris === 'CN' ? 'County' : 'Municipal',

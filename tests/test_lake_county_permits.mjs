@@ -126,6 +126,7 @@ async function run(values = {}, request = {}) {
     readCapture: async () => JSON.stringify(json),
     writeJson: async (name, data) => { files[name] = data },
     writeRelationship: async ({ type, from, to }) => { links.push([type, from, to].join(' ')) },
+    map: () => {},
     reject: reason => ({ reason }),
   })
   return { ...result, files, links }

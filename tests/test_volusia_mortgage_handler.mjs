@@ -46,6 +46,7 @@ async function run(engines, { finance = '$250,000.00', legal = 'LOT 1, SAMPLE UN
     ocr: () => [{ vision, livetext, tesseract: '' }],
     writeJson: async (name, data) => { files[name] = data },
     writeRelationship: async () => {},
+    map: () => {},
     reject: (reason) => { rejected = reason },
   })
   return rejected ?? { amount: files.loan.loan_amount, parcel: files.parcel?.parcel_identifier, ...files.normalized_address, printed: files.loan.property_address_as_written }

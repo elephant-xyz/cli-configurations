@@ -87,6 +87,7 @@ async function runVolusiaTax(csvText, parcelId = '123400000010') {
       written[key] = data
     },
     writeRelationship: async () => {},
+    map: () => {},
     skip: (reason) => {
       outcome = { kind: 'skip', reason }
     },

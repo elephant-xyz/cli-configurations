@@ -1,5 +1,35 @@
 import { load } from 'cheerio';
 
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ');
+    if (el.name === 'html') return ['html', ...steps].join(' > ');
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
+
+// The innermost element under scope whose text matches pattern.
+function holder($, scope, pattern) {
+  return $(scope)
+    .find('*')
+    .addBack()
+    .filter((_, el) => pattern.test($(el).text()))
+    .last()[0];
+}
+
+// Trimmed cell texts, keeping the cells for map().
+function texts($, cells) {
+  return Object.assign(
+    cells.toArray().map((el) => $(el).text().trim()),
+    { nodes: cells.toArray() },
+  );
+}
+
 const emptyLayout = {
   space_type: null,
   space_type_index: null,
@@ -229,10 +259,7 @@ function readSales($) {
   if (!data.length) return { reason: 'INCOMPLETE_SALES_TABLE' };
   const records = [];
   for (const row of data) {
-    const cells = $(row)
-      .find('td')
-      .toArray()
-      .map((td) => $(td).text().trim());
+    const cells = texts($, $(row).find('td'));
     const match = cells[1]?.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
     if (!match || cells.length !== 6) return { reason: 'INVALID_SALE_ROW' };
     const date = [match[3], match[1].padStart(2, '0'), match[2].padStart(2, '0')].join('-');
@@ -274,12 +301,7 @@ function readAssessment($, land) {
     throw Error('Unexpected Lake assessment table headers');
   const rows = $('#cphMain_gvEstTax tr')
     .toArray()
-    .map((tr) =>
-      $(tr)
-        .find('td')
-        .toArray()
-        .map((td) => $(td).text().trim()),
-    );
+    .map((tr) => texts($, $(tr).find('td')));
   const countyRows = rows.filter((row) => /^LAKE COUNTY BCC GENERAL FUND$/i.test(row[0]));
   const county = countyRows.length === 1 && countyRows[0].length === 6 ? countyRows[0] : null;
   if (years.length > 1 || countyRows.length > 1) return { reason: 'AMBIGUOUS_ASSESSMENT' };
@@ -328,10 +350,27 @@ function readAssessment($, land) {
     tax.property_taxable_value_amount = amount(county[3]);
   if (Object.values(tax).some((value) => value !== null && !Number.isFinite(value)))
     return { reason: 'INVALID_ASSESSMENT_AMOUNT' };
-  return { tax, districts, county };
+  // The cells each tax field came from, for map().
+  const from = {
+    tax_year: holder($, '#estTaxes', /Values shown are\s+\d{4}\s+Working Values/i),
+    property_market_value_amount: county.nodes[1],
+    property_assessed_value_amount: county.nodes[2],
+    county_taxable_value_amount: county.nodes[3],
+    school_taxable_value_amount: school?.nodes[3],
+    city_taxable_value_amount: municipality?.nodes[3],
+    millage_rate: total?.nodes[4],
+    hospital_taxable_value_amount: hospital?.nodes[3],
+    special_district_taxable_value_amount: special[0]?.nodes[3],
+    property_land_amount: land.map((row) => row.nodes[8]),
+    property_building_amount: $('.property_building')
+      .toArray()
+      .map((el) => holder($, el, /Building Value:/i)),
+    property_taxable_value_amount: county.nodes[3],
+  };
+  return { tax, districts, county, from };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, reject }) {
   const html = await readCapture('appraiser');
   if (typeof html !== 'string' || !html.trim()) throw Error('Expected Lake appraiser HTML');
   const $ = load(html);
@@ -353,12 +392,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (sales?.reason) return reject(sales.reason);
   const land = $('#cphMain_gvLandData tr')
     .toArray()
-    .map((row) =>
-      $(row)
-        .children('td')
-        .toArray()
-        .map((el) => $(el).text().trim()),
-    )
+    .map((row) => texts($, $(row).children('td')))
     .filter((row) => row.length === 9);
   const assessment = readAssessment($, land);
   if (assessment?.reason) return reject(assessment.reason);
@@ -378,6 +412,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   const appraiser = await source('appraiser');
+  const node = (label) =>
+    $('td.property_field')
+      .filter((_, el) => $(el).text().trim() === label)
+      .next()[0];
+  const parcelNode = node('Parcel Number:');
+  const legalNode = node('Property Description:');
+  const situsNode = node('Property Location:');
+  // Attribute each written field of entity to the page elements that supplied it.
+  function cite(entity, value, from) {
+    for (const [field, nodes] of Object.entries(from))
+      if (value[field] != null)
+        for (const el of [].concat(nodes)) if (el) map('appraiser', selectorOf($, el), { entity, field });
+  }
   const property = {
     parcel_identifier: id,
     property_legal_description_text: /^(?:--|N\/A|UNKNOWN)?$/i.test(field('Property Description:'))
@@ -404,6 +451,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_usage_type = 'Residential';
   }
   await writeJson('property', property);
+  const useNodes = land.map((row) => row.nodes[1]);
+  cite('property', property, {
+    parcel_identifier: parcelNode,
+    property_legal_description_text: legalNode,
+    ...(property.property_type === 'Unit' ? { property_type: [situsNode, legalNode] } : {}),
+    build_status: summaries.length
+      ? summaries.toArray().map((el) => $(el).closest('.property_building').children('div')[0])
+      : useNodes,
+    property_structure_built_year: holder($, summaries, /Year Built:/i),
+    property_usage_type: useNodes,
+  });
   await link('property_has_source_http_request', 'property', appraiser);
 
   // The roll prints surname first. Only the lead owner in a shared line
@@ -411,6 +469,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const owner = field('Name:').trim().replace(/\s+/g, ' ');
   if (/\b(?:LLC|INC|CORPORATION|CORP|LLP|LTD)\.?$/i.test(owner) && !/\b(?:TRUSTEE|ET AL)\b/i.test(owner)) {
     await writeJson('company', { name: owner, sunbiz_document_number: null });
+    cite('company', { name: owner }, { name: node('Name:') });
     await link('company_has_property', 'company', 'property');
     await link('company_has_source_http_request', 'company', appraiser);
   } else if (
@@ -430,12 +489,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         us_citizenship_status: null,
         veteran_status: null,
       });
+      cite('person', { first_name: 1, last_name: 1, middle_name: match[3] }, {
+        first_name: node('Name:'),
+        last_name: node('Name:'),
+        middle_name: node('Name:'),
+      });
       await link('person_has_property', 'person', 'property');
       await link('person_has_source_http_request', 'person', appraiser);
     }
   }
 
   await writeJson('normalized_address', address);
+  cite('normalized_address', address, {
+    city_name: situsNode,
+    postal_code: situsNode,
+    plus_four_postal_code: situsNode,
+    street_number: situsNode,
+    street_name: situsNode,
+    street_pre_directional_text: situsNode,
+    street_post_directional_text: situsNode,
+    street_suffix_type: situsNode,
+    unit_identifier: [situsNode, legalNode].filter((el) =>
+      $(el).text().toUpperCase().includes(address.unit_identifier),
+    ),
+  });
   await link('normalized_address_has_source_http_request', 'normalized_address', appraiser);
   await link('property_has_address', 'property', 'normalized_address');
   const legal = property.property_legal_description_text || '';
@@ -449,9 +526,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     block: block?.[1] || null,
     ...(lot ? { lot: lot[1] } : {}),
   });
+  cite('location', { township: id, range: id, section: id, block: block?.[1], lot: lot?.[1] }, {
+    township: parcelNode,
+    range: parcelNode,
+    section: parcelNode,
+    block: legalNode,
+    lot: legalNode,
+  });
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', appraiser);
   await writeJson('parcel', { parcel_identifier: id });
+  cite('parcel', { parcel_identifier: id }, { parcel_identifier: parcelNode });
   await link('property_has_parcel', 'property', 'parcel');
   await link('parcel_has_source_http_request', 'parcel', appraiser);
 
@@ -463,7 +548,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     land[0][6] === 'FD' &&
     [land[0][2], land[0][3]].every((v) => /^\d+$/.test(v) && Number(v) > 0);
   if (acres > 0 || dimensions) {
-    await writeJson('lot', {
+    const lotValue = {
       lot_size_acre: acres,
       lot_type: !acres
         ? null
@@ -481,31 +566,40 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       driveway_material: null,
       driveway_condition: null,
       lot_condition_issues: null,
+    };
+    await writeJson('lot', lotValue);
+    const acreNodes = land.flatMap((row) => row.nodes.slice(5, 7));
+    cite('lot', lotValue, {
+      lot_size_acre: acreNodes,
+      lot_type: acreNodes,
+      lot_area_sqft: acreNodes,
+      lot_length_feet: land[0].nodes[3],
+      lot_width_feet: land[0].nodes[2],
+      view: useNodes,
     });
     await link('property_has_lot', 'property', 'lot');
     await link('lot_has_source_http_request', 'lot', appraiser);
   }
   function cells(row) {
-    return $(row)
-      .children('td')
-      .toArray()
-      .map((el) => $(el).text().trim());
+    return texts($, $(row).children('td'));
   }
   const integer = (value) => (/^\d[\d,]*$/.test(value) ? Number(value.replace(/,/g, '')) : null);
   const counts = new Map();
   let sequence = 0;
-  async function space(type, finished, exterior, details, parent) {
+  async function space(type, finished, exterior, details, parent, from = {}) {
     const index = (counts.get(type) || 0) + 1;
     counts.set(type, index);
     const key = 'layout_' + ++sequence;
-    await writeJson(key, {
+    const value = {
       ...emptyLayout,
       space_type: type,
       space_type_index: String(index),
       is_finished: finished,
       is_exterior: exterior,
       ...details,
-    });
+    };
+    await writeJson(key, value);
+    cite(key, value, from);
     await link('property_has_layout', 'property', key);
     await link('layout_has_source_http_request', key, appraiser);
     if (parent) await link('layout_has_layout', parent, key);
@@ -530,6 +624,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (summary.length !== 1 || !b.find('table[title="Residential Building Characteristics"]').length)
       continue;
     const text = summary.text().replace(/\s+/g, ' ');
+    const title = b.children('div')[0];
     const building_number = integer(
       b
         .children('div')
@@ -542,11 +637,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const livable_area_sq_ft = integer(text.match(/Total Living Area:\s*([\d,]+)/i)?.[1]);
     if (!building_number || !livable_area_sq_ft || !/FINISHED LIVING AREA\s*\(FLA\)/i.test(b.text()))
       continue;
-    const key = await space('Building', true, false, {
-      building_number,
-      built_year: built_year || null,
-      livable_area_sq_ft,
-    });
+    const key = await space(
+      'Building',
+      true,
+      false,
+      {
+        building_number,
+        built_year: built_year || null,
+        livable_area_sq_ft,
+      },
+      undefined,
+      {
+        space_type: title,
+        building_number: title,
+        built_year: holder($, summary, /Year Built:/i),
+        livable_area_sq_ft: holder($, summary, /Total Living Area:/i),
+      },
+    );
     for (const [type, m] of [
       ['Bedroom', /Bedrooms:\s*(\d+)/i],
       ['Full Bathroom', /Full Bathrooms:\s*(\d+)/i],
@@ -554,27 +661,45 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     ]) {
       const count = integer(text.match(m)?.[1]);
       if (count > 100) throw Error('Unexpected Lake residential room count');
-      for (let n = 0; n < count; n++) await space(type, true, false, { building_number }, key);
+      const from = { space_type: holder($, summary, m), building_number: title };
+      for (let n = 0; n < count; n++) await space(type, true, false, { building_number }, key, from);
     }
     const stories = [];
     let finishedBase = 0;
+    const storyNodes = [];
+    const baseNodes = [];
     for (const row of b.find('table[id*="gvBuildingSections"] tr').toArray()) {
-      const [label, , levels, area] = cells(row);
+      const section = cells(row);
+      const [label, , levels, area] = section;
       const code = label?.match(/\(([A-Z]+)\)$/)?.[1];
       const size_square_feet = integer(area);
       if (!sectionKinds[code] || !size_square_feet) continue;
       const [type, finished, exterior] = sectionKinds[code];
       const story = Number(levels);
       if (story > 0) stories.push(story);
+      if (story > 0) storyNodes.push(section.nodes[2]);
       if (code === 'FLA' && story === 1) finishedBase += size_square_feet;
-      await space(type, finished, exterior, { building_number, size_square_feet }, key);
+      if (code === 'FLA' && story === 1) baseNodes.push(section.nodes[3]);
+      const [kind, , , size] = section.nodes;
+      await space(type, finished, exterior, { building_number, size_square_feet }, key, {
+        space_type: kind,
+        is_finished: kind,
+        is_exterior: kind,
+        size_square_feet: size,
+        building_number: title,
+      });
     }
     if (stories.length) {
       const name = 'structure_' + building_number;
-      await writeJson(name, {
+      const value = {
         ...emptyStructure,
         number_of_stories: Math.max(...stories),
         ...(finishedBase === livable_area_sq_ft ? { finished_base_area: finishedBase } : {}),
+      };
+      await writeJson(name, value);
+      cite(name, value, {
+        number_of_stories: storyNodes,
+        finished_base_area: [...baseNodes, holder($, summary, /Total Living Area:/i)],
       });
       await link('layout_has_structure', key, name);
       await link('structure_has_source_http_request', name, appraiser);
@@ -583,6 +708,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (/Central A\/C:\s*Yes\b/i.test(text)) {
       const name = 'utility_' + building_number;
       await writeJson(name, { ...emptyUtility, cooling_system_type: 'CentralAir' });
+      cite(name, { cooling_system_type: 1 }, { cooling_system_type: holder($, summary, /Central A\/C:/i) });
       await link('layout_has_utility', key, name);
       await link('utility_has_source_http_request', name, appraiser);
       if (buildings.length === 1) await link('property_has_utility', 'property', name);
@@ -590,7 +716,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   // The separate miscellaneous roll has its own years and units. Never
   // attach these to a particular house or treat a unit count as area.
-  for (const [, label, units, unit, year] of extras) {
+  for (const extra of extras) {
+    const [, label, units, unit, year] = extra;
     const code = label?.match(/\(([A-Z]+)\d*\)$/)?.[1];
     const kind = {
       UBU: ['Shed', false, true],
@@ -601,16 +728,31 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }[code];
     if (!kind || !integer(year)) continue;
     const [type, finished, exterior] = kind;
-    await space(type, finished, exterior, {
-      built_year: integer(year),
-      size_square_feet: unit === 'SF' ? integer(units) : null,
-    });
+    const [, kindNode, unitsNode, unitNode, yearNode] = extra.nodes;
+    await space(
+      type,
+      finished,
+      exterior,
+      {
+        built_year: integer(year),
+        size_square_feet: unit === 'SF' ? integer(units) : null,
+      },
+      undefined,
+      {
+        space_type: kindNode,
+        is_finished: kindNode,
+        is_exterior: kindNode,
+        built_year: yearNode,
+        size_square_feet: [unitsNode, unitNode],
+      },
+    );
   }
   let count = 0;
   let latest;
   for (const { cells, date, sale, ref, href, url } of sales?.records ?? []) {
     const name = 'sales_history_' + ++count;
     await writeJson(name, sale);
+    cite(name, sale, { ownership_transfer_date: cells.nodes[1], purchase_price_amount: cells.nodes[5] });
     if (ref) {
       const deed = 'deed_' + count;
       const kind = {
@@ -620,6 +762,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         'Special Warranty Deed': 'Special Warranty Deed',
       }[cells[2]];
       await writeJson(deed, { book: ref[1], page: ref[2], ...(kind ? { deed_type: kind } : {}) });
+      cite(deed, { book: 1, page: 1, deed_type: kind }, { book: cells.nodes[0], page: cells.nodes[0], deed_type: cells.nodes[2] });
       await link('sales_history_has_deed', name, deed);
       await link('deed_has_source_http_request', deed, appraiser);
     }
@@ -647,12 +790,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       return null;
     }
     await writeJson('tax', tax);
+    cite('tax', tax, assessment.from);
 
     await link('property_has_tax', 'property', 'tax');
     await link('tax_has_source_http_request', 'tax', appraiser);
     for (const [i, row] of districts.entries()) {
       const key = 'tax_jurisdiction_' + (i + 1);
       await writeJson(key, { jurisdiction_name: row[0], jurisdiction_type: category(row[0]) });
+      cite(key, { jurisdiction_name: row[0], jurisdiction_type: category(row[0]) }, {
+        jurisdiction_name: row.nodes[0],
+        jurisdiction_type: row.nodes[0],
+      });
       await link('tax_has_tax_jurisdiction', 'tax', key);
       await link('tax_jurisdiction_has_source_http_request', key, appraiser);
     }

@@ -124,7 +124,7 @@ function checkCard(c, a) {
     throw Error('Conflicting street or unit');
   return normalized(parts);
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const json = async (name) => JSON.parse(await readCapture(name));
   let seq = 0;
@@ -166,6 +166,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Assessor request mismatch');
   const c = await json('card');
   const address = checkCard(c, a);
+  // Record which card or account value fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (capture, path, entity, fields, cls) => {
+    const selector = capture === 'account' ? ['hits', 'hits', 0, '_source', ...path] : path;
+    for (const field of [].concat(fields))
+      map(capture, selector, { entity, field, ...(cls && { class: cls }) });
+  };
+  for (const [field, key] of Object.entries({
+    street_number: 'address_number',
+    street_pre_directional_text: 'pre_direction_code',
+    street_name: 'street_name',
+    street_suffix_type: 'street_type',
+    street_post_directional_text: 'post_direction_code',
+    unit_identifier: 'unit_number',
+    city_name: 'city',
+  }))
+    if (address[field] != null) trace('account', ['primary_address', key], 'normalized_address', field);
+  trace('card', ['addresses', 0, 'zipCode'], 'normalized_address', 'postal_code');
+  if (address.plus_four_postal_code)
+    trace('card', ['addresses', 0, 'zipCode'], 'normalized_address', 'plus_four_postal_code');
   await save('normalized_address', 'normalized_address', address, 'account');
   await link(
     'normalized_address_has_source_http_request',
@@ -191,6 +210,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (/^Townhouse/.test(style.styleCodeDescription))
       property.structure_form = 'TownhouseRowhouse';
   }
+  trace('card', ['stateParcelNumber'], 'property', 'parcel_identifier');
+  if (property.property_legal_description_text)
+    trace('card', ['legalDescription'], 'property', 'property_legal_description_text');
+  if (property.subdivision) trace('card', ['subdivision', 'name'], 'property', 'subdivision');
+  if (property.zoning) trace('card', ['zoningCode'], 'property', 'zoning');
+  if (property.property_usage_type) trace('card', ['accountType'], 'property', 'property_usage_type');
+  const stylePath = ['buildings', 0, 'styles', 0];
+  if (property.property_structure_built_year)
+    trace('card', [...stylePath, 'builtYear'], 'property', ['property_structure_built_year', 'build_status']);
+  if (property.number_of_units) trace('card', [...stylePath, 'totalUnitCount'], 'property', 'number_of_units');
+  if (property.structure_form)
+    trace('card', [...stylePath, 'styleCodeDescription'], 'property', 'structure_form');
   await save('property', 'property', property, 'card');
   await link('property_has_address', 'property', 'normalized_address');
   const block = clean(c.legalDescription).match(/\bBL(?:OC)?K ([\w-]+)/)?.[1];
@@ -215,21 +246,32 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const coords = a.geo_location?.split(',').map(Number);
   if (coords && (coords.length !== 2 || coords[0] !== c.latitude || coords[1] !== c.longitude))
     throw Error('Parcel coordinates conflict');
-  await save(
-    'location',
-    'location',
-    {
-      latitude: c.latitude,
-      longitude: c.longitude,
-      lot: lot || indexedLot || null,
-      block: block || indexedBlock || null,
-      township: c.township || null,
-      range: c.range || null,
-      section: c.section || null,
-    },
-    'card',
-  );
-  await link('location_has_source_http_request', 'location', 'source_http_request_account');
+  const location = {
+    latitude: c.latitude,
+    longitude: c.longitude,
+    lot: lot || indexedLot || null,
+    block: block || indexedBlock || null,
+    township: c.township || null,
+    range: c.range || null,
+    section: c.section || null,
+  };
+  // Lot and block come from the legal text, else from the account's plat index.
+  const locationPaths = {
+    latitude: ['card', ['latitude']],
+    longitude: ['card', ['longitude']],
+    lot: lot ? ['card', ['legalDescription']] : ['account', ['subdivision', 'lot']],
+    block: block ? ['card', ['legalDescription']] : ['account', ['subdivision', 'block']],
+    township: ['card', ['township']],
+    range: ['card', ['range']],
+    section: ['card', ['section']],
+  };
+  const located = Object.keys(locationPaths).filter((field) => location[field] != null);
+  for (const field of located) trace(...locationPaths[field], 'location', field);
+  // A location with no source value cites no request.
+  if (located.length) {
+    await save('location', 'location', location, 'card');
+    await link('location_has_source_http_request', 'location', 'source_http_request_account');
+  } else await writeJson('location', location);
   await link('property_has_location', 'property', 'location');
   const owner = c.owners.filter((x) => x.isPrimary);
   if (
@@ -287,9 +329,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       .replace(/[.,]/g, '')
       .replace(/\b[A-Z]+$/, (s) => short[s] || s);
   }
+  trace('account', ['state_parcel_number'], 'parcel', 'parcel_identifier');
   await save('parcel', 'parcel', { parcel_identifier: id }, 'account');
   await link('property_has_parcel', 'property', 'parcel');
   if (acres > 0) {
+    if (c.landSegments?.length === 1)
+      trace('card', ['landSegments', 0, 'acres'], 'lot', ['lot_type', 'lot_size_acre', 'lot_area_sqft']);
+    else trace('account', ['net_acres_sum'], 'lot', ['lot_type', 'lot_size_acre', 'lot_area_sqft']);
     await save(
       'lot',
       'lot',
@@ -350,10 +396,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
     return rows;
   }
-  async function party(row) {
+  // Map a new party to the card name it was parsed from.
+  async function party(row, path) {
     const key = JSON.stringify(row.body);
     if (!parties.has(key)) {
       const name = row.type + '_' + (parties.size + 1);
+      for (const [field, v] of Object.entries(row.body))
+        if (v != null) trace('card', path, name, field, row.type);
       await save(row.type, name, row.body, 'card');
       parties.set(key, name);
     }
@@ -388,10 +437,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         m.postal_code !== address.postal_code
       )
         delete m.county_name;
+      const mailPath = ['owners', index, 'mailingAddress'];
+      for (const [key, fields] of Object.entries({
+        street: ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type'],
+        city: ['city_name'],
+        zipCode: ['postal_code', 'plus_four_postal_code'],
+      }))
+        for (const field of fields)
+          if (m[field] != null) trace('card', [...mailPath, key], dest, field, 'normalized_address');
       await save('normalized_address', dest, m, 'card');
     }
     for (const row of people) {
-      const name = await party(row);
+      const name = await party(row, ['owners', index, 'name']);
       await link(row.type + '_has_property', name, 'property');
       if (m) await link(row.type + '_has_mailing_address', name, dest);
     }
@@ -476,6 +533,34 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (basement.some((d) => d.subtype === 'Walkout'))
         structure.foundation_type = 'Basement with Walkout';
     }
+    const buildingPath = ['buildings', 0];
+    const detail = (d) => [...buildingPath, 'details', b.details.indexOf(d)];
+    const basementPath = ['buildings', a.buildings.indexOf(building), 'basement'];
+    if (structure.attachment_type)
+      trace('card', [...buildingPath, 'unitType'], 'structure', 'attachment_type');
+    for (const [field, key] of [
+      ['number_of_stories', 'numberOfStories'],
+      ['interior_wall_surface_material_primary', 'interiorFinishType'],
+      ['roof_design_type', 'roofConstructionType'],
+      ['roof_material_type', 'roofMaterialType'],
+      ['roof_covering_material', 'roofMaterialType'],
+    ])
+      if (structure[field] != null) trace('card', [...stylePath, key], 'structure', field);
+    // Basement areas sum the card's basement rows; the account repeats both totals.
+    const finishedRows = basement.filter((d) => /^Finished$/i.test(d.subtype));
+    const areaRows = basement.filter((d) => /Bsmnt/i.test(d.subtype));
+    if (structure.finished_basement_area != null) {
+      for (const d of finishedRows)
+        trace('card', [...detail(d), 'unitCount'], 'structure', ['finished_basement_area', 'unfinished_basement_area']);
+      for (const d of areaRows) trace('card', [...detail(d), 'unitCount'], 'structure', 'unfinished_basement_area');
+      trace('account', [...basementPath, 'finished_square_feet'], 'structure', [
+        'finished_basement_area',
+        'unfinished_basement_area',
+      ]);
+      trace('account', [...basementPath, 'square_feet'], 'structure', 'unfinished_basement_area');
+    }
+    if (structure.foundation_type)
+      trace('card', [...detail(basement.find((d) => d.subtype === 'Walkout')), 'subtype'], 'structure', 'foundation_type');
     await save('structure', 'structure', structure, 'card');
     await link('property_has_structure', 'property', 'structure');
     const utility = {
@@ -503,12 +588,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (b.details.some((d) => d.type === 'Add On' && /Solar Panel System/i.test(d.subtype)))
       utility.solar_panel_present = true;
     if (Object.values(utility).some(Boolean)) {
+      if (utility.heating_system_type)
+        trace('card', [...stylePath, 'heatType'], 'utility', 'heating_system_type');
+      if (utility.solar_panel_present) {
+        const solar = b.details.find((d) => d.type === 'Add On' && /Solar Panel System/i.test(d.subtype));
+        trace('card', [...detail(solar), 'subtype'], 'utility', 'solar_panel_present');
+      }
       await save('utility', 'utility', utility, 'card');
       await link('property_has_utility', 'property', 'utility');
     }
     const indices = new Map();
     let count = 0;
-    async function space(type, size, isFinished, exterior = false, built = null) {
+    // A room maps the building number and the card values given for its type, size, finish and year.
+    async function space(type, size, isFinished, exterior = false, built = null, paths = {}) {
       const key = 'layout_' + ++count;
       const index = (indices.get(type) || 0) + 1;
       indices.set(type, index);
@@ -547,17 +639,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         is_finished: isFinished,
       };
       if (built > 0) record.built_year = Number(built);
+      if (record.building_number != null)
+        trace('card', [...buildingPath, 'buildingNumber'], key, 'building_number');
+      for (const [field, list] of Object.entries(paths))
+        if (record[field] != null) for (const path of list) trace('card', path, key, field);
       await save('layout', key, record, 'card');
       await link('property_has_layout', 'property', key);
       await link('layout_has_structure', key, 'structure');
     }
     if (b.squareFeet > 0)
-      await space('Living Area', b.squareFeet, true, false, property.property_structure_built_year);
+      await space('Living Area', b.squareFeet, true, false, property.property_structure_built_year, {
+        size_square_feet: [[...buildingPath, 'squareFeet']],
+        built_year: [[...stylePath, 'builtYear']],
+      });
     if (Number.isInteger(style.bedroomCount) && style.bedroomCount <= 100)
       for (let i = 0; i < style.bedroomCount; i++) await space('Bedroom', null, true);
     // Bathroom count and "Bath N" fixture codes do not distinguish tubs
     // from showers. No generic bathroom type exists in the layout schema.
-    if (area > 0) await space('Basement', area, area === finished);
+    if (area > 0)
+      await space('Basement', area, area === finished, false, null, {
+        size_square_feet: areaRows.map((d) => [...detail(d), 'unitCount']),
+        is_finished: [...areaRows, ...finishedRows].map((d) => [...detail(d), 'unitCount']),
+      });
     for (const d of b.details) {
       if (!(d.unitCount > 0)) continue;
       if (d.type === 'Garage') {
@@ -566,7 +669,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           Attached: 'Attached Garage',
           Detached: 'Detached Garage',
         }[d.subtype];
-        if (garage) await space(garage, d.unitCount, false, false, d.builtYear);
+        if (garage)
+          await space(garage, d.unitCount, false, false, d.builtYear, {
+            space_type: [[...detail(d), 'subtype']],
+            size_square_feet: [[...detail(d), 'unitCount']],
+            built_year: [[...detail(d), 'builtYear']],
+          });
       }
       if (d.type === 'Porch')
         await space(
@@ -575,6 +683,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           false,
           true,
           d.builtYear,
+          {
+            space_type: [[...detail(d), 'subtype']],
+            size_square_feet: [[...detail(d), 'unitCount']],
+            built_year: [[...detail(d), 'builtYear']],
+          },
         );
     }
   }
@@ -613,6 +726,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const sale = { ownership_transfer_date: day };
     if (r.multi_parcel === false && Number.isFinite(s.price) && s.price >= 0)
       sale.purchase_price_amount = s.price;
+    // Map the sale to its card row and the matching account row; the multi-parcel flag only decides the price.
+    const salePaths = [
+      ['card', ['sales', c.sales.indexOf(s)], 'date', 'price'],
+      ['account', ['sales', a.sales.indexOf(r)], 'sale_date', 'sale_price'],
+    ];
+    for (const [capture, path, date, price] of salePaths) {
+      trace(capture, [...path, date], key, 'ownership_transfer_date');
+      if (sale.purchase_price_amount != null)
+        trace(capture, [...path, price], key, 'purchase_price_amount');
+    }
     await save('sales_history', key, sale, 'card');
     await link('sales_history_has_source_http_request', key, 'source_http_request_account');
     await link('property_has_sales_history', 'property', key);
@@ -636,12 +759,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }[kind];
     if (type) deed.deed_type = type;
     if (Object.keys(deed).length) {
+      const salePath = ['sales', c.sales.indexOf(s)];
+      for (const [field, key] of [
+        ['instrument_number', 'recordingNumber'],
+        ['book', 'book'],
+        ['page', 'page'],
+        ['deed_type', 'deedType'],
+      ])
+        if (deed[field] != null) trace('card', [...salePath, key], 'deed_' + i, field);
       await save('deed', 'deed_' + i, deed, 'card');
       await link('sales_history_has_deed', key, 'deed_' + i);
     }
     const participants = new Set();
-    for (const row of [...splitParties(s.grantor), ...splitParties(s.grantee)]) {
-      const name = await party(row);
+    const sideRows = [
+      ...splitParties(s.grantor).map((row) => [row, 'grantor']),
+      ...splitParties(s.grantee).map((row) => [row, 'grantee']),
+    ];
+    for (const [row, side] of sideRows) {
+      const name = await party(row, ['sales', c.sales.indexOf(s), side]);
       if (!participants.has(name)) await link('sales_history_has_' + row.type, key, name);
       participants.add(name);
     }

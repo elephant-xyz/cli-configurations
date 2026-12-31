@@ -313,7 +313,47 @@ function spaces(b, structure) {
   return layouts;
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+// Record which card values fed each written field in the work ledger. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+function cardAttribution(map, card) {
+  const { sections } = card.parcel;
+  const section = (n, ...rest) => ['parcel', 'sections', Array.isArray(sections) ? n : String(n), ...rest];
+  const from = (path, entity, ...fields) => {
+    for (const field of fields) map('card', path, { entity, field });
+  };
+  return { from, section };
+}
+
+// Map the property and address fields parsed from the card.
+function mapCardProperty({ from, section }, card, property, site) {
+  const details = (key) => section(0, 0, 0, key);
+  const building = (key) => section(2, 0, 0, key);
+  from(['id'], 'property', 'parcel_identifier');
+  if (property.property_legal_description_text) from(details('legalText'), 'property', 'property_legal_description_text');
+  if (property.subdivision) from(details('legalText'), 'property', 'subdivision');
+  if (property.zoning) from(details('zone'), 'property', 'zoning');
+  if (property.property_structure_built_year) from(building('YearBlt'), 'property', 'property_structure_built_year', 'build_status');
+  if (property.number_of_units) from(building('UnitCount'), 'property', 'number_of_units');
+  if (property.structure_form) from(building('ResStyle'), 'property', 'structure_form');
+  if (property.property_usage_type)
+    for (const index of card.parcel.sections[1][0].keys()) from(section(1, 0, index, 'CountyUseDescription'), 'property', 'property_usage_type');
+  const street = ['street_number', 'street_name', 'street_pre_directional_text', 'street_post_directional_text',
+    'street_suffix_type', 'unit_identifier'].filter((field) => site[field]);
+  from(['parcel', 'header', 'header_address'], 'normalized_address', ...street);
+}
+
+// Map the location parsed from the legal text and the card center. Return whether it holds any value.
+function mapCardLocation({ from, section }, place) {
+  if (place.lot) from(section(0, 0, 0, 'legalText'), 'location', 'lot');
+  if (place.block) from(section(0, 0, 0, 'legalText'), 'location', 'block');
+  if (place.latitude != null) {
+    from(['cty'], 'location', 'latitude');
+    from(['ctx'], 'location', 'longitude');
+  }
+  return Boolean(place.lot || place.block || place.latitude != null);
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures;
   const request = captures.find((c) => c.name === 'card')?.request;
   if (captures.length !== 1 || request?.method !== 'GET')
@@ -334,6 +374,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const property = parcelProperty(card);
   if (property.reason) return reject(property.reason);
   const sections = card.parcel.sections;
+  const mapping = cardAttribution(map, card);
+  const { from, section } = mapping;
+  mapCardProperty(mapping, card, property, site);
+  from(['id'], 'parcel', 'parcel_identifier');
   await writeJson('source_http_request', request);
   await writeJson('property', property);
   await writeJson('parcel', { parcel_identifier: id });
@@ -351,7 +395,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       to: 'source_http_request',
     });
   }
-  async function attach(type, name, data, from = 'property') {
+  async function attach(type, name, data, from = 'property', cite = true) {
     await writeJson(name, data);
     await writeRelationship({
       type: from + '_has_' + type,
@@ -359,7 +403,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       from,
       to: name,
     });
-    await writeRelationship({
+    if (cite) await writeRelationship({
       type: type + '_has_source_http_request',
       name: 'rel_source_' + name,
       from: name,
@@ -367,16 +411,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     });
   }
   const geometry = boundary(card.parcel.bounds);
-  if (geometry) await attach('geometry', 'geometry', geometry, 'parcel');
+  if (geometry) {
+    from(['parcel', 'bounds'], 'geometry', 'polygon');
+    await attach('geometry', 'geometry', geometry, 'parcel');
+  }
   const lot = lotSize(sections[1]?.[0]);
-  if (lot) await attach('lot', 'lot', lot);
+  if (lot) {
+    from(section(1, 0, 0, 'DisplayArea'), 'lot', 'lot_type', 'lot_area_sqft', 'lot_size_acre');
+    await attach('lot', 'lot', lot);
+  }
   const buildings = sections[2]?.[0] ?? [];
   if (buildings.length === 1 && buildings[0].CountyUseDescription === 'SINGLE FAMILY RESIDENTIAL') {
     const structure = structureFor(buildings[0]);
-    await attach('structure', 'structure', structure);
+    const basement = (...keys) => (entity, ...fields) => keys.forEach((key) => from(section(2, 0, 0, key), entity, ...fields));
+    if (structure.finished_basement_area != null) basement('FinishedBSMT')('structure', 'finished_basement_area');
+    if (structure.unfinished_basement_area != null) basement('TotalBSMT', 'FinishedBSMT')('structure', 'unfinished_basement_area');
+    if (structure.number_of_stories != null) basement('ResStyle')('structure', 'number_of_stories');
+    // A structure without basement or story values holds nothing from the card: keep it, but do not cite the card.
+    const held = ['finished_basement_area', 'unfinished_basement_area', 'number_of_stories'].some((f) => structure[f] != null);
+    await attach('structure', 'structure', structure, 'property', held);
     const layouts = spaces(buildings[0], structure);
     for (const [index, layout] of layouts.entries()) {
       const name = 'layout_' + (index + 1);
+      basement('TotalBSMT')(name, 'space_type', 'size_square_feet');
+      basement('TotalBSMT', 'FinishedBSMT')(name, 'is_finished');
       await attach('layout', name, layout);
       await writeRelationship({
         type: 'layout_has_structure',
@@ -387,7 +445,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
   }
   await writeJson('normalized_address', site);
-  await writeJson('location', location(card, property.property_legal_description_text));
+  const place = location(card, property.property_legal_description_text);
+  // A location without lot, block or center holds nothing from the card: keep it, but do not cite the card.
+  const located = mapCardLocation(mapping, place);
+  await writeJson('location', place);
   for (const [key, to] of [
     ['address', 'normalized_address'],
     ['location', 'location'],
@@ -398,7 +459,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       from: 'property',
       to,
     });
-    await writeRelationship({
+    if (to === 'normalized_address' || located) await writeRelationship({
       type: to + '_has_source_http_request',
       name: 'rel_source_' + key,
       from: to,

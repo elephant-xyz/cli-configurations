@@ -44,6 +44,7 @@ async function transform(change, { data = body(change), asked = null, alter = ()
     readCapture: async () => JSON.stringify(data),
     writeJson: async (key, value) => void (written[key] = value),
     writeRelationship: async ({ type, from, to }) => void links.push([type, from, to].join(' ')),
+    map: () => {},
     reject: stop('reject'),
   })
   return { written, links, outcome }

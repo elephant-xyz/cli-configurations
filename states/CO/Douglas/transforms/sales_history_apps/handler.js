@@ -124,7 +124,7 @@ function checkCard(c, a) {
     throw Error('Conflicting street or unit');
   return normalized(parts);
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const json = async (name) => JSON.parse(await readCapture(name));
   let seq = 0;
@@ -166,6 +166,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Assessor request mismatch');
   const c = await json('card');
   const address = checkCard(c, a);
+  // Record which card or account value fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (capture, path, entity, fields, cls) => {
+    const selector = capture === 'account' ? ['hits', 'hits', 0, '_source', ...path] : path;
+    for (const field of [].concat(fields))
+      map(capture, selector, { entity, field, ...(cls && { class: cls }) });
+  };
+  for (const [field, key] of Object.entries({
+    street_number: 'address_number',
+    street_pre_directional_text: 'pre_direction_code',
+    street_name: 'street_name',
+    street_suffix_type: 'street_type',
+    street_post_directional_text: 'post_direction_code',
+    unit_identifier: 'unit_number',
+    city_name: 'city',
+  }))
+    if (address[field] != null) trace('account', ['primary_address', key], 'normalized_address', field);
+  trace('card', ['addresses', 0, 'zipCode'], 'normalized_address', 'postal_code');
+  if (address.plus_four_postal_code)
+    trace('card', ['addresses', 0, 'zipCode'], 'normalized_address', 'plus_four_postal_code');
   await save('normalized_address', 'normalized_address', address, 'account');
   await link(
     'normalized_address_has_source_http_request',
@@ -191,6 +210,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (/^Townhouse/.test(style.styleCodeDescription))
       property.structure_form = 'TownhouseRowhouse';
   }
+  trace('card', ['stateParcelNumber'], 'property', 'parcel_identifier');
+  if (property.property_legal_description_text)
+    trace('card', ['legalDescription'], 'property', 'property_legal_description_text');
+  if (property.subdivision) trace('card', ['subdivision', 'name'], 'property', 'subdivision');
+  if (property.zoning) trace('card', ['zoningCode'], 'property', 'zoning');
+  if (property.property_usage_type) trace('card', ['accountType'], 'property', 'property_usage_type');
+  const stylePath = ['buildings', 0, 'styles', 0];
+  if (property.property_structure_built_year)
+    trace('card', [...stylePath, 'builtYear'], 'property', ['property_structure_built_year', 'build_status']);
+  if (property.number_of_units) trace('card', [...stylePath, 'totalUnitCount'], 'property', 'number_of_units');
+  if (property.structure_form)
+    trace('card', [...stylePath, 'styleCodeDescription'], 'property', 'structure_form');
   await save('property', 'property', property, 'card');
   await link('property_has_address', 'property', 'normalized_address');
   const block = clean(c.legalDescription).match(/\bBL(?:OC)?K ([\w-]+)/)?.[1];
@@ -215,21 +246,32 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const coords = a.geo_location?.split(',').map(Number);
   if (coords && (coords.length !== 2 || coords[0] !== c.latitude || coords[1] !== c.longitude))
     throw Error('Parcel coordinates conflict');
-  await save(
-    'location',
-    'location',
-    {
-      latitude: c.latitude,
-      longitude: c.longitude,
-      lot: lot || indexedLot || null,
-      block: block || indexedBlock || null,
-      township: c.township || null,
-      range: c.range || null,
-      section: c.section || null,
-    },
-    'card',
-  );
-  await link('location_has_source_http_request', 'location', 'source_http_request_account');
+  const location = {
+    latitude: c.latitude,
+    longitude: c.longitude,
+    lot: lot || indexedLot || null,
+    block: block || indexedBlock || null,
+    township: c.township || null,
+    range: c.range || null,
+    section: c.section || null,
+  };
+  // Lot and block come from the legal text, else from the account's plat index.
+  const locationPaths = {
+    latitude: ['card', ['latitude']],
+    longitude: ['card', ['longitude']],
+    lot: lot ? ['card', ['legalDescription']] : ['account', ['subdivision', 'lot']],
+    block: block ? ['card', ['legalDescription']] : ['account', ['subdivision', 'block']],
+    township: ['card', ['township']],
+    range: ['card', ['range']],
+    section: ['card', ['section']],
+  };
+  const located = Object.keys(locationPaths).filter((field) => location[field] != null);
+  for (const field of located) trace(...locationPaths[field], 'location', field);
+  // A location with no source value cites no request.
+  if (located.length) {
+    await save('location', 'location', location, 'card');
+    await link('location_has_source_http_request', 'location', 'source_http_request_account');
+  } else await writeJson('location', location);
   await link('property_has_location', 'property', 'location');
   if (!c.sales?.length) throw Error('No transfers');
   // Assessor search carries an explicit multi-parcel flag and also indexes non-transfers.
@@ -267,6 +309,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const sale = { ownership_transfer_date: day };
     if (r.multi_parcel === false && Number.isFinite(s.price) && s.price >= 0)
       sale.purchase_price_amount = s.price;
+    // Map the sale to its card row and the matching account row; the multi-parcel flag only decides the price.
+    const salePaths = [
+      ['card', ['sales', c.sales.indexOf(s)], 'date', 'price'],
+      ['account', ['sales', a.sales.indexOf(r)], 'sale_date', 'sale_price'],
+    ];
+    for (const [capture, path, date, price] of salePaths) {
+      trace(capture, [...path, date], key, 'ownership_transfer_date');
+      if (sale.purchase_price_amount != null)
+        trace(capture, [...path, price], key, 'purchase_price_amount');
+    }
     await save('sales_history', key, sale, 'card');
     await link('sales_history_has_source_http_request', key, 'source_http_request_account');
 

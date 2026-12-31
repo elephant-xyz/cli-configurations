@@ -72,7 +72,7 @@ function requestFor(input, name) {
   return hits[0].request
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const request = name => requestFor(input, name)
   const body = await readCapture('permits')
   let permits
@@ -140,13 +140,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('source_http_request_has_source_document', stem, input.capture_documents[name])
     return stem
   }
-  const siteAddress = parseAddress(permit.street_address, permit.city, permit.zip_code)
-  if (siteAddress.reason) return reject(siteAddress.reason)
-  const permitsSource = await source('permits')
-  await writeJson('normalized_address', siteAddress)
-  await link('normalized_address_has_source_http_request', 'normalized_address', permitsSource)
-  await writeJson('parcel', { parcel_identifier: permit.parcel_number.replace(/-/g, '') })
-  await link('parcel_has_source_http_request', 'parcel', permitsSource)
   const statuses = {
     Completed: 'Completed',
     Issued: 'Permitted',
@@ -154,6 +147,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     Canceled: 'Cancelled',
     'On Hold': 'OnHold',
   }
+  const siteAddress = parseAddress(permit.street_address, permit.city, permit.zip_code)
+  if (siteAddress.reason) return reject(siteAddress.reason)
+  // Record that column `key` of the first (all are identical) permit row fed the written fields of `entity`.
+  // Map only written fields: a mapped field missing from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('permits', [0, key], { entity, field })
+  }
+  const addressKeys = { city_name: 'city', postal_code: 'zip_code', plus_four_postal_code: 'zip_code' }
+  for (const [field, value] of Object.entries(siteAddress))
+    if (value != null && !['county_name', 'state_code', 'country_code'].includes(field))
+      from(addressKeys[field] ?? 'street_address', 'normalized_address', field)
+  from('parcel_number', 'parcel', 'parcel_identifier')
+  from('record_id', 'property_improvement', 'permit_number')
+  from('open_date', 'property_improvement', 'application_received_date')
+  if (issued) from('issued_date', 'property_improvement', 'permit_issue_date')
+  if (permitType(permit)) from('primary_scope_code', 'property_improvement', 'improvement_type')
+  if (statuses[permit.record_status]) from('record_status', 'property_improvement', 'improvement_status')
+  const permitsSource = await source('permits')
+  await writeJson('normalized_address', siteAddress)
+  await link('normalized_address_has_source_http_request', 'normalized_address', permitsSource)
+  await writeJson('parcel', { parcel_identifier: permit.parcel_number.replace(/-/g, '') })
+  await link('parcel_has_source_http_request', 'parcel', permitsSource)
   const name = 'property_improvement'
   await writeJson(name, {
     permit_number: permit.record_id,
