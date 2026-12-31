@@ -311,19 +311,33 @@ async function parcelRow(input, readCapture) {
   if (!document) throw new Refused('Need the embedded WCAD ' + name + ' capture');
   const rows = JSON.parse(await readCapture(name));
   let row = rows?.[0];
+  // The column of the capture's row that each field of the parcel row comes from.
+  let columns = { parcelid: 'parcelid', siteaddress: 'siteaddress', usecd: 'usecd', cnvyname: 'cnvyname',
+    assessedacres: 'assessedacres', geometry: 'geometry' };
   if (!layered && row) {
     if (row.propertytypekey !== 'RP' || row.propertystatuscode !== 'A') throw new Refused('WCAD account is not active real property');
     row = { parcelid: row.quickrefid, propertyid: row.propertyid, siteaddress: row.situsaddress,
       cnvyname: row.propertylegaltype === 'S' ? row.legallocationdesc : null };
+    columns = { parcelid: 'quickrefid', siteaddress: 'situsaddress', cnvyname: 'legallocationdesc' };
   }
   if (!Array.isArray(rows) || rows.length !== 1 || row?.parcelid !== id ||
       (input.captures.request_identifier != null && input.captures.request_identifier !== row.parcelid))
     throw new Refused('Missing, ambiguous or mismatched WCAD ' + name);
-  return { request, document, row, parts: layered ? polygons(row.geometry) : null };
+  return { request, document, row, parts: layered ? polygons(row.geometry) : null, capture: name, columns };
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
-  const { request, document, row, parts } = await parcelRow(input, readCapture);
+// Fields of the address that the situs line states; county, state and country are constants.
+const STATED = ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type',
+  'street_post_directional_text', 'unit_identifier', 'city_name', 'postal_code', 'plus_four_postal_code'];
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
+  const { request, document, row, parts, capture, columns } = await parcelRow(input, readCapture);
+  // Record that a column of the row fed the written fields of an entity; null fields are left out. Returns how many.
+  const from = (column, entity, record, ...fields) => {
+    const written = fields.filter((field) => record[field] != null);
+    for (const field of written) map(capture, [0, columns[column]], { entity, field });
+    return written.length;
+  };
 
   // The County group requires the property's own address and a location.
   // The property is a LandParcel, so a situs without a house number ("CR 466", "CHANDLER RD") is written
@@ -339,27 +353,36 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
 
   // "S13735 - WICKER PLACE PH 2": a subdivision. Abstracts and other conveyance names are not subdivisions.
   const subdivision = /^S\d{3,6} - (\S.*)$/.exec(clean(row.cnvyname) ?? '')?.[1] ?? null;
-  await writeJson('property', {
+  const property = {
     parcel_identifier: row.parcelid,
     property_type: 'LandParcel',
     property_legal_description_text: null,
     subdivision,
     property_usage_type: USAGE[clean(row.usecd)] ?? null,
-  });
+  };
+  from('parcelid', 'property', property, 'parcel_identifier');
+  from('cnvyname', 'property', property, 'subdivision');
+  from('usecd', 'property', property, 'property_usage_type');
+  await writeJson('property', property);
   await cite('property');
   await writeJson('normalized_address', address);
-  await cite('normalized_address');
+  // An address that states nothing but constants cites no source.
+  if (from('siteaddress', 'normalized_address', address, ...STATED)) await cite('normalized_address');
   await link('property_has_address', 'property', 'normalized_address');
-  await writeJson('location', { ...point, township: null, range: null, section: null, block: null });
-  await cite('location');
+  const location = { ...point, township: null, range: null, section: null, block: null };
+  await writeJson('location', location);
+  // The group requires a location. Cite the row only when the location holds the point read from its boundary.
+  if (from('geometry', 'location', location, 'latitude', 'longitude')) await cite('location');
   await link('property_has_location', 'property', 'location');
-  await writeJson('parcel', { parcel_identifier: row.parcelid });
+  const parcelRecord = { parcel_identifier: row.parcelid };
+  from('parcelid', 'parcel', parcelRecord, 'parcel_identifier');
+  await writeJson('parcel', parcelRecord);
   await cite('parcel');
   await link('property_has_parcel', 'property', 'parcel');
 
   const acres = /^\d+(?:\.\d+)?$/.test(row.assessedacres ?? '') ? Number(row.assessedacres) : null;
   if (acres && acres > 0 && Math.round(acres * 43560) > 0) {
-    await writeJson('lot', {
+    const lot = {
       lot_size_acre: acres,
       lot_area_sqft: Math.round(acres * 43560),
       lot_type: acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
@@ -373,13 +396,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       driveway_material: null,
       driveway_condition: null,
       lot_condition_issues: null,
-    });
+    };
+    from('assessedacres', 'lot', lot, 'lot_size_acre', 'lot_area_sqft', 'lot_type');
+    await writeJson('lot', lot);
     await cite('lot');
     await link('property_has_lot', 'property', 'lot');
   }
   // One outline without holes can be written as a polygon; several parts or holes cannot.
   if (parts?.length === 1 && parts[0].length === 1) {
-    await writeJson('geometry', { polygon: parts[0][0].map(([longitude, latitude]) => ({ latitude, longitude })) });
+    const geometry = { polygon: parts[0][0].map(([longitude, latitude]) => ({ latitude, longitude })) };
+    from('geometry', 'geometry', geometry, 'polygon');
+    await writeJson('geometry', geometry);
     await cite('geometry');
     await link('parcel_has_geometry', 'parcel', 'geometry');
   }
@@ -402,6 +429,7 @@ export async function handler(context) {
       ...context,
       writeJson: (...args) => { pending.push(['writeJson', args]); },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]); },
+      map: (...args) => { pending.push(['map', args]); },
     });
   } catch (error) {
     if (error instanceof Refused) return context.reject('INVALID_SOURCE_EVIDENCE');
