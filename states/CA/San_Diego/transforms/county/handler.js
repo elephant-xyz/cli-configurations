@@ -31,6 +31,11 @@ function parcelProperty(row) {
   if (/^\d{2}$/.test(zone) && zones[zone])
     property.zoning = 'Assessor ' + zone + ' - ' + zones[zone]
   const use = String(row.nucleus_use_cd ?? '').trim()
+  // Condominium units (residential, retail, hotel, office, industrial) with a situs unit number, and manufactured
+  // homes. A generic condo class (170), a 2 unit project (173), co-ops, info and time share parcels and parks stay
+  // land parcels.
+  if (/^(?:17[1256]|219|264|300|470)$/.test(use) && row.situs_suite?.trim()) property.property_type = 'Unit'
+  if (/^09[0-79]$/.test(use)) property.property_type = 'ManufacturedHome'
   if (/^(109|11[0-9])$/.test(use)) property.property_usage_type = 'Residential'
   if (use === '115' || use === '119') property.structure_form = 'SingleFamilyDetached'
   return property
@@ -199,6 +204,8 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
   const property = parcelProperty(row)
   fromAll('property', property, propertyKeys)
+  if (/^(?!0+$)\d{3}$/.test(String(row.nucleus_use_cd ?? '').trim())) from('nucleus_use_cd', 'property', 'property_type')
+  if (property.property_type === 'Unit') from('situs_suite', 'property', 'property_type')
   await writeJson('property', property)
   const location = {
     longitude: center.x,
