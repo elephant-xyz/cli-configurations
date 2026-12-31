@@ -65,15 +65,7 @@ function assessor(input, parcel) {
       (input.parcel && (typeof input.parcel.parcel_identifier !== 'string' ||
         input.parcel.parcel_identifier.replace(/-/g, '') !== ain)))
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' };
-  // Some condo cards print the unit after a comma with no unit marker.
-  // Require one matching UNIT in the legal description on this same card.
-  let street = parcel.SitusStreet;
-  if (parcel.UseType === 'Condominium' && typeof street === 'string' && typeof parcel.LegalDescription === 'string') {
-    const tail = /^([^,#]+),\s*(?:NO\s+)?(\d+)\s*$/i.exec(street);
-    const units = [...parcel.LegalDescription.matchAll(/\bUNIT\s+([A-Z0-9-]+)/gi)];
-    if (tail && units.length === 1 && units[0][1] === tail[2])
-      street = tail[1] + ' UNIT ' + tail[2];
-  }
+  const street = condoStreet(parcel)?.street ?? parcel.SitusStreet;
   const situs = address(street, parcel.SitusCity, parcel.SitusZipCode);
   if (!situs?.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
       !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
@@ -115,6 +107,45 @@ function assessorProperty(parcel) {
   return property;
 }
 
+// Some condo cards print the unit after a comma with no unit marker.
+// Require one matching UNIT in the legal description on this same card.
+function condoStreet(parcel) {
+  const street = parcel.SitusStreet;
+  if (parcel.UseType !== 'Condominium' || typeof street !== 'string' || typeof parcel.LegalDescription !== 'string') return null;
+  const tail = /^([^,#]+),\s*(?:NO\s+)?(\d+)\s*$/i.exec(street);
+  const units = [...parcel.LegalDescription.matchAll(/\bUNIT\s+([A-Z0-9-]+)/gi)];
+  return tail && units.length === 1 && units[0][1] === tail[2] ? { street: tail[1] + ' UNIT ' + tail[2], unit: tail[2] } : null;
+}
+
+// Record which key of the parcel detail fed each written field. Map only written fields: a mapped field missing
+// from its output fails the transform. Returns the helper for further detail keys.
+function mapDetail(map, parcel, property, situs, location) {
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('detail', ['Parcel', ...[key].flat()], { entity, field });
+  };
+  from('AIN', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text) from('LegalDescription', 'property', 'property_legal_description_text');
+  if (property.subdivision) from('LegalDescription', 'property', 'subdivision');
+  from(property.property_type === 'Building' ? 'SqftMain' : positiveInteger(parcel.SqftLot) ? 'SqftLot' : 'UseType',
+    'property', 'property_type');
+  if (property.property_structure_built_year) from('YearBuilt', 'property', 'property_structure_built_year');
+  if (property.build_status) for (const key of ['YearBuilt', 'SqftMain']) from(key, 'property', 'build_status');
+  if (property.number_of_units) from('NumOfUnits', 'property', 'number_of_units');
+  if (property.zoning) from('ZoningPDB', 'property', 'zoning');
+  if (property.property_usage_type)
+    from(parcel.UseCode1stDigit === 'Residential' ? 'UseCode1stDigit' : 'UseType', 'property', 'property_usage_type');
+  from('SitusStreet', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text', 'unit_identifier'].filter(field => situs[field]));
+  if (situs.unit_identifier && situs.unit_identifier === condoStreet(parcel)?.unit)
+    from('LegalDescription', 'normalized_address', 'unit_identifier');
+  if (situs.city_name) from('SitusCity', 'normalized_address', 'city_name');
+  from('SitusZipCode', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter(field => situs[field]));
+  if (location.latitude != null) from('Latitude', 'location', 'latitude');
+  if (location.longitude != null) from('Longitude', 'location', 'longitude');
+  from('LegalDescription', 'location', ...['block', 'lot'].filter(field => location[field]));
+  return from;
+}
+
 function parseCapture(raw) {
   try {
     return JSON.parse(raw);
@@ -124,7 +155,7 @@ function parseCapture(raw) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const captures = input.captures.captures;
   const request = name => captures.find(c => c.name === name)?.request;
   if (!request('detail')) return reject('MISSING_PARCEL_DETAIL');
@@ -170,7 +201,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // are separate assessments and must not be counted as annual assessments.
   const years = new Set();
   const assessments = [];
-  for (const row of data.Parcel_AssessmentHistory) {
+  const rows = [];
+  for (const [at, row] of data.Parcel_AssessmentHistory.entries()) {
     // Unissued rolls have a tax year and four explicitly empty bill fields.
     if ((typeof row.TaxYear === 'string' || typeof row.TaxYear === 'number') &&
         /^[12]\d{3}$/.test(row.TaxYear) && row.BillType === '' && row.BillTypeDesc === '' &&
@@ -209,6 +241,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (taxable >= 0) tax.property_taxable_value_amount = taxable;
     }
     assessments.push(tax);
+    rows.push(at);
   }
   if (!assessments.length) return skip('NO_ACTIVE_ANNUAL_ASSESSMENTS');
 
@@ -229,15 +262,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   };
   await writeJson('location', location);
   await link('property_has_location', 'property', 'location');
-  await link('location_has_source_http_request', 'location', detail);
+  // A location without coordinates, block or lot holds nothing from the detail, so it cites nothing.
+  if (Object.values(location).some(value => value != null))
+    await link('location_has_source_http_request', 'location', detail);
+  mapDetail(map, parcel, property, situs, location);
 
   const history = await source('assessment');
   const url = request('assessment').url + '?ain=' + ain;
   await writeJson('file', { name: url.split('/').pop().split('?')[0] + '.json', original_url: url });
   await link('property_has_file', 'property', 'file');
   await link('file_has_source_http_request', 'file', history);
-  for (const tax of assessments) {
+  for (const [i, tax] of assessments.entries()) {
     const name = 'tax_' + tax.tax_year;
+    // Record which roll keys fed each written amount.
+    const roll = (key, ...fields) => {
+      for (const field of fields) map('assessment', ['Parcel_AssessmentHistory', rows[i], key], { entity: name, field });
+    };
+    roll('TaxYear', 'tax_year');
+    roll('LandValue', 'property_land_amount');
+    roll('ImpValue', 'property_building_amount');
+    const taxable = tax.property_taxable_value_amount != null ? ['property_taxable_value_amount'] : [];
+    if (tax.property_assessed_value_amount != null)
+      for (const key of ['LandValue', 'ImpValue']) roll(key, 'property_assessed_value_amount', ...taxable);
+    if (tax.property_exemption_amount != null)
+      for (const key of ['HomeOwnerExemption', 'RealEstateExemption']) roll(key, 'property_exemption_amount', ...taxable);
     await writeJson(name, tax);
     await link('property_has_tax', 'property', name);
     await link("tax_has_file", name, "file");
