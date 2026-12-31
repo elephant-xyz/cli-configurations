@@ -217,7 +217,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('normalized_address_has_source_http_request', 'normalized_address', gis)
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_source_http_request', 'property', gis)
-  // Only a parcel in one piece has one place.
+  // Only a parcel with one outline has one place: in a hole, the middle is outside the parcel.
   const one = pieces.length === 1 ? pieces[0] : null
   const { x, y } = one ? center(one.ring) : { x: null, y: null }
   if (
@@ -238,11 +238,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     block: null,
     lot: null,
   })
+  await link('property_has_location', 'property', 'location')
   if (one) {
     from(['geometry', 'rings'], 'location', 'longitude', 'latitude')
+    // A location without a value from the page does not cite it.
+    await link('location_has_source_http_request', 'location', gis)
   }
-  await link('property_has_location', 'property', 'location')
-  await link('location_has_source_http_request', 'location', gis)
   await writeJson('tax', {
     tax_year: year,
     yearly_tax_amount: amount(a.ta),

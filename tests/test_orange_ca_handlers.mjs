@@ -13,7 +13,7 @@ const layers = {
 }
 
 // Prepare and transform read the page with the same rules: run both, as the node does.
-async function both(source, transform, input, reply) {
+async function both(source, transform, input, reply, step) {
   const { fetch } = await import('../states/' + root + 'sources/' + source + '/prepare/handler.js')
   const captures = {}
   const send = (url, query) => {
@@ -27,18 +27,20 @@ async function both(source, transform, input, reply) {
     http: { get: async url => send(url), request: async r => send(r.url, r.multiValueQueryString) },
     capture: { save: async (name, { request, body }) => { captures[name] = { request, body } } },
   } })
+  if (step === 'prepare') return
+  if (step) captures.parcel.body = step(captures.parcel.body)
   const { files, mapped, links } = await runHandler(root + 'transforms/' + transform, captures)
   // Which source value fed which field, hidden so that a test can compare the files alone.
   return Object.defineProperties(files, { mapped: { value: mapped }, links: { value: links } })
 }
 // One row for each piece: the fields it states differently and its rings.
-const parcel = (source, address, fields, pieces = [{}], page) => both(source, layers[source][0], { parcel_id: id }, url =>
+const parcel = (source, address, fields, pieces = [{}], page, step) => both(source, layers[source][0], { parcel_id: id }, url =>
   url.pathname.endsWith('/query')
     ? { spatialReference: { wkid: 4326 }, geometryType: 'esriGeometryPolygon', features: pieces.map(({ rings = [ring], centroid, ...own }) => ({
       attributes: { [layers[source][1]]: id, ...layers[source][3](address), ...fields, ...own },
       geometry: { rings }, centroid: centroid ?? { x: -117.795, y: 33.705 },
     })), ...page }
-    : { id: 0, name: '2025-2026 Secured Property Tax Information', displayField: 'assessment' })
+    : { id: 0, name: '2025-2026 Secured Property Tax Information', displayField: 'assessment' }, step)
 const fedBy = ({ mapped }, entity) => mapped.filter(m => m.entity === entity).map(m => m.selector.at(-1) + ' > ' + m.field)
 const day = s => Date.parse(s)
 const permit = fields => {
@@ -134,7 +136,8 @@ for (const [source, change] of [['ocgis', ['SITE_ADDRESS', 'YEAR_BUILT', 'NBR_BE
     assert.equal(fedBy(one, 'location').length, 2)
     const shapes = files => Object.fromEntries(Object.entries(files).filter(([name]) => /^geometry/.test(name)))
     const linked = files => files.links.filter(link => /geometry/.test(link))
-    for (const files of [one, two, open]) assert.deepEqual(files.links.filter(link => /location/.test(link)), ['property > location', 'location > source_http_request_parcel'])
+    const place = files => files.links.filter(link => /location/.test(link)).sort()
+    assert.deepEqual([one, two, open].map(place), [['location > source_http_request_parcel', 'property > location'], ['property > location'], ['property > location']])
     if (source === 'ocgis_tax') return assert.deepEqual(shapes(two), {})
     assert.deepEqual(shapes(one), { geometry: { longitude: -117.795, latitude: 33.705, polygon: points(ring) } })
     assert.deepEqual(shapes(two), { geometry_1: { polygon: points(ring) }, geometry_2: { polygon: points(moved) } })
@@ -146,6 +149,26 @@ for (const [source, change] of [['ocgis', ['SITE_ADDRESS', 'YEAR_BUILT', 'NBR_BE
     const late = await drawn({}, {}, { rings: [moved] })
     assert.deepEqual(late.mapped.filter(m => /^geometry/.test(m.entity)).map(m => m.selector[1]), [0, 2])
     assert.deepEqual(shapes(await drawn({}, { rings: [moved, hole] })), {})
+  })
+  // Each step has its own copy of the check: test them one at a time.
+  test('Orange CA ' + source + ': both steps check the pieces', async () => {
+    const pages = [
+      [[{}, { [change[0]]: 'other', rings: [moved] }], {}, /conflicting parcel/],
+      [[{}, { [layers[source][1]]: 'other', rings: [moved] }], {}, /conflicting parcel/],
+      [[{}], { exceededTransferLimit: true }, /conflicting parcel/],
+      [[{}, { rings: [] }], {}, /boundary/],
+      [[{}, { rings: [moved.slice(0, 4)] }], {}, /boundaries/],
+      [[{}, { rings: [moved.map(([x, y]) => [x + 5, y])] }], {}, /boundaries/],
+      [[{}, { rings: [[moved[0], moved[1], moved[0]]] }], {}, /boundaries/],
+    ]
+    const address = '100 SAMPLE ST SANTA ANA'
+    for (const [pieces, page, error] of pages) {
+      let bad
+      await assert.rejects(parcel(source, address, {}, pieces, page, 'prepare'), error, JSON.stringify(pieces))
+      const row = ({ rings = [ring], ...own }) => ({ attributes: { [layers[source][1]]: id, ...layers[source][3](address), ...own }, geometry: { rings }, centroid: { x: -117.795, y: 33.705 } })
+      await assert.rejects(parcel(source, address, {}, [{}], {}, body => (bad = { ...body, features: pieces.map(row), ...page })), error, JSON.stringify(pieces))
+      assert.ok(bad)
+    }
   })
   test('Orange CA ' + source + ': pieces that disagree are refused', async () => {
     for (const field of [layers[source][1], ...change])
