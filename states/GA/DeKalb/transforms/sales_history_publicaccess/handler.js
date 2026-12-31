@@ -268,10 +268,8 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     await entity('sales_history', ref, transfer, 'sales')
     from('sales', row.nodes[0], ref, 'ownership_transfer_date')
     if (transfer.purchase_price_amount !== undefined) from('sales', row.nodes[1], ref, 'purchase_price_amount')
-    if (!i) {
-      await link('property_has_sales_history', 'property', ref)
-      await link('sales_history_has_file', ref, 'file_sales')
-    }
+    await link('property_has_sales_history', 'property', ref)
+    await link('sales_history_has_file', ref, 'file_sales')
   }
 }
 
