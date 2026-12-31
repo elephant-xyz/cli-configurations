@@ -31,14 +31,14 @@ for (const [group, number] of [['county_services1', n => n], ['sales_history_ser
   })
   test('Denver ' + group + ': a sale may be older than 1970', async () => {
     assert.deepEqual(written(await run(group, sale('1902-03-04', '1902000001'))), ['1902-03-04', 100000, number('1902000001')])
-    assert.deepEqual(written(await run(group, sale('1969-12-31', '1969000001', 0))), ['1969-12-31', undefined, number('1969000001')])
+    assert.deepEqual(written(await run(group, sale('1969-12-30', '1969000001', 0))), ['1969-12-30', undefined, number('1969000001')])
   })
   test('Denver ' + group + ': an empty date or number is refused', async () => {
     for (const change of [
-      sale('1970-01-01', '1970000001'), sale('1998-09-08', '0000000000'), sale('1998-09-08', 'JT00000000'), sale('1998-09-08', 'JT'), sale('1998-09-08', 'XX00123456'),
-      sale('1998-09-08', '00JT123456'), sale('1998-09-08', null), { ...sale('1969-12-31', '1969000001'), SALE_DATE: -0.5 },
+      sale('1970-01-01', '1970000001'), sale('1969-12-31', '2020000001'), sale('1998-09-08', '0000000000'), sale('1998-09-08', 'JT00000000'), sale('1998-09-08', 'JT'), sale('1998-09-08', 'XX00123456'),
+      sale('1998-09-08', '00JT123456'), sale('1998-09-08', 'JT00123456A'), sale('1998-09-08', null), { ...sale('1969-12-30', '1969000001'), SALE_DATE: -0.5 },
     ]) await assert.rejects(run(group, change), /Invalid parcel sale/, JSON.stringify(change))
-    await assert.rejects(run(group, { ...sale('1969-12-31', '1969000001'), SALE_YEAR: 1970 }), /Conflicting parcel sale dates/)
+    await assert.rejects(run(group, { ...sale('1969-12-30', '1969000001'), SALE_YEAR: 1970 }), /Conflicting parcel sale dates/)
   })
 }
 
@@ -54,6 +54,6 @@ test('Denver download: a recording number may start with JT', async () => {
   }
   for (const number of ['JT00123456', '0000123456'])
     assert.deepEqual(await load(sale('1998-09-08', number)), [['parcel', 'receptions'], "RECEPTION_NUM='" + number + "'"])
-  for (const number of ['0000000000', 'JT00000000', 'JT', 'XX00123456', "JT1' OR '1'='1", null])
+  for (const number of ['0000000000', 'JT00000000', 'JT', 'XX00123456', 'JT00123456A', "JT1' OR '1'='1", null])
     await assert.rejects(load(sale('1998-09-08', number)), /Missing sale reception/, String(number))
 })

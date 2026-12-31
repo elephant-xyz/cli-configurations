@@ -215,10 +215,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       throw Error('Invalid sale price');
     if (
       !Number.isSafeInteger(p.SALE_DATE) ||
-      // Zero is 1 January 1970, the date of an empty field. A sale before 1970 is below zero.
-      p.SALE_DATE === 0 ||
+      // A sale before 1970 is below zero. The county prints 31 December 1969 for an empty date.
+      [0, -86400000].includes(p.SALE_DATE) ||
       typeof p.RECEPTION_NUM !== 'string' ||
-      // Until 2005 the county marked many recording numbers with JT: JT00123456.
+      // Until 2005 the county put JT before many numbers, probably for joint tenancy: JT00123456.
       !/^(?:JT)?0*[1-9]\d*$/.test(p.RECEPTION_NUM)
     )
       throw Error('Invalid parcel sale');
