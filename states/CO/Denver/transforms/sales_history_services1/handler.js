@@ -1,6 +1,7 @@
 const service = 'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/services/';
 function situs(p) {
-  const zip = p.SITUS_ZIP?.match(/^(\d{5})(?:-(\d{4}))?$/);
+  // The last four digits are sometimes cut off (80200-12): the first five still count.
+  const zip = p.SITUS_ZIP?.match(/^(\d{5})(?:-(?:(\d{4})|\d{1,3}))?$/);
   if (
     !/^[1-9]\d*$/.test(p.SITUS_ADDR_NBR) ||
     !p.SITUS_STR_NAME?.trim() ||

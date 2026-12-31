@@ -27,7 +27,8 @@ for (const group of ['county_services1', 'sales_history_services1', 'tax_service
     const zip = a => [a.postal_code, a.plus_four_postal_code, a.street_number, a.street_name, a.city_name]
     assert.deepEqual(zip((await run(group)).files.normalized_address), ['80200', '1234', '100', 'SAMPLE', 'DENVER'])
     for (const empty of [null, '', ' ']) assert.deepEqual(zip((await run(group, { SITUS_ZIP: empty })).files.normalized_address), [null, null, '100', 'SAMPLE', 'DENVER'])
-    for (const change of [{ SITUS_ZIP: '00000' }, { SITUS_ZIP: '802' }, { SITUS_ZIP: 'UNKNOWN' }, { SITUS_ZIP: 'CO 802' }, { SITUS_ZIP: 'AZ' }, { SITUS_ZIP: null, SITUS_ADDR_NBR: '0' }])
+    for (const cut of ['80200-1', '80200-12', '80200-123']) assert.deepEqual(zip((await run(group, { SITUS_ZIP: cut })).files.normalized_address), ['80200', null, '100', 'SAMPLE', 'DENVER'])
+    for (const change of [{ SITUS_ZIP: '00000' }, { SITUS_ZIP: '00000-12' }, { SITUS_ZIP: '80200-' }, { SITUS_ZIP: '80200-12345' }, { SITUS_ZIP: '802' }, { SITUS_ZIP: 'UNKNOWN' }, { SITUS_ZIP: 'CO 802' }, { SITUS_ZIP: 'AZ' }, { SITUS_ZIP: null, SITUS_ADDR_NBR: '0' }])
       await assert.rejects(run(group, change), /Incomplete Denver situs/, JSON.stringify(change))
   })
 
