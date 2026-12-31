@@ -497,12 +497,15 @@ function legalDescription(fields) {
     location: { section, township, range, block: block || null, lot: lot || null },
   };
 }
+// Fields read from the source, without the constants.
+const present = (value, ...names) => names.filter((n) => value[n] != null);
 export async function handler({
   input,
   readCapture,
   readCaptureBytes,
   writeJson,
   writeRelationship,
+  map,
 }) {
   const captures = input.captures.captures;
   const capture = (name) => captures.find((c) => c.name === name);
@@ -514,6 +517,7 @@ export async function handler({
     'Requested parcel conflicts with capture',
   );
   const used = new Set();
+  const parsed = {};
   const data = await collect(id, async (name, url, query, pdf) => {
     const req = capture(name)?.request;
     check(
@@ -524,7 +528,9 @@ export async function handler({
       'Unexpected source for ' + name,
     );
     used.add(name);
-    return pdf ? await readCaptureBytes(name) : JSON.parse(await readCapture(name));
+    if (pdf) return await readCaptureBytes(name);
+    parsed[name] = JSON.parse(await readCapture(name));
+    return parsed[name];
   });
   check(used.size === captures.length, 'Unexpected extra capture');
   const { address, card, bills, charges } = data;
@@ -542,13 +548,61 @@ export async function handler({
       input.capture_documents[name],
     );
   }
+  const classes = {};
+  // Attribute entity fields to the JSON response value at path. Statement PDF values yield no units.
+  function cite(capture, path, entity, ...fields) {
+    let value = parsed[capture];
+    for (const k of path) value = value?.[k];
+    check(value != null, 'Unplaced source for ' + entity);
+    for (const field of fields) map(capture, path, { entity, field, class: classes[entity] });
+  }
+  // Write an entity holding no value read from a source, keeping later relationship names stable.
+  async function bare(name, value, ...sources) {
+    await writeJson(name, value);
+    serial += new Set(sources).size;
+    return name;
+  }
+  // The JSON values that supplied a bill's year and amount.
+  function billSources({ year, source }) {
+    if (source === 'payments')
+      return [
+        ['card', ['propertyDetails', 'taxYear']],
+        ['charges', ['taxChargeAndPaymentDetails', 'fullOriginalBill']],
+      ];
+    const k = parsed.years.propertyHistoryDetails.taxYears.findIndex((x) => x.value === year);
+    return [
+      ['years', ['propertyHistoryDetails', 'taxYears', k, 'value']],
+      [source, ['baseTax']],
+    ];
+  }
   async function emit(type, name, value, ...sources) {
+    classes[name] = type;
     await writeJson(name, value);
     for (const k of new Set(sources))
       await link(type + '_has_source_http_request', name, source(k));
     return name;
   }
   await emit('normalized_address', 'normalized_address', address, 'index', 'card');
+  cite(
+    'card',
+    ['propertyDetails', 'propertyAddress'],
+    'normalized_address',
+    ...present(
+      address,
+      'street_number',
+      'street_pre_directional_text',
+      'street_name',
+      'street_suffix_type',
+      'street_post_directional_text',
+      'unit_identifier',
+    ),
+  );
+  cite(
+    'card',
+    ['propertyDetails', 'propertyCityStateZip'],
+    'normalized_address',
+    ...present(address, 'city_name', 'state_code', 'postal_code', 'plus_four_postal_code'),
+  );
   const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -558,11 +612,19 @@ export async function handler({
   if (/\bResidential\b/i.test(card.propertyClassDescription))
     property.property_usage_type = 'Residential';
   await emit('property', 'property', property, 'index', 'card', primary);
+  cite('card', ['propertyDetails', 'ain'], 'property', 'parcel_identifier');
+  if (property.property_usage_type)
+    cite(
+      'card',
+      ['propertyDetails', 'propertyClassDescription'],
+      'property',
+      'property_usage_type',
+    );
   await link('property_has_address', 'property', 'normalized_address');
   await emit('location', 'location', legal.location, primary);
   await link('property_has_location', 'property', 'location');
-  await emit(
-    'tax_authority',
+  // The Treasurer is a fixed authority, not a value read from a source.
+  await bare(
     'tax_authority',
     {
       authority_name: 'Jefferson County Treasurer',
@@ -580,6 +642,9 @@ export async function handler({
     const { year, name, source } = bills[i];
     const sources = [name, source, ...(i === 0 ? ['charges', 'allocation', 'card'] : ['years'])];
     const row = await emit('tax', 'tax_' + year, tax, ...sources);
+    const [when, amount] = billSources(bills[i]);
+    cite(...when, row, 'tax_year');
+    cite(...amount, row, 'yearly_tax_amount');
     await link('property_has_tax', 'property', row);
     const file = await emit(
       'file',
@@ -600,6 +665,7 @@ export async function handler({
         { tax_year: year, exemption_type: null, exemption_value: exemption },
         name,
       );
+      cite(...when, key, 'tax_year');
       if (!linkedExemption) await link('tax_has_exemptions', row, key);
       linkedExemption = true;
     }

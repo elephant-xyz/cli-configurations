@@ -72,7 +72,7 @@ function plat(text) {
     ? { lot: first[1], block: first[2], subdivision: first[3] }
     : { lot: last[3], block: last[2], subdivision: last[1] };
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   function request(key) {
     const matches = captures.filter((c) => c.name === key);
@@ -130,6 +130,34 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         'source_http_request_' + key.replace(/-/g, '_'),
       );
   }
+  // Record which parcel attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, fields, cls) => {
+    const selector = ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])];
+    for (const field of [].concat(fields))
+      map('parcel', selector, { entity, field, ...(cls && { class: cls }) });
+  };
+  // Map each written situs field to the address attributes it joins.
+  const situsKeys = {
+    city_name: ['SITUS_CITY'],
+    postal_code: ['SITUS_ZIP'],
+    plus_four_postal_code: ['SITUS_ZIP'],
+    street_number: ['SITUS_ADDR_NBR', 'SITUS_ADDR_NBR_SUFFIX'],
+    street_name: [
+      'SITUS_STR_NAME_PRE_MOD',
+      'SITUS_STR_NAME_PRE_TYPE',
+      'SITUS_STR_NAME',
+      'SITUS_STR_NAME_POST_MOD',
+    ],
+    street_pre_directional_text: ['SITUS_STR_NAME_PRE_DIR'],
+    street_post_directional_text: ['SITUS_STR_NAME_POST_DIR'],
+    street_suffix_type: ['SITUS_STR_NAME_POST_TYPE'],
+    unit_identifier: ['SITUS_UNIT_IDENT'],
+  };
+  const traceSitus = (entity, written, cls) => {
+    for (const [field, keys] of Object.entries(situsKeys))
+      if (written[field] != null) for (const key of keys) if (p[key]) trace(key, entity, field, cls);
+  };
+  traceSitus('normalized_address', address);
   await emit('normalized_address', 'normalized_address', address, 'parcel');
   const property = {
     parcel_identifier: id,
@@ -146,6 +174,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_structure_built_year = p.RES_ORIG_YEAR_BUILT;
     property.build_status = 'Improved';
   }
+  trace('SCHEDNUM', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text)
+    trace('LEGAL_DESC', 'property', 'property_legal_description_text');
+  if (legal) trace('LEGAL_DESC', 'property', 'subdivision');
+  if (property.zoning) trace('ZONE_10', 'property', 'zoning');
+  if (property.number_of_units) trace('TOT_UNITS', 'property', 'number_of_units');
+  if (property.property_usage_type) trace('D_CLASS_CN', 'property', 'property_usage_type');
+  if (property.property_structure_built_year)
+    trace('RES_ORIG_YEAR_BUILT', 'property', ['property_structure_built_year', 'build_status']);
   await emit('property', 'property', property, 'parcel');
   const location = {
     township: null,
@@ -165,7 +202,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     location.longitude = midpoint(0);
     location.latitude = midpoint(1);
   }
-  await emit('location', 'location', location, 'parcel');
+  if (location.lot) trace('LEGAL_DESC', 'location', ['lot', 'block']);
+  if (location.latitude != null) trace(['geometry', 'rings'], 'location', ['latitude', 'longitude']);
+  // A location with no lot, block or extent holds no source value, so it cites no request.
+  if (location.lot || location.latitude != null) await emit('location', 'location', location, 'parcel');
+  else await writeJson('location', location);
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
 
@@ -206,6 +247,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         sale.purchase_price_amount = p.SALE_PRICE;
       evidence.push('receptions');
     }
+    trace('SALE_DATE', 'sales_history', 'ownership_transfer_date');
+    // The reception count only decides whether the price is written; the price is the parcel's.
+    if (sale.purchase_price_amount != null) trace('SALE_PRICE', 'sales_history', 'purchase_price_amount');
     await emit('sales_history', 'sales_history', sale, ...evidence);
     await link('property_has_sales_history', 'property', 'sales_history');
 

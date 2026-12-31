@@ -165,6 +165,30 @@ function normalize(raw, separateUnit) {
   }
 }
 
+// Record which parcel attribute fed each written field of the shared entities. Call it only after
+// the entities are built: a mapped field missing from its output fails the transform.
+function attributeParcel(map, row, written) {
+  const from = (keys, entity, ...fields) => {
+    for (const field of fields) {
+      if (written[entity]?.[field] == null) continue
+      for (const key of [keys].flat()) map('parcel', ['features', 0, 'attributes', key], { entity, field })
+    }
+  }
+  const legal = ['LEGAL1', 'LEGAL2', 'LEGAL3', 'LEGAL4'].filter((key) => row[key]?.trim())
+  from('PARCEL', 'property', 'parcel_identifier')
+  from(legal, 'property', 'subdivision', 'property_legal_description_text')
+  from('CURZONE_OL', 'property', 'zoning')
+  from('ADDRESS_OL', 'normalized_address', 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier')
+  from('JURIS_OL', 'normalized_address', 'municipality_name')
+  from('LAT', 'location', 'latitude')
+  from('LON', 'location', 'longitude')
+  from('TRS_OL', 'location', 'township', 'range', 'section')
+  from(legal, 'location', 'block')
+  from(row.LOT_R?.trim() ? 'LOT_R' : row.LOT?.trim() ? 'LOT' : legal, 'location', 'lot')
+  return from
+}
+
 // The Assessor's ownership record contains a deed sequence or legacy docket/page.
 // RECORDDATE is the recording date, not the date the parcel geometry changed.
 function transfer(row) {
@@ -191,7 +215,7 @@ function transfer(row) {
   return null
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const raw = await readCapture('parcel')
   let data
   try {
@@ -272,6 +296,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const doc = input.capture_documents?.[capture.name]
   if (doc) await link('source_http_request_has_source_document', requestName, doc)
   const cite = (kind, name = kind) => link(kind + '_has_source_http_request', name, requestName)
+  const from = attributeParcel(map, row, {
+    property: details,
+    normalized_address: address,
+    location: site,
+    parcel: { parcel_identifier: id },
+  })
+  from('PARCEL', 'parcel', 'parcel_identifier')
   await writeJson('property', details)
   await cite('property')
   async function attach(name, value) {
@@ -299,12 +330,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson('geometry', {
       polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })),
     })
+    map('parcel', ['features', 0, 'geometry', 'rings', 0], { entity: 'geometry', field: 'polygon' })
     await link('parcel_has_geometry', 'parcel', 'geometry')
     await cite('geometry')
   }
   if (recorded) {
     await attach('sales_history', { ownership_transfer_date: recorded.day })
     await writeJson('deed', recorded.deed)
+    map('parcel', ['features', 0, 'attributes', 'RECORDDATE'], { entity: 'sales_history', field: 'ownership_transfer_date' })
+    // An 11-digit sequence is the instrument number; otherwise the docket and page are the book and page.
+    if (recorded.deed.instrument_number)
+      map('parcel', ['features', 0, 'attributes', 'SEQ_NUM_D'], { entity: 'deed', field: 'instrument_number' })
+    else {
+      map('parcel', ['features', 0, 'attributes', 'DOCKET'], { entity: 'deed', field: 'book' })
+      map('parcel', ['features', 0, 'attributes', 'PAGE'], { entity: 'deed', field: 'page' })
+    }
     await link('sales_history_has_deed', 'sales_history', 'deed')
     await cite('deed')
   }
@@ -319,6 +359,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         : row.GISAREA > 0
           ? row.GISAREA
           : row.GISACRES * 43560
+  // The attributes the area came from: the measurement and its unit, or the GIS area or acreage.
+  const areaKeys =
+    measured && ['F', 'A'].includes(row.LANDUNIT) ? ['LANDMEAS', 'LANDUNIT'] : row.GISAREA > 0 ? ['GISAREA'] : ['GISACRES']
   if (Number.isFinite(sqft) && sqft > 0) {
     const acres =
       measured && ['F', 'A'].includes(row.LANDUNIT)
@@ -326,6 +369,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         : row.GISACRES > 0
           ? row.GISACRES
           : sqft / 43560
+    const acreKeys = measured && ['F', 'A'].includes(row.LANDUNIT) ? areaKeys : row.GISACRES > 0 ? ['GISACRES'] : areaKeys
+    for (const key of acreKeys) {
+      for (const field of ['lot_size_acre', 'lot_type'])
+        map('parcel', ['features', 0, 'attributes', key], { entity: 'lot', field })
+    }
+    if (Math.round(sqft))
+      for (const key of areaKeys) map('parcel', ['features', 0, 'attributes', key], { entity: 'lot', field: 'lot_area_sqft' })
     await attach('lot', {
       lot_size_acre: acres,
       lot_area_sqft: Math.round(sqft) || null,
@@ -343,6 +393,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
   }
   if (/^(19|20)\d{2}$/.test(row.TAXYR) && Number.isFinite(row.FCV) && row.FCV >= 0) {
+    map('parcel', ['features', 0, 'attributes', 'TAXYR'], { entity: 'tax', field: 'tax_year' })
+    map('parcel', ['features', 0, 'attributes', 'FCV'], { entity: 'tax', field: 'property_market_value_amount' })
+    if (Number.isFinite(row.LIMNET) && row.LIMNET >= 0)
+      map('parcel', ['features', 0, 'attributes', 'LIMNET'], { entity: 'tax', field: 'property_taxable_value_amount' })
     await attach('tax', {
       tax_year: Number(row.TAXYR),
       property_market_value_amount: row.FCV,

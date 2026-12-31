@@ -165,7 +165,25 @@ function select(data) {
     throw invalidSourceRecord;
   return validate(data.features[0].attributes)
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({
+  input,
+  readCapture,
+  writeRelationship,
+  writeJson: write,
+  map,
+}) {
+  // Record which source value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {}
+  const writeJson = (key, value) => {
+    written[key] = value
+    return write(key, value)
+  }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map(c.name, ['features', 0, ...path], { entity, field })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
   const [c, ...more] = input.captures.captures
   if (
     more.length ||
@@ -227,6 +245,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       .join('&')
   await emit('file', { name: 'Memphis DPD building permit ' + a.Record_ID, original_url })
   await link('property_improvement_has_file', 'property_improvement', 'file')
+  attr('Record_ID', 'property_improvement', 'permit_number')
+  attr('Issued_Date', 'property_improvement', 'permit_issue_date')
+  attr('Sub_Type', 'property_improvement', 'improvement_type')
+  attr('Construction_Type', 'property_improvement', 'improvement_action')
+  attr('Address', 'normalized_address', 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier', 'route_number')
+  attr('City', 'normalized_address', 'city_name')
+  attr('State', 'normalized_address', 'state_code')
+  attr('ZIP_Code', 'normalized_address', 'postal_code', 'plus_four_postal_code')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -249,6 +276,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

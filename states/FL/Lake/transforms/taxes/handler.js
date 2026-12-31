@@ -1,5 +1,35 @@
 import { load } from 'cheerio';
 
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ');
+    if (el.name === 'html') return ['html', ...steps].join(' > ');
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
+
+// The innermost element under scope whose text matches pattern.
+function holder($, scope, pattern) {
+  return $(scope)
+    .find('*')
+    .addBack()
+    .filter((_, el) => pattern.test($(el).text()))
+    .last()[0];
+}
+
+// Trimmed cell texts, keeping the cells for map().
+function texts($, cells) {
+  return Object.assign(
+    cells.toArray().map((el) => $(el).text().trim()),
+    { nodes: cells.toArray() },
+  );
+}
+
 function verifyRequest(input, key) {
   const captures = input.captures.captures;
   const request = captures[0]?.request;
@@ -129,12 +159,7 @@ function readAssessment($, land) {
     throw Error('Unexpected Lake assessment table headers');
   const rows = $('#cphMain_gvEstTax tr')
     .toArray()
-    .map((tr) =>
-      $(tr)
-        .find('td')
-        .toArray()
-        .map((td) => $(td).text().trim()),
-    );
+    .map((tr) => texts($, $(tr).find('td')));
   const countyRows = rows.filter((row) => /^LAKE COUNTY BCC GENERAL FUND$/i.test(row[0]));
   const county = countyRows.length === 1 && countyRows[0].length === 6 ? countyRows[0] : null;
   if (years.length > 1 || countyRows.length > 1) return { reason: 'AMBIGUOUS_ASSESSMENT' };
@@ -183,10 +208,27 @@ function readAssessment($, land) {
     tax.property_taxable_value_amount = amount(county[3]);
   if (Object.values(tax).some((value) => value !== null && !Number.isFinite(value)))
     return { reason: 'INVALID_ASSESSMENT_AMOUNT' };
-  return { tax, districts, county };
+  // The cells each tax field came from, for map().
+  const from = {
+    tax_year: holder($, '#estTaxes', /Values shown are\s+\d{4}\s+Working Values/i),
+    property_market_value_amount: county.nodes[1],
+    property_assessed_value_amount: county.nodes[2],
+    county_taxable_value_amount: county.nodes[3],
+    school_taxable_value_amount: school?.nodes[3],
+    city_taxable_value_amount: municipality?.nodes[3],
+    millage_rate: total?.nodes[4],
+    hospital_taxable_value_amount: hospital?.nodes[3],
+    special_district_taxable_value_amount: special[0]?.nodes[3],
+    property_land_amount: land.map((row) => row.nodes[8]),
+    property_building_amount: $('.property_building')
+      .toArray()
+      .map((el) => holder($, el, /Building Value:/i)),
+    property_taxable_value_amount: county.nodes[3],
+  };
+  return { tax, districts, county, from };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, reject }) {
   const html = await readCapture('appraiser');
   if (typeof html !== 'string' || !html.trim()) throw Error('Expected Lake appraiser HTML');
   const $ = load(html);
@@ -206,12 +248,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (address.reason) return reject(address.reason);
   const land = $('#cphMain_gvLandData tr')
     .toArray()
-    .map((row) =>
-      $(row)
-        .children('td')
-        .toArray()
-        .map((el) => $(el).text().trim()),
-    )
+    .map((row) => texts($, $(row).children('td')))
     .filter((row) => row.length === 9);
   const assessment = readAssessment($, land);
   if (assessment?.reason) return reject(assessment.reason);
@@ -232,6 +269,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   const appraiser = await source('appraiser');
+  const node = (label) =>
+    $('td.property_field')
+      .filter((_, el) => $(el).text().trim() === label)
+      .next()[0];
+  const parcelNode = node('Parcel Number:');
+  const legalNode = node('Property Description:');
+  const situsNode = node('Property Location:');
+  // Attribute each written field of entity to the page elements that supplied it.
+  function cite(entity, value, from) {
+    for (const [field, nodes] of Object.entries(from))
+      if (value[field] != null)
+        for (const el of [].concat(nodes)) if (el) map('appraiser', selectorOf($, el), { entity, field });
+  }
   const property = {
     parcel_identifier: id,
     property_legal_description_text: /^(?:--|N\/A|UNKNOWN)?$/i.test(field('Property Description:'))
@@ -258,9 +308,33 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_usage_type = 'Residential';
   }
   await writeJson('property', property);
+  const useNodes = land.map((row) => row.nodes[1]);
+  cite('property', property, {
+    parcel_identifier: parcelNode,
+    property_legal_description_text: legalNode,
+    ...(property.property_type === 'Unit' ? { property_type: [situsNode, legalNode] } : {}),
+    build_status: summaries.length
+      ? summaries.toArray().map((el) => $(el).closest('.property_building').children('div')[0])
+      : useNodes,
+    property_structure_built_year: holder($, summaries, /Year Built:/i),
+    property_usage_type: useNodes,
+  });
   await link('property_has_source_http_request', 'property', appraiser);
 
   await writeJson('normalized_address', address);
+  cite('normalized_address', address, {
+    city_name: situsNode,
+    postal_code: situsNode,
+    plus_four_postal_code: situsNode,
+    street_number: situsNode,
+    street_name: situsNode,
+    street_pre_directional_text: situsNode,
+    street_post_directional_text: situsNode,
+    street_suffix_type: situsNode,
+    unit_identifier: [situsNode, legalNode].filter((el) =>
+      $(el).text().toUpperCase().includes(address.unit_identifier),
+    ),
+  });
   await link('normalized_address_has_source_http_request', 'normalized_address', appraiser);
   await link('property_has_address', 'property', 'normalized_address');
   const legal = property.property_legal_description_text || '';
@@ -274,6 +348,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     block: block?.[1] || null,
     ...(lot ? { lot: lot[1] } : {}),
   });
+  cite('location', { township: id, range: id, section: id, block: block?.[1], lot: lot?.[1] }, {
+    township: parcelNode,
+    range: parcelNode,
+    section: parcelNode,
+    block: legalNode,
+    lot: legalNode,
+  });
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', appraiser);
 
@@ -285,12 +366,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('file_has_source_http_request', 'file', appraiser);
 
   const { tax, districts, county } = assessment;
-  const checks = $('.exemptionline')
+  const checked = $('.exemptionline')
     .toArray()
-    .filter((el) => $(el).find('.exemptioncheckmark').text().trim() === '✓')
-    .map((el) => $(el).find('.exemptionname').text().trim().replace(/\s+/g, ' '));
+    .filter((el) => $(el).find('.exemptioncheckmark').text().trim() === '✓');
+  const checks = checked.map((el) => $(el).find('.exemptionname').text().trim().replace(/\s+/g, ' '));
   const homestead = checks.some((s) => /^Homestead Exemption\b/i.test(s));
   const additional = checks.some((s) => /^Additional Homestead Exemption\b/i.test(s));
+  // The checked exemption lines that name each type.
+  const lines = (pattern) =>
+    checked.filter((el, i) => pattern.test(checks[i])).flatMap((el) => $(el).find('.exemptioncheckmark, .exemptionname').toArray());
   function category(name) {
     if (/^CITY OF /i.test(name)) return 'Municipal';
     if (/^SCHOOL BOARD/i.test(name)) return 'School Board';
@@ -300,6 +384,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return null;
   }
   await writeJson('tax', tax);
+  cite('tax', tax, assessment.from);
   await link('tax_has_file', 'tax', 'file');
   await link('property_has_tax', 'property', 'tax');
   await link('tax_has_source_http_request', 'tax', appraiser);
@@ -309,6 +394,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       authority_name: row[0],
       authority_account_identifier: null,
       authority_category: category(row[0]),
+    });
+    cite(key, { authority_name: row[0], authority_category: category(row[0]) }, {
+      authority_name: row.nodes[0],
+      authority_category: row.nodes[0],
     });
     await link('tax_authority_has_source_http_request', key, appraiser);
     if (row === county) {
@@ -325,6 +414,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(key, {
       // The checkmarks have no year or individually assigned dollar values.
       exemption_type: type,
+    });
+    cite(key, { exemption_type: type }, {
+      exemption_type: lines(type === 'Homestead' ? /^Homestead Exemption\b/i : /^Additional Homestead Exemption\b/i),
     });
     await link('tax_exemption_has_source_http_request', key, appraiser);
   }

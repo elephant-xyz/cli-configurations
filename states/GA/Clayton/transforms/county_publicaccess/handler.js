@@ -4,6 +4,26 @@ const tidy = (s) =>
     .replace(/\s+/g, ' ')
     .trim()
 const upper = (s) => tidy(s).toUpperCase()
+// The cells each table row came from, so map() can attribute values to them.
+const cellsOf = Symbol('cells')
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+// The value cell of the last row with this label, the one Object.fromEntries keeps.
+function cellOf(rows, label) {
+  let cell
+  for (const row of rows || []) if (row[0] === label) cell = row[cellsOf][1]
+  return cell
+}
 function street(line) {
   const tokens = upper(line).replace(/\./g, '').split(' ')
   const street_number = tokens.shift()
@@ -77,7 +97,7 @@ function number(value) {
 }
 
 const root = 'https://publicaccess.claytoncountyga.gov'
-async function cards({ input, readCapture, writeJson, writeRelationship }) {
+async function cards({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const required = [
     'residential',
@@ -97,6 +117,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
   )
     throw invalidSourceRecord;
   const req = (n) => captures.find((c) => c.name === n).request
+  const docs = {}, heads = {}, origin = {}, classes = {}
   const tables = {},
     profiles = new Map()
   let id, year, site, primary
@@ -104,6 +125,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const source = (n) => 'source_http_request_' + n.replace(/-/g, '_')
   async function emit(type, name, fields, ...sources) {
+    classes[name] = type
     await writeJson(name, fields)
     for (const n of sources) await link(type + '_has_source_http_request', name, source(n))
   }
@@ -116,12 +138,14 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     if (key === 'report' || key === 'transfers') continue
     const q = request.multiValueQueryString
     const $ = load(await readCapture(key))
+    docs[key] = $
     const prior = /^dek-profile-(\d{4})$/.exec(key)?.[1]
     const mode = prior ? 'dek_profile' : key.replace(/-/g, '_')
     const pin = $('#hdXPin').attr('value')
     const line = $('h1 td.DataletHeaderBottom[align="right"]')
     const current = upper(line.text())
     const y = $('#hdXTaxYr').attr('value')
+    heads[key] = { site: line[0], pin: $('h1 td.DataletHeaderTop').first()[0] }
     if (
       request.url !== root + '/Datalets/Datalet.aspx' ||
       !/^\d{5}[A-Z]? [A-Z0-9]{4,7}$/.test(pin) ||
@@ -163,16 +187,16 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       $(div)
         .find('table[id] tr')
         .each((_, tr) => {
-          const cells = $(tr)
-            .children('td')
-            .toArray()
-            .map((td) => tidy($(td).text()))
+          const tds = $(tr).children('td').toArray()
+          const cells = tds.map((td) => tidy($(td).text()))
+          cells[cellsOf] = tds
           if (cells.some(Boolean)) rows.push(cells)
         })
       if (sections[key] || (!prior && tables[key])) throw Error('Duplicate section ' + key)
       sections[key] = rows
       if (!prior) tables[key] = rows
     })
+    if (!prior) for (const name in sections) origin[name] = key
     // The site says when a parcel has no residential card. Only the first card
     // is captured, so a parcel with more of them is incomplete.
     if (
@@ -198,6 +222,12 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
         assessed: number(sections.DEK_PROF_C7?.slice(-1)[0]?.[2]),
         district: summary['Tax District/Description'],
         code: Object.fromEntries(sections.DEK_PROF_C2_2 || []).Exemptions,
+        cells: {
+          rate: status[1][cellsOf][5],
+          year: cellOf(sections.DEK_PROFILE, 'Tax Year'),
+          district: cellOf(sections.DEK_PROFILE, 'Tax District/Description'),
+          code: cellOf(sections.DEK_PROF_C2_2, 'Exemptions'),
+        },
       })
       if (!prior)
         for (const opt of $('#DTLNavigator_ddTaxYear option').toArray()) {
@@ -209,6 +239,25 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
   }
   if (!id || !year) throw invalidSourceRecord;
   const fields = (k) => Object.fromEntries(tables[k] || [])
+  // Attribute entity fields to the page cells that supplied them. Call after the entity's emit.
+  const cite = (key, nodes, entity, ...names) => {
+    for (const node of [nodes].flat()) {
+      if (!node) throw Error('Missing source cell for ' + entity)
+      const selector = selectorOf(docs[key], node)
+      for (const field of names) map(key, selector, { entity, field, class: classes[entity] })
+    }
+  }
+  // A labelled field of a current-year section, or one cell of a section row.
+  const fromField = (section, label, entity, ...names) =>
+    cite(origin[section], cellOf(tables[section], label), entity, ...names)
+  const fromCell = (section, row, column, entity, ...names) =>
+    cite(origin[section], row[cellsOf][column], entity, ...names)
+  // The parcel header: the situs street and the PARID line.
+  const fromHead = (key, part, entity, ...names) => cite(key, heads[key][part], entity, ...names)
+  // Street fields read from a line, without the constants.
+  const present = (value, ...names) => names.filter((n) => value[n] != null)
+  const streetFields = ['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text']
   const rows = (k) => (tables[k] || []).slice(1).filter((a) => !/^Total:?$/i.test(a[0]))
   // The right-hand parcel header supplies the situs street. The owner table gives mailing data only.
   await emit(
@@ -227,6 +276,7 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
     },
     primary,
   )
+  fromHead(primary, 'site', 'normalized_address', ...present(street(site), ...streetFields))
   async function property(extra = {}, ...sources) {
     await emit(
       'property',
@@ -239,25 +289,24 @@ async function cards({ input, readCapture, writeJson, writeRelationship }) {
       },
       ...new Set([primary, ...sources]),
     )
+    // Every cited page shows the parcel number in its header.
+    for (const n of new Set([primary, ...sources])) fromHead(n.replace(/_/g, '-'), 'pin', 'property', 'parcel_identifier')
     await link('property_has_address', 'property', 'normalized_address')
-    // Required location relation. The header gives no survey or plat fields.
-    await emit(
-      'location',
-      'location',
-      { township: null, range: null, section: null, block: null },
-      primary,
-    )
+    // Required location relation. The header gives no survey or plat fields,
+    // so the empty location cites no source.
+    await emit('location', 'location', { township: null, range: null, section: null, block: null })
     await link('property_has_location', 'property', 'location')
   }
   const hasBuilding = Boolean(tables.RESIDENTIAL)
-  return { hasBuilding, rows, fields, year: +year, property, id, site, profiles, emit, link, req, readCapture }
+  return { hasBuilding, rows, fields, year: +year, property, id, site, profiles, emit, link, req, readCapture,
+    cite, fromField, fromCell, fromHead, present, streetFields }
 }
 // The page belongs to this parcel, so its permits do too. The permit's own
 // address is often blank or spelled differently (LANE for LN, MORRISON for
 // MORRISSON, a city appended). Its first letters are enough to tell streets apart,
 // but another house number or street contradicts the page.
 // Only the first permit has details. The others state number, date and status.
-async function improvements({ rows, fields, site, emit, link }) {
+async function improvements({ rows, fields, site, emit, link, fromField, fromCell }) {
   const permit = fields('PERMITS')
   const permits = rows('PERMITS_SUMMARY')
   if (Boolean(permits.length) !== Boolean(permit['Permit #'])) throw invalidSourceRecord;
@@ -266,7 +315,8 @@ async function improvements({ rows, fields, site, emit, link }) {
   const [, house, road] = place(permit.Address)
   const [, siteHouse, siteRoad] = place(site)
   if ((house && house !== siteHouse) || (road && road !== siteRoad)) throw invalidSourceRecord;
-  for (const [i, [num, , when, status]] of permits.entries()) {
+  for (const [i, row] of permits.entries()) {
+    const [num, , when, status] = row
     if (
       !num ||
       (i === 0 &&
@@ -275,31 +325,32 @@ async function improvements({ rows, fields, site, emit, link }) {
       throw invalidSourceRecord;
     const type = i === 0 ? upper(permit['Permit Type']) : ''
     const name = 'property_improvement' + (i ? '_' + (i + 1) : '')
-    await emit(
-      'property_improvement',
-      name,
-      {
-        permit_number: num,
-        permit_issue_date: date(when),
-        permit_close_date: i === 0 ? date(permit['Closed Date']) : null,
-        improvement_status: /^C - Closed Permit$/i.test(status)
-          ? 'Completed'
-          : /Cancel/i.test(status)
-            ? 'Cancelled'
-            : null,
-        improvement_type:
-          type === 'SINGLE FAMILY DETACHED'
-            ? 'ResidentialConstruction'
-            : /ROOF/.test(type)
-              ? 'Roofing'
-              : /POOL/.test(type)
-                ? 'PoolSpaInstallation'
-                : null,
-        contractor_type: null,
-        completion_date: null,
-      },
-      'permits_summary',
-    )
+    const facts = {
+      permit_number: num,
+      permit_issue_date: date(when),
+      permit_close_date: i === 0 ? date(permit['Closed Date']) : null,
+      improvement_status: /^C - Closed Permit$/i.test(status)
+        ? 'Completed'
+        : /Cancel/i.test(status)
+          ? 'Cancelled'
+          : null,
+      improvement_type:
+        type === 'SINGLE FAMILY DETACHED'
+          ? 'ResidentialConstruction'
+          : /ROOF/.test(type)
+            ? 'Roofing'
+            : /POOL/.test(type)
+              ? 'PoolSpaInstallation'
+              : null,
+      contractor_type: null,
+      completion_date: null,
+    }
+    await emit('property_improvement', name, facts, 'permits_summary')
+    fromCell('PERMITS_SUMMARY', row, 0, name, 'permit_number')
+    fromCell('PERMITS_SUMMARY', row, 2, name, 'permit_issue_date')
+    if (facts.permit_close_date) fromField('PERMITS', 'Closed Date', name, 'permit_close_date')
+    if (facts.improvement_status) fromCell('PERMITS_SUMMARY', row, 3, name, 'improvement_status')
+    if (facts.improvement_type) fromField('PERMITS', 'Permit Type', name, 'improvement_type')
     await link('property_has_property_improvement', 'property', name)
   }
 }
@@ -329,6 +380,7 @@ async function buildings(c) {
   if (!c.hasBuilding) {
     // The parcel can be vacant, commercial or public. State no building facts.
     await c.property({ zoning: land.Zoning || null }, 'land')
+    if (land.Zoning) c.fromField('LAND_MAIN', 'Zoning', 'property', 'zoning')
     return
   }
   const year = number(home['Year Built']),
@@ -363,6 +415,10 @@ async function buildings(c) {
     ...sources,
     'land',
   )
+  c.fromField('RESIDENTIAL', '% Complete', 'property', 'build_status')
+  c.fromField('RESIDENTIAL', 'Year Built', 'property', 'property_structure_built_year')
+  if (land.Zoning) c.fromField('LAND_MAIN', 'Zoning', 'property', 'zoning')
+  if (detached) c.fromField('PERMITS', 'Permit Type', 'property', 'structure_form')
   const walls = home['Exterior Walls']?.split(' - ')[1]
   const foundation = home.Foundation?.split(' - ')[1]
   const structure = {
@@ -421,6 +477,15 @@ async function buildings(c) {
     unfinished_basement_area: number(home['Unfinished Basement Area']),
   }
   await emit('structure', 'structure', structure, ...sources)
+  if (detached) c.fromField('PERMITS', 'Permit Type', 'structure', 'attachment_type')
+  for (const [label, field] of [
+    ['Stories', 'number_of_stories'],
+    ['Foundation', 'foundation_type'],
+    ['Exterior Walls', 'exterior_wall_material_primary'],
+    ['Finished Basement Area', 'finished_basement_area'],
+    ['Unfinished Basement Area', 'unfinished_basement_area'],
+  ])
+    if (structure[field] != null) c.fromField('RESIDENTIAL', label, 'structure', field)
   const layout = {
     flooring_material_type: null,
     size_square_feet: null,
@@ -458,6 +523,14 @@ async function buildings(c) {
     is_exterior: false,
   }
   await emit('layout', 'layout', layout, 'residential')
+  // The card number, completion and the year and area of the dwelling.
+  const card = (name) => {
+    c.fromField('RESIDENTIAL', 'Card #', name, 'building_number')
+    c.fromField('RESIDENTIAL', '% Complete', name, 'is_finished')
+  }
+  card('layout')
+  c.fromField('RESIDENTIAL', 'Year Built', 'layout', 'built_year')
+  c.fromField('RESIDENTIAL', 'Living Area', 'layout', 'livable_area_sq_ft')
   await link('property_has_layout', 'property', 'layout')
   await link('property_has_structure', 'property', 'structure')
   await link('layout_has_structure', 'layout', 'structure')
@@ -481,6 +554,8 @@ async function buildings(c) {
         },
         'residential',
       )
+      card(name)
+      c.fromField('RESIDENTIAL', label, name, 'space_type', 'space_type_index')
       await link('property_has_layout', 'property', name)
       await link('layout_has_layout', 'layout', name)
     }
@@ -489,10 +564,12 @@ async function buildings(c) {
 
 // Tax Commissioner amounts are cycle bills including charges to date. Paid
 // and due columns are neither additional taxes nor original assessments.
-async function assessments({ year, rows, fields, emit, link, profiles }) {
+async function assessments({ year, rows, fields, emit, link, profiles, cite, fromCell }) {
   if (number(fields('DEK_PROFILE')['Tax Year']) !== year) throw invalidSourceRecord;
   const totals = new Map()
   const cycles = new Set()
+  // The rows that supplied each year's values.
+  const bills = new Map(), values = new Map(), assessed = new Map()
   function entry(y) {
     if (!/^\d{4}$/.test(y)) throw Error('Bad tax year')
     if (!totals.has(y))
@@ -505,11 +582,13 @@ async function assessments({ year, rows, fields, emit, link, profiles }) {
       })
     return totals.get(y)
   }
-  for (const [y, cycle, billed] of rows('DEK_PROF_C6')) {
+  for (const row of rows('DEK_PROF_C6')) {
+    const [y, cycle, billed] = row
     const key = y + '/' + cycle
     if (cycles.has(key) || number(billed) === null) throw Error('Duplicate or empty bill')
     cycles.add(key)
     const tax = entry(y)
+    bills.set(y, [...(bills.get(y) || []), row])
     tax.yearly_tax_amount = Math.round(((tax.yearly_tax_amount || 0) + number(billed)) * 100) / 100
     const rate = profiles.get(y)?.rate
     if (rate != null) tax.millage_rate = rate
@@ -525,17 +604,21 @@ async function assessments({ year, rows, fields, emit, link, profiles }) {
     throw Error('Tax billing total mismatch')
   if (!rows('VALUE_HISTORY_MAIN').length || !rows('VALUE_HIST_ASMT').length)
     throw invalidSourceRecord;
-  for (const [y, land, building, , total] of rows('VALUE_HISTORY_MAIN')) {
+  for (const row of rows('VALUE_HISTORY_MAIN')) {
+    const [y, land, building, , total] = row
     const tax = entry(y)
+    values.set(y, row)
     if (tax.property_market_value_amount !== undefined) throw invalidSourceRecord;
     tax.property_building_amount = number(building)
     if (land) tax.property_land_amount = number(land)
     if (total) tax.property_market_value_amount = number(total)
   }
-  for (const [y, , , assessed] of rows('VALUE_HIST_ASMT')) {
-    if (!assessed || entry(y).property_assessed_value_amount != null)
+  for (const row of rows('VALUE_HIST_ASMT')) {
+    const [y, , , value] = row
+    if (!value || entry(y).property_assessed_value_amount != null)
       throw Error('Duplicate or missing assessment')
-    entry(y).property_assessed_value_amount = number(assessed)
+    entry(y).property_assessed_value_amount = number(value)
+    assessed.set(y, row)
   }
   for (const [y, profile] of profiles) {
     if (
@@ -555,6 +638,27 @@ async function assessments({ year, rows, fields, emit, link, profiles }) {
     if (!sources.length) throw Error('Empty assessment')
     const name = 'tax_' + y
     await emit('tax', name, tax, ...sources)
+    if (profile) {
+      cite(profile.source, profile.cells.year, name, 'tax_year')
+      if (tax.millage_rate != null) cite(profile.source, profile.cells.rate, name, 'millage_rate')
+    }
+    for (const row of bills.get(y) || []) {
+      fromCell('DEK_PROF_C6', row, 0, name, 'tax_year')
+      fromCell('DEK_PROF_C6', row, 2, name, 'yearly_tax_amount')
+    }
+    const row = values.get(y)
+    if (row) {
+      fromCell('VALUE_HISTORY_MAIN', row, 0, name, 'tax_year')
+      if (tax.property_land_amount != null) fromCell('VALUE_HISTORY_MAIN', row, 1, name, 'property_land_amount')
+      if (tax.property_building_amount != null)
+        fromCell('VALUE_HISTORY_MAIN', row, 2, name, 'property_building_amount')
+      if (tax.property_market_value_amount != null)
+        fromCell('VALUE_HISTORY_MAIN', row, 4, name, 'property_market_value_amount')
+    }
+    if (assessed.has(y)) {
+      fromCell('VALUE_HIST_ASMT', assessed.get(y), 0, name, 'tax_year')
+      fromCell('VALUE_HIST_ASMT', assessed.get(y), 3, name, 'property_assessed_value_amount')
+    }
     await link('property_has_tax', 'property', name)
   }
 }
@@ -563,9 +667,9 @@ function exemption(code) {
   return { H1: 'Homestead', H5: 'Wid/Vet/Dis' }[code]
 }
 
-async function districts({ profiles, emit, link }) {
+async function districts({ profiles, emit, link, cite }) {
   const districts = new Map()
-  for (const [y, { source, code, district }] of profiles) {
+  for (const [y, { source, code, district, cells }] of profiles) {
     const label = district?.replace(/^\d+ - /, '')
     if (!label) continue
     const type =
@@ -576,18 +680,23 @@ async function districts({ profiles, emit, link }) {
           : null
     if (!districts.has(label)) districts.set(label, 'tax_jurisdiction_' + y)
     const name = districts.get(label)
-    if (name === 'tax_jurisdiction_' + y)
+    if (name === 'tax_jurisdiction_' + y) {
       await emit('tax_jurisdiction', name, { jurisdiction_name: label, jurisdiction_type: type }, source)
-    else
+      if (type) cite(source, cells.district, name, 'jurisdiction_type')
+    } else
       await link(
         'tax_jurisdiction_has_source_http_request',
         name,
         'source_http_request_' + source.replace(/-/g, '_'),
       )
+    // Each year's page repeats the district name.
+    cite(source, cells.district, name, 'jurisdiction_name')
     await link('tax_has_tax_jurisdiction', 'tax_' + y, name)
     if (exemption(code)) {
       const ex = 'tax_exemption_' + y
       await emit('tax_exemption', ex, { exemption_type: exemption(code), tax_year: +y }, source)
+      cite(source, cells.code, ex, 'exemption_type')
+      cite(source, cells.year, ex, 'tax_year')
       await link('tax_jurisdiction_has_tax_exemption', name, ex)
     }
   }
@@ -622,26 +731,29 @@ function person(name, surnameFirst = false) {
 const nameEnd =
   /^(?:(?:AND|&|OF|ASSET|MANAGEMENT|SERVICES?|SOLUTIONS|GROUP|HOLDINGS?|PROPERT(?:Y|IES)|INVEST(?:MENTS?|ORS)|DEVELOP(?:MENT|ERS)|PARTNERS(?:HIP)?|VENTURES?|ENTERPRISES|LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)(?: |$))+$/i
 
-async function owners({ rows, emit, link }) {
+async function owners({ rows, emit, link, cite, fromCell, present, streetFields }) {
   // Current owners are listed surname first. A separate digest row describes
   // January 1; it cannot establish the current title or date of acquisition.
   const company = /\b(LLC|INC|CORP|CORPORATION|LTD|LP|COMPANY)\b/i
-  for (const [i, [first, second, line, line2, city, state, zip]] of rows('DEK_PROF_P3').entries()) {
+  for (const [i, row] of rows('DEK_PROF_P3').entries()) {
+    const [first, second, line, line2, city, state, zip] = row
+    const [firstCell, secondCell] = row[cellsOf]
     // Some business names wrap across both fixed-width columns.
     const continuation =
       /^& /.test(second) && / (LLC|INC|CORP|LTD|LP)$/.test(second) && / & /.test(first)
     // Two people in the first column can go on in the second: that is a fragment.
     const joint = / (?:&|OR|AND) ./.test(first) && !company.test(first)
+    // Each name with the cells it was read from.
     const names = continuation || (nameEnd.test(second) && !company.test(first))
-      ? [first + ' ' + second]
+      ? [[first + ' ' + second, [firstCell, secondCell]]]
       : joint
         ? []
-        : [first.replace(/ (?:&|OR|AND)$/, ''), second].filter(Boolean)
+        : [[first.replace(/ (?:&|OR|AND)$/, ''), [firstCell]], [second, [secondCell]]].filter(([n]) => n)
     const supported = []
-    for (const [j, owner] of names.entries()) {
+    for (const [j, [owner, cells]] of names.entries()) {
       const type = company.test(owner) ? 'company' : 'person'
       const value = type === 'company' ? { name: owner, sunbiz_document_number: null } : person(owner, true)
-      if (value) supported.push({ type, name: type + '_owner_' + i + '_' + j, value })
+      if (value) supported.push({ type, name: type + '_owner_' + i + '_' + j, value, cells })
     }
     if (!supported.length) continue
     const mail = 'normalized_address_mail_' + i
@@ -665,9 +777,14 @@ async function owners({ rows, emit, link }) {
         },
         'dek_profile',
       )
+      fromCell('DEK_PROF_P3', row, 2, mail, ...present(street(line), ...streetFields))
+      fromCell('DEK_PROF_P3', row, 4, mail, 'city_name')
+      fromCell('DEK_PROF_P3', row, 5, mail, 'state_code')
+      fromCell('DEK_PROF_P3', row, 6, mail, ...(postal[2] ? ['postal_code', 'plus_four_postal_code'] : ['postal_code']))
     }
-    for (const { type, name, value } of supported) {
+    for (const { type, name, value, cells } of supported) {
       await emit(type, name, value, 'dek_profile')
+      cite('dek-profile', cells, name, ...Object.keys(value).filter((k) => value[k] != null && k !== 'sunbiz_document_number'))
       await link(type + '_has_property', name, 'property')
       if (hasMail) await link(type + '_has_mailing_address', name, mail)
     }
@@ -675,7 +792,7 @@ async function owners({ rows, emit, link }) {
 }
 
 // CSVSales includes separate instruments even when dates and consideration coincide.
-async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit, link }) {
+async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit, link, fromField }) {
   const report = req('report'),
     download = req('transfers')
   const q = report.multiValueQueryString
@@ -752,6 +869,11 @@ async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit
       'transfers',
       ...(s === summarized ? ['residential'] : []),
     )
+    // Values read from the Sales CSV cannot be attributed. The summary that repeats them can.
+    if (s === summarized) {
+      fromField('APPEAL_SALE_INFO', 'Latest Sale Date', name, 'ownership_transfer_date')
+      if (price !== null) fromField('APPEAL_SALE_INFO', 'Sale Price', name, 'purchase_price_amount')
+    }
 
     await link('property_has_sales_history', 'property', name)
     if (s.book || s.page) {
@@ -792,6 +914,7 @@ async function mapPreparedRecord(ctx) {
   const c = await cards(ctx)
   await buildings(c)
   await c.emit('parcel', 'parcel', { parcel_identifier: c.id }, c.hasBuilding ? 'residential' : 'land')
+  c.fromHead(c.hasBuilding ? 'residential' : 'land', 'pin', 'parcel', 'parcel_identifier')
   await c.link('property_has_parcel', 'property', 'parcel')
   await outbuildings(c)
   await improvements(c)
@@ -826,17 +949,20 @@ async function transformReport(context) {
 
   // Validate the complete record before any host writes. Host failures propagate.
   const pending = []
+  const mapped = []
   try {
     await mapPreparedRecord({
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { mapped.push(args) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
     throw error
   }
   for (const [method, args] of pending) await context[method](...args)
+  for (const args of mapped) await context.map(...args)
 }
 
 // Read only this report's captures. Keep original request objects and map
@@ -865,5 +991,6 @@ export async function handler(context) {
     input: { ...context.input, capture_documents: documents, captures: { ...archive, captures } },
     readCapture: name => context.readCapture(resolve(name)),
     readCaptureBytes: name => context.readCaptureBytes(resolve(name)),
+    map: (name, ...args) => context.map(resolve(name), ...args),
   })
 }

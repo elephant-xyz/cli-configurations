@@ -78,6 +78,9 @@ function parseAddress(line, city, postal) {
   }
 }
 
+// Return the names of the fields of `object` that are written (not null).
+const present = (object, ...fields) => fields.filter(field => object[field] != null)
+
 const endpoint = 'https://services5.arcgis.com/54falWtcpty3V47Z/ArcGIS/rest/services/BldgPermitIssued_CurrentYear/FeatureServer/0/query'
 
 function issueDate(value) {
@@ -88,7 +91,7 @@ function issueDate(value) {
   return Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date ? date : null
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, reject }) {
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const captures = input?.captures?.captures
   if (!Array.isArray(captures)) throw Error('Expected permit capture list')
@@ -165,6 +168,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     for (const entity of entities) await link(entity + '_has_source_http_request', entity, key)
   }
 
+  // Record that attribute `key` of the permit feature fed each listed field of `entity`.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('permit', ['features', 0, 'attributes', key], { entity, field })
+  }
+  const improvementStatus = Object.hasOwn(statuses, record.Current_Status) ? statuses[record.Current_Status] : null
+  from('Application', 'property_improvement', 'permit_number')
+  from('Status_Date', 'property_improvement', 'permit_issue_date')
+  if (action) from(record.Sub_Type === 'New Building' ? 'Sub_Type' : 'Activity_Code', 'property_improvement', 'improvement_action')
+  if (type && record.Sub_Type === 'New Building') {
+    from('Sub_Type', 'property_improvement', 'improvement_type')
+    from('Type', 'property_improvement', 'improvement_type')
+  } else if (type) from('Activity_Code', 'property_improvement', 'improvement_type')
+  if (improvementStatus) from('Current_Status', 'property_improvement', 'improvement_status')
+  from('Address', 'normalized_address', ...present(site, 'street_number', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_name', 'street_suffix_type', 'unit_identifier'))
+  from('ZIP', 'normalized_address', ...present(site, 'postal_code', 'plus_four_postal_code'))
+  from('Parcel_No', 'parcel', 'parcel_identifier')
   await writeJson('property_improvement', {
     permit_number: record.Application,
     application_received_date: null,
@@ -172,7 +192,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     permit_close_date: null,
     improvement_type: type ?? null,
     improvement_action: action,
-    improvement_status: Object.hasOwn(statuses, record.Current_Status) ? statuses[record.Current_Status] : null,
+    improvement_status: improvementStatus,
     completion_date: null,
     contractor_type: null,
   })

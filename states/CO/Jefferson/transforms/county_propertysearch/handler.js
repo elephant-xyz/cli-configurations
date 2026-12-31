@@ -335,7 +335,18 @@ function person(value, surnameFirst) {
     suffix_name: suffix || null,
   };
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Fields read from the source, without the constants.
+const present = (value, ...names) => names.filter((n) => value[n] != null);
+const streetFields = [
+  'street_number',
+  'street_pre_directional_text',
+  'street_name',
+  'street_suffix_type',
+  'street_post_directional_text',
+  'unit_identifier',
+];
+const localityFields = ['city_name', 'state_code', 'postal_code', 'plus_four_postal_code'];
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const capture = (name) => captures.find((c) => c.name === name);
   const id = capture('index')?.request.multiValueQueryString?.ain?.[0];
@@ -346,6 +357,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     'Requested parcel conflicts with capture',
   );
   const used = new Set();
+  // Where each parsed object sits in its capture, so map() can cite its keys.
+  const origin = new WeakMap();
+  const parsed = {};
+  function place(value, name, path) {
+    if (!value || typeof value !== 'object') return;
+    origin.set(value, [name, path]);
+    for (const [k, v] of Object.entries(value))
+      place(v, name, [...path, Array.isArray(value) ? Number(k) : k]);
+  }
   const data = await collect(id, async (name, url, query) => {
     const req = capture(name)?.request;
     check(
@@ -356,9 +376,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       'Unexpected source for ' + name,
     );
     used.add(name);
-    return JSON.parse(await readCapture(name));
+    const value = JSON.parse(await readCapture(name));
+    place(value, name, []);
+    parsed[name] = value;
+    return value;
   });
   check(used.size === captures.length, 'Unexpected extra capture');
+  // A prior-year roll is copied with its request name; it is the one row of that response.
+  for (const v of data.values)
+    if (!origin.has(v)) origin.set(v, [v.source, ['valueHistoryDetailsList', 0]]);
   const { address, card, legal } = data;
   let serial = 0;
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + ++serial });
@@ -371,13 +397,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       input.capture_documents[name],
     );
   }
+  const classes = {};
+  // Attribute entity fields to the key of a parsed capture object that supplied them.
+  function trace(obj, key, entity, ...fields) {
+    const [name, path] = origin.get(obj) ?? [];
+    check(name && obj[key] != null, 'Unplaced source for ' + entity);
+    for (const field of fields)
+      map(name, [...path, key], { entity, field, class: classes[entity] });
+  }
+  // Write an entity holding no value read from a source, keeping later relationship names stable.
+  async function bare(name, value, ...sources) {
+    await writeJson(name, value);
+    serial += new Set(sources).size;
+    return name;
+  }
   async function emit(type, name, value, ...sources) {
+    classes[name] = type;
     await writeJson(name, value);
     for (const k of new Set(sources))
       await link(type + '_has_source_http_request', name, source(k));
     return name;
   }
   await emit('normalized_address', 'normalized_address', address, 'index', 'card');
+  trace(card, 'propertyAddress', 'normalized_address', ...present(address, ...streetFields));
+  trace(card, 'propertyCityStateZip', 'normalized_address', ...present(address, ...localityFields));
   const subdivision = clean(card.subdivision).replace(/^\d+\s+/, '') || undefined;
   const description = legal
     .map((r) =>
@@ -423,6 +466,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     propertySources.push('buildings');
   }
   await emit('property', 'property', property, ...propertySources);
+  for (const b of property.build_status ? data.buildings : [])
+    trace(b, 'improvementNumber', 'property', 'build_status');
+  if (property.property_structure_built_year)
+    trace(data.buildings[0], 'yearBuilt', 'property', 'property_structure_built_year');
+  if (property.property_effective_built_year)
+    trace(data.buildings[0], 'adjustedYearBuilt', 'property', 'property_effective_built_year');
+  if (property.number_of_units)
+    trace(
+      data.buildings[0].StructuralUnit.find(
+        (r) => r.structuralUnitDescription === 'Nbr of Dwelling Units',
+      ),
+      'units',
+      'property',
+      'number_of_units',
+    );
+  trace(card, 'ain', 'property', 'parcel_identifier');
+  if (subdivision)
+    trace(card, 'subdivision', 'property', 'subdivision', 'property_legal_description_text');
+  for (const r of legal)
+    for (const k of ['lot', 'block', 'tract', 'section', 'township', 'range', 'quarterSection'])
+      if (clean(r[k])) trace(r, k, 'property', 'property_legal_description_text');
+  if (property.property_usage_type)
+    trace(card, 'propertyClassDescription', 'property', 'property_usage_type');
   await link('property_has_address', 'property', 'normalized_address');
   const location = {};
   for (const k of ['township', 'range', 'section', 'block', 'lot']) {
@@ -431,7 +497,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (card.latitude > 39 && card.latitude < 41 && card.longitude < -104 && card.longitude > -107)
     Object.assign(location, { latitude: card.latitude, longitude: card.longitude });
-  await emit('location', 'location', location, 'legal', 'card');
+  if (Object.values(location).some((v) => v != null)) {
+    await emit('location', 'location', location, 'legal', 'card');
+    for (const k of ['township', 'range', 'section', 'block', 'lot'])
+      if (location[k]) for (const r of legal) trace(r, k, 'location', k);
+    if (location.latitude != null) {
+      trace(card, 'latitude', 'location', 'latitude');
+      trace(card, 'longitude', 'location', 'longitude');
+    }
+  } else await bare('location', location, 'legal', 'card');
   await link('property_has_location', 'property', 'location');
   async function file(k, label) {
     const name = await emit(
@@ -444,6 +518,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return name;
   }
   await emit('parcel', 'parcel', { parcel_identifier: id }, 'index', 'card');
+  trace(card, 'ain', 'parcel', 'parcel_identifier');
   await link('property_has_parcel', 'property', 'parcel');
   await file('card', 'Jefferson County assessor property record');
   if (legal.length === 1) {
@@ -471,6 +546,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           : 'LessThanOrEqualToOneQuarterAcre',
       };
       await emit('lot', 'lot', lot, 'legal');
+      if (area > 0) trace(legal[0], 'landSquareFeet', 'lot', 'lot_area_sqft', 'lot_type');
+      if (acres > 0) trace(legal[0], 'landAcres', 'lot', 'lot_size_acre');
+      if (!(area > 0)) trace(legal[0], 'landAcres', 'lot', 'lot_type');
       await link('property_has_lot', 'property', 'lot');
     }
   }
@@ -485,6 +563,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       postal.plus_four_postal_code === address.plus_four_postal_code
         ? 'normalized_address'
         : await emit('normalized_address', 'normalized_address_mail', postal, 'card');
+    if (mail !== 'normalized_address') {
+      trace(card, 'mailPropertyAddress', mail, ...present(postal, ...streetFields));
+      trace(card, 'mailPropertyCityStateZip', mail, ...present(postal, ...localityFields));
+    }
   } else if (/^\d+ /.test(card.mailPropertyAddress || '') && card.mailPropertyCityStateZip) {
     let postal;
     try {
@@ -497,6 +579,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (postal) {
       delete postal.county_name;
       mail = await emit('normalized_address', 'normalized_address_mail', postal, 'card');
+      trace(card, 'mailPropertyAddress', mail, ...present(postal, ...streetFields));
+      trace(card, 'mailPropertyCityStateZip', mail, ...present(postal, ...localityFields));
     }
   }
   for (const [i, owner] of card.ownerList.entries()) {
@@ -506,6 +590,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const details = company ? { name, sunbiz_document_number: null } : person(name, true);
     if (!details) continue;
     const who = await emit(type, type + '_' + i, details, 'card');
+    trace(
+      owner,
+      'displayName',
+      who,
+      ...(company
+        ? ['name']
+        : present(details, 'first_name', 'last_name', 'middle_name', 'suffix_name')),
+    );
     await link(type + '_has_property', who, 'property');
     if (mail) await link(type + '_has_mailing_address', who, mail);
   }
@@ -523,6 +615,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const sale = { ownership_transfer_date: date };
     if (r.consideration > 0) sale.purchase_price_amount = r.consideration;
     const name = await emit('sales_history', 'sales_history_' + i, sale, 'transfers');
+    trace(r, 'docDate', name, 'ownership_transfer_date');
+    if (sale.purchase_price_amount) trace(r, 'consideration', name, 'purchase_price_amount');
     await link('property_has_sales_history', 'property', name);
     if (r.docNumber && r.deedTypeDescription !== 'Other') {
       const label = r.deedTypeDescription.split(' - ')[0];
@@ -548,6 +642,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         },
         'transfers',
       );
+      trace(r, 'docNumber', deed, 'instrument_number');
+      if (types[label] || known.includes(label)) trace(r, 'deedTypeDescription', deed, 'deed_type');
       await link('sales_history_has_deed', name, deed);
     }
   }
@@ -572,6 +668,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         property_assessed_value_amount: v.totalAssessed,
       },
       sources: [v.source],
+      roll: v,
     });
   }
   for (const { year, source, mills, authorities } of data.levies) {
@@ -579,13 +676,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     row.sources.push(source);
     if (/^\d+(?:\.\d+)?$/.test(mills)) row.tax.millage_rate = Number(mills);
     row.authorities = authorities;
+    if (row.tax.millage_rate != null) {
+      const list =
+        parsed[source].authorityMillLevyDetailsList ??
+        parsed[source].authorityMillLevyHistoryDetailsList;
+      row.rate = list.find((x) => x.taxYearText === row.roll.taxYear);
+    }
   }
 
-  for (const [y, { tax, sources }] of annual) {
+  for (const [y, { tax, sources, roll, rate }] of annual) {
     const name = await emit('tax', 'tax_' + y, tax, ...sources);
+    trace(roll, 'taxYear', name, 'tax_year');
+    trace(roll, 'landActual', name, 'property_land_amount');
+    trace(roll, 'improvementActual', name, 'property_building_amount');
+    trace(roll, 'totalActual', name, 'property_market_value_amount');
+    trace(roll, 'totalAssessed', name, 'property_assessed_value_amount');
+    if (rate) trace(rate, 'totalMillLevy', name, 'millage_rate');
     await link('property_has_tax', 'property', name);
     const jurisdictions = new Set();
-    for (const { authorityName } of annual.get(y).authorities || []) {
+    for (const authority of annual.get(y).authorities || []) {
+      const { authorityName } = authority;
       const title = clean(authorityName);
       if (!title || jurisdictions.has(title)) continue;
       jurisdictions.add(title);
@@ -612,12 +722,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         { jurisdiction_name: title, jurisdiction_type: category },
         request,
       );
+      trace(
+        authority,
+        'authorityName',
+        area,
+        ...(category ? ['jurisdiction_name', 'jurisdiction_type'] : ['jurisdiction_name']),
+      );
       await link('tax_has_tax_jurisdiction', name, area);
     }
   }
   // The inventory is construction evidence, not a permit register. Neither
   // adjusted age nor a remodel year is an original construction year.
   const indexes = new Map();
+  const rooms = new Set([
+    'Full Bathroom',
+    'Three-Quarter Bathroom',
+    'Half Bathroom / Powder Room',
+    'Bedroom',
+  ]);
   let layoutCount = 0;
   async function layout(space_type, size_square_feet, is_finished, is_exterior, year, ...sources) {
     const position = (indexes.get(space_type) || 0) + 1;
@@ -663,7 +785,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       is_exterior,
     };
     if (Number.isInteger(year) && year >= 1600) value.built_year = year;
-    const key = await emit('layout', 'layout_' + ++layoutCount, value, ...sources);
+    // Rooms expanded from a count hold no value read from a source.
+    const key = rooms.has(space_type)
+      ? await bare('layout_' + ++layoutCount, value, ...sources)
+      : await emit('layout', 'layout_' + ++layoutCount, value, ...sources);
     await link('property_has_layout', 'property', key);
     return key;
   }
@@ -673,6 +798,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const b = data.buildings[0];
   if (!(b.yearBuilt > 1600 && b.grossArea > 0 && b.percentComplete === 100)) return;
   const house = await layout('Building', b.grossArea, true, false, b.yearBuilt, 'buildings');
+  trace(b, 'grossArea', house, 'size_square_feet');
+  trace(b, 'yearBuilt', house, 'built_year');
   const structure = {
     ...{
       architectural_style_type: null,
@@ -740,7 +867,32 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (base && basement)
     structure.foundation_type =
       base === basement ? 'Full Basement' : basement < base ? 'Partial Basement' : null;
-  await emit('structure', 'structure', structure, 'buildings', 'subarea0', 'structuralarea0');
+  const basementRow = b.SubArea.find((r) => r.subAreaDescription === 'Basement Total');
+  const baseRow = b.SubArea.find((r) => r.subAreaDescription === 'First Floor');
+  const read = present(
+    structure,
+    'architectural_style_type',
+    'exterior_wall_material_primary',
+    'finished_basement_area',
+    'foundation_type',
+  );
+  // Only number_of_buildings, a constant, can remain: then the structure cites no source.
+  if (!read.length) await bare('structure', structure, 'buildings', 'subarea0', 'structuralarea0');
+  else {
+    await emit('structure', 'structure', structure, 'buildings', 'subarea0', 'structuralarea0');
+    if (structure.architectural_style_type)
+      trace(b, 'designDescription', 'structure', 'architectural_style_type', 'number_of_stories');
+    if (structure.exterior_wall_material_primary)
+      trace(b, 'constructionClass', 'structure', 'exterior_wall_material_primary');
+    if (structure.finished_basement_area != null) {
+      trace(finish[0], 'area', 'structure', 'finished_basement_area', 'unfinished_basement_area');
+      trace(basementRow, 'area', 'structure', 'unfinished_basement_area');
+    }
+    if (structure.foundation_type) {
+      trace(baseRow, 'area', 'structure', 'foundation_type');
+      trace(basementRow, 'area', 'structure', 'foundation_type');
+    }
+  }
   const utility = {
     ...{
       cooling_system_type: null,
@@ -767,7 +919,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (b.StructuralUnit.some((x) => x.structuralUnitDescription === 'Solar Electric' && x.units > 0))
     utility.solar_panel_present = true;
   const hasUtility = utility.cooling_system_type || utility.solar_panel_present;
-  if (hasUtility) await emit('utility', 'utility', utility, 'structuralarea0', 'structuralunit0');
+  if (hasUtility) {
+    await emit('utility', 'utility', utility, 'structuralarea0', 'structuralunit0');
+    if (utility.cooling_system_type)
+      for (const r of b.StructuralArea.filter((x) =>
+        /^Central Air\b/.test(x.structuralAreaDescription),
+      ))
+        trace(r, 'structuralAreaDescription', 'utility', 'cooling_system_type');
+    if (utility.solar_panel_present)
+      for (const r of b.StructuralUnit.filter(
+        (x) => x.structuralUnitDescription === 'Solar Electric' && x.units > 0,
+      ))
+        trace(r, 'structuralUnitDescription', 'utility', 'solar_panel_present');
+  }
   await link('property_has_structure', 'property', 'structure');
   await link('layout_has_structure', house, 'structure');
   if (hasUtility) {
@@ -799,24 +963,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       'subarea0',
       ...(extra ? ['extras'] : []),
     );
+    trace(r, 'subAreaDescription', child, 'space_type');
+    trace(r, 'area', child, 'size_square_feet');
+    if (Number.isInteger(extra?.yearBuilt) && extra.yearBuilt >= 1600)
+      trace(extra, 'yearBuilt', child, 'built_year');
     await link('layout_has_layout', house, child);
   }
   for (const part of ['finished', 'unfinished']) {
     const size = structure[part + '_basement_area'];
-    if (size > 0)
-      await link(
-        'layout_has_layout',
-        house,
-        await layout(
-          'Basement',
-          size,
-          part === 'finished',
-          false,
-          null,
-          'subarea0',
-          'structuralarea0',
-        ),
+    if (size > 0) {
+      const child = await layout(
+        'Basement',
+        size,
+        part === 'finished',
+        false,
+        null,
+        'subarea0',
+        'structuralarea0',
       );
+      trace(finish[0], 'area', child, 'size_square_feet');
+      if (part === 'unfinished') trace(basementRow, 'area', child, 'size_square_feet');
+      await link('layout_has_layout', house, child);
+    }
   }
   for (const r of b.StructuralUnit) {
     const kind = r.structuralUnitDescription.split(' (')[0];

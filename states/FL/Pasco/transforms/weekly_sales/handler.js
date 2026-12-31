@@ -14,7 +14,7 @@ function readSite(site) {
   return result && (result.unit_identifier || '') === unit ? result : null;
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const id = input.parcel?.parcel_identifier;
   const batch = input.captures?.assembly;
   if (typeof id !== 'string' || !/^\d{2}-\d{2}-\d{2}-[A-Z\d]{4}-[A-Z\d]{5}-[A-Z\d]{4}$/.test(id) ||
@@ -63,6 +63,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
+  // Attribute the written fields of an entity to one column of a capture row.
+  function cite(capture, row, column, entity, value, ...fields) {
+    for (const field of fields) if (value[field] != null) map(capture, [row, column], { entity, field });
+  }
   async function evidence(type, stem, source) {
     await link(type + '_has_source_http_request', stem, 'source_http_request_' + source);
   }
@@ -74,12 +78,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (doc) await link('source_http_request_has_source_document', stem, doc);
     }
     await writeJson('property', property);
+    cite('parcel', 0, 'Parcel_Num', 'property', property, 'parcel_identifier');
+    cite('legal', 0, 'Legal_Desc', 'property', property, 'property_legal_description_text', 'subdivision');
     await evidence('property', 'property', 'parcel');
     if (legal) await evidence('property', 'property', 'legal');
     await writeJson('normalized_address', site);
+    for (const [field, columns] of siteColumns(data.site[0], site))
+      for (const column of columns) cite('site', 0, column, 'normalized_address', site, field);
     await link('property_has_address', 'property', 'normalized_address');
     await evidence('normalized_address', 'normalized_address', 'site');
     await writeJson('location', location);
+    cite('parcel', 0, 'Parcel_Num', 'location', location, 'section', 'township', 'range');
+    cite('legal', 0, 'Legal_Desc', 'location', location, 'block', 'lot');
     await link('property_has_location', 'property', 'location');
     await evidence('location', 'location', 'parcel');
     if (plat.lot) await evidence('location', 'location', 'legal');
@@ -88,7 +98,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Keep a single sales archive, including older rows and nonqualifying transfers as evidence.
   const seen = new Set();
   const sales = [];
-  for (const r of data.sales || []) {
+  for (const [row, r] of (data.sales || []).entries()) {
     if (!/^[1-9]\d{0,8}$/.test(r.Sale_Line_Num) || seen.has(r.Sale_Line_Num))
       return reject('CONFLICTING_SALE_LINES');
     seen.add(r.Sale_Line_Num);
@@ -96,7 +106,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (Number(r.Sale_Price) === 0 || !['WD', 'QC'].includes(r.Sale_Deed_Type)) continue;
     const date = fullDate(r.Sale_Date);
     if (!date) return reject('INVALID_SALE_DATE');
-    sales.push({ line: Number(r.Sale_Line_Num), date, price: Number(r.Sale_Price) });
+    sales.push({ line: Number(r.Sale_Line_Num), date, price: Number(r.Sale_Price), row });
   }
   if (!sales.length) return skip('NO_QUALIFYING_SALE');
   sales.sort((a, b) => a.line - b.line);
@@ -116,13 +126,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const i = written.size;
     written.add(signature);
     const stem = 'sales_history_' + (i + 1);
-    await writeJson(stem, { ownership_transfer_date: row.date, purchase_price_amount: row.price });
+    const value = { ownership_transfer_date: row.date, purchase_price_amount: row.price };
+    await writeJson(stem, value);
+    cite('sales', row.row, 'Sale_Date', stem, value, 'ownership_transfer_date');
+    cite('sales', row.row, 'Sale_Price', stem, value, 'purchase_price_amount');
     if (i === 0) {
       await link('property_has_sales_history', 'property', stem);
       await link('sales_history_has_file', stem, 'file');
     }
     await evidence('sales_history', stem, 'sales');
   }
+}
+
+// The site columns behind each address field. Street tokens come from the name, then the suffix column.
+function siteColumns(raw, site) {
+  const from = [...raw.STREET_NAME.trim().split(/\s+/).map(() => 'STREET_NAME'),
+    ...raw.STREET_SUFFIX.trim().split(/\s+/).filter(Boolean).map(() => 'STREET_SUFFIX')];
+  const columns = { street_number: ['ADDRESS_NUMBER'], city_name: ['CITY'], postal_code: ['ZIP_CODE'],
+    plus_four_postal_code: ['ZIP_CODE'], unit_identifier: ['UNIT_IDENTIFIER'] };
+  if (site.street_pre_directional_text) columns.street_pre_directional_text = [from.shift()];
+  if (site.street_post_directional_text) columns.street_post_directional_text = [from.pop()];
+  if (site.street_suffix_type) columns.street_suffix_type = [from.pop()];
+  columns.street_name = [...new Set(from)];
+  return Object.entries(columns).filter(([field]) => site[field] != null);
 }
 
 function parsePlat(legal) {

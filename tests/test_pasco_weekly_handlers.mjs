@@ -60,6 +60,7 @@ async function run(handler, record) {
     readCapture: async name => JSON.stringify(record.captures.find(c => c.name === name).json),
     writeJson: async (name, value) => { files[name] = value },
     writeRelationship: async () => {}, reject: outcome, skip: outcome,
+    map: () => {},
   })
   return files
 }

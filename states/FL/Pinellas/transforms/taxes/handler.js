@@ -65,21 +65,42 @@ function situs($) {
   }
 }
 
+// The page cells behind each table row, so map() can attribute values to them.
+const cellsOf = Symbol('cells')
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+// Situs fields read from the page, without the constants.
+const situsFields = ['city_name', 'postal_code', 'plus_four_postal_code', 'street_number', 'street_name',
+  'street_suffix_type', 'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier']
+
 function tableRows($, id, headers) {
   const table = $('[id="' + id + '"]')
   if (!table.length) return []
   const actual = table.find('thead th').toArray().map(cell => $(cell).text().trim().replace(/\s+/g,' '))
   if (table.length !== 1 || actual.join('|') !== headers) return null
-  const rows = table.find('tbody tr').toArray().map(row =>
-    $(row).children('td').toArray().map(cell => $(cell).text().trim())
-  )
+  const rows = table.find('tbody tr').toArray().map(row => {
+    const nodes = $(row).children('td').toArray()
+    const cells = nodes.map(cell => $(cell).text().trim())
+    cells[cellsOf] = nodes
+    return cells
+  })
   return rows.every(row => row.length === actual.length) ? rows : null
 }
 function amountOf(text) {
   return /^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(text) ? Number(text.replace(/[$,]/g,'')) : null
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const html = await readCapture('property-detail')
   const request = input.captures.captures.find(c => c.name === 'property-detail')?.request
   const $ = load(html)
@@ -121,12 +142,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const history = tableRows($, 'tblValueHistory', 'Year|Homestead Exemption|' + columns)
   const current = tableRows($, 'tblLastYearValue', 'Year|' + columns)
   if (!history || !current) return reject('INVALID_ASSESSMENT_TABLE')
-  for (const [year, ...amounts] of [...history.map(([year, , ...values]) => [year, ...values]), ...current]) {
+  // The year and amount cells behind each assessment, for map().
+  const cellsOfYear = new Map()
+  const withCells = (row, values) => Object.assign(values, { [cellsOf]: row[cellsOf].filter((_, i) => row.length === values.length || i !== 1) })
+  for (const row of [...history.map(row => withCells(row, [row[0], ...row.slice(2)])), ...current]) {
+    const [year, ...amounts] = row
     const values = amounts.map(amountOf)
     if (!/^(?:18|19|20)\d{2}$/.test(year) || values[2] == null) return reject('INVALID_ASSESSMENT')
     if (assessments.has(year) && JSON.stringify(assessments.get(year)) !== JSON.stringify(values)) {
       return reject('CONFLICTING_ASSESSMENTS')
     }
+    if (!assessments.has(year)) cellsOfYear.set(year, row[cellsOf])
     assessments.set(year, values)
   }
   if (!assessments.size) return reject('MISSING_ASSESSMENTS')
@@ -137,11 +163,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const rateYear = $('#tblTaxInformation th .tax_info_year').text().trim()
   const millage = $('#mr').text().trim()
   const landYear = $('#land_info_year').text().trim()
-  const land = tableRows($, 'tblLandInformation', 'Property Use|Land Dimensions|Unit Value|Units|Method|Total Adjustments|Adjusted Value')
-    ?.map(row => amountOf(row[6]))
+  const landRows = tableRows($, 'tblLandInformation', 'Property Use|Land Dimensions|Unit Value|Units|Method|Total Adjustments|Adjusted Value')
+  const land = landRows?.map(row => amountOf(row[6]))
   if (!land) return reject('INVALID_LAND_TABLE')
 
   await writeJson('source_http_request', request)
+  const classes = {}
   async function writeEntity(type, name, entity) {
     await writeJson(name, entity)
     await writeRelationship({
@@ -171,6 +198,31 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     township: township + 'S', range: range + 'E', section,
     block: plat?.[1] || null, lot: plat?.[2] || null
   })
+  // Record which page element fed each written field. Call it only for written fields.
+  const cite = (node, entity, ...fields) => {
+    if (!node) return
+    const selector = selectorOf($, node)
+    for (const field of fields) map('property-detail', selector, { entity, field, class: classes[entity] })
+  }
+  const byId = id => $('[id="' + id + '"]')[0]
+  // The visible legal description, when it reads exactly as the hidden field the value came from.
+  const legal = $('[id="lLegal"]')
+  const legalNode = legal.length === 1 && legal.text().trim() === property.property_legal_description_text ? legal[0] : null
+  cite(byId('pacel_no'), 'property', 'parcel_identifier')
+  cite(byId('tbs'), 'property', 'property_type', ...(property.build_status ? ['build_status'] : []))
+  cite(byId('property_use'), 'property', 'property_type',
+    ...['ownership_estate_type', 'property_usage_type', 'structure_form'].filter(field => property[field] != null),
+    ...(property.build_status === 'VacantLand' ? ['build_status'] : []))
+  if (/^04\d{2}\b/.test(use) && /condominium/i.test(use))
+    cite(byId('site_address'), 'property', 'property_type', ...(condo ? ['ownership_estate_type'] : []))
+  if (property.number_of_units != null)
+    cite(byId('tlu'), 'property', 'number_of_units', ...(property.structure_form ? ['structure_form'] : []))
+  if (property.property_structure_built_year != null) cite(byId('Yrb'), 'property', 'property_structure_built_year')
+  if (property.property_legal_description_text)
+    cite(legalNode, 'property', 'property_legal_description_text', ...(property.subdivision ? ['subdivision'] : []))
+  cite(byId('site_address'), 'normalized_address', ...situsFields.filter(field => address[field] != null))
+  cite(byId('pacel_no'), 'location', 'township', 'range', 'section')
+  if (plat) cite(legalNode, 'location', 'block', 'lot')
   await writeEntity('file', 'file', {
     name: 'Pinellas County Property Appraiser property details',
     original_url: request.url + '?s=' + strap
@@ -190,6 +242,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       tax.property_land_amount = land.reduce((sum, value) => sum + value, 0)
     }
     await writeEntity('tax', 'tax_' + year, tax)
+    const [yearCell, ...amountCells] = cellsOfYear.get(year)
+    cite(yearCell, 'tax_' + year, 'tax_year')
+    fields.forEach((field, i) => {
+      if (tax[field] != null) cite(amountCells[i], 'tax_' + year, field)
+    })
+    cite(amountCells[2], 'tax_' + year, 'property_taxable_value_amount')
+    if (tax.millage_rate != null) cite(byId('mr'), 'tax_' + year, 'millage_rate')
+    if (tax.property_land_amount != null)
+      for (const row of landRows) cite(row[cellsOf][6], 'tax_' + year, 'property_land_amount')
     await writeRelationship({
       type: 'tax_has_file', name: 'tax_file_' + year, from: 'tax_' + year, to: 'file'
     })

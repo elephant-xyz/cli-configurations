@@ -109,9 +109,23 @@ function siteAddress(raw) {
 async function mapPreparedRecord({
   input,
   readCapture,
-  writeJson,
   writeRelationship,
+  writeJson: write,
+  map,
 }) {
+  // Record which source value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {}
+  const writeJson = (key, value) => {
+    written[key] = value
+    return write(key, value)
+  }
+  const classOf = { layout_living: 'layout' }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map('parcel', ['features', 0, ...path], { entity, field, ...(classOf[entity] ? { class: classOf[entity] } : {}) })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
   const captures = input.captures.captures
   const req = captures[0]?.request
   const where = req?.multiValueQueryString?.where
@@ -156,9 +170,11 @@ async function mapPreparedRecord({
     'source_http_request',
     input.capture_documents.parcel,
   )
-  async function emit(type, value, key = type) {
+  // Cite an entity only when it holds a source value. Skip its sequence number so later names stay stable.
+  async function emit(type, value, key = type, cite = true) {
     await writeJson(key, value)
-    await link(type + '_has_source_http_request', key, 'source_http_request')
+    if (cite) await link(type + '_has_source_http_request', key, 'source_http_request')
+    else seq++
   }
   await emit('normalized_address', address)
   const property = {
@@ -209,7 +225,7 @@ async function mapPreparedRecord({
     lot: null,
     latitude: centroid?.y ?? null,
     longitude: centroid?.x ?? null,
-  })
+  }, 'location', centroid != null)
   await link('property_has_location', 'property', 'location')
   await emit('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
@@ -394,6 +410,8 @@ async function mapPreparedRecord({
           is_finished: true,
         },
         key,
+        // A room holds only fixed values and its place in the count.
+        false,
       )
       await link('property_has_layout', 'property', key)
     }
@@ -413,6 +431,7 @@ async function mapPreparedRecord({
     await link('property_has_sales_history', 'property', 'sales_history')
   }
   const seen = new Map()
+  const parties = []
   for (const role of recorded
     ? ['Owner1', 'Owner2', 'Owner3', 'Grantor']
     : ['Owner1', 'Owner2', 'Owner3']) {
@@ -465,10 +484,36 @@ async function mapPreparedRecord({
       seen.set(name, key)
     } else if (role !== 'Grantor') continue
     const key = seen.get(name)
+    parties.push([role, key])
     if (role === 'Grantor')
       await link('sales_history_has_' + type, 'sales_history', key)
     else await link(type + '_has_property', key, 'property')
   }
+  attr('StreetNum', 'normalized_address', 'street_number')
+  attr('StreetName', 'normalized_address', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type')
+  attr(unit ? 'CondoUnit' : 'StreetName', 'normalized_address', 'unit_identifier')
+  attr('PIN', 'property', 'parcel_identifier')
+  attr('Zone1', 'property', 'zoning')
+  attr('LegalDescription', 'property', 'property_legal_description_text')
+  attr('BuildType', 'property', 'structure_form', 'property_usage_type')
+  attr('YearBuilt', 'property', 'property_structure_built_year', 'build_status')
+  if (+p.FinArea > 0) attr('FinArea', 'property', 'build_status')
+  else attr('BuildType', 'property', 'build_status')
+  attr('EffYearBuilt', 'property', 'property_effective_built_year')
+  trace(['centroid', 'y'], 'location', 'latitude')
+  trace(['centroid', 'x'], 'location', 'longitude')
+  attr('PIN', 'parcel', 'parcel_identifier')
+  trace(['geometry', 'rings', 0], 'geometry', 'polygon')
+  attr('TotalAcres', 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type')
+  attr('Frame', 'structure', 'primary_framing_material')
+  attr('ExtWall', 'structure', 'exterior_wall_material_primary')
+  attr('StoryHeight', 'structure', 'number_of_stories')
+  attr('NumofBuilding', 'structure', 'number_of_buildings')
+  attr('FinArea', 'layout_living', 'size_square_feet')
+  attr('SalePrice', 'sales_history', 'purchase_price_amount')
+  for (const [role, key] of parties)
+    attr(role, key, 'name', 'first_name', 'last_name', 'middle_name', 'suffix_name')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -491,6 +536,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -110,7 +110,22 @@ function person(first, last, middle = null) {
     middle_name: middle ? title(middle) : null,
   }
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Map the attribute behind each written address field. A unit comes from the second line when that line has one.
+function mapSitus(from, address, row, line, second, city, zip) {
+  const street = [
+    'street_number',
+    'street_name',
+    'street_pre_directional_text',
+    'street_suffix_type',
+    'street_post_directional_text',
+  ]
+  from(line, 'normalized_address', ...street.filter((f) => address[f]))
+  if (address.unit_identifier)
+    from(second && clean(row[second]) ? second : line, 'normalized_address', 'unit_identifier')
+  if (address.city_name) from(city, 'normalized_address', 'city_name')
+  if (address.postal_code) from(zip, 'normalized_address', 'postal_code')
+}
+export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const caps = input.captures.captures
   if (caps.length !== 1 || caps[0].name !== 'record' || caps[0].request.method !== 'GET')
     throw Error('Unexpected record capture')
@@ -122,16 +137,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.record)
-  async function emit(type, row, name = type) {
+  async function emit(type, row, name = type, cite = true) {
     await writeJson(name, row)
-    await link(type + '_has_source_http_request', name, 'source_http_request')
+    if (cite) await link(type + '_has_source_http_request', name, 'source_http_request')
   }
+  // Record that attribute `key` of the parcel fed each listed field. Call it only for written fields: a mapped field
+  // missing from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    // Bedroom layouts are named layout_bedroom_<n>, which does not reduce to their class.
+    const as = entity.startsWith('layout_') ? { class: 'layout' } : {}
+    for (const field of fields) map('record', ['features', 0, 'attributes', key], { entity, field, ...as })
+  }
+  mapSitus(from, address, row, 'SITUS_1', 'SITUS_2')
   await emit('normalized_address', address)
   // ZIP and ADD_* accompany owner correspondence. Only SITUS_* describes the property.
   const g = row
   const home = g.TYPE1 === '1F' && g.RESBLDS === 1 && g.BLDS === 1
   const built = home && g.YRBLT1 >= 1700 && g.YRBLT1 < 3000 ? g.YRBLT1 : undefined
   const zones = [...new Set([g.ZONE1, g.ZONE2, g.ZONE3].map(clean).filter(Boolean))]
+  from('PARCEL', 'property', 'parcel_identifier')
+  if (built) from('YRBLT1', 'property', 'property_structure_built_year')
+  if (home) for (const k of ['TYPE1', 'RESBLDS', 'BLDS']) from(k, 'property', 'property_usage_type')
+  if (g.BLDS > 0) from('BLDS', 'property', 'build_status')
+  for (const k of ['ZONE1', 'ZONE2', 'ZONE3']) if (clean(g[k])) from(k, 'property', 'zoning')
   await emit('property', {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -141,12 +169,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     build_status: g.BLDS > 0 ? 'Improved' : undefined,
     zoning: zones.join(', ') || undefined,
   })
-  await emit('location', {
+  const location = {
     township: clean(g.TWP) || null,
     range: clean(g.RGE) || null,
     section: clean(g.SEC) || null,
     block: null,
-  })
+  }
+  for (const [k, f] of [['TWP', 'township'], ['RGE', 'range'], ['SEC', 'section']])
+    if (location[f]) from(k, 'location', f)
+  // The group requires a location. Cite the parcel only when the location holds a value read from it.
+  await emit('location', location, 'location', Boolean(location.township || location.range || location.section))
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_location', 'property', 'location')
   await emit('file', {
@@ -154,9 +186,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     original_url: input.captures.sourceUrl.replaceAll('*', '%2A'),
   })
   await link('property_has_file', 'property', 'file')
+  from('PARCEL', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   if (g.ACRES > 0) {
+    from('ACRES', 'lot', 'lot_size_acre', 'lot_type')
     await emit('lot', {
       lot_length_feet: null,
       lot_width_feet: null,
@@ -182,6 +216,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
   ) {
     if (/\b(?:LLC|INC|CORPORATION|LTD|CORP)\.?$/.test(owner)) {
+      from('NAME', 'company', 'name')
       await emit('company', { name: owner, sunbiz_document_number: null })
       await link('company_has_property', 'company', 'property')
     } else if (
@@ -189,11 +224,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       !/\b(?:BANK|LLC|INC|CORP|PROPERTIES|INVESTMENTS|HOLDINGS|HOMES)\b/.test(owner)
     ) {
       const [last, first, middle] = owner.split(' ')
+      from('NAME', 'person', 'first_name', 'last_name', ...(middle ? ['middle_name'] : []))
       await emit('person', person(first, last, middle))
       await link('person_has_property', 'person', 'property')
     }
   }
   if (g.BLDS > 0) {
+    from('BLDS', 'structure', 'number_of_buildings')
+    if (g.BLDS === 1 && g.STRY > 0) from('STRY', 'structure', 'number_of_stories')
     await emit('structure', {
       architectural_style_type: null,
       attachment_type: null,
@@ -244,6 +282,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_structure', 'property', 'structure')
   }
   if (g.WELL === 'Y' || g.SEPTIC === 'Y') {
+    if (g.WELL === 'Y') from('WELL', 'utility', 'water_source_type')
+    if (g.SEPTIC === 'Y') from('SEPTIC', 'utility', 'sewer_type')
     await emit('utility', {
       cooling_system_type: null,
       heating_system_type: null,
@@ -300,6 +340,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       is_finished: true,
       is_exterior: false,
     })
+    from('RESUSESF', 'layout', 'livable_area_sq_ft')
+    if (g.RESTOTSF >= g.RESUSESF) from('RESTOTSF', 'layout', 'total_area_sq_ft')
+    if (built) from('YRBLT1', 'layout', 'built_year')
     await emit('layout', {
       ...layout('Building', 1),
       built_year: built,
@@ -309,15 +352,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_layout', 'property', 'layout')
     for (let i = 1; i <= g.BEDS; i++) {
       const key = 'layout_bedroom_' + i
+      from('BEDS', key, 'space_type', 'space_type_index')
       await emit('layout', layout('Bedroom', i), key)
       await link('layout_has_layout', 'layout', key)
     }
   }
   // Only month and year are published. Keep the price without synthesizing a day.
   if (g.PR_1 > 0) {
+    from('PR_1', 'sales_history', 'purchase_price_amount')
     await emit('sales_history', { purchase_price_amount: g.PR_1, ownership_transfer_date: null })
     await link('property_has_sales_history', 'property', 'sales_history')
     if (clean(g.BK1) && clean(g.PG1)) {
+      from('BK1', 'deed', 'book')
+      from('PG1', 'deed', 'page')
       await emit('deed', { book: clean(g.BK1), page: clean(g.PG1) })
       await link('sales_history_has_deed', 'sales_history', 'deed')
       await link('deed_has_file', 'deed', 'file')

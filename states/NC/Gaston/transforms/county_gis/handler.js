@@ -100,7 +100,47 @@ function readParcel(data, id) {
   return { p, situs }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that attribute `key` of the parcel row fed `entity.field`. Call it only for written fields.
+// Pass [name, class] for an entity whose name does not reduce to its class.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings'] : ['features', 0, 'attributes', key]
+  const [name, type] = [].concat(entity)
+  for (const field of fields) map('parcel', selector, { entity: name, field, ...(type ? { class: type } : {}) })
+}
+const streetFields = ['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+  'street_post_directional_text', 'unit_identifier']
+// Attribute the written parts of an address to its attributes. Pass `unit` only when that attribute held the unit.
+function fromAddress(from, entity, value, { street, unit, city, state, zip }) {
+  from(street, entity, ...streetFields.filter((f) => value[f] != null && !(unit && f === 'unit_identifier')))
+  if (unit && value.unit_identifier) from(unit, entity, 'unit_identifier')
+  from(city, entity, 'city_name')
+  from(state, entity, 'state_code')
+  from(zip, entity, 'postal_code', ...(value.plus_four_postal_code ? ['plus_four_postal_code'] : []))
+}
+// Attribute the written property fields to the roll attributes that decided them.
+function fromProperty(from, p, property, manufactured) {
+  from('PIN', 'property', 'parcel_identifier')
+  for (const field of ['property_legal_description_text', 'subdivision'])
+    if (property[field]) from('LEGDESC_1', 'property', field)
+  from('DESC1_DESC', 'property', 'property_type')
+  if (!manufactured) from('YEARBLT', 'property', 'property_type')
+  if (property.build_status) from('VacantImpro', 'property', 'build_status')
+  if (property.build_status === 'VacantLand') from('YEARBLT', 'property', 'build_status')
+  if (property.property_usage_type) from(manufactured ? 'DESC1_DESC' : 'property_use', 'property', 'property_usage_type')
+  if (property.number_of_units) for (const key of ['DESC1_DESC', 'VacantImpro']) from(key, 'property', 'number_of_units')
+  if (property.structure_form) from('DESC1_DESC', 'property', 'structure_form')
+  if (property.property_structure_built_year) from('YEARBLT', 'property', 'property_structure_built_year')
+}
+// Attribute the location to the roll and cite the row only when the location holds a value from it.
+async function putLocation(from, put, writeJson, location) {
+  if (location.latitude != null) from('Latitude', 'location', 'latitude')
+  if (location.longitude != null) from('Longitude', 'location', 'longitude')
+  for (const field of ['block', 'lot']) if (location[field]) from('LEGDESC_1', 'location', field)
+  if (Object.values(location).some((v) => v != null)) await put('location', location)
+  else await writeJson('location', location)
+}
+
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'parcel')
     throw invalidSourceRecord;
@@ -118,6 +158,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
   const data = JSON.parse(await readCapture('parcel'))
   const { p, situs } = readParcel(data, id)
+  const from = attribution(map)
   let sequence = 0
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + ++sequence, from, to })
   async function put(type, data, name = type) {
@@ -127,6 +168,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   await writeJson('source_http_request', request)
   await put('normalized_address', situs)
+  fromAddress(from, 'normalized_address', situs, { street: 'PHYSSTRADD', city: 'POSTAL', state: 'STATE', zip: 'ZIP' })
   const legal = clean(p.LEGDESC_1)
   const lots = /^(.*?)\s+(?:BLK (\S+) )?L (\S+)\s/.exec(legal)
   const manufactured = /MANUFACTURED/i.test(p.DESC1_DESC)
@@ -148,8 +190,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (p.YEARBLT > 0) property.property_structure_built_year = p.YEARBLT
   if (lots?.[1] && lots[1] !== '.') property.subdivision = lots[1]
   await put('property', property)
+  fromProperty(from, p, property, manufactured)
   await link('property_has_address', 'property', 'normalized_address')
-  await put('location', {
+  await putLocation(from, put, writeJson, {
     latitude: p.Latitude,
     longitude: p.Longitude,
     block: lots?.[2] || null,
@@ -160,6 +203,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   })
   await link('property_has_location', 'property', 'location')
   await put('parcel', { parcel_identifier: id })
+  from('PIN', 'parcel', 'parcel_identifier')
   await link('property_has_parcel', 'property', 'parcel')
   const rings = data.features[0].geometry?.rings
   // The target holds a single exterior ring. Preserve holes and multipart geometry in the capture.
@@ -182,6 +226,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       polygon: points.map(([longitude, latitude]) => ({ longitude, latitude })),
     })
     await link('parcel_has_geometry', 'parcel', 'geometry')
+    from('rings', 'geometry', 'polygon')
   }
   const sqft = Math.round(p['Shape.STArea()'])
   const acres = p.DEEDAC > 0 ? p.DEEDAC : p.CALCAC
@@ -207,16 +252,21 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
           : null,
     })
     await link('property_has_lot', 'property', 'lot')
+    if (acres > 0) from(p.DEEDAC > 0 ? 'DEEDAC' : 'CALCAC', 'lot', 'lot_size_acre', 'lot_type')
+    if (sqft > 0) from('Shape.STArea()', 'lot', 'lot_area_sqft')
   }
   const title = (s) => s.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase())
-  let mail
+  let mail, mailKeys
   try {
     let line = clean(p.CURR_ADDR1),
       unit = clean(p.CURR_ADDR2)
+    mailKeys = { street: 'CURR_ADDR1', unit: unit ? 'CURR_ADDR2' : undefined }
     if (/^C\/O /.test(line)) {
       line = unit
       unit = ''
+      mailKeys = { street: 'CURR_ADDR2' }
     }
+    Object.assign(mailKeys, { city: 'CURR_CITY', state: 'CURR_STATE', zip: 'CURR_ZIPCODE' })
     mail = address(
       line,
       p.CURR_CITY,
@@ -257,9 +307,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       }
     }
     const key = await put(type, data, type + '_' + ++i)
+    const source = raw === p.CURR_NAME1 ? 'CURR_NAME1' : 'CURR_NAME2'
+    from(source, key, ...Object.keys(data).filter((f) => data[f] != null && f !== 'sunbiz_document_number'))
     await link(type + '_has_property', key, 'property')
     if (mail) {
-      if (i === 1) await put('normalized_address', mail, 'normalized_address_mail')
+      if (i === 1) {
+        await put('normalized_address', mail, 'normalized_address_mail')
+        fromAddress(from, ['normalized_address_mail', 'normalized_address'], mail, mailKeys)
+      }
       await link(type + '_has_mailing_address', key, 'normalized_address_mail')
     }
   }
@@ -282,12 +337,18 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     period_end_date: null,
   })
   await link('property_has_tax', 'property', 'tax')
+  from('parcel_year', 'tax', 'tax_year')
+  from('FMV_IMPRV', 'tax', 'property_building_amount')
+  from('FMV_LAND', 'tax', 'property_land_amount')
+  from('FMV_TOTAL', 'tax', 'property_market_value_amount')
+  from('TOTVAL', 'tax', 'property_taxable_value_amount')
   if (clean(p.TAX_DISTRI)) {
     await put('tax_jurisdiction', {
       jurisdiction_name: p.TAX_DISTRI,
       jurisdiction_type: / CITY$/.test(p.TAX_DISTRI) ? 'Municipal' : null,
     })
     await link('tax_has_tax_jurisdiction', 'tax', 'tax_jurisdiction')
+    from('TAX_DISTRI', 'tax_jurisdiction', 'jurisdiction_name', ...(/ CITY$/.test(p.TAX_DISTRI) ? ['jurisdiction_type'] : []))
   }
   if (!p.SALEDATE && (p.SALE_YEAR || p.SALE_MTH || p.SALE_DAY || p.SALESAMT > 0))
     throw Error('Incomplete transfer date')
@@ -305,6 +366,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (p.SALESAMT > 0) sale.purchase_price_amount = p.SALESAMT
     await put('sales_history', sale)
     await link('property_has_sales_history', 'property', 'sales_history')
+    from('SALEDATE', 'sales_history', 'ownership_transfer_date')
+    if (sale.purchase_price_amount) from('SALESAMT', 'sales_history', 'purchase_price_amount')
     if (p.DEED_BOOK && p.DEED_PAGE) {
       const deed = { book: p.DEED_BOOK, page: p.DEED_PAGE }
       const kind = {
@@ -317,6 +380,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       if (kind) deed.deed_type = kind
       await put('deed', deed)
       await link('sales_history_has_deed', 'sales_history', 'deed')
+      from('DEED_BOOK', 'deed', 'book')
+      from('DEED_PAGE', 'deed', 'page')
+      if (kind) from('DEEDTYPE', 'deed', 'deed_type')
     }
   }
   if (p.YEARBLT > 0 && p.SQFT > 0 && p.VacantImpro === 'Improved') {
@@ -372,10 +438,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (structure.number_of_buildings || structure.architectural_style_type) {
       await put('structure', structure)
       await link('property_has_structure', 'property', 'structure')
+      if (structure.number_of_buildings) from('MULSTR', 'structure', 'number_of_buildings')
+      if (structure.architectural_style_type) from('STRUCTTYPE', 'structure', 'architectural_style_type')
     }
     if (!residential || !(p.XBEDRM > 0 || p.XBATHS > 0)) return
     let index = 0
-    async function spaces(type, count, detail = {}) {
+    // `key` is the count attribute that supplied the type and index of each room.
+    async function spaces(type, count, detail = {}, key) {
       if (!Number.isInteger(count) || count < 0 || count > 100) throw Error('Unexpected room count')
       for (let n = 1; n <= count; n++) {
         const name = 'layout_' + ++index
@@ -418,14 +487,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
           name,
         )
         await link('property_has_layout', 'property', name)
+        if (key) from(key, name, 'space_type', 'space_type_index')
+        if (detail.size_square_feet) from('SQFT', name, 'size_square_feet')
+        if (detail.built_year) from('YEARBLT', name, 'built_year')
         if (structure.number_of_buildings || structure.architectural_style_type)
           await link('layout_has_structure', name, 'structure')
       }
     }
     await spaces('Building', 1, { size_square_feet: p.SQFT, built_year: p.YEARBLT })
-    await spaces('Bedroom', p.XBEDRM ?? 0)
-    await spaces('Full Bathroom', p.XBATHS ?? 0)
-    await spaces('Half Bathroom / Powder Room', p.XHBATHS ?? 0)
+    await spaces('Bedroom', p.XBEDRM ?? 0, {}, 'XBEDRM')
+    await spaces('Full Bathroom', p.XBATHS ?? 0, {}, 'XBATHS')
+    await spaces('Half Bathroom / Powder Room', p.XHBATHS ?? 0, {}, 'XHBATHS')
   }
 }
 
@@ -449,6 +521,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

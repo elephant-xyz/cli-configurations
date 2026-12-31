@@ -319,7 +319,11 @@ function pageOf(input, name, url, key) {
   return { request, id };
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Fields of the address that the situs line states; county, state and country are constants.
+const STATED = ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type',
+  'street_post_directional_text', 'unit_identifier', 'city_name', 'postal_code', 'plus_four_postal_code'];
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const endpoint = 'https://data.wcad.org/resource/ai3c-c9pf.json';
   const parcels = 'https://data.wcad.org/resource/an3x-cnmw.json';
   const captures = input.captures?.captures ?? [];
@@ -344,6 +348,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw new Refused('Ambiguous or mismatched WCAD parcel boundary');
   if (row.propertytypekey !== 'RP') throw new Refused('WCAD account is not real property');
   if (row.propertystatuscode !== 'A') throw new Refused('WCAD account is not active on the certified roll');
+  // Record that a column of a capture's row fed the written fields of an entity; null fields are left out. Returns how many.
+  const from = (capture, column, entity, record, ...fields) => {
+    const written = fields.filter((field) => record[field] != null);
+    for (const field of written) map(capture, [0, column], { entity, field });
+    return written.length;
+  };
 
   // The Tax group requires the property's own address; the row prints it and also gives its parts.
   // The property is a LandParcel, so a situs without a house number ("CR 466", "CHANDLER RD") is written
@@ -375,15 +385,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   // "S13735 - WICKER PLACE PH 2": a subdivision. Abstracts and other legal locations are not subdivisions.
   const subdivision = row.propertylegaltype === 'S'
     ? /^S\d{3,6} - (\S.*)$/.exec(clean(row.legallocationdesc) ?? '')?.[1] ?? null : null;
-  await writeJson('property', {
+  const property = {
     parcel_identifier: row.quickrefid,
     property_type: 'LandParcel',
     property_legal_description_text: clean(row.legaldescription),
     subdivision,
-  });
+  };
+  from('certified', 'quickrefid', 'property', property, 'parcel_identifier');
+  from('certified', 'legaldescription', 'property', property, 'property_legal_description_text');
+  from('certified', 'legallocationdesc', 'property', property, 'subdivision');
+  await writeJson('property', property);
   await cite('property');
   await writeJson('normalized_address', address);
-  await cite('normalized_address');
+  // The situs line states the address; the number, city and zip columns confirm the parts they repeat.
+  from('certified', 'streetnumber', 'normalized_address', number ? address : {}, 'street_number');
+  from('certified', 'city', 'normalized_address', city ? address : {}, 'city_name');
+  from('certified', 'zip', 'normalized_address', zip ? address : {}, 'postal_code');
+  // An address that states nothing but constants cites no source.
+  if (from('certified', 'situsaddress', 'normalized_address', address, ...STATED)) await cite('normalized_address');
   await link('property_has_address', 'property', 'normalized_address');
 
   // The certified row places the property by its subdivision block and lot when it has them; the parcel
@@ -391,9 +410,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const block = designation(row.subblock), lot = designation(row.sublot);
   const parts = shapes.length ? polygons(shapes[0].geometry) : null;
   const point = parts && interiorPoint(parts);
-  await writeJson('location', { township: null, range: null, section: null, block, lot, ...(point ?? {}) });
+  const location = { township: null, range: null, section: null, block, lot, ...(point ?? {}) };
+  from('certified', 'subblock', 'location', location, 'block');
+  from('certified', 'sublot', 'location', location, 'lot');
+  from(shape, 'geometry', 'location', location, 'latitude', 'longitude');
+  await writeJson('location', location);
   await link('property_has_location', 'property', 'location');
-  if (block || lot || !point) await cite('location');
+  // A location with neither a block, a lot nor a point holds nothing read from the row and cites no source.
+  if (block || lot) await cite('location');
   const boundarySource = 'source_http_request_boundary';
   if (placed) {
     await writeJson(boundarySource, boundaryRequest);
@@ -421,6 +445,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     property_assessed_value_amount: assessed ?? undefined,
   };
   if (agUse) tax.agricultural_valuation_amount = agUse;
+  from('certified', 'tax_year', 'tax', tax, 'tax_year');
+  from('certified', 'totalpropmktvalue', 'tax', tax, 'property_market_value_amount');
+  from('certified', 'totallandmktvalue', 'tax', tax, 'property_land_amount');
+  from('certified', 'totalimpmktvalue', 'tax', tax, 'property_building_amount');
+  from('certified', 'totalassessedvalue', 'tax', tax, 'property_assessed_value_amount');
+  from('certified', 'totalagusevalue', 'tax', tax, 'agricultural_valuation_amount');
   await writeJson('tax', tax);
   await cite('tax');
   await link('property_has_tax', 'property', 'tax');
@@ -446,6 +476,7 @@ export async function handler(context) {
       ...context,
       writeJson: (...args) => { pending.push(['writeJson', args]); },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]); },
+      map: (...args) => { pending.push(['map', args]); },
     });
   } catch (error) {
     if (error instanceof NoAppraisal) return context.skip('NO_APPRAISAL');

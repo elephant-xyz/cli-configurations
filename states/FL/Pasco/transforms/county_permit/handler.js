@@ -82,7 +82,7 @@ function address(street, unit, place) {
 const answers = fields => Object.fromEntries(Object.entries(fields).flatMap(([name, text]) =>
   /^(?:No|Not Applicable)$/.test(text) ? [[name, false]] : /^(?:Yes|Hurricane|Tropical Storm)\b/.test(text) ? [[name, true]] : []))
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const [permit, progress] = await Promise.all(['permit', 'progress'].map(async name => JSON.parse(await readCapture(name))))
   const requests = Object.fromEntries(input.captures.captures.map(({ name, request }) => [name, request]))
   if (requests.permit?.method !== 'GET' || requests.permit.url !== site || requests.progress?.url !== site + '/GetProcessingData' ||
@@ -90,6 +90,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_PERMIT_REQUEST')
   // Section, township, range, subdivision, block and lot
   const parcels = permit.parcels.filter(number => /^(?!00)\d\d (?!00)\d\d (?!00)\d\d [A-Z\d]{4} [A-Z\d]{5} [A-Z\d]{4}$/.test(number)).map(number => number.replaceAll(' ', '-'))
+  // Attribute the written fields of an entity to the capture keys that supplied them.
+  const cite = (capture, keys, entity, value, ...fields) => {
+    for (const key of keys) for (const field of fields) if (value[field] != null) map(capture, [key].flat(), { entity, field })
+  }
   const location = address(permit.street ?? '', permit.unit ?? '', permit.place ?? '')
   if (!parcels.length && !location.street_name) return reject('NO_PARCEL_OR_ADDRESS')
 
@@ -102,7 +106,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const status = Object.keys(statuses).find(key => statuses[key].includes(permit.status)) ?? null
   // Without a site on the page this says the county only. The lexicon demands an address.
   await writeJson('address', location)
-  await writeJson('property_improvement', {
+  const improvement = {
     permit_number: permit.number,
     permit_issue_date: issued,
     // A completion before the issue date or after the closing contradicts itself.
@@ -116,14 +120,33 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     permit_close_date: closed,
     ...answers({ is_disaster_recovery: permit.storm, private_provider_inspections: permit.outsourced_inspections, private_provider_plan_review: permit.outsourced_review }),
     ...(permit.owner_builder ? { is_owner_builder: true } : {}),
-  })
+  }
+  await writeJson('property_improvement', improvement)
+  // The type and the form's answers together name the kind of work.
+  const described = ['type', 'work', 'residence', 'group'].filter(key => permit[key])
+  cite('permit', ['number'], 'property_improvement', improvement, 'permit_number')
+  cite('progress', ['issued'], 'property_improvement', improvement, 'permit_issue_date')
+  cite('progress', ['finaled'], 'property_improvement', improvement, 'completion_date', 'final_inspection_date')
+  cite('progress', ['closed'], 'property_improvement', improvement, 'permit_close_date')
+  cite('permit', described, 'property_improvement', improvement, 'improvement_type')
+  cite('permit', ['status'], 'property_improvement', improvement, 'improvement_status')
+  if (status === 'Planned' && issued) cite('progress', ['issued'], 'property_improvement', improvement, 'improvement_status')
+  cite('permit', permit.replacement === 'Yes' ? ['replacement'] : action ? described :
+    [['work', 'change'].find(key => /^(?:Standard )?(Addition|Alteration|New)\b/.test(permit[key]))],
+    'property_improvement', improvement, 'improvement_action')
+  cite('permit', ['storm'], 'property_improvement', improvement, 'is_disaster_recovery')
+  cite('permit', ['outsourced_inspections'], 'property_improvement', improvement, 'private_provider_inspections')
+  cite('permit', ['outsourced_review'], 'property_improvement', improvement, 'private_provider_plan_review')
+  cite('permit', ['owner_builder'], 'property_improvement', improvement, 'is_owner_builder')
   await link('property_improvement_has_address', 'property_improvement', 'address')
   for (const [i, parcel_identifier] of parcels.entries()) {
     await writeJson('parcel_' + (i + 1), { parcel_identifier })
+    cite('permit', [['parcels', permit.parcels.indexOf(parcel_identifier.replaceAll('-', ' '))]], 'parcel_' + (i + 1), { parcel_identifier }, 'parcel_identifier')
     await link('parcel_has_property_improvement', 'parcel_' + (i + 1), 'property_improvement')
   }
   for (const [i, name] of permit.companies.entries()) {
     await writeJson('company_' + (i + 1), { name, sunbiz_document_number: null })
+    cite('permit', [['companies', i]], 'company_' + (i + 1), { name }, 'name')
     await link('property_improvement_has_contractor', 'property_improvement', 'company_' + (i + 1))
   }
   for (const name of ['permit', 'progress']) {

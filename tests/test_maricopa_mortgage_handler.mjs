@@ -26,6 +26,7 @@ async function run(vision, livetext = vision) {
     ocr: () => vision.map((v, i) => ({ vision: v, livetext: livetext[i] })),
     writeJson: async (name, value) => { out.files[name] = value },
     writeRelationship: async () => {},
+    map: () => {},
     reject: (reason) => { out.reason = reason },
   })
   return out
@@ -71,10 +72,10 @@ test('an address named as the premises counts, another one does not', async () =
   assert.equal(lender.reason, 'MISSING_ADDRESS_OR_JURISDICTION')
 })
 
-test('without the county\'s name, a parcel number and a city inside the county are needed', async () => {
+test('without the county\'s name, a city inside the county is needed', async () => {
   const at = (city, apn) => deed({ body: LIMIT, county: '', address: `Property Address:\n100 N SAMPLE PL\n${city}, AZ 85201\n${apn}` })
   assert.equal(street(await run(at('MESA', 'APN: 100-10-100'))), 'SAMPLE')
-  assert.equal((await run(at('MESA', ''))).reason, 'MISSING_ADDRESS_OR_JURISDICTION')
+  assert.equal(street(await run(at('MESA', ''))), 'SAMPLE')
   assert.equal((await run(at('QUEEN CREEK', 'APN: 100-10-100'))).reason, 'MISSING_ADDRESS_OR_JURISDICTION')
 })
 
@@ -144,4 +145,77 @@ test('more missing deeds than 1 in 100 stay gaps, and three in a row stop the se
 test('a last page with a missing deed ends the day', async () => {
   assert.deepEqual(numbers(await day(101, { 101: 500 }).run()), all(100))
   assert.deepEqual(numbers(await day(100).run()), all(100))
+})
+
+const written = (o) => [o.reason, o.files.loan?.property_address_as_written, o.files.normalized_address?.city_name]
+const plain = 'the following described property: See Exhibit A.'
+
+test('a city that lies in no other county stands for the county, Peoria only by some ZIP codes', async () => {
+  const at = (a) => run(deed({ body: LIMIT, county: plain, address: site(a) }))
+  assert.equal((await at('100 N SAMPLE AVE, Waddell, Arizona 85355')).reason, null)
+  assert.equal((await at('100 N SAMPLE AVE, Peoria, Arizona 85382')).reason, null)
+  for (const a of ['100 N SAMPLE AVE, Peoria, Arizona 85383', '100 N SAMPLE AVE, Queen Creek, Arizona 85142', '100 N SAMPLE AVE, Mesa, Arizona 85120'])
+    assert.equal((await at(a)).reason, 'MISSING_ADDRESS_OR_JURISDICTION', a)
+})
+
+test('a letter lost or misread in "the COUNTY of MARICOPA" is not another county, Pinal is', async () => {
+  const at = (county) => run(deed({ body: LIMIT, county }))
+  assert.equal((await at('the following described property located in th COUNTY of MARICOPA [Type of Recording Jurisdiction]')).reason, null)
+  assert.equal((await at('the following described property located in the County of MARICOLA, State of Arizona:')).reason, null)
+  assert.equal((await at('the following real property situated in Pinal County, Arizona, property described as:')).reason, 'CONFLICTING_COLLATERAL_COUNTY')
+})
+
+test('the address of a property named just before counts, two of them or a mailing address do not', async () => {
+  const at = (address) => run(deed({ body: LIMIT, address }))
+  assert.deepEqual(written(await at('described in Schedule A and commonly known as 100 N Sample Ave, Phoenix, AZ 85001 ("Real Property").')), [null, '100 N Sample Ave, Phoenix, AZ 85001', 'PHOENIX'])
+  assert.equal((await at('the property commonly known as 100 N Sample Ave, Phoenix, AZ 85001 and 200 N Sample Ave, Phoenix, AZ 85001.')).reason, 'AMBIGUOUS_ADDRESS_OR_UNIT')
+  assert.equal((await at('Lender, commonly known as Sample Bank, whose mailing address is 100 N Sample Ave, Phoenix, AZ 85001.')).reason, 'MISSING_ADDRESS_OR_JURISDICTION')
+  assert.equal((await at('APN #: 100-10-100A\nPhysical Address: 100 N Sample Ave\nPhoenix, AZ 85001')).reason, null)
+})
+
+test('an address that goes on after the page break is joined', async () => {
+  const pages = (street) => ['DEED OF TRUST\n' + LIMIT, `${ID}\nthe following described property located in Maricopa County, State of Arizona which has the address of ${street}\nForm 1 Page 1 of 7 100_1`, `${ID}\nPHOENIX, AZ 85001, ("Property Address") more particularly described as follows:`]
+  assert.deepEqual(written(await run(pages('100 N 10TH AVE'))), [null, '100 N 10TH AVE, PHOENIX, AZ 85001', 'PHOENIX'])
+  // A unit there could be lost.
+  assert.notEqual((await run(pages('100 N 10TH AVE UNIT 2'))).reason, null)
+})
+
+test('other ways to print the address are read', async () => {
+  for (const [a, street, city, unit] of [
+    ['100 N Sample Ave, Phoenix, AZ, Maricopa 85001-1234', 'SAMPLE', 'PHOENIX', null],
+    ['100 N SAMPLE AVE, PHOENIX, MARICOPA COUNTY COUNTY, AZ 85001', 'SAMPLE', 'PHOENIX', null],
+    ['100 N SAMPLE AVE CONDO 2, PHOENIX, Arizona 85001', 'SAMPLE', 'PHOENIX', '2'],
+    ['100 W SAMPLE DR (Street) El Mirage ; Arizona 85335', 'SAMPLE', 'EL MIRAGE', null],
+    ['100 S Sample Mesa, AZ 85201', 'SAMPLE', 'MESA', null],
+    ['100 W SAMPLE DR (Street) PHOENIX Untial Documen Arizona 85001', 'SAMPLE', 'PHOENIX', null],
+    ['100 N 10th Street Street Cave Creek _, Arizona 85331', '10TH', 'CAVE CREEK', null],
+  ]) {
+    const o = await run(deed({ body: LIMIT, address: site(a) }))
+    const n = o.files.normalized_address
+    assert.deepEqual([o.reason, n?.street_name, n?.city_name, n?.unit_identifier], [null, street, city, unit], a)
+  }
+})
+
+test('words of the amount that start on the page before, or under the stamp, do not contradict it', async () => {
+  const at = (body) => run(deed({ body }))
+  assert.equal((await at('THIRTY THOUSAND AND NO/100 Dollars (U.S. $230,000.00) plus interest. The Note is for the principal sum of $230,000.00.')).files.loan?.loan_amount, 230000)
+  assert.equal((await at('to pay Lender REE HUNDRED TWENTY THOUSAND AND NO/100 Dollars (U.S. $320,000.00) plus interest.')).files.loan?.loan_amount, 320000)
+  assert.equal((await at('to pay Lender ONE HUNDRED TWENTY THOUSAND AND NO/100 Dollars (U.S. $320,000.00) plus interest.')).reason, 'CONFLICTING_PRINCIPAL')
+})
+
+test('amounts of private, commercial and HUD forms are read', async () => {
+  for (const body of [
+    'For the Purpose of Securing (1) Payment of the sum of One Hundred Thousand and 00/100 Dollars ($100,000) with interest',
+    'DEED OF TRUST, FIXTURE FILING Note Amount: $100,000.00',
+    'Borrower owes Lender the principal sum of one hundred thousand and 00/100 Dollars (U.S, 100.000.00). This debt',
+    'Note, in the principal sum of U.S. $_100000.00 with interest',
+  ])
+    assert.equal((await run(deed({ body }))).files.loan?.loan_amount, 100000, body)
+})
+
+test('the ceiling of a reverse mortgage is never written as its amount', async () => {
+  const o = await run(deed({ body: 'the repayment of the debt evidenced by the Note, up to a maximum principal amount of one hundred fifty thousand dollars (U.S. $150,000.00)' }))
+  assert.equal(o.reason, null)
+  assert.equal(o.files.loan.loan_amount, null)
+  assert.equal(o.files.loan.note_amount, null)
 })

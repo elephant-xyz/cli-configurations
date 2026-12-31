@@ -52,7 +52,7 @@ function situs(a, legal) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures
   const capture = captures[0]
   if (captures.length !== 1 || capture?.name !== 'roll') return reject('INVALID_ROLL_CAPTURE')
@@ -92,8 +92,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       a.TV_NSD > a.AV_NSD) return reject('INVALID_ASSESSMENT_AMOUNT')
 
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
-  const emit = async (name, value) => {
+  const emit = async (name, value, keys = {}) => {
     await writeJson(name, value)
+    // Attribute each written field to the roll attributes that supplied it.
+    for (const [field, from] of Object.entries(keys))
+      if (value[field] != null) for (const k of [].concat(from)) map('roll', [k], { entity: name, field })
     await link(name + '_has_source_http_request', name, 'source_http_request')
     if (name !== 'property')
       await link('property_has_' + (name === 'normalized_address' ? 'address' : name), 'property', name)
@@ -116,20 +119,31 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // so they go without it. A condominium without a unit stays rejected: the county page knows its unit.
     ownership_estate_type: a.DOR_UC === '004' ? 'Condominium' : a.DOR_UC === '005' && address.unit_identifier ? 'Cooperative' : undefined,
     number_of_units: positive(a.NO_RES_UNT) ? a.NO_RES_UNT : undefined,
+  }, {
+    parcel_identifier: 'PARCEL_ID', property_legal_description_text: 'S_LEGAL',
+    ...(address.unit_identifier && /\b(?:CONDO|CONDOMINIUM)\b/i.test(legal) ? { property_type: ['PHY_ADDR1', 'S_LEGAL'] } : {}),
+    property_structure_built_year: 'ACT_YR_BLT', property_effective_built_year: 'EFF_YR_BLT', build_status: 'NO_BULDNG',
+    property_usage_type: 'DOR_UC', ownership_estate_type: a.DOR_UC === '005' ? ['DOR_UC', 'PHY_ADDR1'] : 'DOR_UC', number_of_units: 'NO_RES_UNT',
   })
-  await emit('parcel', { parcel_identifier: id })
-  await emit('normalized_address', address)
+  await emit('parcel', { parcel_identifier: id }, { parcel_identifier: 'PARCEL_ID' })
+  await emit('normalized_address', address, {
+    city_name: 'PHY_CITY', postal_code: 'PHY_ZIPCD', street_number: 'PHY_ADDR1', street_name: 'PHY_ADDR1',
+    street_pre_directional_text: 'PHY_ADDR1', street_post_directional_text: 'PHY_ADDR1', street_suffix_type: 'PHY_ADDR1', unit_identifier: 'PHY_ADDR1',
+  })
   const lot = legal.match(/\bLOT\s+([A-Z0-9-]+)(?=\s+(?:BLK|BLOCK|PB|OR[B]?)\b|,)/i)
   const block = legal.match(/\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)(?=\s|,)/i)
   await emit('location', {
     section: parts[1], township: parts[2], range: parts[3],
     block: block?.[1] || null, ...(lot ? { lot: lot[1] } : {}),
-  })
+  }, { section: 'PARCEL_ID', township: 'PARCEL_ID', range: 'PARCEL_ID', block: 'S_LEGAL', lot: 'S_LEGAL' })
   await emit('tax', {
     tax_year: a.ASMNT_YR, property_building_amount: null, monthly_tax_amount: null, period_start_date: null, period_end_date: null,
     property_land_amount: a.LND_VAL, property_market_value_amount: a.JV,
     property_assessed_value_amount: a.AV_NSD, property_taxable_value_amount: a.TV_NSD,
     school_taxable_value_amount: a.TV_SD,
+  }, {
+    tax_year: 'ASMNT_YR', property_land_amount: 'LND_VAL', property_market_value_amount: 'JV',
+    property_assessed_value_amount: 'AV_NSD', property_taxable_value_amount: 'TV_NSD', school_taxable_value_amount: 'TV_SD',
   })
   if (positive(a.LND_SQFOOT)) {
     const lot = {
@@ -150,7 +164,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
     lot.lot_type =
       lot.lot_area_sqft > 10890 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre'
-    await emit('lot', lot)
+    await emit('lot', lot, { lot_area_sqft: 'LND_SQFOOT', lot_type: 'LND_SQFOOT' })
   }
   if (positive(a.NO_BULDNG)) {
     const structure = {
@@ -199,6 +213,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       structural_damage_indicators: null,
     }
     structure.number_of_buildings = a.NO_BULDNG
-    await emit('structure', structure)
+    await emit('structure', structure, { number_of_buildings: 'NO_BULDNG' })
   }
 }

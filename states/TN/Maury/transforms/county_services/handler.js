@@ -222,7 +222,25 @@ function owner(raw) {
   ]
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({
+  input,
+  readCapture,
+  writeRelationship,
+  writeJson: write,
+  map,
+}) {
+  // Record which source value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {}
+  const writeJson = (key, value) => {
+    written[key] = value
+    return write(key, value)
+  }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map('parcel', ['features', 0, ...path], { entity, field })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
   const captures = input.captures.captures
   const id = /^County_Name='Maury_Parcels' AND Parcels_GISLINK='([^']+)'$/.exec(
     captures[0]?.request?.multiValueQueryString?.where?.[0],
@@ -273,7 +291,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (p.BLDGS > 0) property.build_status = 'Improved'
   await emit('property', property)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', {
+  // Location holds no source value, so it is not cited.
+  await writeJson('location', {
     township: null,
     range: null,
     section: null,
@@ -472,6 +491,35 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       await link(type + '_has_property', key, 'property')
     }
   }
+  const field = (key) => 'Assessment_Data_60_' + key
+  attr(field('ADDRESS'), 'normalized_address', 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier', 'route_number')
+  attr(field('GISLINK'), 'property', 'parcel_identifier')
+  attr(field('CLASS'), 'property', 'property_usage_type')
+  attr(field('BLDGS'), 'property', 'build_status')
+  for (const i of sales.keys()) {
+    attr(field('SALEDATE'), 'sales_history_' + i, 'ownership_transfer_date')
+    attr(field('PRICE'), 'sales_history_' + i, 'purchase_price_amount')
+    attr(field('DEED_BOOK'), 'deed_' + i, 'book')
+    attr(field('DEED_PAGE'), 'deed_' + i, 'page')
+  }
+  attr(field('GISLINK'), 'parcel', 'parcel_identifier')
+  for (const i of rings.keys()) trace(['geometry', 'rings', i], 'geometry_' + i, 'polygon')
+  attr(p.DEEDAC ? field('DEEDAC') : 'Parcels_CALC_ACRE', 'lot', 'lot_area_sqft', 'lot_size_acre', 'lot_type')
+  attr(field('BLDGS'), 'structure', 'number_of_buildings')
+  attr(field('WATER'), 'utility', 'water_source_type')
+  attr(field('SEWER'), 'utility', 'sewer_type')
+  attr(field('ELEC'), 'utility', 'public_utility_type')
+  // Owner entities follow the unique names that yielded a party.
+  const ownerKeys =
+    continuation && / LIMITED PARTNERSHIP$/.test(names[0])
+      ? [['OWNER', 'OWNER2']]
+      : [...new Set(names)].filter((n) => owner(n)).map((n) => (n === names[0] ? ['OWNER'] : ['OWNER2']))
+  for (const [i, keys] of ownerKeys.entries())
+    for (const key of keys) {
+      attr(field(key), 'company_' + i, 'name')
+      attr(field(key), 'person_' + i, 'last_name', 'first_name', 'middle_name', 'suffix_name')
+    }
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -494,6 +542,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -4,7 +4,7 @@ const fields = '*'
 const clean = (v) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').toUpperCase() : '')
 const bad =
   /\b(?:UNKNOWN|UNK|UNNAMED|UNASSIGNED|NOT ASSIGNED|NO NAME|NO STREET|NONE|NULL|VACANT|ADDRESS|TBD|TBA|PLACEHOLDER|REDACTED|MULTIPLE|VARIOUS|UNAVAILABLE|NA|N\/A|P ?O BOX|TEST|NOT APPLICABLE|NOT AVAILABLE)\b/
-function site(map, assessment, place, community) {
+function site(map, assessment, place, community, from = {}) {
   const locality = /^([A-Z][A-Z '-]+), MI (48\d{3})(?:-(\d{4}))?$/.exec(clean(place))
   const line = clean(assessment).replace(/ VACANT$/, '')
   const second = clean(map)
@@ -66,6 +66,9 @@ function site(map, assessment, place, community) {
   words.pop()
   const pre = words.length > 1 && dir.test(words[0]) ? words.shift() : null
   const name = words.join(' ')
+  // Note which layer field supplied the street words and the unit.
+  from.street = longer === full ? 'propstreetcombined' : 'ADDRESS'
+  from.unit = unit1 ? 'propstreetcombined' : 'ADDRESS'
   if (
     !/^[A-Z0-9' -]+$/.test(name) ||
     !/[A-Z]/.test(name) ||
@@ -177,11 +180,12 @@ function parcel(data, id) {
     a.BSA_ID.slice(3) !== id
   )
     throw invalidSourceRecord;
-  const address = site(a.ADDRESS, a.propstreetcombined, a.propertyCityStateZip, a.CVT_NAME)
+  const from = {}
+  const address = site(a.ADDRESS, a.propstreetcombined, a.propertyCityStateZip, a.CVT_NAME, from)
   const shape = boundary(data, feature)
-  return { a, address, ...shape }
+  return { a, address, from, ...shape }
 }
-async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   const req = captures.find((c) => c.name === 'parcel')?.request
   const id = /^TAX_ID='([^']+)'$/.exec(req?.multiValueQueryString?.where?.[0])?.[1]
@@ -220,7 +224,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     if (relation) await link('property_has_' + relation, 'property', key)
   }
   const result = parcel(await read('parcel', url, query(id)), id)
-  const { a, address, location, ring } = result
+  const { a, address, location, ring, from } = result
   if (captures.length !== 1) throw invalidSourceRecord;
   const property = {
     parcel_identifier: id,
@@ -243,9 +247,29 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   if (/ VACANT$/.test(clean(a.propstreetcombined))) property.build_status = 'VacantLand'
   const statedAcres = /;\s*(\d+(?:\.\d+)?) AC\.$/i.exec(legal)?.[1]
 
+  // Record which feature value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = { property, normalized_address: address, location }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (!written[entity] || written[entity][field] != null)
+        map('parcel', ['features', 0, ...path], { entity, field })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
   await emit('property', property)
+  attr('TAX_ID', 'property', 'parcel_identifier')
+  attr('LEGAL', 'property', 'property_legal_description_text', 'subdivision')
+  attr('zoning', 'property', 'zoning')
+  attr('propstreetcombined', 'property', 'build_status')
   await emit('normalized_address', address, 'address')
+  attr('propstreetcombined', 'normalized_address', 'street_number')
+  attr(from.street, 'normalized_address', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text')
+  attr(from.unit, 'normalized_address', 'unit_identifier')
+  attr('propertyCityStateZip', 'normalized_address', 'city_name', 'postal_code', 'plus_four_postal_code')
+  attr('CVT_NAME', 'normalized_address', 'municipality_name')
   await emit('location', location, 'location')
+  trace(['geometry', 'rings', 0], 'location', 'longitude', 'latitude')
+  attr('LEGAL', 'location', 'lot', 'township', 'range', 'section')
   const original_url =
     url +
     '?' +
@@ -265,6 +289,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   await emit('parcel', { parcel_identifier: id }, 'parcel')
   await emit('geometry', { polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })) })
   await link('parcel_has_geometry', 'parcel', 'geometry')
+  attr('TAX_ID', 'parcel', 'parcel_identifier')
+  trace(['geometry', 'rings', 0], 'geometry', 'polygon')
   // Both Michigan South layers store area in native square feet.
   const area = a.Shape__Area
   if (!Number.isFinite(area) || area < 1) throw invalidSourceRecord;
@@ -287,6 +313,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     },
     'lot',
   )
+  attr('Shape__Area', 'lot', 'lot_type', 'lot_area_sqft')
+  attr(Number(statedAcres) > 0 ? 'LEGAL' : 'Shape__Area', 'lot', 'lot_size_acre')
   const owner = clean(a.ownername1)
   if (
     /^[A-Z0-9][A-Z0-9 '.-]+ (?:LLC|INC\.?|CORP\.?|LTD\.?)$/.test(owner) &&
@@ -295,6 +323,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   ) {
     await emit('company', { name: owner, sunbiz_document_number: null })
     await link('company_has_property', 'company', 'property')
+    attr('ownername1', 'company', 'name')
   }
 }
 
@@ -318,6 +347,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -98,7 +98,7 @@ function record(rows, id) {
   return { d, address: situs(d.FullAddress) };
 }
 
-async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCaptureBytes, writeJson, writeRelationship }) {
   const [c, ...others] = input.captures.captures;
   if (others.length || c?.name !== 'property' || c.request.url !== endpoint)
     throw Error('Unexpected capture');
@@ -119,6 +119,12 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   if (!id || c.request.method !== 'POST' || c.request.body !== form(id))
     throw invalidSourceRecord;
   const { d, address } = record(JSON.parse(readCaptureBytes(c.name).toString()), id);
+  // Record which assessment key fed each written field. Call it only for written fields.
+  const from = (keys, entity, ...fields) => {
+    const cls = /^(layout|structure)_/.exec(entity)?.[1];
+    for (const field of fields) map(c.name, [0, ...keys], cls ? { entity, field, class: cls } : { entity, field });
+  };
+  const written = (data, ...fields) => fields.filter((field) => data[field] != null);
   const parcel_identifier = d.PARCEL_NO;
   const legal = d.legal_description?.trim() || null;
   const property = {
@@ -138,7 +144,15 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       property.property_structure_built_year = Number(d.imprv[0].year_built);
   }
   await entity('property', property);
+  from(['PARCEL_NO'], 'property', 'parcel_identifier');
+  from(['legal_description'], 'property', ...written(property, 'property_legal_description_text', 'subdivision'));
+  if (d.imprv.length) from(['imprv', 0, 'REALKEY'], 'property', 'build_status');
+  if (property.property_usage_type)
+    for (const i of d.imprv.keys()) from(['imprv', i, 'DIGCLASS'], 'property', 'property_usage_type');
+  if (property.property_structure_built_year) from(['imprv', 0, 'year_built'], 'property', 'property_structure_built_year');
   await link('property_has_address', 'property', await entity('normalized_address', address));
+  from(['FullAddress'], 'normalized_address', ...written(address, 'street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier'));
   const location = {
     township: null,
     range: null,
@@ -153,10 +167,19 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       throw invalidSourceRecord;
     Object.assign(location, { latitude, longitude });
   }
-  await link('property_has_location', 'property', await entity('location', location));
+  from(['legal_description'], 'location', ...written(location, 'block', 'lot'));
+  if ('latitude' in location) from(['lat'], 'location', 'latitude'), from(['lng'], 'location', 'longitude');
+  // A location without a value from the assessment cites no source.
+  if (written(location, 'block', 'lot', 'latitude').length)
+    await link('property_has_location', 'property', await entity('location', location));
+  else {
+    await writeJson('location', location);
+    await link('property_has_location', 'property', 'location');
+  }
   // The assessor publishes all transfers, including unqualified and zero-dollar rows.
+  const saleIndex = new Map();
   const history = d.saleshistory
-    .map((s) => {
+    .map((s, j) => {
       const day = s.Sale_Date?.split(' ')[0];
       if (
         !/^\d{4}-\d\d-\d\d$/.test(day) ||
@@ -170,11 +193,13 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
           throw Error('Invalid sale price');
         sale.purchase_price_amount = Number(s.SalePrice.replaceAll(',', ''));
       }
+      saleIndex.set(sale, j);
       return sale;
     })
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date));
 
   await link('property_has_parcel', 'property', await entity('parcel', { parcel_identifier }));
+  from(['PARCEL_NO'], 'parcel', 'parcel_identifier');
   // Retain a complete single exterior ring. The geometry schema has no holes or nested polygons.
   const wkt = /^MULTIPOLYGON\(\(\(([^()]+)\)\)\)$/.exec(d.shape);
   if (wkt) {
@@ -187,9 +212,11 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     if (polygon.length < 4 || JSON.stringify(polygon[0]) !== JSON.stringify(polygon.at(-1)))
       throw Error('Unclosed parcel');
     await link('parcel_has_geometry', 'parcel', await entity('geometry', { polygon }));
+    from(['shape'], 'geometry', 'polygon');
   }
   if (Number(d.TOTALACRES) > 0) {
     const acres = Number(d.TOTALACRES);
+    from(['TOTALACRES'], 'lot', 'lot_size_acre', 'lot_area_sqft');
     await link(
       'property_has_lot',
       'property',
@@ -269,6 +296,11 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       if (story) attributes.number_of_stories = Number(story[1]);
       if (wall) attributes.exterior_wall_material_primary = wall;
       if (d.imprv.length === 1) Object.assign(structure, attributes);
+      const fromBuilding = (name) => {
+        if (story) from(['imprv', i, 'stories'], name, 'number_of_stories');
+        if (wall) from(['imprv', i, 'extwall_desc'], name, 'exterior_wall_material_primary');
+      };
+      if (d.imprv.length === 1) fromBuilding('structure');
       // Only a reported living area and its habitable rooms are represented. DIGCLASS is the
       // tax class of the parcel: a farm or an exempt parcel can have a house with bedrooms.
       const area = Number(b.living_area?.replaceAll(',', ''));
@@ -315,8 +347,12 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       const layout = { ...space('Building', i + 1), livable_area_sq_ft: area };
       if (/^(?:1[6789]|20)\d\d$/.test(b.year_built)) layout.built_year = Number(b.year_built);
       const building = await entity('layout', layout, '_building_' + i);
+      from(['imprv', i, 'living_area'], building, 'livable_area_sq_ft');
+      if (layout.built_year) from(['imprv', i, 'year_built'], building, 'built_year');
       await link('property_has_layout', 'property', building);
-      if (d.imprv.length > 1 && Object.keys(attributes).length)
+      if (d.imprv.length > 1 && Object.keys(attributes).length) {
+        fromBuilding('structure_building_' + i);
+        from(['imprv', i, 'REALKEY'], 'structure_building_' + i, 'number_of_buildings');
         await link(
           'layout_has_structure',
           building,
@@ -326,6 +362,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
             '_building_' + i,
           ),
         );
+      }
       for (const [key, type] of [
         ['bedrooms', 'Bedroom'],
         ['baths', 'Full Bathroom'],
@@ -333,22 +370,24 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       ]) {
         if (b[key] == null || b[key] === '') continue;
         if (!/^\d{1,2}$/.test(b[key])) throw Error('Invalid reported rooms');
-        for (let n = 1; n <= Number(b[key]); n++)
-          await link(
-            'layout_has_layout',
-            building,
-            await entity('layout', space(type, n), '_' + key + '_' + i + '_' + n),
-          );
+        for (let n = 1; n <= Number(b[key]); n++) {
+          const room = await entity('layout', space(type, n), '_' + key + '_' + i + '_' + n);
+          // The room count names the room type and numbers each room.
+          from(['imprv', i, key], room, 'space_type', 'space_type_index');
+          await link('layout_has_layout', building, room);
+        }
       }
     }
+    // Each building record counts toward number_of_buildings.
+    for (const i of d.imprv.keys()) from(['imprv', i, 'REALKEY'], 'structure', 'number_of_buildings');
     await link('property_has_structure', 'property', await entity('structure', structure));
   }
-  for (const [i, sale] of history.entries())
-    await link(
-      'property_has_sales_history',
-      'property',
-      await entity('sales_history', sale, '_' + (i + 1)),
-    );
+  for (const [i, sale] of history.entries()) {
+    const name = 'sales_history_' + (i + 1);
+    from(['saleshistory', saleIndex.get(sale), 'Sale_Date'], name, 'ownership_transfer_date');
+    if ('purchase_price_amount' in sale) from(['saleshistory', saleIndex.get(sale), 'SalePrice'], name, 'purchase_price_amount');
+    await link('property_has_sales_history', 'property', await entity('sales_history', sale, '_' + (i + 1)));
+  }
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -371,6 +410,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

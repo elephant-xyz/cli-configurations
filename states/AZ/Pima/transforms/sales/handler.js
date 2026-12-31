@@ -165,6 +165,30 @@ function normalize(raw, separateUnit) {
   }
 }
 
+// Record which parcel attribute fed each written field of the shared entities. Call it only after
+// the entities are built: a mapped field missing from its output fails the transform.
+function attributeParcel(map, row, written) {
+  const from = (keys, entity, ...fields) => {
+    for (const field of fields) {
+      if (written[entity]?.[field] == null) continue
+      for (const key of [keys].flat()) map('parcel', ['features', 0, 'attributes', key], { entity, field })
+    }
+  }
+  const legal = ['LEGAL1', 'LEGAL2', 'LEGAL3', 'LEGAL4'].filter((key) => row[key]?.trim())
+  from('PARCEL', 'property', 'parcel_identifier')
+  from(legal, 'property', 'subdivision', 'property_legal_description_text')
+  from('CURZONE_OL', 'property', 'zoning')
+  from('ADDRESS_OL', 'normalized_address', 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier')
+  from('JURIS_OL', 'normalized_address', 'municipality_name')
+  from('LAT', 'location', 'latitude')
+  from('LON', 'location', 'longitude')
+  from('TRS_OL', 'location', 'township', 'range', 'section')
+  from(legal, 'location', 'block')
+  from(row.LOT_R?.trim() ? 'LOT_R' : row.LOT?.trim() ? 'LOT' : legal, 'location', 'lot')
+  return from
+}
+
 // The Assessor's ownership record contains a deed sequence or legacy docket/page.
 // RECORDDATE is the recording date, not the date the parcel geometry changed.
 function transfer(row) {
@@ -198,7 +222,7 @@ function transfer(row) {
   return null
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, skip, reject }) {
   const raw = await readCapture('parcel')
   let data
   try {
@@ -266,6 +290,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const doc = input.capture_documents?.[capture.name]
   if (doc) await link('source_http_request_has_source_document', requestName, doc)
   const cite = (kind, name = kind) => link(kind + '_has_source_http_request', name, requestName)
+  attributeParcel(map, row, { property: details, normalized_address: address, location: site })
+  map('parcel', ['features', 0, 'attributes', 'RECORDDATE'], { entity: 'sales_history', field: 'ownership_transfer_date' })
   await writeJson('property', details)
   await writeJson('normalized_address', address)
   await writeJson('location', site)
