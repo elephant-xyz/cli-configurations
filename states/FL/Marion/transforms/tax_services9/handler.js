@@ -98,7 +98,22 @@ function one(data) {
   if (row.CO_NO !== 52 || clean(row.PARCELNO) !== id) throw Error('Conflicting roll parcel')
   return { row, id, address: situs(row.PHY_ADDR1, row.PHY_ADDR2, row.PHY_CITY, row.PHY_ZIPCD) }
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Map the attribute behind each written address field. A unit comes from the second line when that line has one.
+function mapSitus(from, address, row, line, second, city, zip) {
+  const street = [
+    'street_number',
+    'street_name',
+    'street_pre_directional_text',
+    'street_suffix_type',
+    'street_post_directional_text',
+  ]
+  from(line, 'normalized_address', ...street.filter((f) => address[f]))
+  if (address.unit_identifier)
+    from(second && clean(row[second]) ? second : line, 'normalized_address', 'unit_identifier')
+  if (address.city_name) from(city, 'normalized_address', 'city_name')
+  if (address.postal_code) from(zip, 'normalized_address', 'postal_code')
+}
+export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const caps = input.captures.captures
   if (caps.length !== 1 || caps[0].name !== 'record' || caps[0].request.method !== 'GET')
     throw Error('Unexpected record capture')
@@ -110,10 +125,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.record)
-  async function emit(type, row, name = type) {
+  async function emit(type, row, name = type, cite = true) {
     await writeJson(name, row)
-    await link(type + '_has_source_http_request', name, 'source_http_request')
+    if (cite) await link(type + '_has_source_http_request', name, 'source_http_request')
   }
+  // Record that attribute `key` of the roll row fed each listed field. Call it only for written fields: a mapped field
+  // missing from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('record', ['features', 0, 'attributes', key], { entity, field })
+  }
+  mapSitus(from, address, row, 'PHY_ADDR1', 'PHY_ADDR2', 'PHY_CITY', 'PHY_ZIPCD')
   await emit('normalized_address', address)
   const r = row
   if (
@@ -125,7 +146,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Missing or inconsistent assessment')
   const built = r.ACT_YR_BLT > 0 && r.ACT_YR_BLT <= r.ASMNT_YR ? r.ACT_YR_BLT : undefined
-  await emit('property', {
+  const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: clean(r.S_LEGAL) || null,
@@ -134,13 +155,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_usage_type: r.DOR_UC === '001' ? 'Residential' : undefined,
     build_status: r.NO_BULDNG > 0 ? 'Improved' : undefined,
     number_of_units: r.NO_RES_UNT > 0 ? r.NO_RES_UNT : undefined,
-  })
-  await emit('location', {
+  }
+  from('PARCEL_ID', 'property', 'parcel_identifier')
+  for (const [k, f] of [
+    ['S_LEGAL', 'property_legal_description_text'],
+    ['ACT_YR_BLT', 'property_structure_built_year'],
+    ['EFF_YR_BLT', 'property_effective_built_year'],
+    ['DOR_UC', 'property_usage_type'],
+    ['NO_BULDNG', 'build_status'],
+    ['NO_RES_UNT', 'number_of_units'],
+  ])
+    if (property[f] != null) from(k, 'property', f)
+  await emit('property', property)
+  const location = {
     township: clean(r.TWN) || null,
     range: clean(r.RNG) || null,
     section: clean(r.SEC) || null,
     block: null,
-  })
+  }
+  for (const [k, f] of [['TWN', 'township'], ['RNG', 'range'], ['SEC', 'section']])
+    if (location[f]) from(k, 'location', f)
+  // The group requires a location. Cite the roll only when the location holds a value read from it.
+  await emit('location', location, 'location', Boolean(location.township || location.range || location.section))
   const tax = {
     tax_year: r.ASMNT_YR,
     property_building_amount: null,
@@ -157,9 +193,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (r.JV_HMSTD > 0 && r.AV_HMSTD != null && r.AV_HMSTD <= r.JV_HMSTD)
     tax.homestead_cap_loss_amount = r.JV_HMSTD - r.AV_HMSTD
+  from('ASMNT_YR', 'tax', 'tax_year')
+  from('JV', 'tax', 'property_market_value_amount')
+  from('LND_VAL', 'tax', 'property_land_amount')
+  from('AV_NSD', 'tax', 'property_assessed_value_amount', 'property_exemption_amount')
+  from('TV_NSD', 'tax', 'property_taxable_value_amount', 'property_exemption_amount')
+  from('TV_SD', 'tax', 'school_taxable_value_amount')
+  if ('homestead_cap_loss_amount' in tax)
+    for (const k of ['JV_HMSTD', 'AV_HMSTD']) from(k, 'tax', 'homestead_cap_loss_amount')
   await emit('tax', tax)
   await link('property_has_tax', 'property', 'tax')
   if (r.JV_HMSTD > 0 && r.AV_HMSTD > 0 && r.AV_NSD > r.TV_NSD) {
+    for (const k of ['JV_HMSTD', 'AV_HMSTD']) from(k, 'tax_exemption', 'exemption_type')
+    from('ASMNT_YR', 'tax_exemption', 'tax_year')
     await emit('tax_exemption', { exemption_type: 'Homestead', tax_year: r.ASMNT_YR })
     await link('tax_has_exemptions', 'tax', 'tax_exemption')
   }

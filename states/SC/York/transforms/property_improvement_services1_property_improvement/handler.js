@@ -155,6 +155,7 @@ export async function handler({
   skip,
   block,
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -262,6 +263,20 @@ export async function handler({
       throw Error('Invalid permit fee')
     item.fee = r.FeeDue
   }
+  // Record that permit attribute `key` fed each written field of `entity`.
+  // Call it only for written fields: a mapped field missing from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields)
+      map('permit', ['features', 0, 'attributes', key], { entity, field })
+  }
+  from('PermitNumber', 'property_improvement', 'permit_number')
+  if (received) from('DateReceived', 'property_improvement', 'application_received_date')
+  if (issue) from('FinGradPermit', 'property_improvement', 'permit_issue_date')
+  if ('fee' in item) from('FeeDue', 'property_improvement', 'fee')
+  for (const field of ['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier'])
+    if (address[field] != null) from('RoadLocation', 'normalized_address', field)
+  if (id) from('TaxmapIDVerified', 'parcel', 'parcel_identifier')
   await writeJson('source_http_request_permit', request)
   await link(
     'source_http_request_has_source_document',

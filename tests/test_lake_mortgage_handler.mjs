@@ -44,6 +44,7 @@ async function run(engines, { consideration = '$250,000.00', legal = 'LT 1 SAMPL
     ocr: () => [{ vision, livetext, tesseract: '' }],
     writeJson: async (name, data) => { files[name] = data },
     writeRelationship: async () => {},
+    map: () => {},
     reject: (reason) => { rejected = reason },
   })
   if (parcel) return Object.keys(files).join(' ')

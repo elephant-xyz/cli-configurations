@@ -80,7 +80,7 @@ function sales(table, id) {
   );
   if (columns.some((i) => i < 0)) return { reason: 'INVALID_SALES_COLUMNS' };
   const rows = [];
-  for (const item of table.body) {
+  for (const [at, item] of table.body.entries()) {
     if (!Array.isArray(item?.row) || !Array.isArray(item.subdata))
       return { reason: 'INVALID_SALES_ROW' };
     const schedules = item.subdata.filter((c) => c?.title === 'Schedule No');
@@ -99,7 +99,8 @@ function sales(table, id) {
     const key = /^\d+$/.test(String(reception))
       ? String(reception)
       : 'date-' + parts[3] + parts[1] + parts[2];
-    rows.push({ date: iso, amount, type, key });
+    // Keep the cell position out of the compared row facts.
+    rows.push(Object.defineProperty({ date: iso, amount, type, key }, 'cells', { value: { at, columns } }));
   }
   return { rows: rows.sort((a, b) => b.date.localeCompare(a.date) || b.key.localeCompare(a.key)) };
 }
@@ -139,7 +140,30 @@ function parcelProperty(row) {
   return property;
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+// Record that roll column `key` fed `entity.field` in the work ledger. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  for (const field of fields) map('roll', [key], { entity, field });
+};
+
+// Map the property and address fields parsed from the roll row.
+function mapRollProperty(from, row, property, site) {
+  from('PARCEL', 'property', 'parcel_identifier');
+  if (property.property_legal_description_text) from('PARTIALLEGAL', 'property', 'property_legal_description_text');
+  if (property.subdivision) from('PARTIALLEGAL', 'property', 'subdivision');
+  if (property.zoning) from('ZONING', 'property', 'zoning');
+  if (property.property_structure_built_year) from('YearBlt', 'property', 'property_structure_built_year', 'build_status');
+  if (property.number_of_units) from('UNITS', 'property', 'number_of_units');
+  if (property.structure_form) from('RESSTYLE', 'property', 'structure_form');
+  if (property.property_usage_type) {
+    from('LANDCODEDESCR', 'property', 'property_usage_type');
+    if (row.IMPSTATEDESCR?.trim()) from('IMPSTATEDESCR', 'property', 'property_usage_type');
+  }
+  from('LOCATION', 'normalized_address', ...['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier'].filter((field) => site[field]));
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const captures = input.captures.captures;
   const roll = captures.find((c) => c.name === 'roll');
   const request = roll?.request;
@@ -185,6 +209,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     seen.set(row.key, row);
     transfers.push(row);
   }
+  const from = attribution(map);
+  mapRollProperty(from, row, property, site);
+  // Record which sales table cell fed `entity.field`.
+  const cell = (sale, column, entity, field) =>
+    map('sales', ['payload', 'table', 'body', sale.cells.at, 'row', sale.cells.columns[column]], { entity, field });
   await writeJson('source_http_request_sales', capture.request);
   await writeJson('source_http_request', request);
   await writeJson('property', property);
@@ -200,6 +229,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (row.type === 'Arms-Length Sale') entity.sale_type = 'TypicallyMotivated';
     if (row.type === 'REO or Sale After Foreclosure') entity.sale_type = 'ReoPostForeclosureSale';
     const name = row === sale ? 'sales_history' : 'sales_history_' + ++index;
+    cell(row, 0, name, 'ownership_transfer_date');
+    if (entity.purchase_price_amount != null) cell(row, 1, name, 'purchase_price_amount');
+    if (entity.sale_type) cell(row, 2, name, 'sale_type');
     await writeJson(name, entity);
     await writeRelationship({
       type: 'sales_history_has_source_http_request',
@@ -239,7 +271,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     to: 'source_http_request_sales',
   });
   await writeJson('normalized_address', site);
-  await writeJson('location', location(property.property_legal_description_text));
+  const place = location(property.property_legal_description_text);
+  for (const field of ['lot', 'block']) if (place[field]) from('PARTIALLEGAL', 'location', field);
+  await writeJson('location', place);
   for (const [key, to] of [
     ['address', 'normalized_address'],
     ['location', 'location'],
@@ -250,7 +284,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       from: 'property',
       to,
     });
-    await writeRelationship({
+    // A location without lot or block holds nothing from the roll: keep it, but do not cite the roll.
+    if (to === 'normalized_address' || place.lot || place.block) await writeRelationship({
       type: to + '_has_source_http_request',
       name: 'rel_source_' + key,
       from: to,

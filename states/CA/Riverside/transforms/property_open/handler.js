@@ -62,7 +62,7 @@ const types = {
 }
 const forms = { Duplex: 'Duplex', Triplex: 'Triplex', Fourplex: 'Quadplex' }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const [capture, ...others] = input.captures.captures
   const request = capture?.request
   const id = input.parcel?.parcel_identifier
@@ -91,6 +91,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, data)
     await link(name + '_has_source_http_request', name, 'source_http_request')
   }
+  // Record that column `key` of the parcel row fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('parcel', [key], { entity, field })
+  }
 
   // Prefixes such as CT- and MA- mark assessment programs, not the use.
   const use = clean(row.CLASS_CODE)?.replace(/^(?:AP|CT|MA|PI)-/, '')
@@ -110,21 +114,37 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (forms[use] || /^(?:Single Family Dwelling|SFD with Secondary Unit\(s\)|Factory Built SFD|Condo or PUD|Residential Condominium|MH on Foundation \(MF\)|Multiple Living Units \(MH\)|Apartment\b.*|Residential Use Zoned Commercial|Vacant Residential\b.*)$/.test(use))
     property.property_usage_type = 'Residential'
   else if (uses[use]) property.property_usage_type = uses[use]
+  from('APN', 'property', 'parcel_identifier')
+  if (types[use]) from('CLASS_CODE', 'property', 'property_type')
+  if (property.subdivision) from('SUBDIVISION_NAME', 'property', 'subdivision')
+  if (property.structure_form) from('CLASS_CODE', 'property', 'structure_form')
+  if (property.property_usage_type) from('CLASS_CODE', 'property', 'property_usage_type')
   await write('property', property)
+  from('APN', 'parcel', 'parcel_identifier')
   await write('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
+  const street = ['street_number', 'street_pre_directional_text', 'street_post_directional_text', 'street_name',
+    'street_suffix_type', 'unit_identifier']
+  from('SITUS_STREET', 'normalized_address', ...street.filter((field) => address[field] != null))
+  if (unit) from('UNIT_NUMBER', 'normalized_address', 'unit_identifier')
   await write('normalized_address', address)
   await link('property_has_address', 'property', 'normalized_address')
-  await write('location', {
+  const location = {
     township: null, range: null, section: null,
     block: single(row.BLOCK),
     // The file names only one of several lots.
     lot: /^L(?:ot)?$/i.test(row.LOT_TYPE) && row.MULTIPLE === 'Single' ? single(row.LOT) : null,
-  })
+  }
+  if (location.block) from('BLOCK', 'location', 'block')
+  if (location.lot) from('LOT', 'location', 'lot')
+  // The group requires a location. Cite the file only when the location holds a value read from it.
+  if (location.block || location.lot) await write('location', location)
+  else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
 
   const acres = Number(row.ACREAGE)
   if (acres > 0) {
+    from('ACREAGE', 'lot', 'lot_size_acre', 'lot_type', 'lot_area_sqft')
     await write('lot', {
       lot_size_acre: acres,
       lot_type: acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',

@@ -96,6 +96,7 @@ async function mapPreparedRecord({
   readCapture,
   writeJson,
   writeRelationship,
+  map,
 }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== source)
@@ -174,6 +175,22 @@ async function mapPreparedRecord({
     throw Error('Unsupported property location')
   const site = address(line, unit, city, zip.slice(0, 5), zip.slice(6) || null)
   if (!site.street_suffix_type) throw invalidSourceRecord;
+  // Record which attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, ...fields) => {
+    const selector = ['features', 0, ...(key === 'rings' ? ['geometry', 'rings', 0] : ['attributes', key])]
+    for (const field of fields) map(source, selector, { entity, field })
+  }
+  // Map the legal description lines that overlap the matched span of the joined text.
+  const lines = ['legdesc1', 'legdesc2', 'legdesc3'].filter((k) => r[k]?.trim())
+  const spanned = (match, entity, field) => {
+    if (!match) return
+    let at = 0
+    for (const key of lines) {
+      const end = at + clean(r[key]).length
+      if (at < match.index + match[0].length && end > match.index) trace(key, entity, field)
+      at = end + 1
+    }
+  }
   const legal =
     [r.legdesc1, r.legdesc2, r.legdesc3]
       .map((x) => x?.trim())
@@ -188,6 +205,18 @@ async function mapPreparedRecord({
   const lot =
     plat.match(/\bLOT ([A-Z0-9-]+)(?: BLOCK [A-Z0-9-]+)?$/)?.[1] || null
   const block = plat.match(/\bBLOCK ([A-Z0-9-]+)$/)?.[1] || null
+  trace('PIN', 'property', 'parcel_identifier')
+  for (const key of lines) trace(key, 'property', 'property_legal_description_text')
+  if (subdivision) spanned({ index: 0, 0: subdivision }, 'property', 'subdivision')
+  if (lot) spanned(/\bLOT [A-Z0-9-]+(?= BLOCK [A-Z0-9-]+$|$)/.exec(plat), 'location', 'lot')
+  if (block) spanned(/\bBLOCK [A-Z0-9-]+$/.exec(plat), 'location', 'block')
+  trace('situs_addr_line_1_First', 'normalized_address', ...['street_number', 'street_pre_directional_text',
+    'street_name', 'street_suffix_type', 'street_post_directional_text'].filter((field) => site[field]))
+  if (inline) trace('situs_addr_line_1_First', 'normalized_address', 'unit_identifier')
+  if (extra) trace('situs_addr_line_2_First', 'normalized_address', 'unit_identifier')
+  trace('situs_addr_city_First', 'normalized_address', 'city_name')
+  trace('situs_addr_zip_legdat_First', 'normalized_address',
+    ...['postal_code', 'plus_four_postal_code'].filter((field) => site[field]))
   await emit('property', {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -209,6 +238,11 @@ async function mapPreparedRecord({
     return { latitude, longitude }
   }
   const center = point([r.INSIDE_X, r.INSIDE_Y])
+  for (const entity of ['location', 'geometry']) {
+    trace('INSIDE_X', entity, 'longitude')
+    trace('INSIDE_Y', entity, 'latitude')
+  }
+  trace('PIN', 'parcel', 'parcel_identifier')
   await emit('location', {
     township: null,
     range: null,
@@ -231,6 +265,7 @@ async function mapPreparedRecord({
       throw invalidSourceRecord;
     const polygon = ring.map(point)
     if (geometry.rings.length === 1) center.polygon = polygon
+    if (geometry.rings.length === 1) trace('rings', 'geometry', 'polygon')
   }
   await emit('geometry', center)
   await link('parcel_has_geometry', 'parcel', 'geometry')
@@ -256,6 +291,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -1191,6 +1191,7 @@ const { buildingGroup } = (() => {
           null,
           {
             building_number: [b.line],
+            space_type: [b.line],
             ...Object.fromEntries(['total_area_sq_ft', 'size_square_feet', 'livable_area_sq_ft', 'area_under_air_sq_ft', 'heated_area_sq_ft', 'adjustable_area_sq_ft'].map((k) => [k, areaLines])),
           },
         );
@@ -1199,7 +1200,7 @@ const { buildingGroup } = (() => {
         const pending = [];
         let seq = 0;
         const queue = (id, t, o, src = {}) => pending.push({ id, t, o: { building_number: bn, ...o }, seq: (seq += 1), src: { building_number: [b.line], ...src } });
-        const sizeSrc = (ls) => Object.fromEntries(['size_square_feet', 'heated_area_sq_ft', 'livable_area_sq_ft', 'area_under_air_sq_ft', 'adjustable_area_sq_ft'].map((k) => [k, ls]));
+        const sizeSrc = (ls) => Object.fromEntries(['space_type', 'size_square_feet', 'heated_area_sq_ft', 'livable_area_sq_ft', 'area_under_air_sq_ft', 'adjustable_area_sq_ft'].map((k) => [k, ls]));
         const sorted = floorAreas.slice().sort((a, c) => a.floor - c.floor);
         let living = false;
         sorted.forEach((fa, i) => {
@@ -1749,6 +1750,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     rel('property_has_tax', 'property', tName);
     note(tName, ['property_assessed_value_amount', 'property_building_amount', 'property_market_value_amount', 'school_taxable_value_amount', 'property_taxable_value_amount', 'county_taxable_value_amount'], cap, [r01.line]);
     if (r12.length) note(tName, ['property_land_amount'], cap, r12);
+    mappedNotes.push({ entity: tName, capture: cap, path: ['tax_year'], fields: ['tax_year'], cls: null });
   }
 
   // Sales history and deeds from fixed-width sales file (00003 records)
@@ -1863,33 +1865,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     rel('source_http_request_has_source_document', REQ_SALES, salesDoc);
   }
 
+  // Resolve mapped work against exact JSON paths for fields each entity actually writes
+  const entityMap = new Map(entities.map((e) => [e.name, e.obj]));
+  const mapCalls = [];
+  const done = new Set();
+  for (const { entity, capture, path, fields, cls } of mappedNotes) {
+    const obj = entityMap.get(entity);
+    if (!obj) continue;
+    for (const field of fields) {
+      const val = obj[field];
+      if (val == null || val === '' || (Array.isArray(val) && !val.length)) continue;
+      const dedup = JSON.stringify([capture, path, entity, field]);
+      if (done.has(dedup)) continue;
+      done.add(dedup);
+      mapCalls.push([capture, path, cls ? { entity, field, class: cls } : { entity, field }]);
+    }
+  }
+  const mappedEntities = new Set(mapCalls.map(([, , t]) => t.entity));
+
   // Write all domain entities and link each to its originating source_http_request
-  const entityMap = new Map();
   for (const { name, obj, reqName, clsOverride } of entities) {
     await writeJson(name, obj);
-    entityMap.set(name, obj);
     const cls = clsOverride || name.replace(/(_\d+)+$/, '');
+    // Do not cite a utility that holds only constant defaults (no value read from the roll).
+    if (cls === 'utility' && !mappedEntities.has(name)) continue;
     rel(`${cls}_has_source_http_request`, name, reqName);
   }
   for (const r of relationships) {
     await writeRelationship(r);
   }
 
-  // Record mapped work against exact JSON paths in each capture
+  // Record mapped work in each capture's ledger
   if (typeof map === 'function') {
-    const done = new Set();
-    for (const { entity, capture, path, fields, cls } of mappedNotes) {
-      const obj = entityMap.get(entity);
-      if (!obj) continue;
-      for (const field of fields) {
-        const val = obj[field];
-        if (val == null || val === '' || (Array.isArray(val) && !val.length)) continue;
-        const dedup = JSON.stringify([capture, path, entity, field]);
-        if (done.has(dedup)) continue;
-        done.add(dedup);
-        const target = cls ? { entity, field, class: cls } : { entity, field };
-        map(capture, path, target);
-      }
-    }
+    for (const [capture, path, target] of mapCalls) map(capture, path, target);
   }
 }

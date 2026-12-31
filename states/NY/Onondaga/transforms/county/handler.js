@@ -213,7 +213,7 @@ function read(data, id) {
     geometry,
   }
 }
-async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   check(
     captures.length === 1 && captures[0].name === 'assessment',
@@ -256,9 +256,9 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const source = 'source_http_request_assessment'
   await writeJson(source, req)
   await link('source_http_request_has_source_document', source, input.capture_documents.assessment)
-  async function emit(type, name, entity, edge) {
+  async function emit(type, name, entity, edge, cite = true) {
     await writeJson(name, entity)
-    await link(type + '_has_source_http_request', name, source)
+    if (cite) await link(type + '_has_source_http_request', name, source)
     if (edge) await link('property_has_' + edge, 'property', name)
   }
   const property = {
@@ -362,10 +362,51 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       if (!authorities.has(unique)) {
         const target = 'tax_jurisdiction_' + authorities.size
         authorities.set(unique, target)
-        await emit('tax_jurisdiction', target, entity, null)
+        const from = { Municipal: 'CITYTOWN_NAME', 'School District': 'SCHOOL_NAME' }[category]
+        // The county jurisdiction is a constant: the layer evidences none of its values, so it cites no source.
+        await emit('tax_jurisdiction', target, entity, null, !!from)
+        if (from)
+          map('assessment', ['features', 0, 'attributes', from], { entity: target, field: 'jurisdiction_name' })
       }
       await link('tax_has_tax_jurisdiction', name, authorities.get(unique))
     }
+  }
+  attribute({ site, property, lot: length || width || size ? { length, width, area, acres, size } : null, rows }, map)
+}
+
+// Record which centroid attribute fed each written field in the work ledger. Call it only for written fields.
+function attribute({ site, property, lot, rows }, map) {
+  const from = (path, entity, ...fields) => {
+    for (const field of fields) map('assessment', ['features', 0, ...path], { entity, field })
+  }
+  const attr = (key, entity, ...fields) => from(['attributes', key], entity, ...fields)
+  attr('SWIS_SBL_ID', 'property', 'parcel_identifier')
+  attr('PROP_CLASS', 'property', 'property_type', 'property_usage_type')
+  if (property.property_structure_built_year) attr('YR_BLT', 'property', 'property_structure_built_year')
+  if (property.livable_floor_area) attr('SQFT_LIVING', 'property', 'livable_floor_area')
+  attr('LOC_ST_NBR', 'normalized_address', 'street_number')
+  attr('LOC_STREET', 'normalized_address', ...['street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'].filter((k) => site[k]))
+  if (site.unit_identifier) attr('LOC_UNIT', 'normalized_address', 'unit_identifier')
+  attr('MUNI_NAME', 'normalized_address', 'municipality_name')
+  attr('LOC_ZIP', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((k) => site[k]))
+  attr('PRINT_KEY', 'location', 'block', 'lot')
+  from(['geometry', 'x'], 'location', 'longitude')
+  from(['geometry', 'y'], 'location', 'latitude')
+  attr('SWIS_SBL_ID', 'parcel', 'parcel_identifier')
+  if (lot) {
+    if (lot.length) attr('FRONT', 'lot', 'lot_length_feet')
+    if (lot.width) attr('DEPTH', 'lot', 'lot_width_feet')
+    if (lot.area) attr('SQ_FT', 'lot', 'lot_area_sqft')
+    if (lot.acres) attr('ACRES', 'lot', 'lot_size_acre')
+    if (lot.size) attr(lot.acres ? 'ACRES' : 'SQ_FT', 'lot', 'lot_type')
+  }
+  for (const { tax } of rows) {
+    const name = 'tax_' + tax.tax_year
+    attr('ROLL_YR', name, 'tax_year')
+    attr('LAND_AV', name, 'property_land_amount')
+    attr('TOTAL_AV', name, 'property_assessed_value_amount')
+    attr('FULL_MARKET_VAL', name, 'property_market_value_amount')
   }
 }
 
@@ -389,6 +430,9 @@ export async function handler(context) {
       },
       writeRelationship: (...args) => {
         pending.push(['writeRelationship', args])
+      },
+      map: (...args) => {
+        pending.push(['map', args])
       },
     })
   } catch (error) {

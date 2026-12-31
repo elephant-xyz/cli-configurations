@@ -61,7 +61,7 @@ const statuses = {
   Cancelled: 'Cancelled', 'Cancelled Utilization Not Met': 'Cancelled', Withdrawn: 'Cancelled',
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
   if (captures.length !== 1 || captures[0].name !== 'permit' || request?.method !== 'GET' || request.url !== url)
@@ -77,6 +77,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INCONSISTENT_PERMIT_DATES')
 
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  // Record that column `key` of the permit row fed the written fields of `entity` in the work ledger.
+  // Map only written fields: a mapped field missing from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('permit', [key], { entity, field })
+  }
+  for (const [field, value] of Object.entries(address))
+    if (value != null && !['county_name', 'state_code', 'country_code'].includes(field)) from('GIS_ADDRESS', 'normalized_address', field)
+  const type = permitType(row.APPROVAL_TYPE, row.JOB_BC_CODE_DESCRIPTION)
+  from('APPROVAL_ID', 'property_improvement', 'permit_number')
+  if (type) from('APPROVAL_TYPE', 'property_improvement', 'improvement_type')
+  // Building and combination permits take their type from the job description.
+  if (type && permitType(row.APPROVAL_TYPE, '') !== type) from('JOB_BC_CODE_DESCRIPTION', 'property_improvement', 'improvement_type')
+  if (statuses[row.APPROVAL_STATUS]) from('APPROVAL_STATUS', 'property_improvement', 'improvement_status')
+  from('APPROVAL_CREATE_DATE', 'property_improvement', 'application_received_date')
+  from('APPROVAL_ISSUE_DATE', 'property_improvement', 'permit_issue_date')
+  if (closed) from('APPROVAL_CLOSE_DATE', 'property_improvement', 'permit_close_date')
   await writeJson('source_http_request_permit', request)
   await link('source_http_request_has_source_document', 'source_http_request_permit', input.capture_documents.permit)
   await writeJson('normalized_address', address)
@@ -95,6 +111,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link(name + '_has_source_http_request', name, 'source_http_request_permit')
   const apn = row.GIS_APN.trim()
   if (!/^(?!0+$)\d{10}$/.test(apn)) return
+  from('GIS_APN', 'parcel', 'parcel_identifier')
   await writeJson('parcel', { parcel_identifier: apn })
   await link('parcel_has_source_http_request', 'parcel', 'source_http_request_permit')
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')

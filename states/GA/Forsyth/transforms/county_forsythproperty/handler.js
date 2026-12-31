@@ -97,6 +97,20 @@ function newestBill(html, $, { pcliID, pan }) {
   }]
 }
 
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    const index = (el.parent?.children || []).filter((c) => c.type === 'tag').indexOf(el) + 1
+    steps.unshift(el.name + ':nth-child(' + index + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+
 // One settled bill identifies the parcel. The tax history confirms its current
 // situs even when that bill is from an earlier year. Never use the mailing address.
 export async function handler(ctx) {
@@ -166,12 +180,14 @@ export async function handler(ctx) {
       return ctx.reject('INVALID_CAPTURE_METADATA')
   }
 
-  const fields = new Map()
+  const fields = new Map(),
+    cells = new Map()
   for (const row of $('#collapseParcelInfo tr')) {
     const name = text($(row).children('th').text())
     if (!name) continue
     if (fields.has(name)) return ctx.reject('AMBIGUOUS_PARCEL')
     fields.set(name, text($(row).children('td').text()))
+    cells.set(name, $(row).children('td')[0])
   }
   const legal = fields.get('LEGAL DESCRIPTION')
   if (
@@ -193,10 +209,16 @@ export async function handler(ctx) {
     await ctx.writeJson(key, request)
     await link('source_http_request_has_source_document', key, ctx.input.capture_documents[name])
   }
-  const put = async (name, value) => {
+  const put = async (name, value, cite = true) => {
     await ctx.writeJson(name, value)
-    for (const source of history ? ['history', 'summary'] : ['summary'])
-      await link(name + '_has_source_http_request', name, 'source_http_request_' + source)
+    if (cite)
+      for (const source of history ? ['history', 'summary'] : ['summary'])
+        await link(name + '_has_source_http_request', name, 'source_http_request_' + source)
+  }
+  // Record which Parcel Info cell of the Summary supplied each written field.
+  const from = (label, entity, ...names) => {
+    const selector = selectorOf($, cells.get(label))
+    for (const field of names) ctx.map('summary', selector, { entity, field })
   }
   await put('property', {
     parcel_identifier: id,
@@ -205,10 +227,17 @@ export async function handler(ctx) {
   })
   await put('parcel', { parcel_identifier: id })
   await put('normalized_address', situs)
+  from('PARCEL', 'property', 'parcel_identifier')
+  from('LEGAL DESCRIPTION', 'property', 'property_legal_description_text')
+  from('PARCEL', 'parcel', 'parcel_identifier')
+  from('PROPERTY ADDRESS', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'].filter((field) => situs[field] != null))
   await link('property_has_parcel', 'property', 'parcel')
   await link('property_has_address', 'property', 'normalized_address')
   const lots = [...legal.matchAll(/\b(?:LT|LOT)\s*(\d+)\b/gi)]
   const lot = lots.length === 1 ? lots[0][1] : null
-  await put('location', { township: null, range: null, section: null, block: null, lot })
+  // Without a lot the location holds no value from the page, so it cites no source.
+  await put('location', { township: null, range: null, section: null, block: null, lot }, lot !== null)
+  if (lot !== null) from('LEGAL DESCRIPTION', 'location', 'lot')
   await link('property_has_location', 'property', 'location')
 }

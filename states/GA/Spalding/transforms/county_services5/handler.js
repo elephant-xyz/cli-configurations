@@ -147,6 +147,17 @@ async function mapPreparedRecord(ctx) {
     await link(type + '_has_source_http_request', name, req);
     return name;
   }
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (path, data, entity, ...fields) => {
+    const selector = ['features', 0, ...(typeof path === 'number' ? ['geometry', 'rings', path] : ['attributes', path])];
+    for (const field of fields) if (data[field] != null) ctx.map('parcel', selector, { entity, field });
+  };
+  trace('PARCEL_ID', { parcel_identifier: pin }, 'property', 'parcel_identifier');
+  trace('PARCEL_ID', { parcel_identifier: pin }, 'parcel', 'parcel_identifier');
+  trace('ADDRESS', site, 'normalized_address', 'street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier');
+  trace('googlemaps_link', center, 'location', 'latitude', 'longitude');
+  for (const [i, polygon] of polygons.entries()) trace(i, { polygon }, 'geometry_' + i, 'polygon');
   await ctx.writeJson(req, request);
   await link('source_http_request_has_source_document', req, doc);
   await write('property', {
@@ -186,6 +197,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

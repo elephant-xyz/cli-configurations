@@ -57,7 +57,7 @@ function address(row) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, skip, reject }) {
   const [capture, ...others] = input.captures.captures
   const roll = capture?.request
   if (others.length || capture?.name !== 'assessment' || roll?.method !== 'GET' || !input.capture_documents.assessment)
@@ -103,6 +103,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  // Record that roll column `key` fed the written fields of `entity` in the work ledger.
+  // Map only written fields: a mapped field missing from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('assessment', [0, key], { entity, field })
+  }
+  const addressKeys = {
+    city_name: ['Situs_Community'], street_number: ['Situs_st_nbr', ...(assessment.Situs_fraction?.trim() ? ['Situs_fraction'] : [])],
+    street_name: ['Situs_st_name'], street_pre_directional_text: ['Situs_prfx_dir'], street_post_directional_text: ['Situs_sffx_dir'],
+    street_suffix_type: ['Situs_st_type'], unit_identifier: ['Situs_unit_nbr'], postal_code: ['Situs_zip'], plus_four_postal_code: ['Situs_zip'],
+  }
+  for (const [field, keys] of Object.entries(addressKeys))
+    if (siteAddress[field] != null) for (const key of keys) from(key, 'normalized_address', field)
+  from('Parcel_number', 'property', 'parcel_identifier')
+  from('Assessment_year', 'tax', 'tax_year')
+  from('Total_assessed_value', 'tax', 'property_assessed_value_amount')
+  const amounts = { Land_Value: 'property_land_amount', Improvements_Value: 'property_building_amount',
+    Total_exemptions_value: 'property_exemption_amount', Net_taxable_value: 'property_taxable_value_amount' }
+  for (const [key, field] of Object.entries(amounts)) if (Number.isFinite(assessment[key])) from(key, 'tax', field)
   const rollSource = 'source_http_request_assessment'
   await writeJson(rollSource, roll)
   await link('source_http_request_has_source_document', rollSource, input.capture_documents.assessment)
@@ -140,6 +158,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The secured roll gives a combined exemption total only. Its
   // Proposition 13 text describes an assessment cap, not an exemption type.
   if (Number.isFinite(assessment.Total_exemptions_value) && assessment.Total_exemptions_value > 0) {
+    from('Assessment_year', 'tax_exemption', 'tax_year')
+    from('Total_exemptions_value', 'tax_exemption', 'exemption_value')
     await writeJson('tax_exemption', {
       tax_year: Number(assessment.Assessment_year),
       exemption_value: assessment.Total_exemptions_value,
@@ -154,7 +174,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await link('tax_has_authority', 'tax', 'tax_authority')
   await link('property_has_tax_authority', 'property', 'tax_authority')
-  await link('tax_authority_has_source_http_request', 'tax_authority', rollSource)
+  // The authority's values are constants, not read from the roll: it does not cite the roll.
   await link('property_has_tax', 'property', 'tax')
   await link('property_has_file', 'property', 'file')
   await link('tax_has_file', 'tax', 'file')

@@ -196,7 +196,7 @@ function read(data, id) {
   const tax = assessment(a.ROLL_YR, a.LAND_AV, a.TOTAL_AV, a.FULL_MARKET_VAL)
   return { site, rows: [{ tax }], a, geometry }
 }
-async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   check(
     captures.length === 1 && captures[0].name === 'assessment',
@@ -226,9 +226,9 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   const source = 'source_http_request_assessment'
   await writeJson(source, req)
   await link('source_http_request_has_source_document', source, input.capture_documents.assessment)
-  async function emit(type, name, entity, edge) {
+  async function emit(type, name, entity, edge, cite = true) {
     await writeJson(name, entity)
-    await link(type + '_has_source_http_request', name, source)
+    if (cite) await link(type + '_has_source_http_request', name, source)
     if (edge) await link('property_has_' + edge, 'property', name)
   }
   const property = {
@@ -275,6 +275,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   await emit('location', 'location', location, 'location')
 
   // The Tax schema allows a single authority link. These are county assessments.
+  // Its values are constants the layer does not evidence, so it cites no source.
   await emit(
     'tax_authority',
     'tax_authority',
@@ -284,12 +285,42 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
       authority_account_identifier: null,
     },
     'tax_authority',
+    false,
   )
   for (const { tax } of rows) {
     const name = 'tax_' + tax.tax_year
     await emit('tax', name, tax, 'tax')
     await link('tax_has_file', name, 'file')
     await link('tax_has_authority', name, 'tax_authority')
+  }
+  attribute({ site, property, rows }, map)
+}
+
+// Record which centroid attribute fed each written field in the work ledger. Call it only for written fields.
+function attribute({ site, property, rows }, map) {
+  const from = (path, entity, ...fields) => {
+    for (const field of fields) map('assessment', ['features', 0, ...path], { entity, field })
+  }
+  const attr = (key, entity, ...fields) => from(['attributes', key], entity, ...fields)
+  attr('SWIS_PRINT_KEY_ID', 'property', 'parcel_identifier')
+  attr('PROP_CLASS', 'property', 'property_type', 'property_usage_type')
+  if (property.property_structure_built_year) attr('YR_BLT', 'property', 'property_structure_built_year')
+  if (property.livable_floor_area) attr('SQFT_LIVING', 'property', 'livable_floor_area')
+  attr('LOC_ST_NBR', 'normalized_address', 'street_number')
+  attr('LOC_STREET', 'normalized_address', ...['street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'].filter((k) => site[k]))
+  if (site.unit_identifier) attr('LOC_UNIT', 'normalized_address', 'unit_identifier')
+  attr('MUNI_NAME', 'normalized_address', 'municipality_name')
+  attr('LOC_ZIP', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((k) => site[k]))
+  attr('SWIS_PRINT_KEY_ID', 'location', 'block', 'lot')
+  from(['geometry', 'x'], 'location', 'longitude')
+  from(['geometry', 'y'], 'location', 'latitude')
+  for (const { tax } of rows) {
+    const name = 'tax_' + tax.tax_year
+    attr('ROLL_YR', name, 'tax_year')
+    attr('LAND_AV', name, 'property_land_amount')
+    attr('TOTAL_AV', name, 'property_assessed_value_amount')
+    attr('FULL_MARKET_VAL', name, 'property_market_value_amount')
   }
 }
 
@@ -307,6 +338,7 @@ export async function handler(context) {
       ...context,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalid) return context.reject('INVALID_ASSESSMENT_EVIDENCE')

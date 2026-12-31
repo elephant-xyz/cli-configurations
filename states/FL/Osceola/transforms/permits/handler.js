@@ -223,7 +223,7 @@ function parseCapture(text) {
   }
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const result = parseCapture(await readCapture('permit'))
   if (!result || result.error || result.exceededTransferLimit || !Array.isArray(result.features) ||
       result.features.length !== 1) return reject('INVALID_PERMIT_CAPTURE')
@@ -250,11 +250,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       !/^(?:#|UNIT\b|APT\b|STE\b|SUITE\b|BLDG\b|LOT\b)/.test(fields[1]))) return reject('INVALID_PERMIT_SITE')
   const site = address({ SitusStreet: fields.join(' '), situsCity: city, situsZip: zip[1] })
   if (!site) return reject('INVALID_PERMIT_SITE')
+  // Record that permit attribute `key` fed each written field of `entity` in the work ledger.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('permit', ['features', 0, 'attributes', key], { entity, field })
+  }
   // Match_addr is geocoder output. Full_Address is the filed street and unit.
+  from('Parcel', 'parcel', 'parcel_identifier')
+  from('Full_Address', 'normalized_address', ...['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier', 'city_name', 'postal_code',
+    'plus_four_postal_code'].filter(field => site[field]))
   await writeJson('source_http_request', request)
   await writeJson('parcel', { parcel_identifier: row.Parcel })
   await writeJson('normalized_address', site)
   const dwelling = row.Permit_For === 'Residential' && ['Single Family', 'Townhouse'].includes(row.SubType)
+  const improvement = permitType(row)
+  from('Record_ID', 'property_improvement', 'permit_number')
+  from('File_Date', 'property_improvement', 'application_received_date')
+  if (improvement) from('SubType', 'property_improvement', 'improvement_type')
+  if (improvement && /^(?:ResidentialConstruction|CommercialConstruction)$/.test(improvement))
+    from('Permit_For', 'property_improvement', 'improvement_type')
+  if (row.Record_Status === 'Issued') from('Record_Status', 'property_improvement', 'improvement_status')
+  if (['New', 'Addition', 'Alteration'].includes(row.SubType)) from('SubType', 'property_improvement', 'improvement_action')
+  if (row.Hurricane_Related === 'Yes') from('Hurricane_Related', 'property_improvement', 'is_disaster_recovery')
   await writeJson('property_improvement', {
     permit_number: row.Record_ID,
     application_received_date: filed,
@@ -277,6 +294,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
   }
   if (/^https:\/\/aca-prod\.accela\.com\/osceola\/CAP\/CapDetail\.aspx\?/i.test(row.PermitCenterLink)) {
+    from('Record_ID', 'file', 'name')
+    from('PermitCenterLink', 'file', 'original_url')
     await writeJson('file', {
       document_type: 'BuildingPermit', name: 'Permit record ' + row.Record_ID, original_url: row.PermitCenterLink,
     })
@@ -289,6 +308,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (dwelling) {
     const townhouse = row.SubType === 'Townhouse'
+    from('Parcel', 'property', 'parcel_identifier')
+    from('SubType', 'property', 'property_type')
+    from('Permit_For', 'property', 'property_usage_type')
+    if (!townhouse && row.NumberofUnits === 1) from('NumberofUnits', 'property', 'number_of_units')
     await writeJson('property', {
       parcel_identifier: row.Parcel, property_legal_description_text: null,
       property_type: townhouse ? 'Townhouse' : 'SingleFamily', property_usage_type: 'Residential',
@@ -303,6 +326,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
     const stories = Number(row.Stories)
     if (Number.isFinite(stories) && stories > 0) {
+      from('Stories', 'structure', 'number_of_stories')
       await writeJson('structure', structure(stories))
       await writeRelationship({
         type: 'property_improvement_has_structure', name: 'rel_structure', from: 'property_improvement', to: 'structure',
