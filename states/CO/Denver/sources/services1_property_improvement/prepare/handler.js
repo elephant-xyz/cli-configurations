@@ -5,6 +5,11 @@ const layers = {
   DEMO: 'ODC_DEV_DEMOLITIONPERMIT_P/FeatureServer/318',
 };
 
+// The city prints some numbers with an A before the count, and one with a long year:
+// 2014-RESCON-A0466991, 222017-RESCON-0000692.
+const permitNumber = /^\d{4,6}-(RESCON|COMMCON|DEMO)-A?\d+$/;
+const DAY = 86400000;
+
 function day(s) {
   if (
     typeof s !== 'string' ||
@@ -14,6 +19,14 @@ function day(s) {
     throw Error('Invalid issue date');
   return Date.parse(s + 'T00:00:00Z');
 }
+
+// Some permits of 2011 to 2015 are stored with the office's clock (8:00 to 4:00) instead of midnight.
+// The date is the office's date either way.
+function onDay(d) {
+  const text = (ms) => "DATE '" + new Date(ms).toISOString().slice(0, 10) + "'";
+  return 'DATE_ISSUED >= ' + text(d) + ' AND DATE_ISSUED < ' + text(d + DAY);
+}
+const isOnDay = (ms, d) => Number.isSafeInteger(ms) && ms >= d && ms < d + DAY;
 
 async function query(tools, code, where, detail) {
   const response = await tools.http.request({
@@ -42,21 +55,18 @@ export async function list({ from, to, params, tools }) {
   if (Object.keys(params || {}).length || start > end) throw Error('Expected issue dates only');
   const rows = [],
     seen = new Set();
-  // Denver stores issue dates at midnight UTC. A daily query is well below
-  // the 2,000-row service limit. A truncated response is never accepted.
-  for (let d = start; d <= end; d += 86400000) {
+  // A daily query is well below the 2,000-row service limit. A truncated response is never accepted.
+  for (let d = start; d <= end; d += DAY) {
     const issue_date = new Date(d).toISOString().slice(0, 10);
-    const next = new Date(d + 86400000).toISOString().slice(0, 10);
-    const where = "DATE_ISSUED >= DATE '" + issue_date + "' AND DATE_ISSUED < DATE '" + next + "'";
     for (const code of Object.keys(layers)) {
-      for (const r of await query(tools, code, where, false)) {
+      for (const r of await query(tools, code, onDay(d), false)) {
         const id = r.PERMIT_NUM;
         if (
           typeof id !== 'string' ||
-          !/^\d{4}-(RESCON|COMMCON|DEMO)-\d+$/.test(id) ||
+          !permitNumber.test(id) ||
           id.split('-')[1] !== code ||
           seen.has(id) ||
-          r.DATE_ISSUED !== d
+          !isOnDay(r.DATE_ISSUED, d)
         )
           throw Error('Invalid or duplicate permit on ' + issue_date);
         seen.add(id);
@@ -75,16 +85,16 @@ export async function fetch({ input, params, tools }) {
       .sort()
       .join(',') !== 'issue_date,request_identifier' ||
     typeof id !== 'string' ||
-    !/^\d{4}-(RESCON|COMMCON|DEMO)-\d+$/.test(id)
+    !permitNumber.test(id)
   )
     throw Error('Expected an unchanged Denver permit list row');
   const date = day(input.issue_date);
   const rows = await query(
     tools,
     id.split('-')[1],
-    "PERMIT_NUM='" + id + "' AND DATE_ISSUED = DATE '" + input.issue_date + "'",
+    "PERMIT_NUM='" + id + "' AND " + onDay(date),
     true,
   );
-  if (rows.length !== 1 || rows[0].PERMIT_NUM !== id || rows[0].DATE_ISSUED !== date)
+  if (rows.length !== 1 || rows[0].PERMIT_NUM !== id || !isOnDay(rows[0].DATE_ISSUED, date))
     throw Error('Missing or conflicting permit');
 }

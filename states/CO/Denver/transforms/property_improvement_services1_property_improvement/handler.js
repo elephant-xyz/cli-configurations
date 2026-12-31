@@ -4,6 +4,27 @@ const layers = {
   COMMCON: ['ODC_DEV_COMMERCIALCONSTPERMIT_P/FeatureServer/317', 'CommercialConstruction'],
   DEMO: ['ODC_DEV_DEMOLITIONPERMIT_P/FeatureServer/318', 'Demolition'],
 };
+// Some commercial permits of 2012 to 2015 have their address only as one text, 100 N SAMPLE ST 3,
+// and the place in the building as building/floor/unit: /2/3. Read it when both name the same unit.
+function fromText(r) {
+  const parts = ['NUMBER', 'STREETDIR', 'STREETNAME', 'STREETTYPE', 'UNITTYPE', 'UNIT'];
+  if (parts.some((part) => r['ADDRESS_' + part] != null)) return r;
+  const text = (s) => (s || '').trim().replace(/\s+/g, ' ');
+  const [, number, dir, broadway, name, type, unit = ''] =
+    text(r.ADDRESS).match(
+      /^(\d+) (?:([NSEW]) )?(?:(BROADWAY)|(.+?) (AVE|BLVD|CIR|CT|DR|LN|PKWY|PL|RD|ST|WAY))(?: ([A-Z]|[A-Z0-9-]*\d[A-Z0-9-]*))?$/i,
+    ) || [];
+  const place = (text(r.LOCATION) || '//').match(/^[^/]*\/[^/]*\/([^/]*)$/)?.[1].trim();
+  if (!number || place !== unit || /^[NSEW]$/i.test(name)) return r;
+  return {
+    ...r,
+    ADDRESS_NUMBER: Number(number),
+    ADDRESS_STREETDIR: dir,
+    ADDRESS_STREETNAME: broadway || name,
+    ADDRESS_STREETTYPE: type,
+    ADDRESS_UNIT: unit,
+  };
+}
 function date(ms) {
   if (ms == null) return null;
   if (!Number.isSafeInteger(ms) || ms <= 0) throw Error('Invalid permit date');
@@ -69,9 +90,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Missing or ambiguous permit');
   const r = data.features[0].attributes;
   const id = r.PERMIT_NUM;
-  const code = typeof id === 'string' && id.match(/^\d{4}-(RESCON|COMMCON|DEMO)-\d+$/)?.[1];
+  const code = typeof id === 'string' && id.match(/^\d{4,6}-(RESCON|COMMCON|DEMO)-A?\d+$/)?.[1];
   const issued = date(r.DATE_ISSUED);
-  const where = "PERMIT_NUM='" + id + "' AND DATE_ISSUED = DATE '" + issued + "'";
+  const where = req.multiValueQueryString?.where?.[0];
+  const next = issued && date(Date.parse(issued) + 86400000);
   if (
     !code ||
     !issued ||
@@ -79,11 +101,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     req.method !== 'GET' ||
     req.url !== base + layers[code][0] + '/query' ||
     req.multiValueQueryString?.where?.length !== 1 ||
-    req.multiValueQueryString.where[0] !== where ||
+    // Pages saved before the download asked for the whole day name the day alone.
+    ![
+      "PERMIT_NUM='" + id + "' AND DATE_ISSUED = DATE '" + issued + "'",
+      `PERMIT_NUM='${id}' AND DATE_ISSUED >= DATE '${issued}' AND DATE_ISSUED < DATE '${next}'`,
+    ].includes(where) ||
     req.multiValueQueryString.outFields?.[0] !== '*'
   )
     throw Error('Permit identifier or date mismatch');
-  const site = address(r);
+  const typed = fromText(r);
+  const site = address(typed);
   const schedule = r.SCHEDNUM;
   if (
     schedule &&
@@ -129,10 +156,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(type, data);
     await link(type + '_has_source_http_request', type, 'source_http_request_permit');
   }
+  const column = (key) => (typed !== r && key.startsWith('ADDRESS_') ? 'ADDRESS' : key);
   // Record which permit attribute fed each written field. Map only written fields: a missing one fails the transform.
   const trace = (key, entity, fields) => {
     for (const field of [].concat(fields))
-      map('permit', ['features', 0, 'attributes', key], { entity, field });
+      map('permit', ['features', 0, 'attributes', column(key)], { entity, field });
   };
   for (const [key, field] of Object.entries({
     ADDRESS_NUMBER: 'street_number',
