@@ -402,10 +402,8 @@ async function mapPreparedRecord({
     const key = 'sales_history_' + i
     from(s.field, key, 'ownership_transfer_date')
     await emit('sales_history', { ownership_transfer_date: s.iso }, key)
-    if (i === 0) {
-      await link('property_has_sales_history', 'property', key)
-      await link('sales_history_has_file', key, 'file')
-    }
+    await link('property_has_sales_history', 'property', key)
+    await link('sales_history_has_file', key, 'file')
   }
 }
 
