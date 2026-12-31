@@ -354,8 +354,8 @@ async function mapPreparedRecord(ctx) {
   const inline = marker.exec(clean(a.street)),
     separate = clean(a.unit);
   // Record which record column fed each written field. Map only written fields: a missing one fails the transform.
-  const trace = (key, entity, field, capture = 'record') =>
-    ctx.map(capture, capture === 'record' ? ['rows', 0, 'row', key] : [key], { entity, field });
+  const trace = (key, entity, field) =>
+    ctx.map('record', ['rows', 0, 'row', key], { entity, field });
   trace('parcel_apn', 'property', 'parcel_identifier');
   for (const field of ['property_type', 'property_usage_type'])
     if (fields[field]) trace('property_type', 'property', field);
@@ -477,11 +477,7 @@ async function mapPreparedRecord(ctx) {
     const sale = { ownership_transfer_date: a.last_sold_date };
     if (unique) sale.purchase_price_amount = a.last_sold_price;
     trace('last_sold_date', 'sales_history', 'ownership_transfer_date');
-    if (unique) {
-      trace('last_sold_price', 'sales_history', 'purchase_price_amount');
-      // The sale count decides whether the price is written.
-      trace('num_rows_total', 'sales_history', 'purchase_price_amount', 'count');
-    }
+    if (unique) trace('last_sold_price', 'sales_history', 'purchase_price_amount');
     await link(
       'property_has_sales_history',
       'property',
