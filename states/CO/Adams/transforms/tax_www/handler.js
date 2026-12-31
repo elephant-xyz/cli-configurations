@@ -35,14 +35,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Unexpected parcel search');
   const $ = cheerio.load(await readCapture('search'));
-  const result = $('a[href^="account.jsp?account="]');
+  // One parcel can have several accounts: the real property (R0000001) and, for example, the
+  // equipment of a business (P) or a mobile home (M). Only the real property is the parcel's.
+  const results = $('a[href^="account.jsp?account="]');
+  const result = results.filter((_, a) => /=R\d+$/.test($(a).attr('href')));
   const account = result.attr('href')?.match(/^account\.jsp\?account=(R\d+)$/)?.[1];
   const id = clean(result.find('font').text());
+  const found = $.root()
+    .text()
+    .match(/(One item|\d+ items) found(?:, displaying all items)?\./i)?.[1];
   if (
     !account ||
     result.length !== 1 ||
     !/^[A-Z0-9]{13}$/.test(id) ||
-    !/One item found\./i.test($.root().text()) ||
+    results.toArray().some((a) => clean($(a).find('font').text()) !== id) ||
+    (/^One/i.test(found) ? 1 : parseInt(found)) !== results.length ||
     clean(result.closest('tr').children('td').first().text()).replace(/^ACCOUNT\s*/, '') !== account
   )
     throw Error('Ambiguous parcel search result');

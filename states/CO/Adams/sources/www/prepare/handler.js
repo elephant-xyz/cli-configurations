@@ -41,13 +41,20 @@ export async function fetch({ input, tools, params = {} }) {
   if (search.status !== 200 || /jsessionid=/i.test(search.text()))
     throw Error('Unexpected Treasurer search HTTP ' + search.status);
   const $ = tools.cheerio.load(search.text());
-  const result = $('a[href^="account.jsp?account="]');
-  const account = result.attr('href')?.match(/^account\.jsp\?account=(R\d+)$/)?.[1];
+  // One parcel can have several accounts: the real property (R0000001) and, for example, the
+  // equipment of a business (P) or a mobile home (M). Only the real property is the parcel's.
+  const results = $('a[href^="account.jsp?account="]').toArray();
+  const accounts = results
+    .map((a) => $(a).attr('href').match(/^account\.jsp\?account=(R\d+)$/)?.[1])
+    .filter(Boolean);
+  const account = accounts[0];
+  const found = $.root()
+    .text()
+    .match(/(One item|\d+ items) found(?:, displaying all items)?\./i)?.[1];
   if (
-    !account ||
-    result.length !== 1 ||
-    result.find('font').text().trim() !== id ||
-    !/One item found\./i.test($.root().text())
+    accounts.length !== 1 ||
+    results.some((a) => $(a).find('font').text().trim() !== id) ||
+    (/^One/i.test(found) ? 1 : parseInt(found)) !== results.length
   )
     throw Error('Missing or ambiguous tax parcel');
   await tools.capture.save('search', search);
