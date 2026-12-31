@@ -103,6 +103,8 @@ test('Denver: an address given only as text is read', async () => {
     ['100 N SAMPLE ST', '/ROOF/', ['100', 'N', 'SAMPLE', 'St', null]],
     ['100  17TH ST 1250', '/12/1250', ['100', null, '17TH', 'St', '1250']],
     ['100 17TH ST 12-S', '2/12/ 12-S ', ['100', null, '17TH', 'St', '12-S']],
+    ['100 17TH ST T5-4', '/5/T5-4', ['100', null, '17TH', 'St', 'T5-4']],
+    ['100 17TH ST 1A', '//1A', ['100', null, '17TH', 'St', '1A']],
     ['100 E Sample Creek South Dr B', '//B', ['100', 'E', 'SAMPLE CREEK SOUTH', 'Dr', 'B']],
     ['100 N ST SAMPLE ST 3', '//3', ['100', 'N', 'ST SAMPLE', 'St', '3']],
     ['100 N BROADWAY', '//', ['100', 'N', 'BROADWAY', null, null]],
@@ -121,10 +123,44 @@ test('Denver: each part of a text address cites the text', async () => {
 })
 
 test('Denver: a text address that is unclear is refused', async () => {
-  for (const [text, place] of [['100 N SAMPLE ST 3', '//'], ['100 N SAMPLE ST 3', null], ['100 N SAMPLE ST', '//3'], ['100 N SAMPLE ST 3', '//4'], ['100 N SAMPLE ST ENTRY/CANO', '/1/ENTRY/CANOPY'], ['100 N SAMPLE ST AWNINGS', '//AWNINGS'], ['100 N SAMPLE ST 1/2', '//1/2'],
+  for (const [text, place] of [['100 N SAMPLE ST 3', '//'], ['100 N SAMPLE ST 3', null], ['100 N SAMPLE ST', '//3'], ['100 N SAMPLE ST 3', '//4'], ['100 N SAMPLE ST ENTRY/CANO', '/1/ENTRY/CANOPY'], ['100 N SAMPLE ST AWNINGS', '//AWNINGS'], ['100 N SAMPLE ST 23RD', '/23RD/23RD'], ['100 N SAMPLE ST 1ST', '//1ST'], ['100 N SAMPLE ST POND2', '//POND2'], ['100 N SAMPLE ST 1/2', '//1/2'],
     ['100 N SAMPLE ST 6TH & 7TH', '//6TH & 7TH FLOORS'], ['N SAMPLE ST', '//'], ['100 N SAMPLE', '//'], ['100 N ST', '//'], ['0 N SAMPLE ST', '//'], ['', '//'], [null, null], ['100 N SAMPLE ST', '3']])
     await assert.rejects(read(typed(text, place)), /Invalid or conflicting permit address/, text + ' ' + place)
   // With any part in its own column, the columns must agree with the text.
   for (const more of [{ ADDRESS_NUMBER: 100 }, { ADDRESS_STREETDIR: 'N' }, { ADDRESS_STREETNAME: 'SAMPLE' }, { ADDRESS_STREETTYPE: 'ST' }, { ADDRESS_UNIT: '3' }, { ADDRESS_UNITTYPE: 'APT' }])
     await assert.rejects(read(typed('100 N SAMPLE ST', '//', more)), /Invalid or conflicting permit address/, JSON.stringify(more))
+})
+
+test('Denver: an old permit that the city stamped again years later is refused', async () => {
+  for (const [id, issued] of [['2006-RESCON-0000001', '2015-05-20T09:23:41'], ['2010-COMMCON-0000001', '2015-05-26T12:13:03'], ['222010-RESCON-0000001', '2015-05-26T12:13:03']])
+    await assert.rejects(read(permit(id, issued)), /Unlikely permit issue date/, id)
+  // A slow project, or a date without a clock time, is as before.
+  for (const [id, issued] of [['2011-RESCON-0000001', '2015-05-20T09:23:41'], ['2010-RESCON-0000001', '2015-05-20T00:00:00']])
+    assert.equal((await read(permit(id, issued))).files.property_improvement.permit_issue_date, '2015-05-20')
+})
+
+test('Denver: columns that differ from the text address, or a unit named elsewhere, are refused', async () => {
+  for (const more of [{ ADDRESS: '100 N OTHER ST' }, { ADDRESS: '101 N SAMPLE ST' }, { ADDRESS: '100 N SAMPLE ST 3' }, { LOCATION: 'UNIT 3' }, { ADDRESS: '100 N SAMPLE ST 3', ADDRESS_UNIT: '3', LOCATION: '#4' }])
+    await assert.rejects(read(permit('2013-RESCON-0000001', undefined, more)), /Invalid or conflicting permit address/, JSON.stringify(more))
+  assert.equal(street(await read(permit('2013-RESCON-0000001', undefined, { ADDRESS: '100 N SAMPLE ST 3', ADDRESS_UNIT: '3', LOCATION: 'UNIT 3' })))[4], '3')
+})
+
+test('Denver: a permit received after its issue, or finished or cancelled before it, is refused', async () => {
+  for (const more of [{ DATE_RECEIVED: at('2013-05-07T00:00:00') }, { FINAL_DATE: at('2013-05-05T00:00:00') }, { CANCEL: at('2013-05-05T00:00:00') }, { FINAL_DATE: at('2013-05-08T00:00:00'), CANCEL: at('2013-05-08T00:00:00') }])
+    await assert.rejects(read(permit('2013-RESCON-0000001', '2013-05-06T09:00:00', more)), /Conflicting permit dates/, JSON.stringify(more))
+  // The same day is fine, whatever the clock says.
+  await read(permit('2013-RESCON-0000001', '2013-05-06T01:00:00', { DATE_RECEIVED: at('2013-05-06T09:00:00'), FINAL_DATE: at('2013-05-06T00:00:00') }))
+})
+
+test('Denver: a failed or cut answer is refused by the list, the download and the reading', async () => {
+  const p = permit('2013-RESCON-0000001')
+  for (const [status, body] of [[500, { features: [{ attributes: p }] }], [200, { features: [{ attributes: p }], exceededTransferLimit: true }], [200, { error: { code: 400 }, features: [{ attributes: p }] }], [200, {}]]) {
+    const tools = { http: { request: async () => ({ status, json: () => body }) }, capture: { save: async () => {} } }
+    await assert.rejects(list({ from: '2013-05-06', to: '2013-05-06', tools }), /Denver permit HTTP 500|Incomplete permit query/)
+    await assert.rejects(fetch({ input: { request_identifier: p.PERMIT_NUM, issue_date: '2013-05-06' }, tools }), /Denver permit HTTP 500|Incomplete permit query/)
+  }
+  await assert.rejects(days([p], '2013-05-07', '2013-05-06'), /Expected issue dates only/)
+  const { permit: saved } = await download(p)
+  for (const body of [{ features: [] }, { features: [{ attributes: p }, { attributes: p }] }, { ...saved.body, exceededTransferLimit: true }, { ...saved.body, error: {} }]) await assert.rejects(run({ permit: { ...saved, body } }, p.PERMIT_NUM), /Missing or ambiguous permit/)
+  for (const other of [{ method: 'POST' }, { url: saved.request.url.replace('316', '317') }]) await assert.rejects(run({ permit: { ...saved, request: { ...saved.request, ...other } } }, p.PERMIT_NUM), /Permit identifier or date mismatch/)
 })

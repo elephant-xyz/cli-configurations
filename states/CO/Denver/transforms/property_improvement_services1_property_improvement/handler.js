@@ -4,15 +4,16 @@ const layers = {
   COMMCON: ['ODC_DEV_COMMERCIALCONSTPERMIT_P/FeatureServer/317', 'CommercialConstruction'],
   DEMO: ['ODC_DEV_DEMOLITIONPERMIT_P/FeatureServer/318', 'Demolition'],
 };
-// Some commercial permits of 2012 to 2015 have their address only as one text, 100 N SAMPLE ST 3,
+// Some commercial permits of 2011 and 2012 have their address only as one text, 100 N SAMPLE ST 3,
 // and the place in the building as building/floor/unit: /2/3. Read it when both name the same unit.
+// A floor there (23RD) or a word (POND2) is not a unit.
 function fromText(r) {
   const parts = ['NUMBER', 'STREETDIR', 'STREETNAME', 'STREETTYPE', 'UNITTYPE', 'UNIT'];
   if (parts.some((part) => r['ADDRESS_' + part] != null)) return r;
   const text = (s) => (s || '').trim().replace(/\s+/g, ' ');
   const [, number, dir, broadway, name, type, unit = ''] =
     text(r.ADDRESS).match(
-      /^(\d+) (?:([NSEW]) )?(?:(BROADWAY)|(.+?) (AVE|BLVD|CIR|CT|DR|LN|PKWY|PL|RD|ST|WAY))(?: ([A-Z]|[A-Z0-9-]*\d[A-Z0-9-]*))?$/i,
+      /^(\d+) (?:([NSEW]) )?(?:(BROADWAY)|(.+?) (AVE|BLVD|CIR|CT|DR|LN|PKWY|PL|RD|ST|WAY))(?: ([A-Z]|(?!\d+(?:ST|ND|RD|TH)$)[A-Z]{0,2}\d[A-Z0-9-]*))?$/i,
     ) || [];
   const place = (text(r.LOCATION) || '//').match(/^[^/]*\/[^/]*\/([^/]*)$/)?.[1].trim();
   if (!number || place !== unit || /^[NSEW]$/i.test(name)) return r;
@@ -109,6 +110,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     req.multiValueQueryString.outFields?.[0] !== '*'
   )
     throw Error('Permit identifier or date mismatch');
+  // In May 2015 the city stamped a few permits of 2002 to 2009 again. That is not their issue date.
+  if (r.DATE_ISSUED % 86400000 && issued.slice(0, 4) - id.split('-')[0].slice(-4) >= 5)
+    throw Error('Unlikely permit issue date');
   const typed = fromText(r);
   const site = address(typed);
   const schedule = r.SCHEDNUM;
