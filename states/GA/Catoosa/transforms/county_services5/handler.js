@@ -66,8 +66,8 @@ function parcel(data, id) {
   const rings = feature.geometry?.rings;
   if (!Array.isArray(rings) || !rings.length) throw invalidSourceRecord;
   let area = 0;
-  const shells = [], holes = [];
-  rings.forEach(ring => {
+  const shells = [], holes = [], shellRings = [], holeRings = [];
+  rings.forEach((ring, index) => {
     if (!Array.isArray(ring) || ring.length < 4 ||
         JSON.stringify(ring[0]) !== JSON.stringify(ring.at(-1)) ||
         ring.some(v => !Array.isArray(v) || v.length !== 2))
@@ -79,6 +79,7 @@ function parcel(data, id) {
     // Check the published square feet against the local projection of the returned boundary.
     area += signed / 2 * 111195 ** 2 * Math.cos(ring[0][1] * Math.PI / 180) / 0.3048 ** 2;
     (signed > 0 ? shells : holes).push(polygon);
+    (signed > 0 ? shellRings : holeRings).push(index);
   });
   if (!shells.length || (holes.length && (shells.length !== 1 || holes.length !== 1)))
     throw Error('Unsupported interior ring arrangement');
@@ -90,7 +91,9 @@ function parcel(data, id) {
     parcel_identifier: id, property_type: 'LandParcel',
     property_legal_description_text: null, zoning: zone.code,
   };
-  return { site, property, polygons, pin: id, size: sqft / 43560 };
+  // Name the source rings behind each written polygon.
+  const ringsOf = holes.length ? polygons.map(() => [shellRings[0], holeRings[0]]) : shellRings.map(i => [i]);
+  return { site, property, polygons, pin: id, size: sqft / 43560, ringsOf };
 }
 
 function situs(number, street) {
@@ -163,7 +166,7 @@ async function mapPreparedRecord(ctx) {
       Object.keys(q).length !== Object.keys(expected).length ||
       Object.keys(expected).some(k => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== expected[k][0]))
     throw invalidSourceRecord;
-  const { site, property, polygons, pin, size } = parcel(JSON.parse(ctx.readCaptureBytes('parcel').toString()), id);
+  const { site, property, polygons, pin, size, ringsOf } = parcel(JSON.parse(ctx.readCaptureBytes('parcel').toString()), id);
   const doc = ctx.input.capture_documents?.parcel;
   if (!doc) throw Error('Missing embedded parcel');
   const req = 'source_http_request';
@@ -176,6 +179,20 @@ async function mapPreparedRecord(ctx) {
     await link(type + '_has_source_http_request', name, req);
     return name;
   }
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (path, entity, ...fields) => {
+    const selector = ['features', 0, ...(typeof path === 'number' ? ['geometry', 'rings', path] : ['attributes', path])];
+    for (const field of fields) ctx.map('parcel', selector, { entity, field });
+  };
+  trace('Parcel_No', 'property', 'parcel_identifier');
+  trace('zoningcode', 'property', 'zoning');
+  trace('Parcel_No', 'parcel', 'parcel_identifier');
+  trace('house_no', 'normalized_address', 'street_number');
+  trace('street_nam', 'normalized_address', ...['street_name', 'street_suffix_type', 'street_pre_directional_text',
+    'street_post_directional_text', 'route_number'].filter(field => site[field] != null));
+  for (const ring of ringsOf[0]) trace(ring, 'location', 'latitude', 'longitude');
+  trace('Shape__Area', 'lot', 'lot_type', 'lot_size_acre', 'lot_area_sqft');
+  for (const [i, used] of ringsOf.entries()) for (const ring of used) trace(ring, 'geometry_' + i, 'polygon');
   await ctx.writeJson(req, request);
   await link('source_http_request_has_source_document', req, doc);
   await write('property', property);
@@ -220,6 +237,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
