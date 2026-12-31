@@ -100,6 +100,46 @@ async function writer({input, writeJson, writeRelationship}, capture, title) {
   return {entity, link}
 }
 
+// Record that attribute `key` of a parcel feature (the first unless `[index, key]`) fed `entity.field` in the work
+// ledger. Call it only for written fields: a mapped field missing from its output fails the transform.
+const attribution = map => (key, entity, ...fields) => {
+  const [at, name] = Array.isArray(key) ? key : [0, key]
+  const selector = name === 'rings' ? ['features', at, 'geometry', 'rings', 0] : ['features', at, 'attributes', name]
+  for (const field of fields) map('parcel', selector, {entity, field})
+}
+// Attribute the written property, situs, location and assessment fields to the parcel attributes they came from.
+function mapParcel(from, a, site, property, location) {
+  const legal = ['LEGAL1', 'LEGAL2', 'LEGAL3', 'LEGAL4', 'LEGAL5'].filter(k => (a[k] ?? '').trim())
+  // Legal lines holding `text`, or the fallback lines when the text spans lines.
+  const holding = (text, fallback = legal) => {
+    const found = legal.filter(k => a[k].includes(text))
+    return found.length ? found : fallback
+  }
+  from('PARCEL', 'property', 'parcel_identifier')
+  for (const k of legal) from(k, 'property', 'property_legal_description_text')
+  if (property.property_type === 'ManufacturedHome') from('PROPCODE', 'property', 'property_type')
+  else if (property.property_type !== 'LandParcel') for (const k of legal) from(k, 'property', 'property_type')
+  if (property.property_type === 'Unit') from('PROPUNUM', 'property', 'property_type')
+  if (property.ownership_estate_type) for (const k of [...legal, 'PROPUNUM']) from(k, 'property', 'ownership_estate_type')
+  if (property.property_usage_type) from('PROPCODE', 'property', 'property_usage_type')
+  if (property.zoning) from('ZONING', 'property', 'zoning')
+  if (property.subdivision) from('SUBNM', 'property', 'subdivision')
+  from('PROPADDNUM', 'normalized_address', 'street_number')
+  if (site.street_pre_directional_text) from('PROPPREDIR', 'normalized_address', 'street_pre_directional_text')
+  from('PROPSTNM', 'normalized_address', 'street_name', ...(site.route_number ? ['route_number'] : []))
+  if (site.street_suffix_type) from('PROPSTTYPE', 'normalized_address', 'street_suffix_type')
+  if (site.street_post_directional_text) from('PROPPOST', 'normalized_address', 'street_post_directional_text')
+  if (site.unit_identifier) from('PROPUNUM', 'normalized_address', 'unit_identifier')
+  from('CITY_STATE', 'normalized_address', 'city_name', 'postal_code', ...(site.plus_four_postal_code ? ['plus_four_postal_code'] : []))
+  if (location) {
+    for (const field of ['township', 'range', 'section']) if (location[field]) from('SECTION', 'location', field)
+    if (location.block) for (const k of holding('BLK ' + location.block)) from(k, 'location', 'block')
+    if (location.lot) for (const k of holding(location.lot, legal.slice(0, 1))) from(k, 'location', 'lot')
+  }
+  from('PROPYEAR', 'tax', 'tax_year')
+  from('TOTALVALUE', 'tax', 'property_assessed_value_amount')
+}
+
 async function mapPreparedRecord(ctx) {
   const captures = ctx.input.captures.captures
   if (captures.length !== 1) throw invalidSourceRecord;
@@ -109,6 +149,7 @@ async function mapPreparedRecord(ctx) {
   if (requested != null && requested !== a.PARCEL) throw invalidSourceRecord;
   checkRequest(captures[0], 'parcel', query(a.PARCEL))
   const {entity,link} = await writer(ctx, captures[0], 'Ada County parcel assessment ' + a.PARCEL)
+  const from = attribution(ctx.map)
   const legal = [a.LEGAL1,a.LEGAL2,a.LEGAL3,a.LEGAL4,a.LEGAL5].map(x => (x ?? '').trim()).filter(Boolean).join(' ')
   const condo = /^UNITS? /.test(legal) && /\bCONDO(?:MINIUM)?S?\b/.test(legal)
   const property = {
@@ -125,15 +166,17 @@ async function mapPreparedRecord(ctx) {
   const trs = /^(\d+[NS])(\d+[EW])(0?[1-9]|[12]\d|3[0-6])$/.exec(clean(a.SECTION))
   const lot = /^LOT ([A-Z0-9-]+) BLK\b/.exec(legal)?.[1] || /^LOTS (\d+ TO \d+) INC BLK\b/.exec(legal)?.[1]
   const block = /\bBLK (\w+)\b/.exec(legal)?.[1]
-  if (trs || lot || block)
-    await link('property_has_location','property',await entity('location',{
-      township:trs?.[1] || null, range:trs?.[2] || null, section:trs?.[3] || null, block:block || null, lot:lot || null,
-    }))
+  const location = trs || lot || block ? {
+    township:trs?.[1] || null, range:trs?.[2] || null, section:trs?.[3] || null, block:block || null, lot:lot || null,
+  } : null
+  mapParcel(from, a, site, property, location)
+  if (location) await link('property_has_location','property',await entity('location',location))
   await link('property_has_tax','property',await entity('tax',assessment(a)))
 
+  from('PARCEL', 'parcel', 'parcel_identifier')
   await link('property_has_parcel','property',await entity('parcel',{parcel_identifier:a.PARCEL}))
   let index = 0
-  for (const feature of data.features) {
+  for (const [at, feature] of data.features.entries()) {
     // The schema can represent simple polygons, not holes. Keep complex rings in the capture.
     const rings = feature.geometry?.rings
     if (!Array.isArray(rings) || rings.length !== 1) continue
@@ -146,9 +189,12 @@ async function mapPreparedRecord(ctx) {
         throw invalidSourceRecord;
       return {longitude,latitude}
     })
-    await link('parcel_has_geometry','parcel',await entity('geometry',{polygon},'geometry_' + ++index))
+    const name = 'geometry_' + ++index
+    from([at, 'rings'], name, 'polygon')
+    await link('parcel_has_geometry','parcel',await entity('geometry',{polygon},name))
   }
   if (Number.isFinite(a.ACRES) && a.ACRES > 0) {
+    from('ACRES', 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type')
     await link('property_has_lot','property',await entity('lot',{
       lot_size_acre:a.ACRES, lot_area_sqft:Math.round(a.ACRES * 43560),
       lot_type:a.ACRES > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
@@ -157,9 +203,11 @@ async function mapPreparedRecord(ctx) {
     }))
   }
   if (a.HOMEEXEMPT) {
-    await link('tax_has_tax_jurisdiction','tax',await entity('tax_jurisdiction',{
-      jurisdiction_type:'County',jurisdiction_name:'Ada County',
-    }))
+    // The jurisdiction's values are constants, not read from the parcel: write it without citing the layer.
+    await ctx.writeJson('tax_jurisdiction', {jurisdiction_type:'County',jurisdiction_name:'Ada County'})
+    await link('tax_has_tax_jurisdiction','tax','tax_jurisdiction')
+    from('PROPYEAR', 'tax_exemption', 'tax_year')
+    from('HOMEEXEMPT', 'tax_exemption', 'exemption_value')
     await link('tax_jurisdiction_has_tax_exemption','tax_jurisdiction',await entity('tax_exemption',{
       tax_year:a.PROPYEAR, exemption_type:'Homestead', exemption_value:Math.abs(a.HOMEEXEMPT),
     }))
@@ -186,6 +234,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
