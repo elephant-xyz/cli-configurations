@@ -25,6 +25,16 @@ const statuses = {
   Finaled: 'Completed', Issued: 'Permitted', Void: 'Cancelled', Withdrawn: 'Cancelled',
   'On Hold': 'OnHold', Expired: null, 'Case Closed': null,
 }
+// Six digits or more are a range of numbers that lost its dash: 10001010 is 1000-1010.
+function joined(line) {
+  const number = /^\d{6,}/.exec(line)?.[0]
+  if (!number) return null
+  const half = number.length / 2
+  const [first, last] = [number.slice(0, half), number.slice(half)]
+  if (number.length % 2 || +first >= +last || (last - first) % 2)
+    throw Error('Missing or ambiguous permit site')
+  return [first, last]
+}
 function detail(data) {
   if (data.error || data.exceededTransferLimit || data.features?.length !== 1)
     throw Error('Expected a single permit')
@@ -33,9 +43,10 @@ function detail(data) {
   const m = /^(.+) (ANAHEIM), CA(?: (92\d{3})(?:-(\d{4}))?)?$/.exec(
     a.address?.trim().toUpperCase().replace(/\s+/g, ' '),
   )
-  // Six digits or more are a number range that lost its dash (10001010).
-  if (!m || /^\d{6}/.test(m[1])) throw Error('Missing or ambiguous permit site')
+  if (!m) throw Error('Missing or ambiguous permit site')
+  const range = joined(m[1])
   const address = street(m[1], m[2], m[3])
+  if (range) address.street_number = range.join('-')
   address.plus_four_postal_code = m[4] ?? null
   if (typeof a.parcel !== 'string' || !/^\d{8}$/.test(a.parcel) || /^0+$/.test(a.parcel))
     throw Error('Missing or ambiguous permit parcel')
@@ -61,9 +72,15 @@ function predicate(key) {
 
 // Many streets have no type (VIA SAMPLE) and many units no mark (SAMPLE ST 5).
 function ending(parts, post, unit) {
+  // Streets of Anaheim without a type, before a unit without a mark.
+  const known = /^(BROADWAY|CAMINO VISTA|CENTER STREET PROM(?:ENADE)?)(?: ([A-DF-MO-RT-VX-Z]|[A-Z]?[1-9]\d{0,3}[A-Z]?))?$/.exec(parts.join(' '))
+  if (known && !post && !(unit && known[2])) {
+    parts.splice(0, parts.length, ...known[1].replace(/PROM$/, 'PROMENADE').split(' '))
+    return { suffix: null, post, unit: unit ?? known[2] ?? null }
+  }
   const types = {
     STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', DRIVE: 'Dr', COURT: 'Ct', PLACE: 'Pl', LANE: 'Ln',
-    CIRCLE: 'Cir', BOULEVARD: 'Blvd', BND: 'Bnd', RDG: 'Rdg', IS: 'Is',
+    CIRCLE: 'Cir', BOULEVARD: 'Blvd', BND: 'Bnd', RDG: 'Rdg', IS: 'Is', MNR: 'Mnr',
   }
   const at = parts.findLastIndex((p, i) => i > 0 && (types[p] || suffixOf(p)))
   if (at > 0) {
@@ -72,6 +89,9 @@ function ending(parts, post, unit) {
     if (!rest) return { suffix, post, unit }
     if (!post && !unit && /^(?:NORTH|SOUTH|EAST|WEST)$/.test(rest))
       return { suffix, post: rest[0], unit }
+    // A range of units (7-12) or a building.
+    if (!post && !unit && /^(?:[A-Z]?[1-9]\d{0,3}-\d{1,4}|BLDG (?:[A-Z]|[A-Z]?[1-9]\d{0,3}[A-Z]?))$/.test(rest))
+      return { suffix, post, unit: rest }
     if (!post && !unit && /^(?!9\d{4}$)(?:[A-Z]|(?:[A-Z]-?|[A-DF-MO-RT-VX-Z] )?\d{1,5}[A-Z]?)$/.test(rest))
       return { suffix, post, unit: rest }
   } else if (
@@ -93,7 +113,7 @@ function street(raw, city, zip = null) {
     /\b(?:UNKNOWN|UNK|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|SITUS|ADDRESS|PENDING|UNNAMED|UNDETERMINED|NOT ASSIGNED|NO STREET|NO NAME|NA|PO BOX|MULTIPLE|VARIOUS|TEST)\b/.test(
       match[2],
     ) ||
-    /\b(?:APT|UNIT|STE|SUITE|LOT|BLDG)\b/.test(match[2]) ||
+    /\b(?:APT|UNIT|STE|SUITE|LOT)\b/.test(match[2]) ||
     /^(?:NONE|NA|UNKNOWN|0+)$/.test(match[3])
   )
     throw Error('Missing or ambiguous situs')

@@ -79,7 +79,8 @@ for (const [source, run] of Object.entries(sources)) {
   test('Orange CA ' + source + ': reads streets without a type and units without a mark', async () => {
     for (const [line, expected] of Object.entries(good))
       assert.deepEqual(read((await run(line)).normalized_address), expected, line)
-    for (const line of bad) await assert.rejects(run(line), /street|situs|unit/, line)
+    // Only the permits name buildings: see test_orange_ca_permit_addresses.mjs.
+    for (const line of bad.filter(line => source !== 'services3' || !line.includes('BLDG'))) await assert.rejects(run(line), /street|situs|unit/, line)
   })
 }
 
@@ -118,9 +119,9 @@ test('Orange CA permits: the printed status decides, the final date may be missi
     await assert.rejects(permit({ casestatus }), /issuance/, String(casestatus))
 })
 
-test('Orange CA permits: a missing ZIP is null, a joined number range is an error', async () => {
+test('Orange CA permits: a missing ZIP is null, an unclear site is an error', async () => {
   const { normalized_address: a } = await permit({ address: '100 E Sample Ave Anaheim, Ca' })
   assert.deepEqual([a.city_name, a.postal_code], ['ANAHEIM', null])
-  for (const address of ['100110 E Sample Ave Anaheim, Ca', '100110 E Sample Ave Anaheim, Ca 92805', ' Tract 100 Anaheim, Ca', '100 Sample Ave', '100 Sample Ave Anaheim, Ca 10001'])
+  for (const address of [' Tract 100 Anaheim, Ca', '100 Sample Ave', '100 Sample Ave Anaheim, Ca 10001'])
     await assert.rejects(permit({ address }), /site|situs/, address)
 })
