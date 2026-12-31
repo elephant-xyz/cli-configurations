@@ -69,6 +69,70 @@ test('reads roads, units and directions that the two tables print differently', 
   ]) assert.deepEqual(read((await place(parts, line)).files.normalized_address), [...expected, 'SAMPLEVILLE'], line)
 })
 
+// Every line as the account and the sales tables print it, with the seven address fields.
+const streets = [
+  ['100 SAMPLE', '100', null, 'SAMPLE', null, null, null, null],
+  ['100 N SAMPLE BAY', '100', 'N', 'SAMPLE BAY', null, null, null, null],
+  ['100 STREET B', '100', null, 'STREET B', null, null, null, null],
+  ['100 BOULEVARD D', '100', null, 'BOULEVARD D', null, null, null, null],
+  ['100 W 9TH STREET UNIT 5', '100', 'W', '9TH', 'St', null, '5', null],
+  ['100 9TH AVENUE', '100', null, '9TH', 'Ave', null, null, null],
+  ['100 SAMPLE AV', '100', null, 'SAMPLE', 'Ave', null, null, null],
+  ['100 9TH STREET RD', '100', null, '9TH STREET', 'Rd', null, null, null],
+  ['100 SAMPLE HBR', '100', null, 'SAMPLE', 'Hbr', null, null, null],
+  ['100 HIGHWAY 44 SPUR', '100', null, 'HIGHWAY 44', 'Spur', null, null, null],
+  ['100 1/2 SAMPLE ST', '100 1/2', null, 'SAMPLE', 'St', null, null, null],
+  ['100-A SAMPLE ST', '100-A', null, 'SAMPLE', 'St', null, null, null],
+  ['100A SAMPLE ST', '100A', null, 'SAMPLE', 'St', null, null, null],
+  ['100 COUNTY ROAD 44.5', '100', null, 'COUNTY ROAD 44.5', null, null, null, '44.5'],
+]
+const unclear = ['100', '100 E ST', '100 STREET E', '100 BOULEVARD N', '100 9TH', '100 SAMPLE ROAD', '100 SAMPLE ST REAR', '100 B', '100 STREET 12', '100N SAMPLE ST', ...['CIRCLE', 'PLACE', 'TRAIL', 'PARKWAY', 'DRIVE', 'LANE', 'COURT', 'BOULEVARD', 'WY', 'STT', 'DT', 'REAR', 'BLDG 3', 'CR'].map(w => '100 SAMPLE ' + w), '100 US HIGHWAY 44', '100 AVENUE B', '100-1 SAMPLE ST', '0 SAMPLE', '100 1/2', '100 UNKNOWN', '100 COUNTY ROAD 44.']
+
+test('takes the address from the account when the parcel table has none', async () => {
+  const none = { STREETNO: ' ', STREETDIR: null, STREETNAME: ' ', STREETSUF: null, STREETALP: ' ', SITUS: null, LOCCITY: null }
+  const alone = (PROPERTYADDRESS, p, o = { SITUS: '' }) => publish({ p: { ...none, ...p }, a: { PROPERTYADDRESS }, o })
+  for (const [line, ...expected] of streets) assert.deepEqual(read((await alone(line)).files.normalized_address), [...expected, 'SAMPLEVILLE'], line)
+  for (const line of [...unclear, '', null]) await assert.rejects(alone(line), /situs/, line)
+  // The work ledger names the account table.
+  const { mapped, links } = await alone('100 W SAMPLE ST UNIT B')
+  assert.equal(links.filter(l => l.startsWith('normalized_address > source_http_request')).length, 1)
+  const fed = mapped.filter(m => m.entity === 'normalized_address').map(m => [m.field, m.capture, m.selector.at(-1)])
+  assert.deepEqual(fed, [
+    ...['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type'].map(f => [f, 'account', 'PROPERTYADDRESS']),
+    ['unit_identifier', 'account', 'PROPERTYADDRESS'], ['city_name', 'account', 'PROPERTYCITY'],
+  ])
+  // The roll may print the address too, without the word UNIT.
+  assert.ok(await alone('100 SAMPLE ST UNIT B', {}, { SITUS: '100 SAMPLE ST B SAMPLEVILLE' }))
+  assert.ok(await alone('100 COUNTY ROAD 44', {}, { SITUS: '100 CR 44 SAMPLEVILLE' }))
+  await assert.rejects(alone('100 SAMPLE ST', {}, { SITUS: '102 SAMPLE ST SAMPLEVILLE' }), /ownership/)
+  assert.ok(await alone('100 SAMPLE ST', { LOCCITY: 'SAMPLEVILLE' }))
+  // Any part of an address in the parcel table must agree with the account.
+  for (const p of [{ LOCCITY: 'ELSEWHERE' }, { MHSPACE: '12' }, { AddressPre: 'OLD' }, { STREETNO: '100' }, { STREETDIR: 'W' }, { STREETNAME: 'SAMPLE' }, { STREETSUF: 'ST' }, { STREETALP: 'B' }, { SITUS: 'SAMPLEVILLE' }])
+    await assert.rejects(alone('100 SAMPLE ST', p), /situs/, JSON.stringify(p))
+})
+
+test('reads streets without a type and other house numbers', async () => {
+  for (const [parts, line, expected] of [
+    [{ STREETNAME: 'SAMPLE BAY' }, '100 SAMPLE BAY', ['100', null, 'SAMPLE BAY', null, null, null, null]],
+    [{ STREETNAME: 'CR 44.5' }, '100 COUNTY ROAD 44.5', ['100', null, 'COUNTY ROAD 44.5', null, null, null, '44.5']],
+    [{ STREETNO: '100 1/2', STREETNAME: 'SAMPLE', STREETSUF: 'ST' }, '100 1/2 SAMPLE ST', ['100 1/2', null, 'SAMPLE', 'St', null, null, null]],
+    [{ STREETDIR: 'W', STREETNAME: '9TH STREET', STREETALP: '5' }, '100 W 9TH STREET UNIT 5', ['100', 'W', '9TH', 'St', null, '5', null]],
+  ]) assert.deepEqual(read((await place(parts, line)).files.normalized_address), [...expected, 'SAMPLEVILLE'], line)
+  for (const line of unclear) {
+    const [STREETNO, ...name] = line.split(' ')
+    const parts = { STREETNO, STREETNAME: name.join(' ').replace('COUNTY ROAD', 'CR').replace('US HIGHWAY', 'US HWY') }
+    await assert.rejects(place(parts, line), name.length ? /property situs/ : /situs/, line)
+  }
+})
+
+test('publishes no mailing address on a street without a type', async () => {
+  const mails = async mailaddress1 => Object.entries((await publish({ o: { mailaddress1 } })).files).filter(([n]) => /^normalized_address_/.test(n)).map(([, f]) => f.street_name)
+  assert.deepEqual(await mails('200 SAMPLE AVE'), ['SAMPLE'])
+  assert.deepEqual(await mails('200 COUNTY ROAD 44'), ['COUNTY ROAD 44'])
+  assert.deepEqual(await mails('200A 9TH STREET'), ['9TH'])
+  assert.deepEqual(await mails('200 SAMPLE'), [])
+})
+
 test('leaves out a blank city and accepts land whose account has no address', async () => {
   const road = { STREETNAME: 'CR 44' }
   assert.equal((await place(road, '100 COUNTY ROAD 44', '')).files.normalized_address.city_name, null)
@@ -85,7 +149,7 @@ test('refuses an address that is missing or that the tables do not agree on', as
     [street, '100 SAMPLE ST', undefined, { PROPERTYCITY: '' }], [street, '', undefined, { PROPERTYCITY: null }], [{ ...street, STREETALP: 'TBD' }, '100 SAMPLE ST UNIT TBD'], [{ ...street, STREETALP: '0' }, '100 SAMPLE ST UNIT 0'],
     [{ ...street, STREETALP: 'B' }, '100 SAMPLE ST'], [{ ...street, SITUS: '100 SAMPLE ST REAR SAMPLEVILLE' }, '100 SAMPLE ST'],
     [{ ...street, MHSPACE: '12' }, '100 SAMPLE ST'], [{ ...street, AddressPre: 'OLD' }, '100 SAMPLE ST'],
-    [{ STREETNAME: 'SAMPLE BAY' }, '100 SAMPLE BAY'], [{ STREETNAME: 'CR 44 CR' }, '100 COUNTY ROAD 44 CR'], [{ STREETNAME: 'UNKNOWN', STREETSUF: 'RD' }, '100 UNKNOWN RD'],
+    [{ STREETNAME: 'CR 44 CR' }, '100 COUNTY ROAD 44 CR'], [{ STREETNAME: 'UNKNOWN', STREETSUF: 'RD' }, '100 UNKNOWN RD'],
   ]) await assert.rejects(place(parts, line, city, a), /situs/, JSON.stringify([parts, line, a]))
   assert.ok(await place({ ...street, MHSPACE: '0' }, '100 SAMPLE ST'))
 })
@@ -190,6 +254,7 @@ test('sales history reads the same address forms', async () => {
   assert.equal((await sale('100 COUNTY ROAD 44', 'WELD')).at(-1), null)
   assert.deepEqual(await sale('100 SAMPLE CIR S'), ['100', null, 'SAMPLE', 'Cir', 'S', null, null, 'SAMPLEVILLE'])
   assert.deepEqual(await sale('100 SAMPLE ST UNIT 5'), ['100', null, 'SAMPLE', 'St', null, '5', null, 'SAMPLEVILLE'])
-  for (const line of ['', 'UNIT 5', '100 SAMPLE', '100 SAMPLE ST UNIT C & D', '100 44 CR', '100 SAMPLE ST UNIT'])
+  for (const [line, ...expected] of streets) assert.deepEqual((await sale(line)).slice(0, 7), expected, line)
+  for (const line of [...unclear, '', 'UNIT 5', '100 SAMPLE ST UNIT C & D', '100 44 CR', '100 SAMPLE ST UNIT'])
     await assert.rejects(sale(line), /situs/, line)
 })
