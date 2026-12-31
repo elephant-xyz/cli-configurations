@@ -121,16 +121,27 @@ function address(line, attached = false) {
   }
 }
 // CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+// Each page is searched for its ids once, and each node's path is made once.
+const pages = new WeakMap()
 function selectorOf($, node) {
-  const steps = []
-  for (let el = node; el && el.type === 'tag'; el = el.parent) {
-    const id = el.attribs?.id
-    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
-      return ['#' + id, ...steps].join(' > ')
-    if (el.name === 'html') return ['html', ...steps].join(' > ')
-    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  let page = pages.get($)
+  if (!page) {
+    pages.set($, (page = { ids: new Map(), paths: new Map() }))
+    for (const { attribs } of $('[id]').get()) page.ids.set(attribs.id, (page.ids.get(attribs.id) ?? 0) + 1)
   }
-  return ['html', ...steps].join(' > ')
+  const pathOf = (el) => {
+    if (el?.type !== 'tag') return 'html'
+    let path = page.paths.get(el)
+    if (path === undefined) {
+      const id = el.attribs?.id
+      if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && page.ids.get(id) === 1) path = '#' + id
+      else if (el.name === 'html') path = 'html'
+      else path = pathOf(el.parent) + ' > ' + el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')'
+      page.paths.set(el, path)
+    }
+    return path
+  }
+  return pathOf(node)
 }
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
@@ -258,16 +269,22 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   cite('location', location, header('LegalDesc'), 'block', 'lot')
   await link('property_has_location', 'property', 'location')
   // The year's header and the labelled cell in the last assessment history table that prints both.
+  // The page's tables are read once, not once for each year and label.
+  const historyTables = $('table').get().flatMap((t) => {
+    const heads = $(t).find('tr').first().children()
+    if (clean(heads.first().text()) !== 'Tax Year') return []
+    const rows = $(t).find('tr').get().map((tr) => ({ tr, label: clean($(tr).children().first().text()) }))
+    return [{ heads: heads.get(), years: heads.get().map((th) => clean($(th).text())), rows }]
+  })
   const history = (label, y) => {
     let found = []
-    $('table').each((_, t) => {
-      const heads = $(t).find('tr').first().children()
-      const at = heads.get().findIndex((th) => clean($(th).text()) === String(y))
-      if (clean(heads.first().text()) !== 'Tax Year' || at < 1) return
-      const row = $(t).find('tr').filter((_, tr) => clean($(tr).children().first().text()) === label)
-      const cell = row.first().children().get(at)
-      if (cell) found = [heads.get(at), cell]
-    })
+    for (const { heads, years, rows } of historyTables) {
+      const at = years.indexOf(String(y))
+      if (at < 1) continue
+      const row = rows.find((r) => r.label === label)
+      const cell = row && $(row.tr).children().get(at)
+      if (cell) found = [heads[at], cell]
+    }
     return found
   }
   // Do not positionally zip the three tables. The assessment year controls each row.
