@@ -149,7 +149,7 @@ function assessment(r, year) {
   if (reconciled) value.property_assessed_value_amount = gross
   return value
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   function request(name) {
     const matches = captures.filter((c) => c.name === name)
@@ -202,6 +202,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return d
   }
 
+  // Record that attribute `key` of roll capture `origin` fed each listed written field of `entity`.
+  const from = (origin, key, entity, fields) => {
+    for (const field of [fields].flat())
+      map(origin, ['features', 0, 'attributes', key], { entity, field })
+  }
   const assessments = []
   let latest, site, use, parcel
   for (let year = 2019; year <= 2026; year++) {
@@ -230,16 +235,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (!latest) throw Error('No annual assessments')
 
+  const siteKeys = {
+    street_number: 'Situs_Street_Number', street_name: 'Situs_Street_Name',
+    street_pre_directional_text: 'Situs_Street_Name', street_post_directional_text: 'Situs_Street_Name',
+    street_suffix_type: 'Situs_Street_Name', unit_identifier: 'Situs_Unit', city_name: 'Situs_City',
+    postal_code: 'Situs_Zip', plus_four_postal_code: 'Situs_Zip___4',
+  }
+  for (const [field, key] of Object.entries(siteKeys))
+    if (site[field] != null) from(latest, key, 'normalized_address', field)
   await emit('normalized_address', site, latest)
-  await emit('property', propertyFor(parcel, use), latest)
-  // Required relationship. The table provides neither coordinates nor a legal location.
-  await emit('location', { block: null, section: null, township: null, range: null }, latest)
+  const property = propertyFor(parcel, use)
+  from(latest, 'Print_Parcel', 'property', 'parcel_identifier')
+  for (const field of ['property_usage_type', 'structure_form'])
+    if (property[field]) from(latest, 'Use_Code', 'property', field)
+  if (property.property_type === 'Unit') from(latest, 'Use_Code', 'property', 'property_type')
+  await emit('property', property, latest)
+  // Required relationship. The table provides neither coordinates nor a legal location, so the
+  // empty location cites no source.
+  await writeJson('location', { block: null, section: null, township: null, range: null })
   await link('property_has_location', 'property', 'location')
   await link('property_has_address', 'property', 'normalized_address')
   for (const { year, value, origin } of assessments) {
     const name = 'tax_' + year,
       file = 'file_' + year
+    from(origin, 'Imps', name, 'property_building_amount')
+    from(origin, 'Land', name, 'property_land_amount')
+    from(origin, 'HOEX', name, 'property_exemption_amount')
+    from(origin, 'OTEX', name, 'property_exemption_amount')
+    from(origin, 'Total_Net_Value', name, 'property_taxable_value_amount')
+    if (value.property_assessed_value_amount != null)
+      for (const key of ['Land', 'Imps']) from(origin, key, name, 'property_assessed_value_amount')
     await emit(name, value, origin, 'tax')
+    from(origin, 'Print_Parcel', file, 'name')
     await emit(
       file,
       {

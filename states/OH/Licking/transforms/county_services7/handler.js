@@ -42,7 +42,7 @@ function parcel(data,id) {
     throw invalidSourceRecord;
   return {a,address}
 }
-async function mapPreparedRecord({input, readCapture, writeJson, writeRelationship}) {
+async function mapPreparedRecord({input, readCapture, writeJson, writeRelationship, map}) {
   const data = JSON.parse(await readCapture('source'))
   const id = parsedId(data.features?.[0]?.attributes)
   const {a,address} = parcel(data,id)
@@ -59,11 +59,18 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
     await link(type+'_has_source_http_request',name,'source_http_request')
   }
   await writeJson('source_http_request',request)
+  // Record which feature value fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (path,entity,...fields) => {
+    for (const field of fields) map('source',['features',0,...path],{entity,field})
+  }
   await link('source_http_request_has_source_document','source_http_request',input.capture_documents.source)
   await emit('normalized_address',address)
+  trace(['attributes','STREET1'],'normalized_address',...['street_number','street_name','street_suffix_type',
+    'street_pre_directional_text','street_post_directional_text','unit_identifier'].filter(f => address[f]))
   const original_url = input.captures.sourceUrl.replaceAll('*','%2A')
   await emit('file',{name:'PataskalaAdmin Licking County parcel ' + id, original_url})
   await emit('property',{property_type:'LandParcel',parcel_identifier:id,property_legal_description_text:null})
+  trace(['attributes','FORMATTEDA'],'property','parcel_identifier')
   // Web Mercator Shape__Area is distorted. Keep recorded acreage only.
   const acreage = Number(a.TAX_ACRE) > 0 ? Number(a.TAX_ACRE) : Number(a.DEEDACRE)
   const sqft = null
@@ -77,6 +84,8 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
     const key = 'person_'+index
     await emit('person',{first_name:title(first),middle_name:title(middle),last_name:title(last),
       birth_date:null,prefix_name:null,suffix_name:null,us_citizenship_status:null,veteran_status:null},key)
+    trace(['attributes','OWNR_FRST'+index],key,...(middle ? ['first_name','middle_name'] : ['first_name']))
+    trace(['attributes','OWNR_LAST'+index],key,'last_name')
     await link('person_has_property',key,'property')
   }
   const location = {township:null,range:null,section:null,block:null,
@@ -87,8 +96,12 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
   if (data.spatialReference?.wkid !== 4326 || !inside(centroid?.x,centroid?.y))
     throw Error('Invalid Licking County centroid')
   await emit('location',{...location,latitude:centroid.y,longitude:centroid.x})
+  if (location.lot) trace(['attributes',clean(a.PLAT_LOT) ? 'PLAT_LOT' : 'NONP_LOT'],'location','lot')
+  trace(['centroid','y'],'location','latitude')
+  trace(['centroid','x'],'location','longitude')
   await link('property_has_location','property','location')
   await emit('parcel',{parcel_identifier:id})
+  trace(['attributes','FORMATTEDA'],'parcel','parcel_identifier')
   await link('property_has_parcel','property','parcel')
   if (geometry?.rings?.length === 1) {
     const ring = geometry.rings[0]
@@ -96,6 +109,7 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
         ring[0][0] !== ring.at(-1)[0] || ring[0][1] !== ring.at(-1)[1])
       throw invalidSourceRecord;
     await emit('geometry',{polygon:ring.map(([longitude,latitude]) => ({longitude,latitude}))})
+    trace(['geometry','rings',0],'geometry','polygon')
     await link('parcel_has_geometry','parcel','geometry')
   }
 
@@ -103,6 +117,7 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
   await link('property_has_address','property','normalized_address')
   if (acreage > 0) {
     await emit('lot',{...blankLot,lot_size_acre:acreage > 0 ? acreage : undefined,lot_area_sqft:sqft || null})
+    trace(['attributes',Number(a.TAX_ACRE) > 0 ? 'TAX_ACRE' : 'DEEDACRE'],'lot','lot_size_acre')
     await link('property_has_lot','property','lot')
   }
 }
@@ -133,6 +148,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

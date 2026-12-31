@@ -9,6 +9,9 @@ const upper = (value) => clean(value).toUpperCase();
 
 function work(row) {
   const text = upper([row.TypeOfWork, row.Description].join(' '));
+  // Name the text attributes a pattern matched in.
+  const matched = (pattern) =>
+    ['TypeOfWork', 'Description'].filter((k) => pattern.test(upper(row[k])));
   const types = [
     [/\b(?:WATER HEATER|PLUMBING|SEWER)\b/, 'Plumbing'],
     [/\b(?:FURNACE|HVAC|AIR CONDITION(?:ER|ING))\b/, 'MechanicalHVAC'],
@@ -38,7 +41,22 @@ function work(row) {
       : category === 'Addition'
         ? 'BuildingAddition'
         : 'GeneralBuilding';
-  return { improvement_action, improvement_type };
+  const result = { improvement_action, improvement_type };
+  // Keep the attributes each value was read from, hidden from the written entity.
+  const sources = {
+    improvement_action:
+      improvement_action && improvement_action === category
+        ? ['ClassOfWork']
+        : improvement_action === 'Replacement'
+          ? matched(/\b(?:REPLACE|REPLACEMENT|R&R)\b/)
+          : improvement_action === 'New'
+            ? matched(/\bWIRE NEW SERVICE\b/)
+            : [],
+    improvement_type:
+      types.length === 1 ? matched(types[0][0]) : category === 'Addition' ? ['ClassOfWork'] : [],
+  };
+  Object.defineProperty(result, 'sources', { value: sources, enumerable: false });
+  return result;
 }
 
 const types = {
@@ -86,7 +104,7 @@ function streetOf(row) {
   return { direction, name, type, post, unit: numbered ?? plain ?? null };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const request = captures[0]?.request;
   if (
@@ -138,15 +156,42 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(key, data);
     await link(key + '_has_source_http_request', key, source);
   }
+  // Record which permit attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (key, entity, fields) => {
+    for (const field of [].concat(fields))
+      map('permit', ['features', 0, 'attributes', key], { entity, field });
+  };
   const item = 'property_improvement';
+  const kind = work(row);
+  trace('RecordID_', item, 'permit_number');
+  trace('ApplicationStatus', item, 'improvement_status');
+  for (const [field, keys] of Object.entries(kind.sources))
+    if (kind[field] != null) for (const key of keys) trace(key, item, field);
   // CaseOpened identifies the search day. There is no issuance or completion date.
   await entity(item, {
     permit_number: id,
     improvement_status: 'Permitted',
-    ...work(row),
+    ...kind,
     completion_date: null,
     contractor_type: null,
   });
+  trace('HouseNumber', 'normalized_address', 'street_number');
+  trace('StreetName', 'normalized_address', 'street_name');
+  // A blank column means that the direction or the type was read from the street name.
+  if (street.direction)
+    trace(
+      clean(row.StreetDirection) ? 'StreetDirection' : 'StreetName',
+      'normalized_address',
+      'street_pre_directional_text',
+    );
+  if (street.type)
+    trace(
+      clean(row.StreetSuffix) ? 'StreetSuffix' : 'StreetName',
+      'normalized_address',
+      'street_suffix_type',
+    );
+  if (street.post) trace('StreetSuffix', 'normalized_address', 'street_post_directional_text');
+  if (street.unit) trace('StreetName', 'normalized_address', 'unit_identifier');
   await entity('normalized_address', {
     country_code: 'US',
     state_code: 'CO',
@@ -182,6 +227,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       /^34 - Res\./.test(row.CensusCode)
     )
       property.property_usage_type = 'Residential';
+    trace('Parcel_', 'parcel', 'parcel_identifier');
+    trace('Parcel_', 'property', 'parcel_identifier');
+    if (property.subdivision) trace('Subdivision', 'property', 'subdivision');
+    if (property.property_type === 'SingleFamily')
+      trace('BuildingUse', 'property', 'property_type');
+    if (property.property_usage_type)
+      trace(
+        ['Single Family', 'Residential'].includes(row.BuildingUse) ? 'BuildingUse' : 'CensusCode',
+        'property',
+        'property_usage_type',
+      );
     await entity('property', property);
     await link('property_has_property_improvement', 'property', item);
   }

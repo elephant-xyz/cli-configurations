@@ -12,8 +12,11 @@ async function permit(direction, name, suffix, changes = {}) {
     CombinedAddress: ['100', direction, name, suffix].filter(Boolean).join(' '), ...changes,
   }
   const request = { url: 'https://services3.arcgis.com/4PNQOtAivErR7nbT/ArcGIS/rest/services/Building_Permits_Eye_On_Adams/FeatureServer/0/query', method: 'GET', multiValueQueryString: { where: ["RecordID_='BDP18-1234'"] } }
-  const { files } = await runHandler('CO/Adams/transforms/property_improvement_services3_property_improvement', { permit: { request, body: { features: [{ attributes }] } } }, { captures: { request_identifier: 'BDP18-1234' } })
-  return files
+  const { files, mapped } = await runHandler('CO/Adams/transforms/property_improvement_services3_property_improvement', { permit: { request, body: { features: [{ attributes }] } } }, { captures: { request_identifier: 'BDP18-1234' } })
+  // The work ledger names the column that each part of the address was read from.
+  const columns = Object.fromEntries(mapped.filter(x => x.entity === 'normalized_address').map(x => [x.field, x.selector[3]]))
+  for (const field of ['street_pre_directional_text', 'street_suffix_type', 'street_post_directional_text', 'unit_identifier']) assert.equal(field in columns, files.normalized_address[field] !== null, field)
+  return { ...files, columns }
 }
 async function street(...columns) {
   const { normalized_address: a } = await permit(...columns)
@@ -95,4 +98,11 @@ test('reads a parcel number with spaces, and a blank one', async () => {
   }
   for (const Parcel_ of ['N/A', 'na', 'TBD', ' ', null, 'M0000001']) assert.equal((await permit(null, 'Sample', 'ST', { Parcel_ })).parcel, undefined, Parcel_)
   for (const Parcel_ of ['1', '80000', 'R0000001', '0000000000000', '1000-00-0-00-001', 'lot 1', 'Sample Ranch', 1000000000001]) await assert.rejects(permit(null, 'Sample', 'ST', { Parcel_ }), /Invalid permit parcel/, Parcel_)
+})
+
+test('the work ledger names the column that holds each part', async () => {
+  const read = async (...columns) => (await permit(...columns)).columns
+  assert.deepEqual(await read(null, 'E 1st Ave #2', null), { street_number: 'HouseNumber', street_name: 'StreetName', street_pre_directional_text: 'StreetName', street_suffix_type: 'StreetName', unit_identifier: 'StreetName' })
+  assert.deepEqual(await read('E', 'E 1st Ave', 'AVE'), { street_number: 'HouseNumber', street_name: 'StreetName', street_pre_directional_text: 'StreetDirection', street_suffix_type: 'StreetSuffix' })
+  assert.deepEqual(await read(null, 'Sample', 'PKYN'), { street_number: 'HouseNumber', street_name: 'StreetName', street_suffix_type: 'StreetSuffix', street_post_directional_text: 'StreetSuffix' })
 })

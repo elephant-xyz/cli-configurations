@@ -172,6 +172,7 @@ function permit(data) {
 }
 async function mapPreparedRecord({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -204,6 +205,11 @@ async function mapPreparedRecord({
   );
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to });
+  // Record that permit attribute `key` fed each listed written field of `entity` in the work ledger.
+  const from = (key, entity, fields) => {
+    for (const field of [fields].flat())
+      map('permit', ['features', 0, 'attributes', key], { entity, field });
+  };
   async function emit(type, data) {
     await writeJson(type, data);
     await link(type + '_has_source_http_request', type, 'source_http_request');
@@ -222,15 +228,25 @@ async function mapPreparedRecord({
         ([k, v]) => k + '=' + encodeURIComponent(v[0]).replaceAll("'", '%27'),
       )
       .join('&');
+  from('Permit__', 'file', 'name');
   await emit('file', {
     original_url,
     name: 'Sarasota County permit ' + r.Permit__,
   });
+  for (const field of ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type', 'street_post_directional_text'])
+    if (address[field] != null) from('Address', 'normalized_address', field);
   await emit('normalized_address', address);
   // Parcel_Num is an ArcGIS integer. Restore the Sarasota ten-character parcel format.
+  from('Parcel_Num', 'parcel', 'parcel_identifier');
   await emit('parcel', {
     parcel_identifier: String(r.Parcel_Num).padStart(10, '0'),
   });
+  from('Permit__', 'property_improvement', 'permit_number');
+  from('In_Date', 'property_improvement', 'application_received_date');
+  from(r.OCC === 'Mobile Home' ? 'OCC' : 'Permit_Typ', 'property_improvement', 'improvement_type');
+  from('Work_', 'property_improvement', 'improvement_action');
+  if (['Issued', 'Cancelled', 'Ready to Issue'].includes(r.Status))
+    from('Status', 'property_improvement', 'improvement_status');
   // A closed permit does not establish construction completion.
   await emit('property_improvement', {
     permit_number: r.Permit__,
