@@ -127,7 +127,22 @@ function localDate(ms) {
   const summer = ms >= Date.UTC(y, 2, sunday(2) + 7, 7) && ms < Date.UTC(y, 10, sunday(10), 6)
   return new Date(ms - (summer ? 4 : 5) * 3600000).toISOString().slice(0, 10)
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Map the attribute behind each written address field. A unit comes from the second line when that line has one.
+function mapSitus(from, address, row, line, second, city, zip) {
+  const street = [
+    'street_number',
+    'street_name',
+    'street_pre_directional_text',
+    'street_suffix_type',
+    'street_post_directional_text',
+  ]
+  from(line, 'normalized_address', ...street.filter((f) => address[f]))
+  if (address.unit_identifier)
+    from(second && clean(row[second]) ? second : line, 'normalized_address', 'unit_identifier')
+  if (address.city_name) from(city, 'normalized_address', 'city_name')
+  if (address.postal_code) from(zip, 'normalized_address', 'postal_code')
+}
+export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const caps = input.captures.captures
   if (caps.length !== 1 || caps[0].name !== 'record' || caps[0].request.method !== 'GET')
     throw Error('Unexpected record capture')
@@ -155,6 +170,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, row)
     await link(type + '_has_source_http_request', name, 'source_http_request')
   }
+  // Record that attribute `key` of the permit fed each listed field. Call it only for written fields: a mapped field
+  // missing from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('record', ['features', 0, 'attributes', key], { entity, field })
+  }
+  mapSitus(from, address, p, 'SITE_ADDRESS_LINE1', null, 'SITE_ADDRESS_LINE2', 'SITE_ADDRESS_LINE2')
   await emit('normalized_address', address)
   const work = clean(p.WORK_CLASS).toLowerCase()
   const types = [
@@ -189,7 +210,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       applied: 'Planned',
       'in review': 'Planned',
     }[clean(p.PERMIT_STATUS).toLowerCase()] || null
-  await emit('property_improvement', {
+  const improvement = {
     permit_number: id,
     improvement_type,
     improvement_status,
@@ -198,8 +219,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     permit_close_date: localDate(p.FINALED_DATE),
     completion_date: null,
     contractor_type: null,
-  })
+  }
+  for (const [k, f] of [
+    ['PERMITNUMBER', 'permit_number'],
+    ['WORK_CLASS', 'improvement_type'],
+    ['PERMIT_STATUS', 'improvement_status'],
+    ['APPLYDATE', 'application_received_date'],
+    ['ISSUEDATE', 'permit_issue_date'],
+    ['FINALED_DATE', 'permit_close_date'],
+  ])
+    if (improvement[f]) from(k, 'property_improvement', f)
+  await emit('property_improvement', improvement)
+  from('MAIN_PARCEL_NUMBER', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: p.MAIN_PARCEL_NUMBER })
+  from('MAIN_PARCEL_NUMBER', 'property', 'parcel_identifier')
+  if (clean(p.MAIN_ZONE)) from('MAIN_ZONE', 'property', 'zoning')
   await emit('property', {
     property_type: 'LandParcel',
     parcel_identifier: p.MAIN_PARCEL_NUMBER,
