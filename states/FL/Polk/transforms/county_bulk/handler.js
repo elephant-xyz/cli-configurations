@@ -30,7 +30,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.parcel)
   const use = /^(\d{4})\b/.exec(row.DOR_USECD?.trim())?.[1]
   const property = {
-    property_type: 'LandParcel',
+    property_type: kind(use, physical.unit_identifier),
     parcel_identifier: id,
     property_legal_description_text: legal,
     subdivision: /^(.+?)\s+PB\s+\d+\b/i.exec(legal)?.[1],
@@ -47,7 +47,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     block: /\bBLK\s+([A-Z0-9]+)\b/i.exec(legal)?.[1] || null,
   }
   await writeJson('location', location)
-  attribute(map, property, physical, location)
+  attribute(map, property, physical, location, use)
   await link('property_has_address', 'property', 'address')
   await link('property_has_location', 'property', 'location')
   await writeJson('parcel', { parcel_identifier: id })
@@ -56,8 +56,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('parcel_has_source_http_request', 'parcel', 'source_http_request')
 }
 
+// DOR use code: 04xx condominium and 05xx co-op units are units (the lexicon needs the unit in the address),
+// 02xx mobile homes assessed as real property are manufactured homes, anything else is a land parcel.
+const unitUse = use => /^0[45]\d\d$/.test(use)
+const kind = (use, unit) => unitUse(use) && unit ? 'Unit' : /^02\d\d$/.test(use) ? 'ManufacturedHome' : 'LandParcel'
+
 // Record in the work ledger which parcel attribute fed each written property, address and location field.
-function attribute(map, property, address, location) {
+function attribute(map, property, address, location, use) {
   // The output `address` holds the parts of a normalized address.
   const from = (key, entity, ...fields) => {
     for (const field of fields) map('parcel', ['features', 0, 'attributes', key],
@@ -66,7 +71,8 @@ function attribute(map, property, address, location) {
   const written = (record, fields) => fields.filter(field => record[field] != null)
   from('PARCELID', 'property', 'parcel_identifier')
   from('SHORT_DESC', 'property', ...written(property, ['property_legal_description_text', 'subdivision']))
-  from('DOR_USECD', 'property', ...written(property, ['property_usage_type']))
+  from('DOR_USECD', 'property', ...written(property, ['property_usage_type']), ...(use ? ['property_type'] : []))
+  if (unitUse(use)) from('PROP_LOCATION', 'property', 'property_type')
   from('PROP_LOCATION', 'address', ...written(address, Object.keys(address)
     .filter(field => !['county_name', 'state_code', 'country_code'].includes(field))))
   from('PARCELID', 'location', 'range', 'township', 'section')
