@@ -86,7 +86,31 @@ function improvement(row) {
   }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// The layer attributes that supplied each written address field.
+function addressSources(row, situs) {
+  const one = text(row.ADDRESSLINE1).split(' ').slice(1).join(' ')
+  const lines = [...one ? ['ADDRESSLINE1'] : [], ...text(row.ADDRESSLINE2) ? ['ADDRESSLINE2'] : []]
+  const unit = text(row.DESCRIPTION).match(/\b(?:BLDG|BUILDING)\b/) && /BLDG/.test(situs.unit_identifier || '')
+  return {
+    street_number: ['ADDRESSLINE1'], street_name: lines,
+    street_pre_directional_text: text(row.PREDIRECTION) ? ['PREDIRECTION'] : lines.slice(0, 1),
+    street_post_directional_text: ['POSTDIRECTION'], street_suffix_type: ['POSTDIRECTION'],
+    city_name: ['CITY'], state_code: ['STATE'], postal_code: ['POSTALCODE'], plus_four_postal_code: ['POSTALCODE'],
+    unit_identifier: ['UNITORSUITE', ...unit ? ['DESCRIPTION'] : []],
+  }
+}
+
+// The layer attributes that supplied each written permit field.
+function permitSources(row) {
+  const specific = /^(?:ADDITION|POOL|DEMOLITION|ROOF|SOLAR)$/.test(text(row.PERMITWORKCLASS))
+  return {
+    permit_number: ['PERMITNUMBER'], improvement_type: [specific ? 'PERMITWORKCLASS' : 'PERMITTYPE'],
+    improvement_action: ['PERMITWORKCLASS'], improvement_status: ['PERMITSTATUS'],
+    application_received_date: ['APPLYDATE'], permit_issue_date: ['ISSUEDATE'], permit_close_date: ['FINALIZEDATE'],
+  }
+}
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'permit') throw invalidSourceRecord;
   const request = captures[0].request
@@ -112,14 +136,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await writeJson('source_http_request', request)
   const doc = input.capture_documents?.permit
   if (doc) await link('source_http_request_has_source_document', 'source_http_request', doc)
+  // Attribute each written field to the permit attributes that supplied it.
+  const cite = (name, value, sources) => {
+    for (const [field, keys] of Object.entries(sources)) {
+      if (value[field] == null) continue
+      for (const key of keys) map('permit', ['features', 0, 'attributes', key], { entity: name, field })
+    }
+  }
   await entity('property_improvement', permit)
+  cite('property_improvement', permit, permitSources(row))
   await entity('normalized_address', situs)
+  cite('normalized_address', situs, addressSources(row, situs))
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
   const parcel = text(row.PARCELNUMBER)
   if (parcel) {
     if (!/^\d{4}-\d{2}-\d{3}-\d{4}-\d{3}$/.test(parcel) || !/[1-9]/.test(parcel))
       throw invalidSourceRecord;
     await entity('parcel', { parcel_identifier: parcel })
+    cite('parcel', { parcel_identifier: parcel }, { parcel_identifier: ['PARCELNUMBER'] })
     await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   }
   // Percent-encode the query wildcard for the lexicon's URI format.
@@ -149,6 +183,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

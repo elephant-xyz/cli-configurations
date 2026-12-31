@@ -54,7 +54,24 @@ function onlyOne(legal, word) {
   return name
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+// The cells a district row came from, kept out of its JSON key.
+const nodesOf = Symbol('nodes')
+const streetFields = ['street_number', 'street_name', 'street_pre_directional_text', 'street_post_directional_text',
+  'street_suffix_type', 'city_name', 'postal_code', 'plus_four_postal_code', 'unit_identifier']
+
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const html = await readCapture('appraisal')
   const $ = cheerio.load(html)
   const field = key => {
@@ -64,6 +81,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   const cells = row => $(row).children('td').toArray().map(td => tidy($(td).text()))
   const rows = key => $('[id$="_View_' + key + '"] tr').toArray().map(cells).filter(r => r.length)
+  // The cell nodes of a field and of each row, in the same order as field() and rows().
+  const cellOf = key => $('[id$="_View_td' + key + '"]').get(0)
+  const rowNodes = key => $('[id$="_View_' + key + '"] tr').toArray().map(row => $(row).children('td').toArray()).filter(r => r.length)
+  const classes = {}
+  // Attribute entity fields to the page cells that supplied them.
+  const cite = (nodes, name, ...fields) => {
+    for (const node of [nodes].flat()) {
+      if (!node) throw Error('Missing source cell for ' + name)
+      for (const field of fields) map('appraisal', selectorOf($, node), { entity: name, field, class: classes[name] })
+    }
+  }
+  // The fields of value that were written.
+  const present = (value, ...names) => names.filter(n => value[n] != null)
   const id = field('PropertyID')
   // The payment controls repeat the same parcel and situs in inline
   // JavaScript. Check for conflicts without executing the page.
@@ -87,12 +117,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   await source('appraisal', 'source_http_request', request)
   async function entity(type, value, name = type, ref = 'source_http_request') {
+    classes[name] = type
     await writeJson(name, value)
-    await link(type + '_has_source_http_request', name, ref)
+    if (ref) await link(type + '_has_source_http_request', name, ref)
     return name
   }
   const situs = addressOf(field('PropertyAddress'))
   await entity('normalized_address', situs)
+  cite(cellOf('PropertyAddress'), 'normalized_address', ...present(situs, ...streetFields))
   const legal = field('GILegalDescription')
   const lot = onlyOne(legal, 'LOT')
   const block = onlyOne(legal, 'BLOCK')
@@ -100,17 +132,23 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   $('[id^=tblSegments] td.segmentTableColumn1').each((_, td) => {
     const row = $(td).parent()
     const [record, type, year, area] = cells(row)
+    const [, typeNode, yearNode] = row.children('td').toArray()
     const info = {}
+    const infoNodes = {}
     row.next('.detailsRow').find('.segmentDetailFieldLabel').each((_, label) => {
       info[tidy($(label).text()).split(' (')[0]] = tidy($(label).next().text())
+      infoNodes[tidy($(label).text()).split(' (')[0]] = $(label).next().get(0)
     })
-    segments.push({ record, type, year: numeric(year), area: numeric(area), info,
+    segments.push({ record, type, year: numeric(year), area: numeric(area), info, typeNode, yearNode, infoNodes,
       building: 1 + Number($(td).closest('[id^=tblSegments]').attr('id').slice(11)) })
   })
   const mains = segments.filter(s => s.type === 'Main Area')
   // Two buildings have two years. Facts of one building stay out of such a parcel.
   const main = mains.length === 1 ? mains[0] : null
   const codes = $('.improvementTable').toArray().map(table => /Market Value - ([A-Z]\d?[A-Z]?) - /.exec(tidy($(table).text()))?.[1])
+  // The State Code cells that printed the improvement codes, or only code's.
+  const codeNodes = code => $('.improvementTable').toArray().flatMap((table, i) => codes[i] && (!code || codes[i] === code)
+    ? $(table).find('td.improvementsFieldData').toArray().filter(td => tidy($(td).text()).startsWith(codes[i] + ' - ')).slice(0, 1) : [])
   const town = /Townhome/i.test(main?.info.Class || '')
   const single = mains.length < 2 && codes.includes('A1')
   // CAD calls it land, or lists no improvement and no value for one.
@@ -128,9 +166,25 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (single || town || /Residential/.test(field('GIPropertyType'))) prop.property_usage_type = 'Residential'
   if (town) prop.structure_form = 'TownhouseRowhouse'
   await entity('property', prop)
+  cite(cellOf('PropertyID'), 'property', 'parcel_identifier')
+  if (legal) cite(cellOf('GILegalDescription'), 'property', ...present(prop, 'property_legal_description_text', 'subdivision'))
+  if (prop.property_structure_built_year) cite(main.yearNode, 'property', 'property_structure_built_year')
+  if (mains.length) cite(mains.map(s => s.typeNode), 'property', 'build_status')
+  // The property type follows the same branches that chose it.
+  const propertyType = cellOf('GIPropertyType')
+  const built = [...codeNodes(), ...mains.map(s => s.typeNode)]
+  cite(town ? main.infoNodes.Class : single ? codeNodes('A1') : land
+    ? (/vacant|land/i.test(field('GIPropertyType')) ? propertyType : cellOf('VITotalImprovementMV'))
+    : codes.length === 1 && codes[0] === 'A2' ? codeNodes('A2')
+    : codes.includes('A3') && situs.unit_identifier ? [...codeNodes('A3'), cellOf('PropertyAddress')]
+    : built.length ? built : [propertyType, cellOf('VITotalImprovementMV')].filter(Boolean), 'property', 'property_type')
+  if (prop.property_usage_type) cite(town ? main.infoNodes.Class : single ? codeNodes('A1') : propertyType, 'property', 'property_usage_type')
+  if (town) cite(main.infoNodes.Class, 'property', 'structure_form')
   await link('property_has_address', 'property', 'normalized_address')
   // A subdivision section is not a Public Land Survey System section.
-  await entity('location', { lot, block, range: null, section: null, township: null })
+  // A legal description without one lot or block leaves nothing to cite.
+  await entity('location', { lot, block, range: null, section: null, township: null }, 'location', lot || block ? undefined : null)
+  cite(cellOf('GILegalDescription'), 'location', ...present({ lot, block }, 'lot', 'block'))
   await link('property_has_location', 'property', 'location')
   await entity('file', { original_url: url, name: 'Fort Bend CAD property detail ' + id })
   await link('property_has_file', 'property', 'file')
@@ -149,19 +203,26 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       field('VILandAgMV'), field('VIAgUse'), field('VILandTimMV'), field('VITimUse'), field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')]],
     ...rows('tblValueHistoryDataRP'),
   ]
-  const listed = rows('divEntitiesAndExemptionsData').map(([label, code, exemption, taxable]) => {
+  const valueNodes = [
+    ...unpublished ? [] : [['VITitle', 'VITotalImprovementMV', 'VITotalLandMV', 'VITotalMV', 'VILandAgMV', 'VIAgUse', 'VILandTimMV',
+      'VITimUse', 'VITotalAppraisedValue', 'VIHomesteadCapLoss', '', 'VITotalAssessedValueRP'].map(key => key && cellOf(key))],
+    ...rowNodes('tblValueHistoryDataRP'),
+  ]
+  const entityNodes = rowNodes('divEntitiesAndExemptionsData')
+  const listed = rows('divEntitiesAndExemptionsData').map(([label, code, exemption, taxable], index) => {
     const [key, ...parts] = label.split(/-\s+/)
     const name = parts.join('- ')
     const category = key === 'G01' ? 'County' : /\bC?ISD\b/.test(name) ? 'Independent School District'
       : /\bMUD\b/.test(name) ? 'Utility District' : /^City of /.test(name) ? 'Municipal'
       : /College/.test(name) ? 'Community College District' : /Hospital/.test(name) ? 'Hospital District' : 'Special District'
-    return { key, name, category, code, exemption: numeric(exemption), taxable: numeric(taxable) }
+    return { key, name, category, code, exemption: numeric(exemption), taxable: numeric(taxable), [nodesOf]: entityNodes[index] }
   }).filter(d => d.name && d.key !== 'CAD')
   // CAD repeats a district for each owner of a shared parcel. A district with two different values is not clear.
   const districts = [...new Map(listed.map(d => [JSON.stringify(d), d])).values()]
     .filter((d, _, all) => all.filter(other => other.key === d.key).length === 1)
   let current = false
-  for (const row of values) {
+  for (const [index, row] of values.entries()) {
+    const nodes = valueNodes[index]
     // A row without values, or a second row of the same year, is not an assessment.
     if (!/^\d{4}$/.test(row[0]) || row.length !== 12 || [3, 11].every(i => numeric(row[i]) == null) ||
         (unpublished && Number(row[0]) >= year) || values.filter(other => other[0] === row[0]).length > 1) continue
@@ -185,6 +246,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       if (n == null || (index !== 9 && n < 0) || ([2, 3].includes(index) && !proven)) continue
       item[k] = Math.abs(n) + ([2, 3].includes(index) ? special : 0)
     }
+    const taxables = {}
     if (item.tax_year === year) {
       current = true
       for (const [name, category] of Object.entries({
@@ -192,10 +254,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         hospital: 'Hospital District', special_district: 'Special District',
       })) {
         const subset = districts.filter(d => d.category === category)
-        if (subset.length === 1 && subset[0].taxable != null) item[name + '_taxable_value_amount'] = subset[0].taxable
+        if (subset.length === 1 && subset[0].taxable != null) {
+          item[name + '_taxable_value_amount'] = subset[0].taxable
+          taxables[name + '_taxable_value_amount'] = subset[0][nodesOf][3]
+        }
       }
     }
     const key = await entity('tax', item, 'tax_' + row[0])
+    cite(nodes[0], key, 'tax_year')
+    for (const [k, index] of Object.entries({
+      property_building_amount: 1, property_land_amount: 2, property_market_value_amount: 3, agricultural_valuation_amount: 5,
+      homestead_cap_loss_amount: 9, property_assessed_value_amount: 11,
+    })) if (item[k] != null) cite([nodes[index], ...[2, 3].includes(index) && special ? [nodes[4], nodes[6]] : []], key, k)
+    for (const [k, node] of Object.entries(taxables)) cite(node, key, k)
     await link('property_has_tax', 'property', key)
     await link('tax_has_file', key, 'file')
   }
@@ -207,6 +278,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const authority = await entity('tax_authority', {
       authority_account_identifier: d.key, authority_name: d.name, authority_category: d.category,
     }, 'tax_authority_' + (i + 1))
+    cite(d[nodesOf][0], authority, 'authority_account_identifier', 'authority_name', 'authority_category')
     // Tax has one authority and one exemption edge. Use county general for
     // those edges. County has the full jurisdiction-to-value relationships.
     if (d.category === 'County') {
@@ -215,6 +287,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }
     if (current && d.exemption != null) {
       const relief = await entity('tax_exemption', exemption, 'tax_exemption_' + (i + 1))
+      cite(cellOf('VITitle'), relief, 'tax_year')
+      if (d.taxable != null) cite(d[nodesOf][3], relief, 'taxable_value_amount')
+      cite(d[nodesOf][2], relief, 'exemption_value')
+      if (exemption.exemption_type) cite(d[nodesOf][1], relief, 'exemption_type')
       if (d.category === 'County') await link('tax_has_exemptions', 'tax_' + year, relief)
     }
   }
@@ -240,6 +316,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
