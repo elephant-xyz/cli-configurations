@@ -299,16 +299,13 @@ export async function handler(args) {
     'card',
   );
   await link('property_has_file', 'property', 'file');
-  // The Sales History schema has one direct property edge. County also
-  // attaches every sale and its deed, preserving the complete chain there.
+  // County also attaches the deed of every sale.
   for (const [i, { sale, nodes }] of sales.entries()) {
     const key = 'sales_history_' + i;
     await entity('sales_history', key, sale, 'card');
     cite(nodes.day, key, 'ownership_transfer_date');
     if (sale.purchase_price_amount != null) cite(nodes.price, key, 'purchase_price_amount');
-    if (i === 0) {
-      await link('property_has_sales_history', 'property', key);
-      await link('sales_history_has_file', key, 'file');
-    }
+    await link('property_has_sales_history', 'property', key);
+    await link('sales_history_has_file', key, 'file');
   }
 }
