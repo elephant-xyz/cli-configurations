@@ -20,7 +20,7 @@ const clean = (s) =>
     .toUpperCase()
 const title = (s) => (s ? s.toLowerCase().replace(/(^|[ '-])[a-z]/g, (c) => c.toUpperCase()) : null)
 
-async function context({ input, readCapture, writeJson, writeRelationship }) {
+async function context({ input, map, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   const captures = input.captures.captures
   const request = (name) => captures.find((c) => c.name === name).request
@@ -30,10 +30,23 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     await writeJson(key(name), request)
     await link('source_http_request_has_source_document', key(name), input.capture_documents[name])
   }
-  async function entity(type, data, name = type, source = 'parcel') {
+  // Write an entity, cite `source` unless it is null, and record which card keys fed its fields.
+  async function entity(type, data, name = type, sources = {}, source = 'parcel') {
     await writeJson(name, data)
-    await link(type + '_has_source_http_request', name, key(source))
+    if (source) await link(type + '_has_source_http_request', name, key(source))
+    from(type, name, data, sources)
     return name
+  }
+  // Map each written field of `name` to the land card keys listed for it. Null fields and empty keys map nothing.
+  function from(type, name, data, sources) {
+    for (const [field, paths] of Object.entries(sources)) {
+      if (data[field] == null) continue
+      for (const path of paths) {
+        const keys = [path].flat()
+        const value = keys.reduce((o, k) => o?.[k], p)
+        if (value != null && value !== '') map('parcel', keys, { entity: name, field, class: type })
+      }
+    }
   }
 
   if (!captures.some(c => c.name === 'parcel')) throw invalidSourceRecord
@@ -121,10 +134,25 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     postal_code: placed && /^(?!00000)\d{5}$/.test(p.physicalAddressZip) ? p.physicalAddressZip : null,
     plus_four_postal_code: placed && /^\d{4}$/.test(p.physicalAddressPlus) ? p.physicalAddressPlus : null,
   }
-  await entity('normalized_address', address)
+  const situs = situsFrom(p)
+  await entity('normalized_address', address, 'normalized_address', situs)
   if (legacy) await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
-  return { p, id, address, baseStreet, entity, link, request, captures, json, key }
+  return { p, id, address, situs, baseStreet, entity, link, request, captures, json, key }
 }
+
+// The land card keys each situs address field comes from.
+const situsFrom = (p) => ({
+  street_number: ['physicalAddressStreetNumber'],
+  street_name: ['physicalAddressStreetName'],
+  // A compass token split from the street name comes from the name.
+  street_pre_directional_text: [p.physicalAddressDirectionPrefix ? 'physicalAddressDirectionPrefix' : 'physicalAddressStreetName'],
+  street_post_directional_text: ['physicalAddressDirectionSuffix'],
+  street_suffix_type: ['physicalAddressStreetType'],
+  unit_identifier: ['physicalAddressStreetMisc'],
+  city_name: ['physicalAddressCity'],
+  postal_code: ['physicalAddressZip'],
+  plus_four_postal_code: ['physicalAddressPlus'],
+})
 
 async function property({ p, id, entity, link, request }) {
   const b = p.buildings.length === 1 ? p.buildings[0] : null
@@ -142,10 +170,22 @@ async function property({ p, id, entity, link, request }) {
     if (Number(b.percentComplete) === 100) data.build_status = 'Improved'
     if (/TOWNHOME/.test(b.description)) data.structure_form = 'TownhouseRowhouse'
   }
-  await entity('property', data)
+  const cards = p.buildings.length ? 'buildings' : 'sectionBuildings'
+  await entity('property', data, 'property', {
+    parcel_identifier: ['pin', 'pinExt'],
+    property_legal_description_text: ['propertyDescription'],
+    property_type: [[cards, 0, 'buildingCardNumber']],
+    zoning: ['zoning'],
+    property_usage_type: ['landClass'],
+    number_of_units: [['buildings', 0, 'units']],
+    property_structure_built_year: [['buildings', 0, 'yearBuilt']],
+    property_effective_built_year: [['buildings', 0, 'effectiveYear']],
+    build_status: [['buildings', 0, 'percentComplete']],
+    structure_form: [['buildings', 0, 'description']],
+  })
   await link('property_has_address', 'property', 'normalized_address')
   // NC civil townships and plat sections are not PLSS coordinates.
-  await entity('location', {
+  const location = {
     township: null,
     range: null,
     section: null,
@@ -154,7 +194,10 @@ async function property({ p, id, entity, link, request }) {
       /\b(?:LO:|LOT ) *([A-Z0-9-]+)/.exec(p.propertyDescription)?.[1] ??
       /^(\d+) (?:S\d|PB ?\d|B\d)/.exec(p.propertyDescription)?.[1] ??
       null,
-  })
+  }
+  // The group requires a location. Cite the card only when the location holds a value read from it.
+  const legal = { block: ['propertyDescription'], lot: ['propertyDescription'] }
+  await entity('location', location, 'location', legal, location.block || location.lot ? 'parcel' : null)
   await link('property_has_location', 'property', 'location')
   await entity('file', {
     name: 'Guilford NCPTS land record ' + id,
@@ -170,7 +213,7 @@ const day = (stamp) => /^\d{4}-\d\d-\d\d/.test(stamp) && !/^(1899-12-3[01]|1900-
 // Multiple owner history rows can refer to a single recorded deed.
 function transfers(p) {
   const listed = new Map()
-  for (const row of p.deeds.map((d) => ({ ...d, deedDate: day(d.deedDate) }))) {
+  for (const row of p.deeds.map((d, at) => ({ ...d, at, deedDate: day(d.deedDate) }))) {
     if (/DEATH CERT|ANNEXATION|^ERROR$|DEED OF TRUST|PLAT|CORRECTION|SATISFACTION/.test(row.deedType))
       continue
     if (!/DEED|QUITCLAIM|CONVEYANCE|TRANSFER/.test(row.deedType)) continue
@@ -190,29 +233,41 @@ function transfers(p) {
     const prices = new Set(all.map((row) => row.salePrice).filter((price) => price > 0))
     // A date or a price that differs between the rows is unknown. The sale stands.
     const t = { dates, date: dates.size === 1 ? [...dates][0] : null, price: prices.size === 1 ? [...prices][0] : undefined,
-      repriced: prices.size > 1, mixed: rows.some((row) => row.deedType !== rows[0].deedType), owners: new Set(), row: rows[0] }
+      repriced: prices.size > 1, mixed: rows.some((row) => row.deedType !== rows[0].deedType), owners: new Set(), row: rows[0], rows, all }
     for (const row of rows) for (const name of (row.ownerName || '').split('/')) if (name.trim()) t.owners.add(clean(name))
     byDeed.set(key, t)
   }
   const lines = [
-    [day(p.packageSaleDate), p.packageSalePrice],
-    [day(p.landSaleDate), p.landSalePrice],
+    [day(p.packageSaleDate), p.packageSalePrice, 'package'],
+    [day(p.landSaleDate), p.landSalePrice, 'land'],
   ].filter(([date, price]) => date && price > 0)
-  for (const [date, price] of lines) {
+  for (const [date, price, line] of lines) {
     let same = [...byDeed.values()].filter((t) => t.dates?.has(date))
     // An undated deed belongs to the line of its price, if there is only one of each.
     const undated = [...byDeed.values()].filter((t) => t.dates?.size === 0 && t.price === price)
     if (!same.length && undated.length === 1 && lines.every((l) => l[1] !== price || l[0] === date)) same = undated
     // The sale line of the parcel says which of two dates is the sale's.
-    if (same.length === 1) same[0].date = date
+    if (same.length === 1) Object.assign(same[0], { date, dateLine: line })
     if (same.some((t) => t.price === price)) continue
-    if (same.length === 1) same[0].price = same[0].price || same[0].repriced ? undefined : price
-    else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set() })
+    if (same.length === 1) {
+      same[0].price = same[0].price || same[0].repriced ? undefined : price
+      if (same[0].price !== undefined) same[0].priceLine = line
+    } else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set(), dateLine: line, priceLine: line })
   }
   return Array.from(byDeed.values()).sort((a, b) =>
     (b.date ?? '').localeCompare(a.date ?? '') || a.row.seq - b.row.seq,
   )
 }
+// The card keys a transfer's date and price come from: its deed rows, or the sale line of the parcel that settled them.
+const saleFrom = (t) => ({
+  ownership_transfer_date: [
+    ...(t.rows ?? []).filter((row) => row.deedDate === t.date).map((row) => ['deeds', row.at, 'deedDate']),
+    ...(t.dateLine ? [t.dateLine + 'SaleDate'] : []),
+  ],
+  purchase_price_amount: t.priceLine
+    ? [t.priceLine + 'SalePrice']
+    : (t.all ?? []).filter((row) => row.salePrice === t.price).map((row) => ['deeds', row.at, 'salePrice']),
+})
 
 async function mapPreparedRecord(helpers) {
   const ctx = await context(helpers)
@@ -225,6 +280,7 @@ async function mapPreparedRecord(helpers) {
       'sales_history',
       { ownership_transfer_date: t.date, purchase_price_amount: t.price },
       'sales_history_' + i,
+      saleFrom(t),
     )
     // This group permits a single property and file edge. Each older
     // transfer remains independently linked to the same assessor response.
@@ -256,6 +312,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

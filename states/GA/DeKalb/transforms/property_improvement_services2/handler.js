@@ -72,7 +72,7 @@ function permitAddress(r) {
   if (JSON.stringify(situs(short)) !== JSON.stringify(address)) throw invalidSourceRecord
   return address
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const [capture, ...others] = input.captures.captures
   const req = capture?.request
   if (
@@ -98,6 +98,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   const r = body.features[0].attributes
+  // Record which permit attribute fed each written field. Call it only for written fields: a mapped field missing
+  // from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('permit', ['features', 0, 'attributes', key], { entity, field })
+  }
   if (
     !Number.isSafeInteger(r.OBJECTID) ||
     !Number.isSafeInteger(r.APNO) ||
@@ -126,6 +131,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       'source_http_request_permit',
       input.capture_documents.permit,
     )
+  // Site_Property holds the whole situs; county, state and country are constants.
+  from('Site_Property', 'normalized_address', ...Object.keys(address).filter(
+    field => address[field] != null && !['county_name', 'state_code', 'country_code'].includes(field)))
+  from('Parcel_ID', 'parcel', 'parcel_identifier')
   await entity('normalized_address', address)
   await entity('parcel', { parcel_identifier: id })
   const property = {
@@ -138,6 +147,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const detached = clean(r.Structure_Type) === 'Single Family Detached' && work !== 'D-DEM'
   if (detached) property.structure_form = 'SingleFamilyDetached'
   if (clean(r.Property_Type) === 'Residential') property.property_usage_type = 'Residential'
+  from('Parcel_ID', 'property', 'parcel_identifier')
+  if (detached) from('Structure_Type', 'property', 'structure_form')
+  if (property.property_usage_type) from('Property_Type', 'property', 'property_usage_type')
   await entity('property', property)
   const action =
     {
@@ -173,6 +185,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       contractor,
     )
   const name = 'property_improvement'
+  from('APNO', name, 'permit_number')
+  from('Issue_Date', name, 'permit_issue_date')
+  if (action) from('Work_Type', name, 'improvement_action')
+  if (trade) from('Ap_Type', name, 'improvement_type')
+  else if (kind === 'ResidentialConstruction') from('Property_Type', name, 'improvement_type')
+  if (!trade) from(kind === 'GeneralBuilding' ? 'Ap_Type' : 'Work_Type', name, 'improvement_type')
+  if (status) from('Application_Milestone', name, 'improvement_status')
+  if (owner) from('Contr_Name', name, 'is_owner_builder')
   await entity(name, {
     permit_number: String(r.APNO),
     permit_issue_date: new Date(r.Issue_Date).toISOString().slice(0, 10),
@@ -187,6 +207,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await link('parcel_has_property_improvement', 'parcel', name)
   await link('property_improvement_has_address', name, 'normalized_address')
   if (business) {
+    from('Contr_Name', 'company', 'name')
     await entity('company', { name: contractor, sunbiz_document_number: null })
     await link('property_improvement_has_contractor', name, 'company')
   }
@@ -199,6 +220,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await entity('file', { name: 'DeKalb County permit ' + r.APNO, original_url })
   await link('property_improvement_has_file', name, 'file')
   if (detached) {
+    from('Structure_Type', 'structure', 'attachment_type')
     await entity('structure', {
       architectural_style_type: null,
       attachment_type: 'Detached',

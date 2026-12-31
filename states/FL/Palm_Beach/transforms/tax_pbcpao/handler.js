@@ -1,3 +1,4 @@
+import * as cheerio from 'cheerio'
 const cardUrl = 'https://pbcpao.gov/Property/Details'
 const clean = (v) =>
   String(v ?? '')
@@ -111,7 +112,19 @@ function address(line, attached = false) {
     country_code: 'US',
   }
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
+async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   const req = captures[0]?.request
   const query = req?.multiValueQueryString
@@ -128,6 +141,26 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const html = await readCapture('card')
   const model = parseCard(html, id)
   const d = model.propertyDetail
+  // The serialized model is script text, so fields are attributed to the cells the card prints them in.
+  const $ = cheerio.load(html)
+  // Attribute an entity's non-null fields to the page nodes that printed them.
+  const cite = (entity, value, nodes, ...fields) => {
+    for (const node of [nodes].flat())
+      if (node)
+        for (const field of fields)
+          if (value[field] != null) map('card', selectorOf($, node), { entity, field })
+  }
+  // The value cells printed beside a label inside scope.
+  const beside = (scope, label) =>
+    $(scope)
+      .find('td')
+      .filter((_, td) => clean($(td).text()) === label)
+      .map((_, td) => $(td).next('td').get())
+      .get()
+  // A card header value, such as MainContent_lblLocation.
+  const header = (key) => $('[id="MainContent_lbl' + key + '"]').first().get()
+  // The first property-level value printed in the building section.
+  const detail = (label) => beside($('#building_content').first(), label).slice(0, 1)
   const site = address(d.Location, /CONDO|TOWNHOUSE|CO-?OP|MULTI|APART|DUPLEX/i.test(clean(d.UseCodeDesc)))
   // The legal description uses the declaration's own unit numbers ("UNIT 5-301" for apartment 301),
   // so it is not compared with the unit in the situs address.
@@ -146,6 +179,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await link(name.replace(/_\d+$/, '') + '_has_source_http_request', name, 'source_http_request_card')
   }
   await emit('normalized_address', site)
+  cite('normalized_address', site, header('Location'), 'street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier')
 
   function amount(v) {
     if (v == null || clean(v) === '') return null
@@ -167,7 +202,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     RETIREMENT: 'Retirement',
   }[clean(d.UseCodeDesc)]
   const form = d.UseCodeDesc === 'TOWNHOUSE' ? 'TownhouseRowhouse' : undefined
-  await emit('property', {
+  const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: legal,
@@ -178,7 +213,17 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     number_of_units: amount(d.Units) || undefined,
     property_usage_type: usage,
     structure_form: form,
-  })
+  }
+  await emit('property', property)
+  cite('property', property, header('PCN'), 'parcel_identifier')
+  cite('property', property, header('LegalDesc'), 'property_legal_description_text')
+  cite('property', property, header('Subdiv'), 'subdivision')
+  cite('property', property, detail('Zoning'), 'zoning')
+  cite('property', property, detail('Total Number of Units Per Parcel'), 'number_of_units')
+  cite('property', property, detail('Property Use Code'), 'property_usage_type', 'structure_form')
+  if (built)
+    cite('property', property, beside($('[id="building_' + numbers[0] + '"]'), 'Year Built'),
+      'property_structure_built_year', 'build_status')
 
   await link('property_has_address', 'property', 'normalized_address')
   await emit('file', {
@@ -191,14 +236,38 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const [, range, township, section] = d.FormattedPCN.split('-')
   const lot = /\b(?:LOT|LT) ([A-Z0-9-]+)\b/.exec(legal)?.[1] || null
   const block = /\b(?:BLOCK|BLK) ([A-Z0-9-]+)\b/.exec(legal)?.[1] || null
-  await emit('location', {
+  const location = {
     section: +section > 0 && +section <= 36 ? section : null,
     township: +township ? township + 'S' : null,
     range: +range ? range + 'E' : null,
     block,
     lot,
-  })
+  }
+  // The group requires a location. Cite the card only when the location holds a value read from it.
+  if (Object.values(location).some((v) => v != null)) await emit('location', location)
+  else await writeJson('location', location)
+  cite('location', location, header('PCN'), 'section', 'township', 'range')
+  cite('location', location, header('LegalDesc'), 'block', 'lot')
   await link('property_has_location', 'property', 'location')
+  // The year's header and the labelled cell in the last assessment history table that prints both.
+  const history = (label, y) => {
+    let found = []
+    $('table').each((_, t) => {
+      const heads = $(t).find('tr').first().children()
+      const at = heads.get().findIndex((th) => clean($(th).text()) === String(y))
+      if (clean(heads.first().text()) !== 'Tax Year' || at < 1) return
+      const row = $(t).find('tr').filter((_, tr) => clean($(tr).children().first().text()) === label)
+      const cell = row.first().children().get(at)
+      if (cell) found = [heads.get(at), cell]
+    })
+    return found
+  }
+  const exemptionRows = $('table')
+    .filter((_, t) => clean($(t).find('th').first().text()) === 'Applicant/Owner(s)')
+    .first()
+    .find('tr')
+    .filter((_, tr) => $(tr).children().first().is('td'))
+    .get()
   // Do not positionally zip the three tables. The assessment year controls each row.
   const years = new Map()
   for (const key of ['taxInfo', 'assessmentInfo', 'appraisalInfo'])
@@ -257,6 +326,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }))
       if (amount(raw) != null) tax[k] = amount(raw)
     await emit(name, tax)
+    for (const [label, field] of [
+      ['Improvement Value', 'property_building_amount'],
+      ['Land Value', 'property_land_amount'],
+      ['Total Market Value', 'property_market_value_amount'],
+      ['Assessed Value', 'property_assessed_value_amount'],
+      ['Exemption Amount', 'property_exemption_amount'],
+      ['Taxable Value', 'property_taxable_value_amount'],
+      ['TOTAL TAX', 'yearly_tax_amount'],
+    ]) {
+      if (tax[field] == null) continue
+      const [head, cell] = history(label, y)
+      cite(name, tax, cell, field)
+      if (cell) cite(name, tax, head, 'tax_year')
+    }
     await link('property_has_tax', 'property', name)
 
     await link('tax_has_file', name, 'file')
@@ -269,7 +352,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       }[clean(e.Description)]
       if (!kind || amount(e.TaxYear) !== y || clean(e.Status)) continue
       const ex = 'tax_exemption_' + i
-      await emit(ex, { tax_year: y, exemption_type: kind })
+      const exemption = { tax_year: y, exemption_type: kind }
+      await emit(ex, exemption)
+      // The exemption table prints the listed rows in order: applicant, year, detail.
+      const cells = $(exemptionRows[i]).children('td').get()
+      if (clean($(cells[1]).text()) === clean(e.TaxYear) && clean($(cells[2]).text()) === clean(e.Description)) {
+        cite(ex, exemption, cells[1], 'tax_year')
+        cite(ex, exemption, cells[2], 'exemption_type')
+      }
       await link('tax_has_exemptions', name, ex)
       break
     }
@@ -296,6 +386,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

@@ -113,7 +113,28 @@ function writer({ input, writeJson, writeRelationship }, request) {
   return { link, emit, evidence }
 }
 
-async function mapPreparedRecord(ctx) {
+// Record which feature value fed each written field. Map only written fields: a missing one fails the transform.
+function tracer(context) {
+  const written = {}
+  const writeJson = (key, data) => {
+    written[key] = data
+    return context.writeJson(key, data)
+  }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        context.map('source', ['features', 0, ...path], {
+          entity,
+          field,
+          ...(entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}),
+        })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
+  return { ctx: { ...context, writeJson }, written, trace, attr }
+}
+
+async function mapPreparedRecord(context) {
+  const { ctx, trace, attr } = tracer(context)
   const { input, readCapture } = ctx
   const request = input.captures.captures.find(
     (c) => c.name === 'source',
@@ -239,8 +260,30 @@ async function mapPreparedRecord(ctx) {
     location.longitude = point.x
   }
   await attach('location', location)
+  attr('parcel_id', 'property', 'parcel_identifier')
+  if (a.ParcelSubtype === 2)
+    attr('ParcelSubtype', 'property', 'property_type', 'ownership_estate_type')
+  if (condo ? use === 'SF CONDO' : use === 'SF RESIDENCE' || vacant)
+    attr('LUC_DESC', 'property', 'property_type')
+  if (use === 'SF CONDO') attr('LUC_DESC', 'property', 'ownership_estate_type')
+  attr('LUC_DESC', 'property', 'property_usage_type')
+  attr(vacant ? 'LUC_DESC' : 'YRBLT', 'property', 'build_status')
+  attr('LEGDESC', 'property', 'property_legal_description_text')
+  attr('RecordName', 'property', 'subdivision')
+  attr('YRBLT', 'property', 'property_structure_built_year')
+  attr('EFFYR', 'property', 'property_effective_built_year')
+  attr('PARCEL_ADDRESS', 'normalized_address',
+    ...Object.keys(site).filter((f) => !['county_name', 'country_code'].includes(f)))
+  attr('TAXYR', 'tax', 'tax_year')
+  attr('ASDVAL', 'tax', 'property_assessed_value_amount')
+  attr('TAXVAL', 'tax', 'property_taxable_value_amount')
+  attr('MKTVAL', 'tax', 'property_market_value_amount')
+  attr('LEGDESC', 'location', 'block', 'lot')
+  trace(['centroid', 'y'], 'location', 'latitude')
+  trace(['centroid', 'x'], 'location', 'longitude')
 
   await attach('parcel', { parcel_identifier: id })
+  attr('parcel_id', 'parcel', 'parcel_identifier')
   // The stated area unit domain is 1 = square feet, 2 = acres. Condo footprints are not land lots.
   if (!condo && (a.ACRES_1 > 0 || a.StatedArea > 0)) {
     const feet =
@@ -265,6 +308,9 @@ async function mapPreparedRecord(ctx) {
         driveway_condition: null,
         lot_condition_issues: null,
       })
+    if (feet) attr('StatedArea', 'lot', 'lot_area_sqft', 'lot_type')
+    const acreSource = a.ACRES_1 > 0 ? 'ACRES_1' : 'StatedArea'
+    attr(acreSource, 'lot', 'lot_size_acre', ...(feet ? [] : ['lot_type']))
   }
   // Comma-separated assessment columns represent parallel building lists.
   const columns = ['YRBLT', 'SFLA', 'RMBED', 'FULL_BATH', 'HALF_BATH'].map(
@@ -281,9 +327,14 @@ async function mapPreparedRecord(ctx) {
   let serial = 0
   for (let n = 0; n < count; n++) {
     const [built, area, beds, full, half] = columns.map((c) => c[n])
+    // Rooms expanded from a count hold no source value, so they are not cited.
+    const uncited = async (type, value, name) => {
+      await ctx.writeJson(name, value)
+      await link('property_has_layout', 'property', name)
+    }
     async function space(type, i, extra = {}) {
       const name = 'layout_' + ++serial
-      await attach(
+      await (type === 'Living Area' ? attach : uncited)(
         'layout',
         {
           space_type: type,
@@ -340,6 +391,11 @@ async function mapPreparedRecord(ctx) {
             ...(condo && level ? { floor_level: level } : {}),
           })
         : null
+    if (parent) {
+      attr('YRBLT', parent, 'built_year')
+      attr('SFLA', parent, 'livable_area_sq_ft')
+      attr('FloorDesignator', parent, 'floor_level')
+    }
     for (const [type, value] of [
       ['Bedroom', beds],
       ['Full Bathroom', full],
@@ -396,6 +452,7 @@ async function mapPreparedRecord(ctx) {
     }
   }
   if (ownerName) {
+    attr('OWNER_NAMES', ownerName, 'name', 'last_name', 'first_name', 'middle_name', 'suffix_name')
     await link(ownerType + '_has_property', ownerName, 'property')
     let mail
     try {
@@ -405,6 +462,8 @@ async function mapPreparedRecord(ctx) {
     }
     if (mail) {
       await emit('normalized_address', mail, 'normalized_address_mail')
+      attr('OWNER_ADDRESS', 'normalized_address_mail',
+        ...Object.keys(mail).filter((f) => f !== 'country_code'))
       await link(
         ownerType + '_has_mailing_address',
         ownerName,
@@ -434,6 +493,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

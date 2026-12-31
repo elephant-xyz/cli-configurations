@@ -77,8 +77,12 @@ function table($, name) {
   if (el.length !== 1) throw Error('Missing or duplicate ' + name)
   return el
 }
+// The page cell each fields() value came from, keyed by the returned object.
+const cellsOf = new WeakMap()
 function fields($, name) {
-  const data = Object.create(null)
+  const data = Object.create(null),
+    cells = Object.create(null)
+  cellsOf.set(data, cells)
   table($, name)
     .find('tr')
     .each((_, el) => {
@@ -88,6 +92,7 @@ function fields($, name) {
       if (key in data || cell.length !== 1) throw Error('Conflicting ' + name + ' field ' + key)
       cell.find('br').replaceWith(' ')
       data[key] = clean(cell.text())
+      cells[key] = cell[0]
     })
   return data
 }
@@ -99,7 +104,10 @@ function rows($, name, headers) {
     throw Error('Unexpected ' + name + ' headings')
   const list = []
   el.find('tr').each((_, tr) => {
-    const cells = read($(tr).children('td.DataletData'))
+    const nodes = $(tr).children('td.DataletData')
+    const cells = read(nodes)
+    // Keep each row's cells, so a value can be attributed to the cell it came from.
+    cells.nodes = nodes.toArray()
     if (!cells.length) {
       if (!$(tr).find('td.DataletTopHeading').length && clean($(tr).text()))
         throw Error('Unrecognized ' + name + ' row')
@@ -111,11 +119,24 @@ function rows($, name, headers) {
   if (!list.length) throw Error('No ' + name + ' records')
   return list
 }
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = []
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ')
+    if (el.name === 'html') return ['html', ...steps].join(' > ')
+    const index = (el.parent?.children || []).filter((c) => c.type === 'tag').indexOf(el) + 1
+    steps.unshift(el.name + ':nth-child(' + index + ')')
+  }
+  return ['html', ...steps].join(' > ')
+}
 function amount(raw) {
   if (!/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(raw)) throw Error('Invalid dollar amount')
   return Number(raw.replace(/[$,]/g, ''))
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + type + '_' + from + '_' + to })
   async function entity(type, name, value, ...keys) {
@@ -125,6 +146,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   const data = {},
     captures = input.captures.captures
+  // Record which page cell supplied each written field. Call it only for written fields.
+  const from = (key, node, name, ...names) => {
+    const selector = selectorOf(data[key], node)
+    for (const field of names) map(key, selector, { entity: name, field })
+  }
   if (captures.length !== Object.keys(pages).length) throw invalidSourceRecord;
   let id, streetLine, year
   for (const [key, mode] of Object.entries(pages)) {
@@ -181,6 +207,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     county_name: 'DeKalb',
   }
   await entity('normalized_address', 'normalized_address', address, 'land')
+  const cell = cellsOf.get(parcel)
+  const written = (...names) => names.filter((field) => address[field] != null)
+  from('land', cell.Address, 'normalized_address', ...written('street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text'))
+  from('land', cell.Unit, 'normalized_address', ...written('unit_identifier'))
+  from('land', cell.City, 'normalized_address', 'city_name')
+  from('land', cell['Zip Code'], 'normalized_address', ...written('postal_code', 'plus_four_postal_code'))
   const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -191,15 +224,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (/^\d+$/.test(parcel['Living Units']))
     property.number_of_units = Number(parcel['Living Units'])
   await entity('property', 'property', property, 'land')
+  from('land', cell['Parcel ID'], 'property', 'parcel_identifier')
+  if (property.zoning) from('land', cell.Zoning, 'property', 'zoning')
+  if (property.property_usage_type) from('land', cell.Class, 'property', 'property_usage_type')
+  if (property.number_of_units !== undefined) from('land', cell['Living Units'], 'property', 'number_of_units')
   await link('property_has_address', 'property', 'normalized_address')
   for (const key of Object.keys(pages)) await link('property_has_file', 'property', 'file_' + key)
-  // The schema requires this edge. The parcel page does not report PLSS coordinates.
-  await entity(
-    'location',
-    'location',
-    { block: null, township: null, range: null, section: null },
-    'land',
-  )
+  // The schema requires this edge. The parcel page does not report PLSS coordinates,
+  // so the location holds no value from the page and cites no source.
+  await entity('location', 'location', { block: null, township: null, range: null, section: null })
   await link('property_has_location', 'property', 'location')
   const sales = rows(
     data.sales,
@@ -233,6 +266,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (price && !/multiple parcel/i.test(code)) transfer.purchase_price_amount = amount(price)
     const ref = 'sales_history_' + i
     await entity('sales_history', ref, transfer, 'sales')
+    from('sales', row.nodes[0], ref, 'ownership_transfer_date')
+    if (transfer.purchase_price_amount !== undefined) from('sales', row.nodes[1], ref, 'purchase_price_amount')
     if (!i) {
       await link('property_has_sales_history', 'property', ref)
       await link('sales_history_has_file', ref, 'file_sales')
@@ -264,6 +299,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

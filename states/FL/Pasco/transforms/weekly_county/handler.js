@@ -14,7 +14,7 @@ function readSite(site) {
   return result && (result.unit_identifier || '') === unit ? result : null;
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const id = input.parcel?.parcel_identifier;
   const batch = input.captures?.assembly;
   if (typeof id !== 'string' || !/^\d{2}-\d{2}-\d{2}-[A-Z\d]{4}-[A-Z\d]{5}-[A-Z\d]{4}$/.test(id) ||
@@ -63,6 +63,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
+  // Attribute the written fields of an entity to one column of a capture row.
+  function cite(capture, row, column, entity, value, ...fields) {
+    for (const field of fields) if (value[field] != null) map(capture, [row, column], { entity, field });
+  }
   async function evidence(type, stem, source) {
     await link(type + '_has_source_http_request', stem, 'source_http_request_' + source);
   }
@@ -74,12 +78,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (doc) await link('source_http_request_has_source_document', stem, doc);
     }
     await writeJson('property', property);
+    cite('parcel', 0, 'Parcel_Num', 'property', property, 'parcel_identifier');
+    cite('legal', 0, 'Legal_Desc', 'property', property, 'property_legal_description_text', 'subdivision');
     await evidence('property', 'property', 'parcel');
     if (legal) await evidence('property', 'property', 'legal');
     await writeJson('normalized_address', site);
+    for (const [field, columns] of siteColumns(data.site[0], site))
+      for (const column of columns) cite('site', 0, column, 'normalized_address', site, field);
     await link('property_has_address', 'property', 'normalized_address');
     await evidence('normalized_address', 'normalized_address', 'site');
     await writeJson('location', location);
+    cite('parcel', 0, 'Parcel_Num', 'location', location, 'section', 'township', 'range');
+    cite('legal', 0, 'Legal_Desc', 'location', location, 'block', 'lot');
     await link('property_has_location', 'property', 'location');
     await evidence('location', 'location', 'parcel');
     if (plat.lot) await evidence('location', 'location', 'legal');
@@ -98,20 +108,27 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.build_status = 'Improved';
   }
   await base();
+  for (const [i, row] of (data.land || []).entries())
+    if (row.Land_Zoning.trim()) cite('land', i, 'Land_Zoning', 'property', property, 'zoning');
+  cite('parcel', 0, 'Prop_Use_Code', 'property', property, 'property_usage_type', 'structure_form');
+  cite('building', 0, 'Bldg_ActYrBlt', 'property', property, 'property_structure_built_year', 'build_status');
   if (zones.length) await evidence('property', 'property', 'land');
   if (property.property_structure_built_year) await evidence('property', 'property', 'building');
   await writeJson('parcel', { parcel_identifier: id });
+  cite('parcel', 0, 'Parcel_Num', 'parcel', { parcel_identifier: id }, 'parcel_identifier');
   await link('property_has_parcel', 'property', 'parcel');
   await evidence('parcel', 'parcel', 'parcel');
   // Acreage and total building area describe different things.
   const acres = Number(p.Acres);
   if (Number.isFinite(acres) && acres > 0) {
-    await writeJson('lot', {
+    const lot = {
       lot_size_acre: acres, lot_area_sqft: Math.round(acres * 43560) || null,
       lot_type: null, lot_length_feet: null, lot_width_feet: null, landscaping_features: null,
       view: null, fencing_type: null, fence_height: null, fence_length: null,
       driveway_material: null, driveway_condition: null, lot_condition_issues: null,
-    });
+    };
+    await writeJson('lot', lot);
+    cite('parcel', 0, 'Acres', 'lot', lot, 'lot_size_acre', 'lot_area_sqft');
     await link('property_has_lot', 'property', 'lot');
     await evidence('lot', 'lot', 'parcel');
   }
@@ -130,9 +147,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const utility = emptyUtility();
     if (b.Bldg_AC_Type_Desc === 'Central') utility.cooling_system_type = 'CentralAir';
     if (b.Bldg_Heat_System_Desc === 'Electric') utility.heating_fuel_type = 'Electric';
+    const columns = {
+      structure: [['Bldg_Stories', 'number_of_stories'], ['Bldg_ExtWall_1_Desc', 'exterior_wall_material_primary'],
+        ['Bldg_IntWall_1_Desc', 'interior_wall_surface_material_primary'], ['Bldg_Roof_Cover_Desc', 'roof_material_type'],
+        ['Bldg_Floor_1_Desc', 'flooring_material_primary'], ['Bldg_Floor_2_Desc', 'flooring_material_secondary']],
+      utility: [['Bldg_AC_Type_Desc', 'cooling_system_type'], ['Bldg_Heat_System_Desc', 'heating_fuel_type']],
+    };
     for (const [name, entity] of Object.entries({ structure, utility })) {
       if (!Object.values(entity).some(value => value !== null)) continue;
       await writeJson(name, entity);
+      for (const [column, field] of columns[name]) cite('building', 0, column, name, entity, field);
       await link('property_has_' + name, 'property', name);
       await evidence(name, name, 'building');
     }
@@ -168,6 +192,19 @@ function emptyUtility() {
     solar_panel_type_other_description: null, smart_home_features: null, smart_home_features_other_description: null,
     hvac_unit_condition: null, hvac_unit_issues: null,
   };
+}
+
+// The site columns behind each address field. Street tokens come from the name, then the suffix column.
+function siteColumns(raw, site) {
+  const from = [...raw.STREET_NAME.trim().split(/\s+/).map(() => 'STREET_NAME'),
+    ...raw.STREET_SUFFIX.trim().split(/\s+/).filter(Boolean).map(() => 'STREET_SUFFIX')];
+  const columns = { street_number: ['ADDRESS_NUMBER'], city_name: ['CITY'], postal_code: ['ZIP_CODE'],
+    plus_four_postal_code: ['ZIP_CODE'], unit_identifier: ['UNIT_IDENTIFIER'] };
+  if (site.street_pre_directional_text) columns.street_pre_directional_text = [from.shift()];
+  if (site.street_post_directional_text) columns.street_post_directional_text = [from.pop()];
+  if (site.street_suffix_type) columns.street_suffix_type = [from.pop()];
+  columns.street_name = [...new Set(from)];
+  return Object.entries(columns).filter(([field]) => site[field] != null);
 }
 
 function parsePlat(legal) {

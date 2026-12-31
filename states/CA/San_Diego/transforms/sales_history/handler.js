@@ -104,6 +104,20 @@ function address(row) {
   }
 }
 
+// The parcel attributes that feed each written field of the property and its site address.
+const propertyKeys = {
+  parcel_identifier: ['apn'], property_legal_description_text: ['legldesc'], subdivision: ['subname'],
+  number_of_units: ['unitqty'], build_status: ['total_lvg_area'], zoning: ['nucleus_zone_cd'],
+  property_usage_type: ['nucleus_use_cd'], structure_form: ['nucleus_use_cd'],
+}
+const addressKeys = (row) => ({
+  city_name: ['situs_community'],
+  street_number: ['situs_address', ...(row.situs_fraction?.trim() ? ['situs_fraction'] : []),
+    ...(row.nucleus_situs_thru_nbr > row.situs_address ? ['nucleus_situs_thru_nbr'] : [])],
+  street_name: ['situs_street'], street_pre_directional_text: ['situs_pre_dir'], street_post_directional_text: ['situs_post_dir'],
+  street_suffix_type: ['situs_suffix'], unit_identifier: ['situs_suite'], postal_code: ['situs_zip'], plus_four_postal_code: ['situs_zip'],
+})
+
 function requestFor(input, name) {
   const hits = input.captures.captures.filter((c) => c.name === name)
   if (hits.length !== 1 || hits[0].request.method !== 'GET' || !input.capture_documents[name])
@@ -111,7 +125,7 @@ function requestFor(input, name) {
   return hits[0].request
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, skip, reject }) {
   const body = await readCapture('parcel')
   let data
   try {
@@ -196,11 +210,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('source_http_request_has_source_document', stem, input.capture_documents[name])
     return stem
   }
+  // Record that parcel attribute `key` (or a feature path) fed `entity.field` in the work ledger.
+  // Map only written fields: a mapped field missing from its output fails the transform.
+  const from = (key, entity, field) =>
+    map('parcel', ['features', 0, ...(Array.isArray(key) ? key : ['attributes', key])], { entity, field })
+  // Map each non-null field of a written record to the attributes listed for it.
+  const fromAll = (entity, record, keys) => {
+    for (const [field, names] of Object.entries(keys))
+      if (record[field] != null) for (const key of names) from(key, entity, field)
+  }
   const parcelSource = await source('parcel')
+  fromAll('normalized_address', siteAddress, addressKeys(row))
   await writeJson('normalized_address', siteAddress)
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
-  await writeJson('property', parcelProperty(row))
-  await writeJson('location', {
+  const property = parcelProperty(row)
+  fromAll('property', property, propertyKeys)
+  await writeJson('property', property)
+  const location = {
     longitude: center.x,
     latitude: center.y,
     township: null,
@@ -208,7 +234,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     section: null,
     block: null,
     lot: /^LOT\s+(\d+[A-Z]?)(?=\s|\*|\\|$)/i.exec(row.legldesc?.trim())?.[1] ?? null,
-  })
+  }
+  fromAll('location', location, { longitude: [['centroid', 'x']], latitude: [['centroid', 'y']], lot: ['legldesc'] })
+  await writeJson('location', location)
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_location', 'property', 'location')
   await link('location_has_source_http_request', 'location', parcelSource)
@@ -222,6 +250,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       row.apn +
       '%27&outFields=%2A&returnGeometry=false&returnCentroid=true&outSR=4326&f=json',
   })
+  from('docdate', 'sales_history', 'ownership_transfer_date')
   await writeJson('sales_history', { ownership_transfer_date: recorded })
   await link('property_has_file', 'property', 'file')
   await link('sales_history_has_file', 'sales_history', 'file')

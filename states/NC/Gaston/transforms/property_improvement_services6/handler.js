@@ -150,7 +150,12 @@ function contractor(value) {
   return name
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Record that attribute `key` of the permit row fed `entity.field`. Call it only for written fields.
+const attribution = (map) => (key, entity, ...fields) => {
+  for (const field of fields) map('permit', ['features', 0, 'attributes', key], { entity, field })
+}
+
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (captures.length !== 1 || captures[0].name !== 'permit')
     throw invalidSourceRecord;
@@ -165,11 +170,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw Error('Unexpected permit request')
   const { row, site } = readPermit(JSON.parse(await readCapture('permit')), query.where[0])
   const gc = contractor(row.CONTRACTOR__GC_)
-  const trades = [
-    row.CONTRACTOR__ELECTRICAL_,
-    row.CONTRACTOR__MECHANICAL_,
-    row.Contractor__Plumbing__,
-  ].map(contractor)
+  const tradeKeys = ['CONTRACTOR__ELECTRICAL_', 'CONTRACTOR__MECHANICAL_', 'Contractor__Plumbing__']
+  const trades = tradeKeys.map((key) => contractor(row[key]))
   const status = { Complete: 'Completed', Issued: 'Permitted', Void: 'Cancelled' }
   const permit = {
     permit_number: row.PERMIT_NUMBER,
@@ -189,6 +191,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await writeJson('source_http_request', request)
   await put('normalized_address', site)
   await put('property_improvement', permit)
+  const from = attribution(map)
+  const street = ['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+    'street_post_directional_text', 'unit_identifier']
+  from('ADDRESS', 'normalized_address', ...street.filter((f) => site[f] != null))
+  from('CITY', 'normalized_address', 'city_name')
+  from('STATE', 'normalized_address', 'state_code')
+  from('POSTALCODE', 'normalized_address', 'postal_code', ...(site.plus_four_postal_code ? ['plus_four_postal_code'] : []))
+  from('PERMIT_NUMBER', 'property_improvement', 'permit_number')
+  from('ISSUE_DATE', 'property_improvement', 'permit_issue_date')
+  from('PERMIT_TYPE', 'property_improvement', 'improvement_type')
+  if (permit.improvement_action) from('WORK_CLASS', 'property_improvement', 'improvement_action')
+  if (permit.improvement_status) from('STATUS', 'property_improvement', 'improvement_status')
+  if (permit.contractor_type)
+    for (const key of gc ? ['CONTRACTOR__GC_'] : tradeKeys.filter((_, i) => trades[i])) from(key, 'property_improvement', 'contractor_type')
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
   await put('file', {
     name: 'Gaston County residential permit ' + row.PERMIT_NUMBER,
@@ -212,6 +228,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const key = 'company_' + ++index
     await put('company', { name, sunbiz_document_number: null }, key)
     await link('property_improvement_has_contractor', 'property_improvement', key)
+    for (const source of ['CONTRACTOR__GC_', ...tradeKeys]) if (contractor(row[source]) === name) from(source, key, 'name')
   }
 }
 
@@ -235,6 +252,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

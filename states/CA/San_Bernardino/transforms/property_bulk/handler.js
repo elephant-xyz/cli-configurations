@@ -84,7 +84,7 @@ function address(number, direction, name, suffix, city, zip, vacant) {
 const parcels =
   'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Internal_SB_County_Parcels_ForPublicView/FeatureServer/0/query'
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+export async function handler({ input, map, readCapture, writeJson, writeRelationship, reject }) {
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const captures = input.captures?.captures
@@ -192,6 +192,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
   )
     return reject('INVALID_PARCEL_CENTROID')
+  // Record that attribute `key` of the parcel feature fed `entity.field` in the work ledger. Call it only for written fields.
+  const from = (key, entity, ...fields) => {
+    const selector = key === 'x' || key === 'y' ? ['features', 0, 'centroid', key] : ['features', 0, 'attributes', key]
+    for (const field of fields) map('parcel', selector, { entity, field })
+  }
+  from('APN', 'parcel', 'parcel_identifier')
+  from('APN', 'property', 'parcel_identifier')
+  if (situs.street_number) from('SITUS_NBR', 'normalized_address', 'street_number')
+  // The name can also hold the direction, street type, unit and post direction.
+  from('SITUS_NAME', 'normalized_address', 'street_name')
+  if (situs.street_pre_directional_text)
+    from(text(p.SITUS_PREDIR) ? 'SITUS_PREDIR' : 'SITUS_NAME', 'normalized_address', 'street_pre_directional_text')
+  if (situs.street_suffix_type) from(text(p.SITUS_TYPE) ? 'SITUS_TYPE' : 'SITUS_NAME', 'normalized_address', 'street_suffix_type')
+  if (situs.street_post_directional_text) from('SITUS_NAME', 'normalized_address', 'street_post_directional_text')
+  if (situs.unit_identifier) from('SITUS_NAME', 'normalized_address', 'unit_identifier')
+  from('SITUS_CITY', 'normalized_address', 'city_name')
+  if (situs.postal_code) from('SITUS_ZIP', 'normalized_address', 'postal_code')
+  if (situs.plus_four_postal_code) from('SITUS_ZIP', 'normalized_address', 'plus_four_postal_code')
+  for (const entity of ['location', 'geometry']) {
+    from('y', entity, 'latitude')
+    from('x', entity, 'longitude')
+  }
   const parcelSource = 'source_http_request_parcel'
   await writeJson(parcelSource, capture.request)
   await link('source_http_request_has_source_document', parcelSource, input.capture_documents.parcel)
@@ -208,6 +230,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const land = amount(p.LAND_VALUE)
   const building = amount(p.IMPR_VALUE)
   const exemption = amount(p.EXEM_VALUE)
+  if (residential) {
+    from('TYPEUSE', 'property', 'property_usage_type')
+    if (building > 0) for (const key of ['TYPEUSE', 'IMPR_VALUE']) from(key, 'property', 'build_status')
+  }
   await writeJson('property', {
     parcel_identifier: apn,
     property_type: 'LandParcel',
@@ -236,6 +262,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // base, not a roll year. Only sum components for real-property-only rows.
   if (land != null && building != null && amount(p.PERS_VALUE) === 0) {
     const total = land + building
+    from('LAND_VALUE', 'tax', 'property_land_amount', 'property_assessed_value_amount')
+    from('IMPR_VALUE', 'tax', 'property_building_amount', 'property_assessed_value_amount')
+    if (exemption != null) from('EXEM_VALUE', 'tax', 'property_exemption_amount')
     await writeJson('tax', {
       tax_year: null,
       period_start_date: null,
@@ -251,6 +280,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (Number(p.ACREAGE) > 0) {
     const acres = Number(p.ACREAGE)
+    from('ACREAGE', 'lot', 'lot_size_acre', 'lot_type', ...(Math.round(acres * 43560) ? ['lot_area_sqft'] : []))
     await writeJson('lot', {
       lot_size_acre: acres,
       lot_area_sqft: Math.round(acres * 43560) || null,

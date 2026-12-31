@@ -38,6 +38,17 @@ function situs(p) {
   }
 }
 
+// The catalog column each written address field came from.
+function situsColumns(p, address) {
+  const post = address.street_post_directional_text
+  return [
+    ['city_name', 'STR_CITY'], ['postal_code', 'STR_ZIP'], ['plus_four_postal_code', 'STR_ZIP'],
+    ['street_number', 'STR_NUM'], ['street_number', p.STR_NUM_SFX && 'STR_NUM_SFX'], ['street_name', 'STR_NAME'],
+    ['street_suffix_type', 'STR_SFX'], ['street_pre_directional_text', 'STR_PFX'], ['unit_identifier', 'STR_UNIT'],
+    ['street_post_directional_text', p.STR_SFX_DIR ? 'STR_SFX_DIR' : p.STR_SFX === post ? 'STR_SFX' : 'STR_NAME']
+  ].filter(([field, column]) => column && address[field] != null)
+}
+
 function amount(value) {
   return /^\d+(?:\.\d+)?$/.test(value) && Number(value) < Number.MAX_SAFE_INTEGER ? Number(value) : null
 }
@@ -53,7 +64,7 @@ function saleDate(sale) {
 // Only the known part, so that a filled-in December 31 does not rank before a dated sale of that year.
 const known = sale => sale.SALES_DATE.slice(0, undated(sale) ? 0 : sale.MONTH_REAL !== 'Y' ? 4 : sale.DAY_REAL !== 'Y' ? 7 : 10)
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const data = {}, requests = {}
   for (const [name, [source, table]] of Object.entries(tables)) {
     const c = input.captures.captures.find(c => c.name === name)
@@ -96,6 +107,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!Array.isArray(rows) || rows.some(r => r.STRAP !== key || r.PARCEL_NUMBER !== p.PARCEL_NUMBER))
     return reject('CONFLICTING_SALE')
   const sales = new Map()
+  // The capture row behind each sale, for map().
+  const origin = new Map(rows.map((row, at) => [row, at]))
+  const sourceOf = new Map()
   for (const row of rows.sort((a, b) => known(a) < known(b) ? 1 : known(a) > known(b) ? -1 : a.IMPORTANCE - b.IMPORTANCE)) {
     const sale = { ownership_transfer_date: saleDate(row) }
     if (sale.ownership_transfer_date === undefined) return reject('INVALID_SALE_DATE')
@@ -103,7 +117,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (row.PRICE && price === null) return reject('INVALID_SALE_PRICE')
     // The price of a sale of several parcels is not the price of this one.
     if (price !== null && row.MULTI_SALES_YN === 'N') sale.purchase_price_amount = price
-    if (sale.ownership_transfer_date || sale.purchase_price_amount) sales.set(JSON.stringify(sale), sale)
+    if (sale.ownership_transfer_date || sale.purchase_price_amount) {
+      sales.set(JSON.stringify(sale), sale)
+      sourceOf.set(sales.get(JSON.stringify(sale)), origin.get(row))
+    }
   }
   if (!sales.size) return skip('NO_SALES')
   // The Sales History schema has a single property_has_sales_history link.
@@ -121,8 +138,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, value)
     await link(type + '_has_source_http_request', name, 'source_http_request_' + source)
   }
+  // Record which catalog cell fed each written field. Call it only for written fields.
+  const from = (capture, selector, entity, ...fields) => {
+    for (const field of fields) map(capture, selector, { entity, field })
+  }
+  const col = (key, entity, ...fields) => from('property', [key], entity, ...fields)
   await entity('property', 'property', property)
+  col('STRAP', 'property', 'parcel_identifier')
+  if (p.TOTAL_GROSS_SQFT) col('TOTAL_GROSS_SQFT', 'property', 'property_type', ...(built ? ['build_status'] : []))
+  col('PARCEL_TYPE', 'property', 'property_type', ...(unit ? ['ownership_estate_type'] : []),
+    ...(property.property_usage_type ? ['property_usage_type'] : []))
+  if (p.PARCEL_TYPE === 'Condo') {
+    col('PROPERTY_USE', 'property', 'property_type', ...(unit ? ['ownership_estate_type'] : []))
+    if (p.STR_UNIT) col('STR_UNIT', 'property', 'property_type', ...(unit ? ['ownership_estate_type'] : []))
+  }
+  if (property.property_legal_description_text) col('LEGAL', 'property', 'property_legal_description_text')
+  if (property.number_of_units) col('TOTAL_LIVING_UNITS', 'property', 'number_of_units')
+  if (property.property_structure_built_year) col('YEAR_BUILT', 'property', 'property_structure_built_year')
+  if (property.subdivision) col('SUBDIVISION', 'property', 'subdivision')
   await entity('normalized_address', 'normalized_address', address)
+  for (const [field, column] of situsColumns(p, address)) col(column, 'normalized_address', field)
   await link('property_has_address', 'property', 'normalized_address')
   const [range,township,section] = parcel_identifier.split(' ')
   const location = { range: range + 'E', township: township + 'S', section, block: null }
@@ -132,13 +167,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     location.longitude = lon
   }
   await entity('location', 'location', location)
+  col('STRAP', 'location', 'range', 'township', 'section')
+  if ('latitude' in location) {
+    col('LATITUDE', 'location', 'latitude')
+    col('LONGITUDE', 'location', 'longitude')
+  }
   await link('property_has_location', 'property', 'location')
   await entity('file', 'file', { name: 'Pinellas County Property Appraiser RP_SALES_HISTORY', original_url: catalog }, 'sales')
   await link('property_has_file', 'property', 'file')
+  const saleCells = (name, sale) => {
+    const at = sourceOf.get(sale)
+    if (sale.ownership_transfer_date) from('sales', [at, 'SALES_DATE'], name, 'ownership_transfer_date')
+    if (sale.purchase_price_amount !== undefined) from('sales', [at, 'PRICE'], name, 'purchase_price_amount')
+  }
   await entity('sales_history', 'sales_history', primary, 'sales')
+  saleCells('sales_history', primary)
   await link('property_has_sales_history', 'property', 'sales_history')
   await link('sales_history_has_file', 'sales_history', 'file')
   let count = 1
   for (const sale of sales.values())
-    if (sale !== primary) await entity('sales_history', 'sales_history_' + ++count, sale, 'sales')
+    if (sale !== primary) {
+      const name = 'sales_history_' + ++count
+      await entity('sales_history', name, sale, 'sales')
+      saleCells(name, sale)
+    }
 }

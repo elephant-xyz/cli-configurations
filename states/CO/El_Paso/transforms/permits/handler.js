@@ -13,7 +13,29 @@ function issueDate(ms) {
   return new Date(ms - offset * 3600000).toISOString().slice(0, 10);
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+// Record which layer attributes fed each written permit field in the work ledger. Call it only for written
+// fields: a mapped field missing from its output fails the transform.
+function mapPermit(from, p, address, improvement, half) {
+  from('StreetState', 'normalized_address', 'state_code');
+  if (address.city_name) from('StreetCity', 'normalized_address', 'city_name');
+  if (address.postal_code) from('StreetZip', 'normalized_address', 'postal_code');
+  if (address.plus_four_postal_code) from('StreetZip', 'normalized_address', 'plus_four_postal_code');
+  from('AddressLow', 'normalized_address', 'street_number');
+  if (p.AddressHigh > p.AddressLow) from('AddressHigh', 'normalized_address', 'street_number');
+  if (half) from('AddressSuite', 'normalized_address', 'street_number');
+  from('StreetName', 'normalized_address', 'street_name');
+  if (address.street_pre_directional_text) from('StreetDir', 'normalized_address', 'street_pre_directional_text');
+  if (address.street_suffix_type) from('StreetType', 'normalized_address', 'street_suffix_type');
+  if (address.unit_identifier) from('AddressSuite', 'normalized_address', 'unit_identifier');
+  from('PermitNum', 'property_improvement', 'permit_number');
+  from('PermitDate', 'property_improvement', 'permit_issue_date');
+  if (improvement.improvement_type) from('ProjectDesc', 'property_improvement', 'improvement_type');
+  if (improvement.improvement_action) from('ProjectDesc', 'property_improvement', 'improvement_action');
+  if (improvement.improvement_action === 'New') from('ProjectCode', 'property_improvement', 'improvement_action');
+  if (improvement.improvement_status) from('PermitStatus', 'property_improvement', 'improvement_status');
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const { captures, request_identifier: number } = input.captures;
   const capture = captures[0];
   const request = capture?.request;
@@ -72,6 +94,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   };
   const issued = issueDate(p.PermitDate);
   if (!issued) return reject('INVALID_PERMIT_DATE');
+  const at = data.features.findIndex((f) => f.attributes === p);
+  const from = (key, entity, field) => map(capture.name, ['features', at, 'attributes', key], { entity, field });
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
@@ -94,7 +118,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         : null;
   // F is Finaled. Locked and Pending do not establish a project phase.
   const status = { F: 'Completed', O: 'Permitted' };
-  await writeJson(name, {
+  const improvement = {
     permit_number: p.PermitNum,
     permit_issue_date: issued,
     improvement_type: type,
@@ -107,11 +131,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     improvement_status: status[p.PermitStatus] ?? null,
     completion_date: null,
     contractor_type: null,
-  });
+  };
+  mapPermit(from, p, normalized, improvement, half);
+  await writeJson(name, improvement);
   const parcel = p.parcel;
   await link('property_improvement_has_source_http_request', name, source);
   await link('property_improvement_has_address', name, 'normalized_address');
   if (typeof parcel === 'string' && /^(?!0+$)\d{10}$/.test(parcel)) {
+    from('parcel', 'parcel', 'parcel_identifier');
     await writeJson('parcel', { parcel_identifier: parcel });
     await link('parcel_has_property_improvement', 'parcel', name);
     await link('parcel_has_source_http_request', 'parcel', source);

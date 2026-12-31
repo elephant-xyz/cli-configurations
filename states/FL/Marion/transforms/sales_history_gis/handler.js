@@ -97,7 +97,22 @@ function one(data) {
 
   return { row, id, address: situs(row.SITUS_1, row.SITUS_2) }
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Map the attribute behind each written address field. A unit comes from the second line when that line has one.
+function mapSitus(from, address, row, line, second, city, zip) {
+  const street = [
+    'street_number',
+    'street_name',
+    'street_pre_directional_text',
+    'street_suffix_type',
+    'street_post_directional_text',
+  ]
+  from(line, 'normalized_address', ...street.filter((f) => address[f]))
+  if (address.unit_identifier)
+    from(second && clean(row[second]) ? second : line, 'normalized_address', 'unit_identifier')
+  if (address.city_name) from(city, 'normalized_address', 'city_name')
+  if (address.postal_code) from(zip, 'normalized_address', 'postal_code')
+}
+export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const caps = input.captures.captures
   if (caps.length !== 1 || caps[0].name !== 'record' || caps[0].request.method !== 'GET')
     throw Error('Unexpected record capture')
@@ -109,16 +124,27 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.record)
-  async function emit(type, row, name = type) {
+  async function emit(type, row, name = type, cite = true) {
     await writeJson(name, row)
-    await link(type + '_has_source_http_request', name, 'source_http_request')
+    if (cite) await link(type + '_has_source_http_request', name, 'source_http_request')
   }
+  // Record that attribute `key` of the parcel fed each listed field. Call it only for written fields: a mapped field
+  // missing from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    for (const field of fields) map('record', ['features', 0, 'attributes', key], { entity, field })
+  }
+  mapSitus(from, address, row, 'SITUS_1', 'SITUS_2')
   await emit('normalized_address', address)
   // ZIP and ADD_* accompany owner correspondence. Only SITUS_* describes the property.
   const g = row
   const home = g.TYPE1 === '1F' && g.RESBLDS === 1 && g.BLDS === 1
   const built = home && g.YRBLT1 >= 1700 && g.YRBLT1 < 3000 ? g.YRBLT1 : undefined
   const zones = [...new Set([g.ZONE1, g.ZONE2, g.ZONE3].map(clean).filter(Boolean))]
+  from('PARCEL', 'property', 'parcel_identifier')
+  if (built) from('YRBLT1', 'property', 'property_structure_built_year')
+  if (home) for (const k of ['TYPE1', 'RESBLDS', 'BLDS']) from(k, 'property', 'property_usage_type')
+  if (g.BLDS > 0) from('BLDS', 'property', 'build_status')
+  for (const k of ['ZONE1', 'ZONE2', 'ZONE3']) if (clean(g[k])) from(k, 'property', 'zoning')
   await emit('property', {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -128,12 +154,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     build_status: g.BLDS > 0 ? 'Improved' : undefined,
     zoning: zones.join(', ') || undefined,
   })
-  await emit('location', {
+  const location = {
     township: clean(g.TWP) || null,
     range: clean(g.RGE) || null,
     section: clean(g.SEC) || null,
     block: null,
-  })
+  }
+  for (const [k, f] of [['TWP', 'township'], ['RGE', 'range'], ['SEC', 'section']])
+    if (location[f]) from(k, 'location', f)
+  // The group requires a location. Cite the parcel only when the location holds a value read from it.
+  await emit('location', location, 'location', Boolean(location.township || location.range || location.section))
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_location', 'property', 'location')
   await emit('file', {
@@ -143,6 +173,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_file', 'property', 'file')
   // Only month and year are published. Keep the price without synthesizing a day.
   if (g.PR_1 > 0) {
+    from('PR_1', 'sales_history', 'purchase_price_amount')
     await emit('sales_history', { purchase_price_amount: g.PR_1, ownership_transfer_date: null })
     await link('property_has_sales_history', 'property', 'sales_history')
     await link('sales_history_has_file', 'sales_history', 'file')

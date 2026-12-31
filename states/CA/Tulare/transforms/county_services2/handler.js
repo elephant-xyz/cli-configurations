@@ -158,7 +158,7 @@ function read(data, id) {
     throw invalidSourceRecord;
   return { a, site: address(street(a.o_Address), clean(a.o_City), a.o_ZIP5) }
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures,
     req = captures[0]?.request,
     q = req?.multiValueQueryString
@@ -177,6 +177,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   const { a, site } = read(JSON.parse(await readCapture('parcel')), id)
+  // Record that parcel attribute `key` fed each listed written field of `entity` in the work ledger.
+  const from = (key, entity, fields) => {
+    for (const field of [fields].flat()) map('parcel', ['features', 0, 'attributes', key], { entity, field })
+  }
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   async function emit(name, data, relation = name, origin = 'property') {
@@ -199,18 +203,30 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     'MOBILE HOME ON LOT': 'MobileHome',
     'ESTATE HOME': 'MiscellaneousResidential',
   }
+  from('APN_Dash', 'property', 'parcel_identifier')
+  if (kind[use]) from('iLandUse', 'property', ['property_type', 'property_usage_type'])
   await emit('property', {
     parcel_identifier: a.APN_Dash,
     property_legal_description_text: null,
     property_type: kind[use] || 'LandParcel',
     ...(kind[use] ? { property_usage_type: 'Residential' } : {}),
   })
+  from('APN_Dash', 'parcel', 'parcel_identifier')
   await emit('parcel', { parcel_identifier: a.APN_Dash })
+  for (const field of ['street_number', 'street_name', 'street_suffix_type', 'street_pre_directional_text',
+    'street_post_directional_text', 'unit_identifier'])
+    if (site[field] != null) from('o_Address', 'normalized_address', field)
+  from('o_City', 'normalized_address', 'city_name')
+  from('o_ZIP5', 'normalized_address', ['postal_code', ...(site.plus_four_postal_code ? ['plus_four_postal_code'] : [])])
   await emit('normalized_address', site, 'address')
+  from('Xdd_Long', 'location', 'longitude')
+  from('Ydd_Lati', 'location', 'latitude')
   await emit('location', {
     longitude: a.Xdd_Long, latitude: a.Ydd_Lati,
     township: null, range: null, section: null, block: null, lot: null,
   })
+  from('Vintage', 'file', 'name')
+  from('Authority', 'file', 'name')
   await emit('file', {
     name: 'Tulare County GIS t07 address composite, ' + a.Vintage + ' (' + a.Authority + ')',
     original_url: endpoint + '?' + Object.keys(expected)
@@ -237,6 +253,7 @@ export async function handler(context) {
   try {
     await mapPreparedRecord({
       ...context, input,
+      map: (...args) => { pending.push(['map', args]) },
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
     })

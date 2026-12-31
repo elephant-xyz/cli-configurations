@@ -170,6 +170,7 @@ function one(list, label) {
 }
 async function mapPreparedRecord({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -196,12 +197,28 @@ async function mapPreparedRecord({
       'source_http_request_' + source,
     )
   }
+  // Remember which capture and feature each attribute row came from.
+  const origin = new Map()
   async function features(name) {
     const data = JSON.parse(await readCapture(name))
     if (data.error || data.exceededTransferLimit || !data.features)
       throw invalidSourceRecord;
+    data.features.forEach((f, i) => origin.set(f.attributes, [name, i]))
     return data.features
   }
+  // Record that attribute `key` of `row` fed each written field of `entity`.
+  // Call it only for written fields: a mapped field missing from its output fails the transform.
+  function from(row, key, entity, cls, ...fields) {
+    const [name, i] = origin.get(row)
+    const selector = key === 'rings' ? ['features', i, 'geometry', 'rings'] : ['features', i, 'attributes', key]
+    for (const field of fields) map(name, selector, { entity, field, class: cls })
+  }
+  // Map the address text `key` of `row` to the address parts it supplied.
+  function fromAddress(row, key, entity, address, parts) {
+    for (const field of parts) if (address[field] != null) from(row, key, entity, 'normalized_address', field)
+  }
+  const streetParts = ['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type']
   const where = requests.parcels.multiValueQueryString.where[0]
   const direct = /^TAXMAPID='(\d{10})'$/.exec(where)
   const id = direct ? direct[1] : input.parcel?.parcel_identifier
@@ -253,6 +270,8 @@ async function mapPreparedRecord({
   )?.[1]
   if (legalUnit && a.unit_identifier && !samePlanUnit(a, norm(p.LegalDescription)))
     throw Error('Conflicting parcel unit')
+  fromAddress(p, 'PropertyAddress', 'normalized_address', a, [...streetParts, 'unit_identifier'])
+  if (legalUnit && !a.unit_identifier) from(p, 'LegalDescription', 'normalized_address', 'normalized_address', 'unit_identifier')
   if (legalUnit) a.unit_identifier ??= legalUnit
   if (
     /^RESIDENTIAL/.test(p.LandUseDesc) &&
@@ -294,51 +313,81 @@ async function mapPreparedRecord({
     property_legal_description_text: p.LegalDescription?.trim() || null,
     property_type: 'LandParcel',
   }
-  if (p.BldgTypeDesc === 'Residential')
+  from(p, 'TAXMAPID', 'property', 'property', 'parcel_identifier')
+  if (property.property_legal_description_text)
+    from(p, 'LegalDescription', 'property', 'property', 'property_legal_description_text')
+  let usage = null
+  if (p.BldgTypeDesc === 'Residential') {
     property.property_usage_type = 'Residential'
-  if (nursing) property.property_usage_type = 'SanitariumConvalescentHome'
-  else if (apartments || /^RESIDENTIAL/.test(p.LandUseDesc))
+    usage = 'BldgTypeDesc'
+  }
+  if (nursing) {
+    property.property_usage_type = 'SanitariumConvalescentHome'
+    usage = 'BldgTypeDesc'
+  } else if (apartments || /^RESIDENTIAL/.test(p.LandUseDesc)) {
     property.property_usage_type = 'Residential'
-  else if (/^COMMERCIAL/.test(p.LandUseDesc))
+    usage = apartments ? 'BldgTypeDesc' : 'LandUseDesc'
+  } else if (/^COMMERCIAL/.test(p.LandUseDesc)) {
     property.property_usage_type = 'Commercial'
-  if (p.ImprovedStatus === 'Improved') property.build_status = 'Improved'
-  if (p.YearBuilt > 1000) property.property_structure_built_year = p.YearBuilt
-  if (p.subdivision?.trim()) property.subdivision = p.subdivision.trim()
+    usage = 'LandUseDesc'
+  }
+  if (usage) from(p, usage, 'property', 'property', 'property_usage_type')
+  if (p.ImprovedStatus === 'Improved') {
+    property.build_status = 'Improved'
+    from(p, 'ImprovedStatus', 'property', 'property', 'build_status')
+  }
+  if (p.YearBuilt > 1000) {
+    property.property_structure_built_year = p.YearBuilt
+    from(p, 'YearBuilt', 'property', 'property', 'property_structure_built_year')
+  }
+  if (p.subdivision?.trim()) {
+    property.subdivision = p.subdivision.trim()
+    from(p, 'subdivision', 'property', 'property', 'subdivision')
+  }
   const units = Number(p.Complex?.match(/\b(\d+)\s+(?:TOTAL\s+)?UNITS\b/i)?.[1])
+  let unitRows = []
   if (apartments && units && !/\bWITH\b/i.test(p.Complex)) {
     property.number_of_units = units
-    if (units > 10) property.structure_form = 'MultiFamilyMoreThan10'
+    unitRows = [[p, 'Complex']]
+    if (units > 10) {
+      property.structure_form = 'MultiFamilyMoreThan10'
+      from(p, 'Complex', 'property', 'property', 'structure_form')
+    }
   }
   if (
     rows.Buildings.length &&
     rows.Buildings.every(
       (b) => Number.isInteger(b.ResidentialUnits) && b.ResidentialUnits > 0,
     )
-  )
+  ) {
     property.number_of_units = rows.Buildings.reduce(
       (s, b) => s + b.ResidentialUnits,
       0,
     )
+    unitRows = rows.Buildings.map((b) => [b, 'ResidentialUnits'])
+  }
+  for (const [row, key] of unitRows) from(row, key, 'property', 'property', 'number_of_units')
   await emit('property', 'property', property, 'parcels')
   await link('property_has_address', 'property', 'normalized_address')
 
-  await emit(
-    'location',
-    'location',
-    {
-      lot:
-        p.LotNumber?.trim() ||
-        p.LegalDescription?.match(/^LOT +(\d+)\b/i)?.[1] ||
-        null,
-      block: null,
-      township: null,
-      range: null,
-      section: null,
-      latitude: null,
-      longitude: null,
-    },
-    'parcels',
-  )
+  const lot =
+    p.LotNumber?.trim() ||
+    p.LegalDescription?.match(/^LOT +(\d+)\b/i)?.[1] ||
+    null
+  const location = {
+    lot,
+    block: null,
+    township: null,
+    range: null,
+    section: null,
+    latitude: null,
+    longitude: null,
+  }
+  // The group requires a location. Cite the parcel only when the location holds a value read from it.
+  if (lot) {
+    from(p, p.LotNumber?.trim() ? 'LotNumber' : 'LegalDescription', 'location', 'location', 'lot')
+    await emit('location', 'location', location, 'parcels')
+  } else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   const history = rows.DeedHistory.sort(
     (a, b) => b.SaleDate - a.SaleDate || b.OBJECTID - a.OBJECTID,
@@ -370,18 +419,23 @@ async function mapPreparedRecord({
     const sale = {
       ownership_transfer_date: new Date(r.SaleDate).toISOString().slice(0, 10),
     }
-    if (Number.isFinite(r.SalePrice) && r.SalePrice >= 0)
+    from(r, 'SaleDate', key, 'sales_history', 'ownership_transfer_date')
+    if (Number.isFinite(r.SalePrice) && r.SalePrice >= 0) {
       sale.purchase_price_amount = r.SalePrice
+      from(r, 'SalePrice', key, 'sales_history', 'purchase_price_amount')
+    }
     await emit('sales_history', key, sale, 'deedhistory')
     await link('property_has_sales_history', 'property', key)
     if (r.Book && r.Page) {
       const deed = 'deed_' + (i + 1)
+      from(r, 'Book', deed, 'deed', 'book')
+      from(r, 'Page', deed, 'deed', 'page')
       await emit('deed', deed, { book: r.Book, page: r.Page }, 'deedhistory')
       await link('sales_history_has_deed', key, deed)
     }
-    for (const [role, value] of [
-      ['grantor', r.Grantors],
-      ['grantee', r.Grantees],
+    for (const [role, value, column] of [
+      ['grantor', r.Grantors, 'Grantors'],
+      ['grantee', r.Grantees, 'Grantees'],
     ]) {
       const name = value?.trim()
       if (!name || /[;&]/.test(name)) continue
@@ -407,6 +461,10 @@ async function mapPreparedRecord({
       const type = organization ? 'company' : 'person'
       const party = type + '_' + role + '_' + (i + 1)
       const title = (s) => s[0] + s.slice(1).toLowerCase()
+      if (organization) from(r, column, party, type, 'name')
+      else
+        from(r, column, party, type, 'last_name', 'first_name',
+          ...(person[3] ? ['middle_name'] : []), ...(person[4] ? ['suffix_name'] : []))
       await emit(
         type,
         party,
@@ -485,8 +543,14 @@ async function mapPreparedRecord({
       is_exterior: exterior,
       ...extra,
     }
-    if (b) fields.building_number = b.BuildingSequence
-    if (b?.YearBuilt >= 1000) fields.built_year = b.YearBuilt
+    if (b) {
+      fields.building_number = b.BuildingSequence
+      from(b, 'BuildingSequence', key, 'layout', 'building_number')
+    }
+    if (b?.YearBuilt >= 1000) {
+      fields.built_year = b.YearBuilt
+      from(b, 'YearBuilt', key, 'layout', 'built_year')
+    }
     await emit('layout', key, fields, source)
     if (source === 'buildingsketcharea')
       await link(
@@ -504,12 +568,19 @@ async function mapPreparedRecord({
     )
     const base = sketch.find((s) => s.SubAreaDescription === 'Commercial Area')
     const extra = {}
-    if (b.PercentAirConditioned === 100 && b.finishedarea > 0)
+    const areaFields = []
+    if (b.PercentAirConditioned === 100 && b.finishedarea > 0) {
       extra.area_under_air_sq_ft = b.finishedarea
-    if (b.PercentHeated === 100 && b.finishedarea > 0)
+      areaFields.push(['PercentAirConditioned', 'area_under_air_sq_ft'])
+    }
+    if (b.PercentHeated === 100 && b.finishedarea > 0) {
       extra.heated_area_sq_ft = b.finishedarea
-    if (b.BuildingTypeDescription === 'Residential' && b.finishedarea > 0)
+      areaFields.push(['PercentHeated', 'heated_area_sq_ft'])
+    }
+    if (b.BuildingTypeDescription === 'Residential' && b.finishedarea > 0) {
       extra.livable_area_sq_ft = b.finishedarea
+      areaFields.push(['BuildingTypeDescription', 'livable_area_sq_ft'])
+    }
     const key = await layout(
       'Building',
       b,
@@ -519,6 +590,12 @@ async function mapPreparedRecord({
       'buildings',
       extra,
     )
+    from(b, 'grossarea', key, 'layout', 'size_square_feet')
+    from(b, 'finishedarea', key, 'layout', 'is_finished')
+    for (const [flag, field] of areaFields) {
+      from(b, 'finishedarea', key, 'layout', field)
+      from(b, flag, key, 'layout', field)
+    }
     const frame = {
       architectural_style_type: null,
       attachment_type: null,
@@ -566,13 +643,18 @@ async function mapPreparedRecord({
       number_of_buildings: buildings.length,
     }
 
+    // Source attributes of each structure field, as [row, attribute] pairs.
+    const frameFrom = { number_of_buildings: [[p, 'BuildingCount']] }
     for (const [name, k] of [
       ['1 FLOOR LIVING', 'finished_base_area'],
       ['2ND FLOOR LIVING', 'finished_upper_story_area'],
       ['Basement finished', 'finished_basement_area'],
     ]) {
       const areas = sketch.filter((s) => s.SubAreaDescription === name)
-      if (areas.length) frame[k] = areas.reduce((n, r) => n + r.FinishedArea, 0)
+      if (areas.length) {
+        frame[k] = areas.reduce((n, r) => n + r.FinishedArea, 0)
+        frameFrom[k] = areas.map((r) => [r, 'FinishedArea'])
+      }
     }
     const stories = Number(b.StoryHeight)
     // Exclude inconsistent story counts when the finished footprint
@@ -583,23 +665,32 @@ async function mapPreparedRecord({
       (!base?.Area ||
         base.FinishedArea <= base.Area ||
         base.FinishedArea / base.Area === stories)
-    )
+    ) {
       frame.number_of_stories = stories
+      frameFrom.number_of_stories = [[b, 'StoryHeight']]
+    }
     if (
       base?.Area > 0 &&
       base.FinishedArea >= base.Area &&
       base.FinishedArea === b.finishedarea
     ) {
       frame.finished_base_area = base.Area
-      if (base.FinishedArea > base.Area)
+      frameFrom.finished_base_area = [[base, 'Area']]
+      if (base.FinishedArea > base.Area) {
         frame.finished_upper_story_area = base.FinishedArea - base.Area
+        frameFrom.finished_upper_story_area = [[base, 'FinishedArea'], [base, 'Area']]
+      }
     }
-    if (b.ExteriorWallDescription === 'BRICK')
+    if (b.ExteriorWallDescription === 'BRICK') {
       frame.exterior_wall_material_primary = 'Brick'
+      frameFrom.exterior_wall_material_primary = [[b, 'ExteriorWallDescription']]
+    }
     const signature = JSON.stringify(frame)
     if (!structures.has(signature)) {
       const node = 'structure_' + (structures.size + 1)
       structures.set(signature, node)
+      for (const [field, sources] of Object.entries(frameFrom))
+        for (const [row, attr] of sources) from(row, attr, node, 'structure', field)
       await emit('structure', node, frame, 'buildings')
       if (sketch.length)
         await link(
@@ -622,7 +713,7 @@ async function mapPreparedRecord({
     ]) {
       if (Number.isInteger(b[field]) && b[field] > 0)
         for (let n = 0; n < b[field]; n++)
-          await layout(type, b, null, true, false, 'buildings')
+          from(b, field, await layout(type, b, null, true, false, 'buildings'), 'layout', 'space_type')
     }
     for (const s of sketch) {
       const type = {
@@ -639,7 +730,7 @@ async function mapPreparedRecord({
         'Porch (Raised C/R)': 'Porch',
       }[s.SubAreaDescription]
       if (!type) continue
-      await layout(
+      const key = await layout(
         type,
         b,
         s.Area,
@@ -649,6 +740,11 @@ async function mapPreparedRecord({
         ),
         'buildingsketcharea',
       )
+      from(s, 'SubAreaDescription', key, 'layout', 'space_type', 'is_exterior')
+      if (s.Area != null) from(s, 'Area', key, 'layout', 'size_square_feet')
+      from(s, 'FinishedArea', key, 'layout', 'is_finished')
+      if (s.SubAreaDescription === 'Storage - Finished')
+        from(s, 'SubAreaDescription', key, 'layout', 'is_finished')
     }
   }
   for (const pool of pools) {
@@ -656,8 +752,8 @@ async function mapPreparedRecord({
       pool.UomDescription === 'Square Feet' &&
       pool.NumberOfUnits > 0 &&
       pool.YearBuilt >= 1000
-    )
-      await layout(
+    ) {
+      const key = await layout(
         'Pool Area',
         null,
         pool.NumberOfUnits,
@@ -666,6 +762,11 @@ async function mapPreparedRecord({
         'sfyi',
         { built_year: pool.YearBuilt },
       )
+      from(pool, /POOL/i.test(pool.SfyiDescription) ? 'SfyiDescription' : 'ManualDescription', key, 'layout', 'space_type')
+      from(pool, 'NumberOfUnits', key, 'layout', 'size_square_feet')
+      from(pool, 'AttachedDescription', key, 'layout', 'is_exterior')
+      from(pool, 'YearBuilt', key, 'layout', 'built_year')
+    }
   }
   const main = one(rows.PropMain, 'assessor account')
   const mainNumber = a.street_number?.match(/^\d+/)[0]
@@ -683,6 +784,7 @@ async function mapPreparedRecord({
         JSON.stringify(siteAddress(p.PropertyAddress)))
   )
     throw invalidSourceRecord;
+  from(p, 'TAXMAPID', 'parcel', 'parcel', 'parcel_identifier')
   await emit('parcel', 'parcel', { parcel_identifier: id }, 'parcels')
   await link('property_has_parcel', 'property', 'parcel')
   await link(
@@ -692,6 +794,7 @@ async function mapPreparedRecord({
   )
   const rings = parcel.geometry.rings
   if (rings.length === 1) {
+    from(p, 'rings', 'geometry_parcel', 'geometry', 'polygon')
     await emit(
       'geometry',
       'geometry_parcel',
@@ -729,8 +832,11 @@ async function mapPreparedRecord({
           ? 'GreaterThanOneQuarterAcre'
           : 'LessThanOrEqualToOneQuarterAcre',
     }
-    if (paving.length)
+    from(land ?? p, land ? 'Area' : 'deededacres', 'lot', 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type')
+    if (paving.length) {
       lot.paving_area_sqft = paving.reduce((sum, r) => sum + r.NumberOfUnits, 0)
+      for (const r of paving) from(r, 'NumberOfUnits', 'lot', 'lot', 'paving_area_sqft')
+    }
     await emit('lot', 'lot', lot, land ? 'land' : 'parcels')
     await link('property_has_lot', 'property', 'lot')
     if (paving.length)
@@ -741,12 +847,14 @@ async function mapPreparedRecord({
       )
   }
   for (const [i, r] of rows.Ownership.entries()) {
-    const parties = [
-      [r.ownerlastname, r.OwnerFirstName, r.OwnerMiddleName, r.OwnerSuffix],
-      [r.owner2lastname, r.Owner2FirstName, r.Owner2MiddleName, r.owner2suffix],
-      [r.Owner3LastName, r.Owner3Firstname, r.Owner3MiddleName, r.Owner3Suffix],
+    const columns = [
+      ['ownerlastname', 'OwnerFirstName', 'OwnerMiddleName', 'OwnerSuffix'],
+      ['owner2lastname', 'Owner2FirstName', 'Owner2MiddleName', 'owner2suffix'],
+      ['Owner3LastName', 'Owner3Firstname', 'Owner3MiddleName', 'Owner3Suffix'],
     ]
+    const parties = columns.map((c) => c.map((k) => r[k]))
     for (let [n, [last, first, middle, suffixName]] of parties.entries()) {
+      const [lastKey, firstKey, middleKey, suffixKey] = columns[n]
       const owner = last?.trim()
       first = first?.trim()
       middle = middle?.trim()
@@ -773,32 +881,36 @@ async function mapPreparedRecord({
         title(s)?.replace(/\.? +/g, ' '),
       )
       if (human && !(plain.test(firstName) && plain.test(lastName))) continue
-      await emit(
-        type,
-        key,
-        human
-          ? {
-              birth_date: null,
-              prefix_name: null,
-              us_citizenship_status: null,
-              veteran_status: null,
-              first_name: firstName,
-              middle_name: /^[A-Z][A-Za-z '.,-]*$/.test(title(middle))
-                ? title(middle)
-                : null,
-              last_name: lastName,
-              suffix_name:
-                { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[
-                  norm(suffixName)
-                ] || null,
-            }
-          : { name: owner, sunbiz_document_number: null },
-        'ownership',
-      )
+      const party = human
+        ? {
+            birth_date: null,
+            prefix_name: null,
+            us_citizenship_status: null,
+            veteran_status: null,
+            first_name: firstName,
+            middle_name: /^[A-Z][A-Za-z '.,-]*$/.test(title(middle))
+              ? title(middle)
+              : null,
+            last_name: lastName,
+            suffix_name:
+              { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[
+                norm(suffixName)
+              ] || null,
+          }
+        : { name: owner, sunbiz_document_number: null }
+      if (!human) from(r, lastKey, key, type, 'name')
+      else {
+        from(r, firstKey, key, type, 'first_name')
+        from(r, lastKey, key, type, 'last_name')
+        if (party.middle_name) from(r, middleKey, key, type, 'middle_name')
+        if (party.suffix_name) from(r, suffixKey, key, type, 'suffix_name')
+      }
+      await emit(type, key, party, 'ownership')
       await link(type + '_has_property', key, 'property')
-      const line = [r.StreetAddress1, r.StreetAddress2, r.StreetAddress3]
-        .map(norm)
-        .find((s) => /^\d+ /.test(s))
+      const lineKey = ['StreetAddress1', 'StreetAddress2', 'StreetAddress3'].find(
+        (k) => /^\d+ /.test(norm(r[k])),
+      )
+      const line = lineKey && norm(r[lineKey])
       const m = line?.match(
         /^(\d+) (.+?) ([A-Z]+)(?: (?:STE|UNIT|APT) ([\w-]+))?$/,
       )
@@ -813,25 +925,28 @@ async function mapPreparedRecord({
         !/\b(?:[NS]?[EW]|[NS])\b/.test(m[2])
       ) {
         const address = 'normalized_address_mail_' + i + '_' + n
-        await emit(
-          'normalized_address',
-          address,
-          {
-            country_code: 'US',
-            state_code: r.StateProvince,
-            city_name: norm(r.City),
-            postal_code: zip[1],
-            plus_four_postal_code: zip[2] || null,
-            street_number: m[1],
-            street_name: m[2],
-            street_suffix_type: suffix[m[3]],
-            street_pre_directional_text: null,
-            street_post_directional_text: null,
-            unit_identifier: m[4] || r.ApartmentUnitNumber || null,
-            route_number: null,
-          },
-          'ownership',
-        )
+        const mail = {
+          country_code: 'US',
+          state_code: r.StateProvince,
+          city_name: norm(r.City),
+          postal_code: zip[1],
+          plus_four_postal_code: zip[2] || null,
+          street_number: m[1],
+          street_name: m[2],
+          street_suffix_type: suffix[m[3]],
+          street_pre_directional_text: null,
+          street_post_directional_text: null,
+          unit_identifier: m[4] || r.ApartmentUnitNumber || null,
+          route_number: null,
+        }
+        const at = (k, ...fields) => from(r, k, address, 'normalized_address', ...fields)
+        at('StateProvince', 'state_code')
+        at('City', 'city_name')
+        at('PostalCode', 'postal_code', ...(zip[2] ? ['plus_four_postal_code'] : []))
+        at(lineKey, 'street_number', 'street_name', 'street_suffix_type')
+        if (m[4]) at(lineKey, 'unit_identifier')
+        else if (mail.unit_identifier) at('ApartmentUnitNumber', 'unit_identifier')
+        await emit('normalized_address', address, mail, 'ownership')
         await link(type + '_has_mailing_address', key, address)
       }
     }
@@ -858,6 +973,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

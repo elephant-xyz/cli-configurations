@@ -184,7 +184,7 @@ function read(data, id) {
     .sort((a, b) => b.tax.tax_year - a.tax.tax_year)
   return { site, rows }
 }
-async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   check(
     captures.length === 1 && captures[0].name === 'assessment',
@@ -288,6 +288,44 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     // tax_has_authority is singular across the whole group. Link the latest roll.
     if (tax === rows[0].tax) await link('tax_has_authority', name, 'tax_authority')
   }
+  attribute({ site, rows }, data, map)
+}
+
+// Record which roll row value fed each written field in the work ledger. Call it only for written fields.
+function attribute({ site, rows }, data, map) {
+  const from = (row, key, entity, ...fields) => {
+    for (const field of fields) map('assessment', [row, key], { entity, field })
+  }
+  const latest = data.indexOf(rows[0].raw)
+  from(0, 'swis_code', 'property', 'parcel_identifier')
+  from(0, 'print_key_code', 'property', 'parcel_identifier')
+  from(latest, 'property_class', 'property', 'property_type', 'property_usage_type')
+  from(0, 'parcel_address_number', 'normalized_address', 'street_number')
+  // The street and suffix columns are read as one line: attribute each address part to the column its word came from.
+  const words = clean(data[0].parcel_address_street).split(' ').length
+  const line = [data[0].parcel_address_street, data[0].parcel_address_suff].map(clean).filter(Boolean)
+  const total = line.join(' ').split(' ').length
+  const column = (i) => (i < words ? 'parcel_address_street' : 'parcel_address_suff')
+  const post = site.street_post_directional_text ? 1 : 0
+  const pre = site.street_pre_directional_text ? 1 : 0
+  if (post) from(0, column(total - 1), 'normalized_address', 'street_post_directional_text')
+  from(0, column(total - 1 - post), 'normalized_address', 'street_suffix_type')
+  if (pre) from(0, column(0), 'normalized_address', 'street_pre_directional_text')
+  for (const key of new Set([column(pre), column(total - 2 - post)]))
+    from(0, key, 'normalized_address', 'street_name')
+  from(0, 'municipality_name', 'normalized_address', 'municipality_name')
+  from(0, 'print_key_code', 'location', 'block', 'lot')
+  from(latest, 'municipality_name', 'tax_authority', 'authority_name')
+  for (const { tax, raw } of rows) {
+    const i = data.indexOf(raw),
+      name = 'tax_' + tax.tax_year
+    from(i, 'roll_year', name, 'tax_year')
+    from(i, 'assessment_land', name, 'property_land_amount')
+    from(i, 'assessment_total', name, 'property_assessed_value_amount')
+    from(i, 'full_market_value', name, 'property_market_value_amount')
+    from(i, 'county_taxable_value', name, 'county_taxable_value_amount')
+    from(i, 'school_taxable', name, 'school_taxable_value_amount')
+  }
 }
 
 export async function handler(context) {
@@ -310,6 +348,9 @@ export async function handler(context) {
       },
       writeRelationship: (...args) => {
         pending.push(['writeRelationship', args])
+      },
+      map: (...args) => {
+        pending.push(['map', args])
       },
     })
   } catch (error) {

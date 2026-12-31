@@ -39,11 +39,34 @@ function address(line, city, postal, unit, vacant) {
   const name = tokens.join(' ')
   if ((numberless && (!(suffix || /^(?:BROADWAY|INTERSTATE \d+|(?:(?:U ?S|STATE) )?(?:HWY|HIGHWAY) \d+)$/.test(name)) || /^(?:(?:US|STATE|COUNTY)$|(?:UNIT|APT|APARTMENT|SUITE|STE|BLDG|LOT|NO)(?![A-Z])|\d(?!\d*(?:ST|ND|RD|TH)\b)|(?:.* )?(?:AND|AT|OFF?|NEAR) )/.test(name))) || /^(?!(?:U ?S|STATE|CA|CALIFORNIA|OLD) ).+ (?:HWY|HIGHWAY) \d/.test(name) || !/[A-Z]/.test(name) || (suffix ? /\b[NS][EW]\b|^[NSEW]\b|\b[NSEW]$/ : /\b(?:[NS]?[EW]|[NS])\b/).test(name.replace(/^U S /, '')) || /\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|BLVD|BOULEVARD|WAY|DR|DRIVE|PL|PLACE|CT|COURT|LN|LANE|CIR|CIRCLE|PKWY|PARKWAY|TER|TERRACE|LOOP|TRL|TRAIL|SQ|ALY|EXPY|PLZ|MALL|WALK|PATH) \d/.test(name))
     return { reason: 'AMBIGUOUS_STREET_NAME' }
-  return {
+  const site = {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
     street_name: name, street_suffix_type: suffix ?? null, route_number: null, unit_identifier: identifier,
     city_name: town, county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
     postal_code: zip[1], plus_four_postal_code: zip[2] ?? null,
+  }
+  // Remember, without writing it, whether the unit came from the Unit column rather than the address line.
+  return Object.defineProperty(site, 'unitFromColumn', { value: identifier != null && !secondary })
+}
+
+// Return the names of the fields of `object` that are written (not null).
+const present = (object, ...fields) => fields.filter(field => object[field] != null)
+
+// Record which parcel attributes fed the property, its address and its location. Map only written fields.
+function mapParcel(from, parcel, site, location) {
+  from('APN', 'property', 'parcel_identifier')
+  if (clean(parcel.LongLegalDescription)) from('LongLegalDescription', 'property', 'property_legal_description_text')
+  if (clean(parcel.SubdivisionName)) from('SubdivisionName', 'property', 'subdivision')
+  from('SitusAddress1', 'normalized_address', ...present(site, 'street_number', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_name', 'street_suffix_type'))
+  if (site.unit_identifier != null) from(site.unitFromColumn ? 'Unit' : 'SitusAddress1', 'normalized_address', 'unit_identifier')
+  from('City', 'normalized_address', 'city_name')
+  from('SitusZip', 'normalized_address', ...present(site, 'postal_code', 'plus_four_postal_code'))
+  if (location.block) from('Block', 'location', 'block')
+  if (location.lot) from('Lot', 'location', 'lot')
+  if (location.latitude != null) {
+    from(['Geometry', 'centroid', 'Y'], 'location', 'latitude')
+    from(['Geometry', 'centroid', 'X'], 'location', 'longitude')
   }
 }
 
@@ -80,8 +103,13 @@ function transferDate(parcel) {
   return date
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, skip, reject }) {
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
+  // Record that `key` of capture `name` fed each listed field of `entity`.
+  const mapFrom = name => (key, entity, ...fields) => {
+    for (const field of fields) map(name, Array.isArray(key) ? key : [key], { entity, field })
+  }
+  const fromParcel = mapFrom('parcel')
   const captures = input?.captures?.captures
   const requestFor = name => captures.find(c => c.name === name)?.request
   if (!Array.isArray(captures) || captures.length !== 2 ||
@@ -128,6 +156,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await writeJson('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
+  mapParcel(fromParcel, parcel, site, location)
 
   await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
@@ -135,6 +164,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Only the latest recorded transfer is available. No consideration is reported.
   await writeJson('sales_history', { ownership_transfer_date: date })
   await link('property_has_sales_history', 'property', 'sales_history')
+  fromParcel('DocumentDate', 'sales_history', 'ownership_transfer_date')
   const ref = [parcel.DocumentBook, parcel.DocumentPage].filter(Boolean).join('/')
   await writeJson('file', {
     original_url: requestFor('parcel').url,
@@ -142,6 +172,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await link('property_has_file', 'property', 'file')
   await link('sales_history_has_file', 'sales_history', 'file')
+  // The assessment only shows that the land is vacant; no address value is read from it, so it is not cited.
   await source('parcel', [...propertyEntities, 'sales_history', 'file'])
-  if (site.street_number === null) await source('assessment', ['normalized_address'])
 }

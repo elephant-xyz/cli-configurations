@@ -112,6 +112,7 @@ async function run({ permit = {}, address = {}, parcel = {}, contractor, origin 
     readCapture: async () => JSON.stringify(body),
     writeJson: async (name, data) => { files[name] = data },
     writeRelationship: async ({ type, from, to }) => { links.push([type, from, to].join(' ')) },
+    map: () => {},
     reject: reason => ({ reason }),
   })
   return { ...result, files, links }

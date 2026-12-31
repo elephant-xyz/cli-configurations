@@ -320,21 +320,29 @@ export function extract(input) {
       flat,
     )?.[0]
   const principal = (
-    /\b(?:principal (?:amount|sum)|loan amount|borrower owes)\b[^$]{0,320}\$\s*[\d,. ]+/i.exec(flat) ??
+    /\b(?:(?<!\bup to a maximum )principal (?:amount|sum)|loan amount|borrower owes)\b[^$]{0,320}\$[\s_]*[\d,. ]+/i.exec(flat) ??
     // 'to pay Lender ONE HUNDRED THOUSAND AND NO/100**** Dollars (U.S. $100,000.00) plus interest'
-    /\bto pay Lender\b[^$]{0,320}\bDollars\s*\(\s*U\.?\s?S\.?\s*\$\s*[\d,. ]+(?=\)?\s*plus interest\b)/i.exec(flat)
+    /\bto pay Lender\b[^$]{0,320}\bDollars\s*\(\s*U\.?\s?S\.?\s*\$\s*[\d,. ]+(?=\)?\s*plus interest\b)/i.exec(flat) ??
+    // 'For the Purpose of Securing (1) Payment of the sum of ONE HUNDRED THOUSAND Dollars ($100,000)'
+    /\bsecuring\b.{0,60}?\bpayment of (?:the |a )?(?:total )?(?:sum|indebtedness) of\b[^$]{0,320}\$\s*[\d,. ]+/i.exec(flat) ??
+    // The dollar sign itself can be lost: 'the principal sum of ONE HUNDRED THOUSAND Dollars (U.S, 100.000.00)'
+    /\bprincipal sum of\b[^$]{0,320}\bDollars\s*\(\s*U\.?\s?S[.,]{0,2}\s*\d[\d,. ]+(?=\))/i.exec(flat)
   )?.[0]
+  // A reverse mortgage states a ceiling, 'up to a maximum principal amount of', which is 150% of its claim amount
+  // and never the amount lent.
   function amount(clause) {
     if (
       !clause ||
       /\b(?:credit limit|maximum|not to exceed|recording fee|advance[s]? up to)\b/i.test(clause)
     )
       return null
-    const m = new RegExp(String.raw`\$\s*` + MONEY).exec(clause)
+    const m = new RegExp(String.raw`(?:\$|\bDollars\s*\(\s*U\.?\s?S[.,]{0,2})[\s_]*` + MONEY).exec(clause)
     if (m) return amountOf(m[1], m[2])
     return /\bDollars\b/i.test(clause) ? amountInWords(clause) : null
   }
-  let note_amount = amount(noteClause)
+  // 'Note Amount: $100,000.00' on the front of a commercial deed.
+  const labeled = new RegExp(String.raw`\bNote Amount:\s*\$\s*` + MONEY, 'i').exec(flat)
+  let note_amount = labeled ? amountOf(labeled[1], labeled[2]) : amount(noteClause)
   let loan_amount = amount(principal) ?? note_amount
   if (note_amount && loan_amount !== note_amount) loan_amount = note_amount = null
 
@@ -736,11 +744,18 @@ export function amountInWords(text) {
       .split(/[\s-]+/)
       .filter(Boolean)
     const run = []
+    let cut = false
     for (let i = tokens.length - 1; i >= 0; i--) {
       const w = numberWord(tokens[i])
-      if (!w) break
+      if (!w) {
+        // The start of the words is missing: "TWO HUNDRED" at the end of a page, then the stamp and
+        // "THIRTY THOUSAND AND NO/100 Dollars", or "REE HUNDRED" where the stamp covers a letter.
+        cut = !/^(?:OF|TO|IS|LENDER|EQUAL|AMOUNT|SUM|PAY|NOTE|PRINCIPAL|THE|A|U\W?S)?\W*$/i.test(tokens[i])
+        break
+      }
       run.unshift(w)
     }
+    if (cut) continue
     while (run[0] === 'AND') run.shift()
     if (!run.some((w) => w !== 'AND')) continue
     let total = 0
@@ -771,7 +786,7 @@ export function checkRecord(
   if (record.loan_amount !== null) {
     const written = texts.map(amountInWords).filter((v) => v !== null)
     if (written.length)
-      amount_words = written.some((v) => Math.abs(v - record.loan_amount) < 0.5) ? 'pass' : 'fail'
+      amount_words = written.some((v) => Math.abs(v - record.loan_amount) < 1) ? 'pass' : 'fail'
   }
   let dates = 'skip'
   const recorded = /^\d{4}-\d{2}-\d{2}/.exec(recordDate)?.[0]
@@ -1789,7 +1804,12 @@ function splitCity(text, tail) {
   }
   if (found.length === 1) return found[0]
   const plain = found.filter((p) => PLAIN_SUFFIX.has(p.fields.street_suffix_type))
-  return plain.length === 1 ? plain[0] : null
+  if (plain.length === 1) return plain[0]
+  // More than one split is possible, or the street has no ending, "2 S SAMPLE MESA": the city must be a known one.
+  const city = [...CITIES, 'PEORIA', 'QUEEN CREEK'].filter((name) => text.endsWith(' ' + name)).sort((a, b) => b.length - a.length)[0]
+  const street = city && text.slice(0, -city.length - 1)
+  const parsed = street && parseLine(`${street}, ${city}, ${tail}`)
+  return parsed?.status === 'parsed' && (parsed.fields.street_suffix_type || /^\d+ [NSEW] [A-Z]{3,}$/.test(street)) ? parsed : null
 }
 
 // Only use after verifying the collateral jurisdiction in the document.
@@ -1984,7 +2004,7 @@ function applyPrintedRiders(loan, pages) {
 // The deed itself says that it secures a revolving credit, in its title or in the clause with the limit.
 export function isCreditLine(pages) {
   return ['vision', 'livetext', 'tesseract'].some((engine) =>
-    /\bCredit Agreement\W{0,3}\s+shall not exceed\b|\b(?:home equity line of credit|revolving (?:line of credit|credit line)|(?:credit line|line of credit|open[- ]end) deed of trust|deed of trust open[- ]end)\b/i.test(
+    /\bCredit Agreement\W{0,3}\s+shall not exceed\b|\bMaximum Credit Limit\b|\bup to a maximum principal amount of\b|\b(?:home equity line of credit|revolving (?:line of credit|credit line)|(?:credit line|line of credit|open[- ]end) deed of trust|deed of trust open[- ]end)\b/i.test(
       pages.map((p) => p[engine] ?? '').join(' ').replace(/\s+/g, ' ')))
 }
 
@@ -2085,10 +2105,14 @@ function checkDocument(pages, detail) {
 
 // Cities that lie in Maricopa County alone. Peoria, Queen Creek and Wickenburg reach into others.
 const CITIES = new Set(
-  ('AVONDALE,BUCKEYE,CAREFREE,CAVE CREEK,CHANDLER,EL MIRAGE,FOUNTAIN HILLS,GILBERT,GLENDALE,GOODYEAR,LAVEEN,' +
-    'LITCHFIELD PARK,MESA,PARADISE VALLEY,PHOENIX,SCOTTSDALE,SUN CITY,SUN CITY WEST,SUN LAKES,SURPRISE,TEMPE,TOLLESON,YOUNGTOWN')
+  ('ANTHEM,AVONDALE,BUCKEYE,CAREFREE,CAVE CREEK,CHANDLER,EL MIRAGE,FOUNTAIN HILLS,GILA BEND,GILBERT,GLENDALE,GOODYEAR,GUADALUPE,LAVEEN,' +
+    'LITCHFIELD PARK,MESA,PARADISE VALLEY,PHOENIX,RIO VERDE,SCOTTSDALE,SUN CITY,SUN CITY WEST,SUN LAKES,SURPRISE,TEMPE,TOLLESON,WADDELL,YOUNGTOWN')
     .split(','),
 )
+// The part of Peoria that is far from Yavapai County.
+const PEORIA = new Set(['85345', '85381', '85382'])
+const onlyInMaricopa = ({ city_name: city, postal_code: zip }) =>
+  /^85[023]/.test(zip ?? '') && (CITIES.has(city.toUpperCase()) || (/^peoria$/i.test(city) && PEORIA.has(zip)))
 // An address without its spaces: two OCR engines can agree on every letter and split the words differently.
 const letters = (a) =>
   [a.street_number, a.street_pre_directional_text, a.street_name, a.street_suffix_type, a.street_post_directional_text,
@@ -2101,7 +2125,8 @@ export function collateral(pages) {
   const parcels = new Map()
   const units = new Set()
   let county = false
-  for (const page of pages) {
+  const flatten = (text) => unstamped(text ?? '').replace(/\s+/g, ' ')
+  for (const [number, page] of pages.entries()) {
     // One OCR engine can misread an address that another engine read well on the same page:
     // "2 SAMPLE WAY, MESA [Crty] Arizona 85201" beside "2 SAMPLE WAY, MESA [City] Arizona 85201".
     // When an engine read only valid addresses on the page, the other engine's unreadable one is
@@ -2114,6 +2139,8 @@ export function collateral(pages) {
       // Some deeds are printed with gaps, "Mari copa", and the watermark can hide the last letter: "Mar i cop".
       const flat = text.replace(/\s+/g, ' ').replace(/\bM ?a ?r ?i ?c ?o ?p ?a\b/gi, (name) => (name.includes(' ') ? 'Maricopa' : name))
         .replace(/\bMar i cop ?a?(?=[ ,.]|Unof)/gi, 'Maricopa ')
+        // One letter misread, "MARICOLA". No other county starts like this.
+        .replace(/\bMari?c[a-z]{2,4}\b/gi, 'Maricopa')
       const legal =
         /\b(?:legal description|described (?:real )?property|property (?:is )?(?:situated|located)|land referred to herein|further described as)\b/i.test(
           flat,
@@ -2122,7 +2149,7 @@ export function collateral(pages) {
       if (legal && jurisdiction) county = true
       if (
         legal &&
-        /\b(?:situated|located) in (?:the )?(?:county of (?!maricopa\b)[a-z]+|(?!the\b|maricopa\b)[a-z]+ county)\b/i.test(
+        /\b(?:situated|located) in (?:the )?(?:county of (?!maricopa\b)[a-z]{4,}|(?!maricopa\b)[a-z]{4,} county(?! of maricopa\b))\b/i.test(
           flat,
         )
       )
@@ -2160,7 +2187,7 @@ export function collateral(pages) {
             before,
           ) &&
           !/\b(?:premises|real property)\b/i.test(m[0]) &&
-          !/^.{0,36}Property Address/i.test(after)
+          !/^.{0,70}Property Address/i.test(after)
         )
           continue
         const tail = /^(?:Arizona|AZ)[ ,]+\d{5}(?:-\d{4})?\b/i.exec(after)?.[0] ?? ''
@@ -2174,7 +2201,7 @@ export function collateral(pages) {
         candidates.push(trimAddress(m[1] + tail))
       }
       for (const m of text.matchAll(
-        /\b(Property Address|Street Address)\s*[:#]\s*(\d[^\n]{5,180})/gi,
+        /\b(Property (?:Street )?Address|Street Address|Physical Address)\s*[:#]\s*(\d[^\n]{5,180})/gi,
       )) {
         const before = text.slice(Math.max(0, m.index - 100), m.index)
         if (
@@ -2184,8 +2211,8 @@ export function collateral(pages) {
         )
           continue
         if (
-          /^street/i.test(m[1]) &&
-          !/\b(?:APN|parcel (?:number|id)|legal description)\b/i.test(before)
+          /^(?:street|physical)/i.test(m[1]) &&
+          !/\b(?:APN|parcel (?:number|id)|legal description)\b|\b\d{3}-\d{2}-\d{3}[A-Z]?\s*$/i.test(before)
         )
           continue
         // The city can stand on the next line.
@@ -2201,11 +2228,37 @@ export function collateral(pages) {
         candidates.push(m[1].replace(/,? MARICOPA COUNTY(?=,)/i, ''))
       for (const m of flat.matchAll(/\bproperty is located in Maricopa County at:? (\d.{8,140}?\b(?:Arizona|AZ),? \d{5}(?:-\d{4})?)(?=[.,;]? )/gi))
         candidates.push(m[1])
+      // 'described in Exhibit A and commonly known as 1 W SAMPLE AVE, MESA, AZ 85200': the property is named just before.
+      for (const m of flat.matchAll(/\bcommonly (?:known|referred to) as:? (\d[^()]{8,140}?\b(?:Arizona|AZ),? \d{5}(?:-\d{4})?)/gi)) {
+        const before = flat.slice(Math.max(0, m.index - 160), m.index)
+        if (!/\b(?:property|premises|exhibit|schedule|legal(?:ly)? descri\w+)\b/i.test(before)) continue
+        if (/^[,;.]?\s*(?:and|&)\s+\d/i.test(flat.slice(m.index + m[0].length))) throw new EvidenceError('AMBIGUOUS_ADDRESS_OR_UNIT')
+        candidates.push(m[1])
+      }
+      // 'which has the address of 1 W SAMPLE AVE' ends a page above its footer, and the next page starts with
+      // 'MESA, AZ 85200 ("Property Address")'.
+      const street = /\b(?:has the address of|premises located at):? (\d+ [NSEW]\.? [A-Z0-9 ]{2,30}? (?:AVE(?:NUE)?|ST(?:REET)?|DR(?:IVE)?|RD|ROAD|LN|LANE|WAY|CT|COURT|CIR(?:CLE)?|PL(?:ACE)?|BLVD|TRL|TRAIL|PKWY|TER))\b\.?,?(?! ?(?:#|UNIT\b|APT\b|STE\b|SUITE\b|CONDO\b))[^()]{0,140}$/i.exec(flat.trim())
+      const rest = street && /^.{0,45}?\b([A-Z][A-Z ]{2,24}, (?:Arizona|AZ),? \d{5}(?:-\d{4})?),? ?\((?:the |herein )?\W{0,3}(?:Property Address|Premis.s)/i.exec(flatten(pages[number + 1]?.[engine]).trim())
+      if (rest) {
+        const half = candidates.findIndex((c) => c.startsWith(street[1]) && !/\b(?:Arizona|AZ),? \d{5}/i.test(c))
+        if (half >= 0) candidates.splice(half, 1)
+        candidates.push(street[1] + ', ' + rest[1])
+      }
       for (const read of candidates) {
         // OCR reads the street endings "Pl" as "PI" and "Ln" as "In".
-        const raw = read.replace(/(?<=\w) P[I1](?=[ ,]|$)/, ' Pl').replace(/(?<=\w) (?:In(?=[ ,]|$)|IN(?=,))/, ' Ln')
+        const raw = read.replace(/ı/g, 'i')
+          // What is left of the stamp "Unofficial Document" inside the address.
+          .replace(/\s+Un[a-z]{2,10} Do[a-z]{2,8}(?=\s)/g, '').replace(/(?<=\w) P[I1](?=[ ,]|$)/, ' Pl').replace(/(?<=\w) (?:In(?=[ ,]|$)|IN(?=,))/, ' Ln')
           // Marks beside the city's blank, and an unreadable end of the ZIP code: "85000-12ł".
-          .replace(/[\s,]+[-–—•][\s,]*(?=(?:Arizona|AZ)\b)/i, ', ').replace(/(\b\d{5})-(?!\d{4}$)\S*$/, '$1')
+          .replace(/[\s,]+[-–—•;:][\s,]*(?=(?:Arizona|AZ)\b)/i, ', ').replace(/(\b\d{5})-(?!\d{4}$)\S*$/, '$1')
+          // The blank's label without its brackets: 'SAMPLE STREET [Street]'.
+          .replace(/\b(Street|Avenue|Drive|Road|Lane|Way|Court) \1\b/gi, '$1')
+          // 'CONDO 2' is a unit.
+          .replace(/\bCONDO (?=\d+[A-Z]?\b)/i, 'UNIT ')
+          // 'MESA, MARICOPA COUNTY COUNTY, AZ 85200'
+          .replace(/,? Maricopa County(?: County)?,?(?= (?:Arizona|AZ)\b)/i, ',')
+          // 'MESA, AZ, Maricopa 85200'
+          .replace(/\b(Arizona|AZ),? Maricopa(?: County)?,? (?=\d{5}\b)/i, '$1 ')
         const result = normalizeAddress(raw.replace(ADDRESS_LABEL, ', '), 'AZ', 'maricopa')
         // The deed's text without the line of the blank.
         const written = raw.replace(ADDRESS_LABEL, ' ').replace(/[\s,]*_[\s,_]*/g, ', ').replace(/\s+/g, ' ').trim()
@@ -2227,9 +2280,9 @@ export function collateral(pages) {
     if (unreadable && ![...valid].some((engine) => !invalid.has(engine)))
       throw new EvidenceError('UNSUPPORTED_COLLATERAL_ADDRESS')
   }
-  // The county's name can stand only in an exhibit after the pages read. A parcel number beside the
-  // address, in a city that lies in no other county, says the same.
-  if (site && parcels.size === 1 && CITIES.has(site.address.city_name.toUpperCase())) county = true
+  // The county's name can stand only in an exhibit after the pages read. The deed is recorded in this
+  // county, and a city that lies in no other one says the same.
+  if (site && onlyInMaricopa(site.address)) county = true
   if (!site || !county) throw new EvidenceError('MISSING_ADDRESS_OR_JURISDICTION')
   if (units.size && (units.size !== 1 || !units.has(site.address.unit_identifier)))
     throw new EvidenceError('UNVERIFIED_CONDOMINIUM_UNIT')

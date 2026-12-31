@@ -170,7 +170,38 @@ function hasInspection(row) {
       row.ActualDate,
   )
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+// Detail keys that supplied each address field, for map(). Old permits hold the street line in AddressLine1.
+function addressKeys(printed, site) {
+  const split = separate(printed) !== printed
+  const has = (k) => Boolean(clean(printed[k]))
+  const keys = split
+    ? {
+        street_number: ['AddressLine1'],
+        street_name: ['AddressLine1'],
+        street_suffix_type: ['AddressLine1'],
+        street_pre_directional_text: ['AddressLine1', ...(has('PreDirection') ? ['PreDirection'] : [])],
+        street_post_directional_text: ['AddressLine1', ...(has('PostDirection') ? ['PostDirection'] : [])],
+        unit_identifier: ['AddressLine1', 'StreetType', 'UnitOrSuite', 'AddressLine3'].filter(
+          (k) => k === 'AddressLine1' || has(k),
+        ),
+      }
+    : {
+        street_number: ['AddressLine1'],
+        street_name: ['AddressLine2', ...(has('StreetType') && !site.street_suffix_type ? ['StreetType'] : [])],
+        street_suffix_type: ['StreetType'],
+        street_pre_directional_text: [has('PreDirection') ? 'PreDirection' : 'AddressLine2'],
+        street_post_directional_text: ['PostDirection'],
+        unit_identifier: ['UnitOrSuite'],
+      }
+  Object.assign(keys, {
+    city_name: ['City'],
+    state_code: ['State'],
+    postal_code: ['PostalCode'],
+    plus_four_postal_code: ['PostalCode'],
+  })
+  return Object.entries(keys).filter(([field]) => site[field] != null)
+}
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   async function emit(type, name, value, source = 'permit') {
@@ -219,6 +250,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (doc) await link('source_http_request_has_source_document', source, doc)
   }
   const { permit: r, contacts, inspections } = data
+  // Record which capture key fed each written field. Call it only for written fields: a mapped field missing
+  // from its output fails the transform.
+  const from = (capture, path, entity, ...fields) => {
+    for (const field of fields) map(capture, ['Result', ...[path].flat()], { entity, field })
+  }
   if (
     r.PermitId?.toLowerCase() !== id.toLowerCase() ||
     r.Issued !== true ||
@@ -274,7 +310,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       CANCELLED: 'Cancelled',
       'ON HOLD': 'OnHold',
     }[upper(r.PermitStatus)] || null
-  await emit(improvement, improvement, {
+  const facts = {
     permit_number: r.PermitNumber,
     fee: cents[0] / 100,
     permit_issue_date: issued,
@@ -284,7 +320,31 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     improvement_status: status,
     contractor_type: trade ? 'Specialist' : null,
     completion_date: null,
-  })
+  }
+  await emit(improvement, improvement, facts)
+  from('permit', 'PermitNumber', improvement, 'permit_number')
+  from('fees', 'TotalFee', improvement, 'fee')
+  from('permit', 'IssueDate', improvement, 'permit_issue_date')
+  if (facts.application_received_date) from('permit', 'ApplyDate', improvement, 'application_received_date')
+  if (facts.permit_close_date) from('permit', 'FinalizeDate', improvement, 'permit_close_date')
+  if (facts.improvement_type === 'Solar') from('permit', 'Description', improvement, 'improvement_type')
+  else if (facts.improvement_type) from('permit', 'PermitType', improvement, 'improvement_type')
+  // The action comes from the first test that matched, as in classification().
+  if (facts.improvement_action) {
+    const desc = upper(r.Description), work = upper(r.WorkClassName)
+    const key = /\bREPLACEMENT\b/.test(desc) ? 'Description'
+      : /RENOVATION|ALTERATION/.test(work) ? 'WorkClassName'
+        : /\bUPGRADE\b/.test(desc) || /\bADDITIONAL\b/.test(desc) ? 'Description'
+          : 'WorkClassName'
+    from('permit', key, improvement, 'improvement_action')
+  }
+  if (status) from('permit', 'PermitStatus', improvement, 'improvement_status')
+  if (trade)
+    contacts.forEach((row, i) => {
+      if (/^(HVAC|Electrical|Plumbing|Mechanical) Contractor$/i.test(clean(row.ContactTypeName)) &&
+          clean(row.GlobalEntityName))
+        from('contacts', [i, 'ContactTypeName'], improvement, 'contractor_type')
+    })
   await link('property_improvement_has_source_http_request', improvement, 'source_http_request_fees')
   if (trade)
     await link(
@@ -293,15 +353,19 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       'source_http_request_contacts',
     )
   await emit('normalized_address', 'normalized_address', site)
+  for (const [field, keys] of addressKeys(r.MainAddressInfo, site))
+    for (const key of keys) from('permit', ['MainAddressInfo', key], 'normalized_address', field)
   await link('property_improvement_has_address', improvement, 'normalized_address')
   if (pin) {
     await emit('parcel', 'parcel', { parcel_identifier: pin })
+    from('permit', 'MainParcelNumber', 'parcel', 'parcel_identifier')
     await link('parcel_has_property_improvement', 'parcel', improvement)
     await emit('property', 'property', {
       parcel_identifier: pin,
       property_type: 'LandParcel',
       property_legal_description_text: null,
     })
+    from('permit', 'MainParcelNumber', 'property', 'parcel_identifier')
     await link('property_has_property_improvement', 'property', improvement)
   }
   await emit('file', 'file', {
@@ -318,6 +382,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       { name: clean(row.GlobalEntityName), sunbiz_document_number: null },
       'contacts',
     )
+    const at = contacts.indexOf(row)
+    from('contacts', [at, 'GlobalEntityName'], company, 'name')
     await link('property_improvement_has_contractor', improvement, company)
     if ([row.FirstName, row.LastName].every((s) => /^[A-Za-z]+(?:[-'][A-Za-z]+)*$/.test(clean(s)))) {
       const person = 'person_' + i
@@ -336,6 +402,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         },
         'contacts',
       )
+      from('contacts', [at, 'FirstName'], person, 'first_name')
+      from('contacts', [at, 'LastName'], person, 'last_name')
       await link('contractor_has_person', company, person)
     }
   }
@@ -358,6 +426,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       item.inspection_status = row.InspectionStatus
     if (Object.keys(item).length === 1) throw Error('Unsupported inspection')
     await emit('inspection', name, item, 'inspections')
+    from('inspections', [i, 'EntityNumber'], name, 'permit_number')
+    if (item.inspection_number) from('inspections', [i, 'InspectionNumber'], name, 'inspection_number')
+    if (item.requested_date) from('inspections', [i, 'RequestedDate'], name, 'requested_date')
+    if (item.scheduled_date) from('inspections', [i, 'ScheduledStartDate'], name, 'scheduled_date')
+    if (item.completed_date) from('inspections', [i, 'ActualDate'], name, 'completed_date')
+    if (item.inspection_status) from('inspections', [i, 'InspectionStatus'], name, 'inspection_status')
     await link('property_improvement_has_inspection', improvement, name)
   }
 }
@@ -377,15 +451,18 @@ export async function handler(context) {
 
   // Validate the complete record before any host writes. Host failures propagate.
   const pending = []
+  const mapped = []
   try {
     await mapPreparedRecord({
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { mapped.push(args) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
     throw error
   }
   for (const [method, args] of pending) await context[method](...args)
+  for (const args of mapped) await context.map(...args)
 }

@@ -166,6 +166,7 @@ function one(list, label) {
 }
 async function mapPreparedRecord({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -192,11 +193,21 @@ async function mapPreparedRecord({
       'source_http_request_' + source,
     )
   }
+  // Remember which capture and feature each attribute row came from.
+  const origin = new Map()
   async function features(name) {
     const data = JSON.parse(await readCapture(name))
     if (data.error || data.exceededTransferLimit || !data.features)
       throw invalidSourceRecord;
+    data.features.forEach((f, i) => origin.set(f.attributes, [name, i]))
     return data.features
+  }
+  // Record that attribute `key` of `row` fed each written field of `entity`.
+  // Call it only for written fields: a mapped field missing from its output fails the transform.
+  function from(row, key, entity, cls, ...fields) {
+    const [name, i] = origin.get(row)
+    for (const field of fields)
+      map(name, ['features', i, 'attributes', key], { entity, field, class: cls })
   }
   const where = requests.parcels.multiValueQueryString.where[0]
   const direct = /^TAXMAPID='(\d{10})'$/.exec(where)
@@ -249,6 +260,10 @@ async function mapPreparedRecord({
   )?.[1]
   if (legalUnit && a.unit_identifier && !samePlanUnit(a, norm(p.LegalDescription)))
     throw Error('Conflicting parcel unit')
+  for (const field of ['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier'])
+    if (a[field] != null) from(p, 'PropertyAddress', 'normalized_address', 'normalized_address', field)
+  if (legalUnit && !a.unit_identifier) from(p, 'LegalDescription', 'normalized_address', 'normalized_address', 'unit_identifier')
   if (legalUnit) a.unit_identifier ??= legalUnit
   if (
     /^RESIDENTIAL/.test(p.LandUseDesc) &&
@@ -282,41 +297,67 @@ async function mapPreparedRecord({
     property_legal_description_text: p.LegalDescription?.trim() || null,
     property_type: 'LandParcel',
   }
-  if (p.BldgTypeDesc === 'Residential')
+  from(p, 'TAXMAPID', 'property', 'property', 'parcel_identifier')
+  if (property.property_legal_description_text)
+    from(p, 'LegalDescription', 'property', 'property', 'property_legal_description_text')
+  let usage = null
+  if (p.BldgTypeDesc === 'Residential') {
     property.property_usage_type = 'Residential'
-  if (nursing) property.property_usage_type = 'SanitariumConvalescentHome'
-  else if (apartments || /^RESIDENTIAL/.test(p.LandUseDesc))
+    usage = 'BldgTypeDesc'
+  }
+  if (nursing) {
+    property.property_usage_type = 'SanitariumConvalescentHome'
+    usage = 'BldgTypeDesc'
+  } else if (apartments || /^RESIDENTIAL/.test(p.LandUseDesc)) {
     property.property_usage_type = 'Residential'
-  else if (/^COMMERCIAL/.test(p.LandUseDesc))
+    usage = apartments ? 'BldgTypeDesc' : 'LandUseDesc'
+  } else if (/^COMMERCIAL/.test(p.LandUseDesc)) {
     property.property_usage_type = 'Commercial'
-  if (p.ImprovedStatus === 'Improved') property.build_status = 'Improved'
-  if (p.YearBuilt > 1000) property.property_structure_built_year = p.YearBuilt
-  if (p.subdivision?.trim()) property.subdivision = p.subdivision.trim()
+    usage = 'LandUseDesc'
+  }
+  if (usage) from(p, usage, 'property', 'property', 'property_usage_type')
+  if (p.ImprovedStatus === 'Improved') {
+    property.build_status = 'Improved'
+    from(p, 'ImprovedStatus', 'property', 'property', 'build_status')
+  }
+  if (p.YearBuilt > 1000) {
+    property.property_structure_built_year = p.YearBuilt
+    from(p, 'YearBuilt', 'property', 'property', 'property_structure_built_year')
+  }
+  if (p.subdivision?.trim()) {
+    property.subdivision = p.subdivision.trim()
+    from(p, 'subdivision', 'property', 'property', 'subdivision')
+  }
   const units = Number(p.Complex?.match(/\b(\d+)\s+(?:TOTAL\s+)?UNITS\b/i)?.[1])
   if (apartments && units && !/\bWITH\b/i.test(p.Complex)) {
     property.number_of_units = units
-    if (units > 10) property.structure_form = 'MultiFamilyMoreThan10'
+    from(p, 'Complex', 'property', 'property', 'number_of_units')
+    if (units > 10) {
+      property.structure_form = 'MultiFamilyMoreThan10'
+      from(p, 'Complex', 'property', 'property', 'structure_form')
+    }
   }
   await emit('property', 'property', property, 'parcels')
   await link('property_has_address', 'property', 'normalized_address')
 
-  await emit(
-    'location',
-    'location',
-    {
-      lot:
-        p.LotNumber?.trim() ||
-        p.LegalDescription?.match(/^LOT +(\d+)\b/i)?.[1] ||
-        null,
-      block: null,
-      township: null,
-      range: null,
-      section: null,
-      latitude: null,
-      longitude: null,
-    },
-    'parcels',
-  )
+  const lot =
+    p.LotNumber?.trim() ||
+    p.LegalDescription?.match(/^LOT +(\d+)\b/i)?.[1] ||
+    null
+  const location = {
+    lot,
+    block: null,
+    township: null,
+    range: null,
+    section: null,
+    latitude: null,
+    longitude: null,
+  }
+  // The group requires a location. Cite the parcel only when the location holds a value read from it.
+  if (lot) {
+    from(p, p.LotNumber?.trim() ? 'LotNumber' : 'LegalDescription', 'location', 'location', 'lot')
+    await emit('location', 'location', location, 'parcels')
+  } else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   const history = rows.DeedHistory.sort(
     (a, b) => b.SaleDate - a.SaleDate || b.OBJECTID - a.OBJECTID,
@@ -349,8 +390,11 @@ async function mapPreparedRecord({
     const sale = {
       ownership_transfer_date: new Date(r.SaleDate).toISOString().slice(0, 10),
     }
-    if (Number.isFinite(r.SalePrice) && r.SalePrice >= 0)
+    from(r, 'SaleDate', key, 'sales_history', 'ownership_transfer_date')
+    if (Number.isFinite(r.SalePrice) && r.SalePrice >= 0) {
       sale.purchase_price_amount = r.SalePrice
+      from(r, 'SalePrice', key, 'sales_history', 'purchase_price_amount')
+    }
     await emit('sales_history', key, sale, 'deedhistory')
     if (r === primary) await link('property_has_sales_history', 'property', key)
   }
@@ -393,6 +437,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === noTransfer) return context.skip('NO_QUALIFYING_SALE')

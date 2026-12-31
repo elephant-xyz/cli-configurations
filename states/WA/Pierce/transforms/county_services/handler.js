@@ -3,11 +3,10 @@ const clean = (v) =>
     .trim()
     .replace(/\s+/g, ' ')
     .toUpperCase()
+const sitePattern =
+  /^([1-9]\d{0,5}[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9 '-]*?) (AVE|AV|AVENUE|ST|STREET|RD|ROAD|DR|DRIVE|BLVD|HWY|CIR|CT|COURT|LN|LANE|LOOP|PL|PKWY|TER|TRL|WAY)(?: (N|S|E|W|NE|NW|SE|SW))?(?:,? (?:# ?|UNIT |APT |STE |SUITE )([A-Z0-9-]+))?$/
 function address(street, sub, city, zip) {
-  const m =
-    /^([1-9]\d{0,5}[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9 '-]*?) (AVE|AV|AVENUE|ST|STREET|RD|ROAD|DR|DRIVE|BLVD|HWY|CIR|CT|COURT|LN|LANE|LOOP|PL|PKWY|TER|TRL|WAY)(?: (N|S|E|W|NE|NW|SE|SW))?(?:,? (?:# ?|UNIT |APT |STE |SUITE )([A-Z0-9-]+))?$/.exec(
-      clean(street),
-    )
+  const m = sitePattern.exec(clean(street))
   const unit = clean(sub).replace(/^(?:# ?|UNIT |APT |STE |SUITE )/, '')
   const town = clean(city),
     postal = clean(zip)
@@ -159,7 +158,13 @@ function writers({ input, writeJson, writeRelationship }, req) {
   }
   return { base, link, emit }
 }
-async function location(data, emit, link) {
+// Record that parcel attribute `key` (or a feature path such as ['centroid', 'x']) fed `entity.field` in the work
+// ledger. Call it only for written fields: a mapped field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = Array.isArray(key) ? ['features', 0, ...key] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('account', selector, { entity, field })
+}
+async function location(data, emit, link, from) {
   const { x, y } = data.features[0].centroid || {}
   if (
     data.spatialReference?.wkid !== 4326 ||
@@ -180,9 +185,11 @@ async function location(data, emit, link) {
     block: null,
     lot: null,
   })
+  from(['centroid', 'x'], 'location', 'longitude')
+  from(['centroid', 'y'], 'location', 'latitude')
   await link('property_has_location', 'property', 'location')
 }
-async function boundary(data, emit, link) {
+async function boundary(data, emit, link, from) {
   const rings = data.features[0].geometry?.rings
   // Only a simple polygon can be represented without dropping holes or islands.
   if (!rings || rings.length !== 1) return
@@ -206,6 +213,7 @@ async function boundary(data, emit, link) {
   )
     throw invalidSourceRecord;
   await emit('geometry', { polygon })
+  from(['geometry', 'rings', 0], 'geometry', 'polygon')
   await link('parcel_has_geometry', 'parcel', 'geometry')
 }
 async function mapPreparedRecord(ctx) {
@@ -213,6 +221,7 @@ async function mapPreparedRecord(ctx) {
   const id = data.features?.[0]?.attributes?.ORIG_PARCEL_ID
   const { a, site } = record(data, id)
   const { base, link, emit } = writers(ctx, evidence(ctx.input, id))
+  const from = attribution(ctx.map)
   const property = {
     parcel_identifier: a.ORIG_PARCEL_ID,
     property_type: 'LandParcel',
@@ -227,9 +236,24 @@ async function mapPreparedRecord(ctx) {
   if (a.LANDUSE_CD === 76) property.property_usage_type = 'Recreational'
   if (a.LANDUSE_CD === 14) property.ownership_estate_type = 'Condominium'
   await base(property, site, 'Washington State Current Parcels')
+  from('ORIG_PARCEL_ID', 'property', 'parcel_identifier')
+  if (property.property_type !== 'LandParcel') from('LANDUSE_CD', 'property', 'property_type')
+  from('LANDUSE_CD', 'property', ...['property_usage_type', 'structure_form', 'ownership_estate_type'].filter(
+    (f) => property[f]))
+  from('SITUS_ADDRESS', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text'].filter((f) => site[f]))
+  // The unit comes from a designator in SITUS_ADDRESS or from SUB_ADDRESS; when both are present they agree.
+  if (site.unit_identifier) {
+    if (sitePattern.exec(clean(a.SITUS_ADDRESS))[6]) from('SITUS_ADDRESS', 'normalized_address', 'unit_identifier')
+    if (clean(a.SUB_ADDRESS).replace(/^(?:# ?|UNIT |APT |STE |SUITE )/, ''))
+      from('SUB_ADDRESS', 'normalized_address', 'unit_identifier')
+  }
+  if (site.city_name) from('SITUS_CITY_NM', 'normalized_address', 'city_name')
+  from('SITUS_ZIP_NR', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((f) => site[f]))
   await emit('parcel', { parcel_identifier: a.ORIG_PARCEL_ID })
+  from('ORIG_PARCEL_ID', 'parcel', 'parcel_identifier')
   await link('property_has_parcel', 'property', 'parcel')
-  await location(data, emit, link)
+  await location(data, emit, link, from)
 
   // There is no tax year in this GIS record. Leave the year unset.
   const values = {
@@ -250,9 +274,11 @@ async function mapPreparedRecord(ctx) {
     for (const [field, value] of Object.entries(values))
       if (value != null) tax[field] = value
     await emit('tax', tax)
+    if (tax.property_land_amount != null) from('VALUE_LAND', 'tax', 'property_land_amount')
+    if (tax.property_building_amount != null) from('VALUE_BLDG', 'tax', 'property_building_amount')
     await link('property_has_tax', 'property', 'tax')
   }
-  await boundary(data, emit, link)
+  await boundary(data, emit, link, from)
   if (a.DATA_LINK) {
     await emit(
       'file',
@@ -283,6 +309,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

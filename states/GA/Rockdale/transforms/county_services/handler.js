@@ -71,7 +71,7 @@ function boundary(feature) {
   return ring.map(([longitude, latitude]) => ({ longitude, latitude }))
 }
 
-async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures
   const request = captures[0]?.request
   if (captures.length !== 1 || captures[0].name !== 'parcel' ||
@@ -111,6 +111,29 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
     await writeJson(name, fields)
     await link(type + '_has_source_http_request', name, source)
   }
+  // Record which attribute or ring fed each written field. Map only written fields.
+  const trace = (path, data, name, ...keys) => {
+    const selector = ['features', 0, ...(path === 0 ? ['geometry', 'rings', 0] : ['attributes', path])]
+    const cls = name.startsWith('geometry_') ? { class: 'geometry' } : {}
+    for (const field of keys) if (data[field] != null) map('parcel', selector, { entity: name, field, ...cls })
+  }
+  trace('PARCEL_NO', property, 'property', 'parcel_identifier')
+  trace('Yr_Built', property, 'property', 'property_structure_built_year')
+  trace('subdiv', property, 'property', 'subdivision')
+  for (const key of ['County_Zon', 'City_Zonin', 'Composite_'])
+    if (clean(a[key])) trace(key, property, 'property', 'zoning')
+  trace('PARCEL_NO', { parcel_identifier: id }, 'parcel', 'parcel_identifier')
+  trace('Address', address, 'normalized_address', 'street_number')
+  trace('Road_name', address, 'normalized_address', 'street_name', 'street_pre_directional_text')
+  trace('St_Type', address, 'normalized_address', 'street_suffix_type')
+  trace('BOA_Addres', address, 'normalized_address', 'street_post_directional_text', 'unit_identifier')
+  trace('Parcel_Cit', address, 'normalized_address', 'city_name')
+  trace('ZiipCode', address, 'normalized_address', 'postal_code', 'plus_four_postal_code')
+  for (const name of ['location', 'geometry_point']) {
+    trace('Latitude', point, name, 'latitude')
+    trace('Longitude', point, name, 'longitude')
+  }
+  trace(0, { polygon }, 'geometry_boundary', 'polygon')
   await entity('property', property)
   await entity('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
@@ -125,6 +148,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
 
   // Acreage is the reported lot size. Calc_Ac is a separate cartographic measurement.
   if (Number.isFinite(a.Acreage) && a.Acreage > 0) {
+    trace('Acreage', { lot_type: 1, lot_size_acre: 1, lot_area_sqft: 1 }, 'lot', 'lot_type', 'lot_size_acre', 'lot_area_sqft')
     await entity('lot', {
       lot_type: a.Acreage > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
       lot_size_acre: a.Acreage, lot_area_sqft: Math.round(a.Acreage * 43560),
@@ -156,6 +180,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

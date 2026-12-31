@@ -107,7 +107,12 @@ function inCounty(x, y) {
     Number.isFinite(x) && Number.isFinite(y) && x > -118.4 && x < -117.2 && y > 33.3 && y < 34.1
   )
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Record that parcel feature value `path` fed `entity.field` in the work ledger. Call it only for written fields.
+const attribution = (map) => (path, entity, ...fields) => {
+  for (const field of fields) map('parcel', ['features', 0, ...path], { entity, field })
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
+  const from = attribution(map)
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   async function source(name, url) {
@@ -139,7 +144,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_legal_description_text: null,
     ...(built && { build_status: 'Improved', property_structure_built_year: built }),
   })
+  from(['attributes', 'ASSESSMENT_NO'], 'property', 'parcel_identifier')
+  if (built) from(['attributes', 'YEAR_BUILT'], 'property', 'build_status', 'property_structure_built_year')
   await writeJson('normalized_address', address)
+  from(['attributes', 'SITE_ADDRESS'], 'normalized_address', ...Object.keys(address).filter(
+    (k) => address[k] != null && !['country_code', 'state_code', 'county_name'].includes(k)))
   await link('normalized_address_has_source_http_request', 'normalized_address', gis)
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_source_http_request', 'property', gis)
@@ -161,9 +170,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     block: null,
     lot: null,
   })
+  from(['centroid', 'x'], 'location', 'longitude')
+  from(['centroid', 'y'], 'location', 'latitude')
   await link('property_has_location', 'property', 'location')
   await link('location_has_source_http_request', 'location', gis)
   await writeJson('parcel', { parcel_identifier: id })
+  from(['attributes', 'ASSESSMENT_NO'], 'parcel', 'parcel_identifier')
   await link('parcel_has_source_http_request', 'parcel', gis)
   await link('property_has_parcel', 'property', 'parcel')
   await writeJson('geometry', {
@@ -171,6 +183,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     latitude: y,
     polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })),
   })
+  from(['centroid', 'x'], 'geometry', 'longitude')
+  from(['centroid', 'y'], 'geometry', 'latitude')
+  from(['geometry', 'rings'], 'geometry', 'polygon')
   await link('parcel_has_geometry', 'parcel', 'geometry')
   await link('geometry_has_source_http_request', 'geometry', gis)
   // A layout would require a finish flag that the parcel layer does not report.

@@ -166,7 +166,47 @@ function category(name) {
   return null;
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
+// Record which card values fed each written field in the work ledger. Call it only for written fields:
+// a mapped field missing from its output fails the transform.
+function cardAttribution(map, card) {
+  const { sections } = card.parcel;
+  const section = (n, ...rest) => ['parcel', 'sections', Array.isArray(sections) ? n : String(n), ...rest];
+  const from = (path, entity, ...fields) => {
+    for (const field of fields) map('card', path, { entity, field });
+  };
+  return { from, section };
+}
+
+// Map the property and address fields parsed from the card.
+function mapCardProperty({ from, section }, card, property, site) {
+  const details = (key) => section(0, 0, 0, key);
+  const building = (key) => section(2, 0, 0, key);
+  from(['id'], 'property', 'parcel_identifier');
+  if (property.property_legal_description_text) from(details('legalText'), 'property', 'property_legal_description_text');
+  if (property.subdivision) from(details('legalText'), 'property', 'subdivision');
+  if (property.zoning) from(details('zone'), 'property', 'zoning');
+  if (property.property_structure_built_year) from(building('YearBlt'), 'property', 'property_structure_built_year', 'build_status');
+  if (property.number_of_units) from(building('UnitCount'), 'property', 'number_of_units');
+  if (property.structure_form) from(building('ResStyle'), 'property', 'structure_form');
+  if (property.property_usage_type)
+    for (const index of card.parcel.sections[1][0].keys()) from(section(1, 0, index, 'CountyUseDescription'), 'property', 'property_usage_type');
+  const street = ['street_number', 'street_name', 'street_pre_directional_text', 'street_post_directional_text',
+    'street_suffix_type', 'unit_identifier'].filter((field) => site[field]);
+  from(['parcel', 'header', 'header_address'], 'normalized_address', ...street);
+}
+
+// Map the location parsed from the legal text and the card center. Return whether it holds any value.
+function mapCardLocation({ from, section }, place) {
+  if (place.lot) from(section(0, 0, 0, 'legalText'), 'location', 'lot');
+  if (place.block) from(section(0, 0, 0, 'legalText'), 'location', 'block');
+  if (place.latitude != null) {
+    from(['cty'], 'location', 'latitude');
+    from(['ctx'], 'location', 'longitude');
+  }
+  return Boolean(place.lot || place.block || place.latitude != null);
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, map }) {
   const captures = input.captures.captures;
   const request = captures.find((c) => c.name === 'card')?.request;
   if (captures.length !== 1 || request?.method !== 'GET')
@@ -225,19 +265,31 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_ASSESSMENT_AMOUNT');
   // Road and bridge shares are levy components, not separate taxing bodies.
   const authorities = levies
-    .filter((row) => row.name?.trim() && !/ROAD & BRIDGE/i.test(row.name))
-    .map((row) => ({
+    .map((row, at) => ({ row, at }))
+    .filter(({ row }) => row.name?.trim() && !/ROAD & BRIDGE/i.test(row.name))
+    .map(({ row, at }) => ({
+      at,
       authority_account_identifier: String(row.id ?? '').trim() || null,
       authority_name: row.name.trim(),
       authority_category: category(row.name.trim()),
     }));
+  const mapping = cardAttribution(map, card);
+  const { from, section } = mapping;
+  mapCardProperty(mapping, card, property, site);
+  from(section(4, 0, 0, 'entityyear'), 'tax', 'tax_year');
+  from(section(4, 0, 0, 'parcellevy'), 'tax', 'millage_rate');
+  for (const [key, field] of [['TotMkt', 'property_market_value_amount'], ['landmarket', 'property_land_amount'],
+    ['impmarket', 'property_building_amount'], ['TotAssd_NonSchool', 'property_assessed_value_amount']])
+    from(section(0, 1, 0, key), 'tax', field);
   // Assessed totals do not establish each district's taxable amount after exemptions.
   await writeJson('source_http_request', request);
   await writeJson('property', property);
   await writeJson('tax', tax);
   // The group allows one direct authority link. Preserve each district's own source link.
-  for (const [index, authority] of authorities.entries()) {
+  for (const [index, { at, ...authority }] of authorities.entries()) {
     const name = 'tax_authority_' + (index + 1);
+    from(section(4, 0, at, 'name'), name, 'authority_name', ...(authority.authority_category ? ['authority_category'] : []));
+    if (authority.authority_account_identifier) from(section(4, 0, at, 'id'), name, 'authority_account_identifier');
     await writeJson(name, authority);
     await writeRelationship({
       type: 'tax_authority_has_source_http_request',
@@ -275,7 +327,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     });
   }
   await writeJson('normalized_address', site);
-  await writeJson('location', location(card, property.property_legal_description_text));
+  const place = location(card, property.property_legal_description_text);
+  // A location without lot, block or center holds nothing from the card: keep it, but do not cite the card.
+  const located = mapCardLocation(mapping, place);
+  await writeJson('location', place);
   for (const [key, to] of [
     ['address', 'normalized_address'],
     ['location', 'location'],
@@ -286,7 +341,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       from: 'property',
       to,
     });
-    await writeRelationship({
+    if (to === 'normalized_address' || located) await writeRelationship({
       type: to + '_has_source_http_request',
       name: 'rel_source_' + key,
       from: to,

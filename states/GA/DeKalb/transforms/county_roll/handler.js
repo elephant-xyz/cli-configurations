@@ -54,7 +54,7 @@ function street(line) {
 }
 
 // The GIS PIN and assessor PIN contain a literal space. Do not trim or compact it.
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const { captures, assembly, request_identifier: id } = input.captures
   const [parcel] = captures
   if (captures.length !== 1 || parcel.name !== 'parcel' ||
@@ -117,6 +117,23 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     zoning: tidy(p.ZONING) || null,
   }
   const lotNumber = /^(?:LOT )?([0-9]+[A-Z]?)$/.exec(upper(p.LEGAL_LOT_NUMBER))?.[1]
+  // Record which parcel attribute fed each written field. Call it only for written fields: a mapped field missing
+  // from its output fails the transform.
+  const from = (key, entity, ...fields) => {
+    const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings'] : ['features', 0, 'attributes', key]
+    for (const field of fields) map('parcel', selector, { entity, field })
+  }
+  from('PARCELID', 'property', 'parcel_identifier')
+  if (property.zoning) from('ZONING', 'property', 'zoning')
+  from('ADDRESS_NUMBER', 'normalized_address', 'street_number')
+  from('FULL_STREET_NAME', 'normalized_address', ...Object.keys(address).filter(field => address[field] != null &&
+    ['street_name', 'street_suffix_type', 'street_pre_directional_text', 'street_post_directional_text'].includes(field)))
+  from('CITY', 'normalized_address', 'city_name')
+  from('ZIP', 'normalized_address', 'postal_code')
+  if (address.plus_four_postal_code) from('ZIP_EXTENSION', 'normalized_address', 'plus_four_postal_code')
+  if (address.unit_identifier) from('UNIT_NO', 'normalized_address', 'unit_identifier')
+  if (lotNumber) from('LEGAL_LOT_NUMBER', 'location', 'lot')
+  from('PARCELID', 'parcel', 'parcel_identifier')
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const key = 'source_http_request_parcel'
@@ -130,7 +147,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await entity('property', property)
   await entity('normalized_address', address)
   await link('property_has_address', 'property', 'normalized_address')
-  await entity('location', { lot: lotNumber ?? null, block: null, section: null, township: null, range: null })
+  // The group requires a location. Cite the layer only when the location holds its lot number.
+  const location = { lot: lotNumber ?? null, block: null, section: null, township: null, range: null }
+  if (lotNumber) await entity('location', location)
+  else await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   await entity('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
@@ -152,6 +172,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       lot_length_feet: null,
       lot_width_feet: null,
     }
+    from('ACREAGE', 'lot', 'lot_type', 'lot_size_acre', 'lot_area_sqft')
     await entity('lot', lot)
     await link('property_has_lot', 'property', 'lot')
   }
@@ -165,6 +186,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         polygon.some(({ longitude, latitude }) => !Number.isFinite(longitude) || !Number.isFinite(latitude) ||
           Math.abs(longitude) > 180 || Math.abs(latitude) > 90))
       throw invalidSourceRecord
+    from('rings', 'geometry', 'polygon')
     await entity('geometry', { polygon })
     await link('parcel_has_geometry', 'parcel', 'geometry')
   }

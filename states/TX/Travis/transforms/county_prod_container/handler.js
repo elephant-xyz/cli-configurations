@@ -26,9 +26,11 @@ const isDay = (text) => {
   return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === text.slice(0, 10)
 }
 
-function address(number, line, city, zip, county, unit = null) {
+// `trace` receives the word count of the street line and whether a direction and a suffix were taken from it.
+function address(number, line, city, zip, county, unit = null, trace = {}) {
   if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw invalidSourceRecord;
   const words = street(line).split(' ')
+  trace.words = words.length
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
     .split(' ')
     .find((x) => x.toUpperCase() === words.at(-1))
@@ -50,6 +52,8 @@ function address(number, line, city, zip, county, unit = null) {
     /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw invalidSourceRecord;
+  trace.pre = Boolean(pre)
+  trace.suffix = Boolean(suffix)
   return {
     street_number: number,
     street_pre_directional_text: pre,
@@ -109,20 +113,51 @@ function person(raw, surnameFirst) {
 
 // The people and companies of one party, as [type, value]. `more` is the second name line of the roll: it names the
 // next owner when the first line ends in "&". A care-of line or a unit says nothing about the owner.
-// `sure` tells whether the first and the second person's name order is certain.
+// `sure` tells whether the first and the second person's name order is certain. The third item of each party names the
+// line it was read from: 'label', 'more', or both.
 function parties(label, more, cut = false, sure = () => true) {
   const second = /^(?:%|C\/O|ATTN|APT|UNIT|STE)/.test(clean(more)) ? '' : clean(more)
   const joined = [clean(label), second].filter(Boolean).join(' ').replace(/\s*&$/, '')
-  if (/\b(?:LLC|INC|CORP|LTD|LP|CORPORATION)\b|\bMORTGAGE$/.test(joined))
-    return companies(joined).map((name) => ['company', { name, sunbiz_document_number: null }])
+  const end = clean(label).length
+  const origin = (part, start) => [start < end && 'label', second && start + part.length > end && 'more'].filter(Boolean)
+  if (/\b(?:LLC|INC|CORP|LTD|LP|CORPORATION)\b|\bMORTGAGE$/.test(joined)) {
+    let start = 0
+    return companies(joined).map((name) => {
+      start = joined.indexOf(name, start)
+      const from = origin(name, start)
+      start += name.length
+      return ['company', { name, sunbiz_document_number: null }, from]
+    })
+  }
   if (!joined || notPerson.test(joined)) return []
   const [primary, ...others] = joined.split(' & ')
   if (others.length > 1) return []
   // Deed parties are cut to 30 characters: the last name can be incomplete.
-  const found = (cut && !others.length) || !sure(primary, 0) ? [] : [person(primary, true)]
+  const found = (cut && !others.length) || !sure(primary, 0) ? [] : [[person(primary, true), origin(primary, 0)]]
   // The second person can lack a surname, or have it first. Only "MARY T SAMPLE" is clear.
-  if (!cut && /^[A-Z]+ [A-Z] [A-Z]{2,}$/.test(others[0] ?? '') && sure(others[0], 1)) found.push(person(others[0], false))
-  return found.filter(Boolean).map((value) => ['person', value])
+  if (!cut && /^[A-Z]+ [A-Z] [A-Z]{2,}$/.test(others[0] ?? '') && sure(others[0], 1))
+    found.push([person(others[0], false), origin(others[0], primary.length + 3)])
+  return found.filter(([value]) => value).map(([value, from]) => ['person', value, from])
+}
+
+// The source key of each word of a street line, from [key, text] columns in line order.
+const wordKeys = (columns) => columns.flatMap(([key, text]) => (clean(text) ? clean(text).split(' ').map(() => key) : []))
+
+// Record which roll keys fed the situs address, the property, and the location.
+function mapSite(from, at, site, situs, trace, property, location) {
+  from(at(site, 'streetNum'), 'normalized_address', situs, 'street_number')
+  const keys = wordKeys([['streetPrefix', site.streetPrefix], ['streetName', site.streetName], ['streetSuffix', site.streetSuffix]]).slice(0, trace.words)
+  if (trace.suffix) from(at(site, keys.pop()), 'normalized_address', situs, 'street_suffix_type')
+  if (trace.pre) from(at(site, keys.shift()), 'normalized_address', situs, 'street_pre_directional_text')
+  for (const key of new Set(keys)) from(at(site, key), 'normalized_address', situs, 'street_name')
+  for (const key of ['streetSecondary', 'condoUnit']) if (site[key]) from(at(site, key), 'normalized_address', situs, 'unit_identifier')
+  from(at(site, 'city'), 'normalized_address', situs, 'city_name')
+  from(at(site, 'zip'), 'normalized_address', situs, 'postal_code', 'plus_four_postal_code')
+  from(at(site, 'pid'), 'property', property, 'parcel_identifier')
+  if (property.property_type === 'Unit') from(at(site, 'streetSecondary'), 'property', property, 'property_type')
+  from(at(site, 'legalDescription'), 'property', property, 'property_legal_description_text', 'subdivision')
+  from(at(site, 'zoning'), 'property', property, 'zoning')
+  for (const key of ['lot', 'block', 'latitude', 'longitude']) from(at(site, key), 'location', location, key)
 }
 
 // The name after the lot, without a closing note such as "(1-D-1)". What still describes land is no name.
@@ -157,7 +192,7 @@ function legalLot(legalText, lotField, blockField) {
   return { lot: clean(lotField) || null, block: clean(blockField) || null, subdivision: subdivisionOf(legal) }
 }
 
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   if (
     captures
@@ -194,6 +229,15 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     roll.results.some((x) => String(x.pid) !== id || x.webSuppression || x.confidential)
   )
     throw invalidSourceRecord;
+  // Record that `selector` of a capture fed the written, non-null `fields` of `entity`. A mapped field missing from
+  // its output fails the transform.
+  const fromCapture = (name) => (selector, entity, value, ...fields) => {
+    for (const field of fields)
+      if (value[field] != null)
+        map(name, selector, { entity, field, ...(entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}) })
+  }
+  const from = fromCapture('roll')
+  const at = (row, key) => ['results', roll.results.indexOf(row), key]
   const years = roll.results
     .filter((x) => x.valueReady === 1 && x.active === 'Yes')
     .sort((a, b) => b.pYear - a.pYear)
@@ -246,9 +290,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   )
     throw invalidSourceRecord;
   // Some TCAD situs records have no city. Keep it null even when the mailing city is populated.
-  const situs = address(clean(site.streetNum), [site.streetPrefix, site.streetName, site.streetSuffix].filter(Boolean).join(' '), site.city, site.zip, 'Travis', unit)
+  const trace = {}
+  const situs = address(clean(site.streetNum), [site.streetPrefix, site.streetName, site.streetSuffix].filter(Boolean).join(' '), site.city, site.zip, 'Travis', unit, trace)
   await writeJson('normalized_address', situs)
   await evidence('roll', 'normalized_address')
+  from(at(site, 'pid'), 'parcel', { parcel_identifier: id }, 'parcel_identifier')
   await writeJson('parcel', { parcel_identifier: id })
   await evidence('roll', 'parcel')
   const { subdivision, ...position } = legalLot(site.legalDescription, site.lot, site.block)
@@ -272,11 +318,14 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     location.latitude = Number(site.latitude)
     location.longitude = Number(site.longitude)
   }
+  mapSite(from, at, site, situs, trace, property, location)
   await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
-  await evidence('roll', 'location')
+  // The group requires a location. Cite the roll only when the location holds a value read from it.
+  if (Object.values(location).some((value) => value != null)) await evidence('roll', 'location')
   await link('property_has_parcel', 'property', 'parcel')
   if (Number(site.legalAcreage) > 0) {
+    for (const field of ['lot_size_acre', 'lot_area_sqft']) map('roll', at(site, 'legalAcreage'), { entity: 'lot', field })
     await writeJson('lot', {
       lot_size_acre: Number(site.legalAcreage),
       lot_area_sqft: Math.round(Number(site.legalAcreage) * 43560),
@@ -305,7 +354,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const [land, improvement, market, appraised] =
       [row.landValue, row.improvementValue, row.marketValue, row.appraisedValue].map((value) => (Number.isFinite(value) ? value : null))
     if (!/^\d{4}$/.test(row.pYear) || [land, improvement, market, appraised].every((value) => value === null)) continue
-    await writeJson(key, {
+    const value = {
       tax_year: Number(row.pYear),
       property_land_amount: land,
       property_building_amount: improvement,
@@ -314,7 +363,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       monthly_tax_amount: null,
       period_start_date: null,
       period_end_date: null,
-    })
+    }
+    from(at(row, 'pYear'), key, value, 'tax_year')
+    from(at(row, 'landValue'), key, value, 'property_land_amount')
+    from(at(row, 'improvementValue'), key, value, 'property_building_amount')
+    from(at(row, 'marketValue'), key, value, 'property_market_value_amount')
+    from(at(row, 'appraisedValue'), key, value, 'property_assessed_value_amount')
+    await writeJson(key, value)
     await link('property_has_tax', 'property', key)
     await evidence('roll', 'tax', key)
   }
@@ -349,20 +404,24 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const onDeed = (name, place) =>
     place === 1 ? seconds.has(name) : ordered(name) && !qualified.has(name) && (owned.has(name) || initialLast.test(name))
   const known = new Map()
-  async function write(found) {
+  // `lines` gives the [capture, selector] of each name line a party can come from.
+  async function write(found, lines) {
     const actors = []
-    for (const [type, value] of found) {
+    for (const [type, value, origin] of found) {
       const signature = JSON.stringify(value)
       if (!known.has(signature)) {
         const key = type + '_' + known.size
         await writeJson(key, value)
         known.set(signature, { key, type })
       }
+      const { key } = known.get(signature)
+      for (const line of origin) fromCapture(lines[line][0])(lines[line][1], key, value, ...Object.keys(value))
       actors.push(known.get(signature))
     }
     return actors
   }
-  const owners = [...new Set(await write(parties(site.name, site.nameSecondary, false, onRoll)))]
+  const owners = [...new Set(await write(parties(site.name, site.nameSecondary, false, onRoll),
+    { label: ['roll', at(site, 'name')], more: ['roll', at(site, 'nameSecondary')] }))]
   const delivery = /^(\d\S*) (.+)$/.exec(clean(site.addrDeliveryLine))
   let mail =
     site.addrState === 'TX' &&
@@ -379,6 +438,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }
   }
   if (mail) {
+    from(at(site, 'addrDeliveryLine'), 'normalized_address_mail', mail,
+      'street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type')
+    from(at(site, 'addrCity'), 'normalized_address_mail', mail, 'city_name')
+    from(at(site, 'addrZip'), 'normalized_address_mail', mail, 'postal_code', 'plus_four_postal_code')
     await writeJson('normalized_address_mail', mail)
     await evidence('roll', 'normalized_address', 'normalized_address_mail')
   }
@@ -404,9 +467,12 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const transfers = deeds
     .filter((d) => types[clean(d.deedDescription)] && isDay(d.deedDt) && !/DELET|VOID/i.test(d.deedType))
     .sort((a, b) => b.deedDt.localeCompare(a.deedDt))
+  const fromDeed = fromCapture('deeds')
+  const field = (d, key) => ['results', deeds.indexOf(d), key]
   for (const [index, d] of transfers.entries()) {
     const key = 'sales_history_' + index
     const date = d.deedDt.slice(0, 10)
+    fromDeed(field(d, 'deedDt'), key, { ownership_transfer_date: date }, 'ownership_transfer_date')
     await writeJson(key, { ownership_transfer_date: date })
     await evidence('deeds', 'sales_history', key)
     await link('property_has_sales_history', 'property', key)
@@ -423,14 +489,20 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     if (d.instrumentNum) record.instrument_number = d.instrumentNum
     for (const field of ['volume', 'book', 'page'])
       if (d[field] && !/^0+$/.test(d[field])) record[field] = d[field]
+    fromDeed(field(d, 'deedDescription'), deed, record, 'deed_type')
+    fromDeed(field(d, 'instrumentNum'), deed, record, 'instrument_number')
+    for (const part of ['volume', 'book', 'page']) fromDeed(field(d, part), deed, record, part)
     await writeJson(deed, record)
     await link('sales_history_has_deed', key, deed)
     await link('deed_has_file', deed, file)
     await evidence('deeds', 'deed', deed)
     const participants = new Set()
     const actors = []
-    for (const raw of [d.buyer, d.seller])
-      if (!qualified.has(clean(raw))) actors.push(...await write(parties(raw, '', clean(raw).length >= 30, onDeed)))
+    for (const side of ['buyer', 'seller']) {
+      const raw = d[side]
+      if (!qualified.has(clean(raw)))
+        actors.push(...await write(parties(raw, '', clean(raw).length >= 30, onDeed), { label: ['deeds', field(d, side)] }))
+    }
     for (const actor of actors) {
       if (participants.has(actor.key)) continue
       participants.add(actor.key)
@@ -461,6 +533,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
