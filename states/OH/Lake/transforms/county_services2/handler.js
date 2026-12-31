@@ -112,13 +112,19 @@ async function mapPreparedRecord({input, readCapture, writeJson, writeRelationsh
   const use = a.StateLUC || ''
   const usage = {Res: 'Residential', Com: 'Commercial', Ind: 'Industrial', Agr: 'Agricultural'}
   const category = /^\d{3}: (Res|Com|Ind|Agr)-/.exec(use)?.[1]
+  // Ohio land use codes 450 and 550 are condo units, 560 a mobile home; all else is land.
+  // A Unit needs a unit identifier, so a condo situs without one stays LandParcel.
+  const unit = /^[45]50: /.test(use) && !!address.unit_identifier
+  const type = unit ? 'Unit' : /^560: /.test(use) ? 'ManufacturedHome' : 'LandParcel'
   await emit('property', {
-    parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: null,
+    parcel_identifier: id, property_type: type, property_legal_description_text: null,
     property_usage_type: usage[category],
     number_of_units: use === '510: Res-Single Family' ? 1 : undefined,
     build_status: use === '500: Res-Vacant Land' ? 'VacantLand' : undefined
   })
   trace(['attributes', 'LocalParcelID'], 'property', 'parcel_identifier')
+  if (use) trace(['attributes', 'StateLUC'], 'property', 'property_type')
+  if (unit) trace(['attributes', 'SitusAddressAll'], 'property', 'property_type')
   if (usage[category]) trace(['attributes', 'StateLUC'], 'property', 'property_usage_type')
   if (use === '510: Res-Single Family') trace(['attributes', 'StateLUC'], 'property', 'number_of_units')
   if (use === '500: Res-Vacant Land') trace(['attributes', 'StateLUC'], 'property', 'build_status')
