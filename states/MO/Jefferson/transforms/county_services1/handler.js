@@ -236,7 +236,21 @@ async function owner(out, raw, idx, req) {
     req,
   )
 }
-async function mapPreparedRecord(h) {
+// Record which feature attribute fed each written field. Map only written fields: a missing one fails the transform.
+function tracer(h) {
+  const written = {}
+  const writeJson = (key, data) => {
+    written[key] = data
+    return h.writeJson(key, data)
+  }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null) h.map('parcel', ['features', 0, ...path], { entity, field })
+  }
+  return { h: { ...h, writeJson }, written, trace, attr: (key, ...rest) => trace(['attributes', key], ...rest) }
+}
+async function mapPreparedRecord(context) {
+  const { h, written, trace, attr } = tracer(context)
   const [c, ...extra] = h.input.captures.captures
   const req = c.request,
     q = req.multiValueQueryString
@@ -312,6 +326,27 @@ async function mapPreparedRecord(h) {
   }
   const key = await owner(out, clean(a.owner_name), 0)
   if (key) await out.link(key.split('_')[0] + '_has_property', key, 'property')
+  attr('parcel', 'property', 'parcel_identifier')
+  attr('prop_class', 'property', 'property_usage_type', 'ownership_estate_type')
+  if (written.property.property_type === 'Condominium') attr('prop_class', 'property', 'property_type')
+  attr('legal_desc', 'property', 'property_legal_description_text', 'subdivision')
+  attr('Sect', 'location', 'section')
+  attr('township', 'location', 'township')
+  attr('range', 'location', 'range')
+  attr('legal_desc', 'location', 'block', 'lot')
+  attr('Situs', 'normalized_address', 'street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text', 'route_number', 'postal_code', 'plus_four_postal_code')
+  const condoUnit = /^CONDO/.test(view.classification) || /\bCONDO(?:MINIUM)?\b/.test(view.legal)
+  attr(condoUnit ? 'legal_desc' : 'Situs', 'normalized_address', 'unit_identifier')
+  attr('CityDesc', 'normalized_address', 'municipality_name')
+  attr('parcel', 'parcel', 'parcel_identifier')
+  attr('calc_acres', 'lot', 'lot_area_sqft', 'lot_size_acre', 'lot_type')
+  trace(['geometry', 'rings', 0], 'geometry', 'polygon')
+  attr('prop_class', 'structure', 'attachment_type')
+  attr('deed_document', 'deed', 'instrument_number')
+  attr('deed_book', 'deed', 'book')
+  attr('deed_page', 'deed', 'page')
+  if (key) attr('owner_name', key, ...Object.keys(written[key]))
 }
 
 const emptyStructure = {
@@ -380,6 +415,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

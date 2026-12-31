@@ -8,14 +8,13 @@ function validId(id) {
     throw invalidSourceRecord;
   return id
 }
+const sitePattern =
+  /^([1-9]\d{0,5}[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9 '.-]*?) (AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PL|PKWY|RD|ST|TER|TRL|WAY|PLZ|PATH|PASS|PT|SQ|ALY|VW|CV|WALK|RDG|HL)(?: (N|S|E|W|NE|NW|SE|SW))?(?:,? (?:# ?|UNIT |APT |STE |SUITE |SPC )([A-Z0-9-]+))?$/
 function site(street, city, zip, sub) {
   const line = clean(street).toUpperCase(),
     town = clean(city).toUpperCase(),
     postal = clean(zip)
-  const m =
-    /^([1-9]\d{0,5}[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9 '.-]*?) (AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PL|PKWY|RD|ST|TER|TRL|WAY|PLZ|PATH|PASS|PT|SQ|ALY|VW|CV|WALK|RDG|HL)(?: (N|S|E|W|NE|NW|SE|SW))?(?:,? (?:# ?|UNIT |APT |STE |SUITE |SPC )([A-Z0-9-]+))?$/.exec(
-      line,
-    )
+  const m = sitePattern.exec(line)
   const other = clean(sub)
     .toUpperCase()
     .replace(/^(?:# ?|UNIT |APT |STE |SUITE |SPC )/, '')
@@ -178,7 +177,13 @@ function writers({ input, writeJson, writeRelationship }, req) {
   }
   return { base, link, emit }
 }
-async function location(data, emit, link) {
+// Record that parcel attribute `key` (or a feature path such as [1, 'centroid', 'x']) fed `entity.field` in the
+// work ledger. Call it only for written fields: a mapped field missing from its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = Array.isArray(key) ? ['features', ...key] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('account', selector, { entity, field })
+}
+async function location(data, emit, link, from) {
   // Multi-feature parcels have no single published point. Weight the
   // service's component centers by their published native polygon areas.
   let weight = 0,
@@ -225,9 +230,15 @@ async function location(data, emit, link) {
     block: null,
     lot: null,
   })
+  // A multi-feature point is the area-weighted mean of every component center.
+  for (const i of data.features.keys()) {
+    from([i, 'centroid', 'x'], 'location', 'longitude')
+    from([i, 'centroid', 'y'], 'location', 'latitude')
+    if (data.features.length > 1) from([i, 'attributes', 'Shape__Area'], 'location', 'longitude', 'latitude')
+  }
   await link('property_has_location', 'property', 'location')
 }
-async function boundary(data, emit, link) {
+async function boundary(data, emit, link, from) {
   for (const [i, feature] of data.features.entries()) {
     const rings = feature.geometry?.rings
     // Only a simple polygon can be represented without dropping holes or islands.
@@ -254,6 +265,7 @@ async function boundary(data, emit, link) {
       throw invalidSourceRecord;
     const key = 'geometry_' + (i + 1)
     await emit('geometry', { polygon }, key)
+    from([i, 'geometry', 'rings', 0], key, 'polygon')
     await link('parcel_has_geometry', 'parcel', key)
   }
 }
@@ -262,6 +274,7 @@ async function mapPreparedRecord(ctx) {
   const id = data.features?.[0]?.attributes?.ORIG_PARCEL_ID
   const { a, site } = record(data, id)
   const { base, link, emit } = writers(ctx, evidence(ctx.input, id))
+  const from = attribution(ctx.map)
   const property = {
     parcel_identifier: a.ORIG_PARCEL_ID,
     property_type: 'LandParcel',
@@ -273,10 +286,24 @@ async function mapPreparedRecord(ctx) {
     property.property_usage_type = 'Commercial'
 
   await base(property, site, 'Washington State Current Parcels')
+  from('ORIG_PARCEL_ID', 'property', 'parcel_identifier')
+  if (property.property_usage_type) from('LANDUSE_CD', 'property', 'property_usage_type')
+  from('SITUS_ADDRESS', 'normalized_address', ...['street_number', 'street_pre_directional_text', 'street_name',
+    'street_suffix_type', 'street_post_directional_text'].filter((f) => site[f]))
+  // The unit comes from a designator in SITUS_ADDRESS or from SUB_ADDRESS; when both are present they agree.
+  if (site.unit_identifier) {
+    if (sitePattern.exec(clean(a.SITUS_ADDRESS).toUpperCase())[6])
+      from('SITUS_ADDRESS', 'normalized_address', 'unit_identifier')
+    if (clean(a.SUB_ADDRESS).toUpperCase().replace(/^(?:# ?|UNIT |APT |STE |SUITE |SPC )/, ''))
+      from('SUB_ADDRESS', 'normalized_address', 'unit_identifier')
+  }
+  if (site.city_name) from('SITUS_CITY_NM', 'normalized_address', 'city_name')
+  from('SITUS_ZIP_NR', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((f) => site[f]))
   await emit('parcel', { parcel_identifier: a.ORIG_PARCEL_ID })
+  from('ORIG_PARCEL_ID', 'parcel', 'parcel_identifier')
   await link('property_has_parcel', 'property', 'parcel')
-  await location(data, emit, link)
-  await boundary(data, emit, link)
+  await location(data, emit, link, from)
+  await boundary(data, emit, link, from)
   if (a.DATA_LINK) {
     await emit(
       'file',
@@ -307,6 +334,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

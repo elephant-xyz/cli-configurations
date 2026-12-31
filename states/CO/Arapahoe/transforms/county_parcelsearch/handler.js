@@ -74,7 +74,31 @@ function amount(s) {
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(v)) throw Error('Unexpected number ' + s);
   return Number(v.replace(/,/g, ''));
 }
-async function context({ input, readCapture, writeJson, writeRelationship }) {
+// The cells each table row came from, so map() can attribute values to them.
+const nodesOf = Symbol('nodes');
+// CSS path from the nearest uniquely-identified ancestor to node, in the form map() resolves directly.
+function selectorOf($, node) {
+  const steps = [];
+  for (let el = node; el && el.type === 'tag'; el = el.parent) {
+    const id = el.attribs?.id;
+    if (id && /^[A-Za-z][A-Za-z0-9_-]*$/.test(id) && $('[id="' + id + '"]').length === 1)
+      return ['#' + id, ...steps].join(' > ');
+    if (el.name === 'html') return ['html', ...steps].join(' > ');
+    steps.unshift(el.name + ':nth-child(' + ($(el).prevAll().length + 1) + ')');
+  }
+  return ['html', ...steps].join(' > ');
+}
+// Address fields read from the page, without the constants.
+const present = (value, ...names) => names.filter((n) => value[n] != null);
+const streetFields = [
+  'street_number',
+  'street_pre_directional_text',
+  'street_name',
+  'street_suffix_type',
+  'street_post_directional_text',
+  'unit_identifier',
+];
+async function context({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const requests = new Map();
   let seq = 0;
@@ -87,15 +111,29 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     await writeJson(key, c.request);
     requests.set(c.name, key);
   }
+  const classes = {};
   async function entity(type, name, data, ...keys) {
+    classes[name] = type;
     await writeJson(name, data);
     for (const key of keys) {
       if (!requests.has(key)) throw Error('Missing source ' + key);
       await link(type + '_has_source_http_request', name, requests.get(key));
     }
   }
+  // Keep later relationship names stable when an entity is not cited.
+  const skip = () => seq++;
   const request = (key) => captures.find((c) => c.name === key)?.request;
   const $ = cheerio.load(await readCapture('card'));
+  // Attribute entity fields to the page nodes (or #id selectors) that supplied them.
+  function cite(nodes, name, ...fields) {
+    for (const node of [nodes].flat()) {
+      if (!node) throw Error('Missing source node for ' + name);
+      const selector = typeof node === 'string' ? node : selectorOf($, node);
+      for (const field of fields)
+        map('card', selector, { entity: name, field, class: classes[name] });
+    }
+  }
+  const at = (k) => '#ucParcelHeader_lbl' + k + 'Txt';
   const field = (k) => {
     const node = $('#ucParcelHeader_lbl' + k + 'Txt');
     if (node.length > 1) throw Error('Duplicate ' + k);
@@ -117,8 +155,11 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     req.multiValueQueryString.PPINum[0] !== id
   )
     throw Error('Assessor parcel mismatch');
-  await entity('normalized_address', 'normalized_address', address(site, city), 'card');
-  return { $, field, id, legal, entity, link, request };
+  const situs = address(site, city);
+  await entity('normalized_address', 'normalized_address', situs, 'card');
+  cite(at('SitusAddress'), 'normalized_address', ...present(situs, ...streetFields));
+  cite(at('SitusCity'), 'normalized_address', 'city_name');
+  return { $, field, id, legal, entity, link, request, cite, at, skip };
 }
 
 function table($, selector) {
@@ -129,19 +170,22 @@ function table($, selector) {
     .find('tr')
     .each((_, tr) => {
       const cells = [];
-      $(tr)
-        .children('td')
-        .each((_, td) => cells.push(clean($(td).text())));
+      cells[nodesOf] = $(tr).children('td').toArray();
+      for (const td of cells[nodesOf]) cells.push(clean($(td).text()));
       if (cells.some(Boolean)) rows.push(cells);
     });
   return rows;
 }
 async function property(c) {
-  const { $, legal, field, link, entity, id } = c;
+  const { $, legal, field, link, entity, id, cite, at, skip } = c;
   const buildings = [];
-  for (const [_, number, key, value] of table($, '[id*="rptrResdBuild_lblQualityGradeTitle_"]')) {
-    if (number) buildings.push({ number: amount(number) });
-    if (key && buildings.length) buildings.at(-1)[key] = value;
+  for (const row of table($, '[id*="rptrResdBuild_lblQualityGradeTitle_"]')) {
+    const [_, number, key, value] = row;
+    if (number) buildings.push({ number: amount(number), [nodesOf]: { number: row[nodesOf][1] } });
+    if (key && buildings.length) {
+      buildings.at(-1)[key] = value;
+      buildings.at(-1)[nodesOf][key] = row[nodesOf][3];
+    }
   }
   const data = {
     parcel_identifier: id,
@@ -163,20 +207,47 @@ async function property(c) {
   if (buildings.length === 1 && /^\d{4}$/.test(buildings[0]['Year Built']))
     data.property_structure_built_year = Number(buildings[0]['Year Built']);
   await entity('property', 'property', data, 'card');
+  cite(at('Ain'), 'property', 'parcel_identifier');
+  cite(
+    at('LegalDesc'),
+    'property',
+    ...present(data, 'property_legal_description_text', 'subdivision'),
+  );
+  if (data.property_type === 'Unit')
+    cite(
+      [at('LandUse'), at('LegalDesc')],
+      'property',
+      'property_type',
+      'property_usage_type',
+      'ownership_estate_type',
+    );
+  else if (data.ownership_estate_type)
+    cite(at('OwnershipType'), 'property', 'ownership_estate_type');
+  if (uses.length && uses.every((r) => r[3] === 'Single Family Residential'))
+    cite(
+      uses.map((r) => r[nodesOf][3]),
+      'property',
+      'property_usage_type',
+    );
+  if (data.property_structure_built_year)
+    cite(buildings[0][nodesOf]['Year Built'], 'property', 'property_structure_built_year');
 
   await link('property_has_address', 'property', 'normalized_address');
-  await entity(
-    'location',
-    'location',
-    {
-      lot: legal.match(/^LOT (\w+)\b/i)?.[1] ?? null,
-      block: legal.match(/\bBL(?:OC)?K (\w+)\b/i)?.[1] ?? null,
-      township: null,
-      range: null,
-      section: null,
-    },
-    'card',
-  );
+  const location = {
+    lot: legal.match(/^LOT (\w+)\b/i)?.[1] ?? null,
+    block: legal.match(/\bBL(?:OC)?K (\w+)\b/i)?.[1] ?? null,
+    township: null,
+    range: null,
+    section: null,
+  };
+  // An all-null location is required filler, not a value read from the page.
+  if (location.lot || location.block) {
+    await entity('location', 'location', location, 'card');
+    cite(at('LegalDesc'), 'location', ...present(location, 'lot', 'block'));
+  } else {
+    await entity('location', 'location', location);
+    skip();
+  }
   await link('property_has_location', 'property', 'location');
   return buildings;
 }
@@ -189,6 +260,7 @@ function transfers($) {
   const rows = table($, selector);
   const refs = $(selector).closest('table').find('tr').slice(1);
   for (const [i, cells] of rows.slice(1).entries()) {
+    const nodes = cells[nodesOf];
     if (cells.length !== 5) throw Error('Unexpected transfer row');
     const [, ref, day, price] = cells;
     const parts = ref.match(/^([A-Z0-9]+) (\d+)(?: \*Multi Sched)?$/i);
@@ -204,7 +276,7 @@ function transfers($) {
     if (price && !/Multi Sched/i.test(ref)) sale.purchase_price_amount = amount(price);
     const deed = { book: parts[1], page: parts[2] };
     if (search && /^[A-Z]\d{7}$/.test(search)) deed.instrument_number = deed.book + deed.page;
-    records.push({ sale, deed });
+    records.push({ sale, deed, nodes: { ref: nodes[1], day: nodes[2], price: nodes[3] } });
   }
   return records.sort((a, b) =>
     b.sale.ownership_transfer_date.localeCompare(a.sale.ownership_transfer_date),
@@ -261,7 +333,7 @@ function valuation($) {
 }
 
 async function owners(c) {
-  const { field, link, entity } = c;
+  const { field, link, entity, cite, at } = c;
   const value = field('FullOwnerList');
   if (!value) return;
   const company = /\b(?:LLC|INC|CORP|CORPORATION|LTD|LP)\b/i.test(value);
@@ -285,19 +357,35 @@ async function owners(c) {
     csz && parties.length && /^\d+ /.test(line)
       ? address(line, csz[1], csz[3], csz[2], null)
       : null;
-  if (mail) await entity('normalized_address', 'normalized_address_mail', mail, 'card');
+  if (mail) {
+    await entity('normalized_address', 'normalized_address_mail', mail, 'card');
+    cite(at('OwnerAddress'), 'normalized_address_mail', ...present(mail, ...streetFields));
+    cite(
+      at('OwnerCSZ'),
+      'normalized_address_mail',
+      ...present(mail, 'city_name', 'state_code', 'postal_code', 'plus_four_postal_code'),
+    );
+  }
   for (const [i, [type, party]] of parties.entries()) {
     const key = type + '_' + i;
     await entity(type, key, party, 'card');
+    cite(
+      at('FullOwnerList'),
+      key,
+      ...(type === 'company' ? ['name'] : present(party, 'first_name', 'last_name', 'middle_name')),
+    );
     await link(type + '_has_property', key, 'property');
     if (mail) await link(type + '_has_mailing_address', key, 'normalized_address_mail');
   }
 }
 async function building(c, b) {
-  const { entity, link, $ } = c;
+  const { entity, link, $, cite } = c;
   const rows = table($, '#tblAreasResidential').filter((r) => r.length === 4);
   const area = (label) =>
     rows.filter((r) => r[2] === label).reduce((sum, r) => sum + amount(r[3]), 0);
+  // The SqFt cells summed into area(label).
+  const cells = (...labels) => rows.filter((r) => labels.includes(r[2])).map((r) => r[nodesOf][3]);
+  const of = b[nodesOf];
   const structure = {
     architectural_style_type: null,
     attachment_type: null,
@@ -369,6 +457,26 @@ async function building(c, b) {
     structure.unfinished_basement_area = basement - finished;
   }
   await entity('structure', 'structure', structure, 'card');
+  cite(
+    of.Architectural ?? [],
+    'structure',
+    ...present(structure, 'number_of_stories', 'architectural_style_type'),
+  );
+  cite(
+    of.Roof ?? [],
+    'structure',
+    ...present(structure, 'roof_material_type', 'roof_covering_material'),
+  );
+  if (structure.exterior_wall_material_primary)
+    cite(of['Exterior Wall'], 'structure', 'exterior_wall_material_primary');
+  if (structure.finished_base_area != null)
+    cite(cells('First Floor'), 'structure', 'finished_base_area');
+  if (structure.finished_upper_story_area != null)
+    cite(cells('Second Floor'), 'structure', 'finished_upper_story_area');
+  if (structure.finished_basement_area != null) {
+    cite(cells('Basement Finish'), 'structure', 'finished_basement_area');
+    cite(cells('Basement Total', 'Basement Finish'), 'structure', 'unfinished_basement_area');
+  }
   await link('property_has_structure', 'property', 'structure');
   const hvac = {
     cooling_system_type: null,
@@ -393,12 +501,17 @@ async function building(c, b) {
   if (b['Cool Method'] === 'Central Air') hvac.cooling_system_type = 'CentralAir';
   if (hvac.heating_system_type || hvac.cooling_system_type) {
     await entity('utility', 'utility', hvac, 'card');
+    if (hvac.heating_system_type) cite(of['Heat Method'], 'utility', 'heating_system_type');
+    if (hvac.cooling_system_type) cite(of['Cool Method'], 'utility', 'cooling_system_type');
     await link('property_has_utility', 'property', 'utility');
   }
   const indices = {};
   const layouts = [];
-  function add(type, size, finished, exterior = false, extra = {}) {
+  const sourced = [];
+  // sources lists [nodes, ...fields] pairs read for this layout besides its building number.
+  function add(type, size, finished, exterior = false, extra = {}, sources = []) {
     indices[type] = (indices[type] || 0) + 1;
+    sourced.push([[of.number, 'building_number'], ...sources]);
     layouts.push({
       flooring_material_type: null,
       has_windows: null,
@@ -435,22 +548,33 @@ async function building(c, b) {
       ...extra,
     });
   }
-  if (total)
-    add(
-      'Living Area',
-      total,
-      true,
-      false,
-      /^\d{4}$/.test(b['Year Built']) ? { built_year: Number(b['Year Built']) } : {},
-    );
+  if (total) {
+    const built = /^\d{4}$/.test(b['Year Built']);
+    add('Living Area', total, true, false, built ? { built_year: Number(b['Year Built']) } : {}, [
+      [cells('Bldg Total Area:'), 'size_square_feet'],
+      ...(built ? [[of['Year Built'], 'built_year']] : []),
+    ]);
+  }
   // A partial basement is not fully finished. Keep measured splits on the structure.
-  if (basement) add('Basement', basement, finished === basement);
+  if (basement)
+    add('Basement', basement, finished === basement, false, {}, [
+      [cells('Basement Total'), 'size_square_feet'],
+      [cells('Basement Total', 'Basement Finish'), 'is_finished'],
+    ]);
   if (area('Garden Level Total') && area('Garden Level Total') === area('Garden Level Finish'))
-    add('Floor', area('Garden Level Total'), true);
-  for (const [, , name, size] of rows) {
-    if (['Attached Garage', 'Detached Garage'].includes(name)) add(name, amount(size), false);
+    add('Floor', area('Garden Level Total'), true, false, {}, [
+      [cells('Garden Level Total'), 'size_square_feet'],
+    ]);
+  for (const row of rows) {
+    const [, , name, size] = row;
+    const from = [
+      [row[nodesOf][2], 'space_type'],
+      [row[nodesOf][3], 'size_square_feet'],
+    ];
+    if (['Attached Garage', 'Detached Garage'].includes(name))
+      add(name, amount(size), false, false, {}, from);
     const outside = { 'Covered Porch': 'Porch', Deck: 'Deck', 'Patio slab or Terrace': 'Patio' };
-    if (outside[name]) add(outside[name], amount(size), false, true);
+    if (outside[name]) add(outside[name], amount(size), false, true, {}, from);
   }
   const beds = Number(b.Bedrooms),
     baths = Number(b.Bathrooms);
@@ -463,15 +587,18 @@ async function building(c, b) {
   for (const [i, data] of layouts.entries()) {
     const key = 'layout_' + i;
     await entity('layout', key, data, 'card');
+    // Room layouts expanded from a count map only their building number, not the count.
+    for (const [nodes, ...fields] of sourced[i]) cite(nodes, key, ...fields);
     await link('property_has_layout', 'property', key);
     await link('layout_has_structure', key, 'structure');
   }
 }
 export async function handler(args) {
   const c = await context(args);
-  const { field, entity, link, id, $ } = c;
+  const { field, entity, link, id, $, cite, at } = c;
   const buildings = await property(c);
   await entity('parcel', 'parcel', { parcel_identifier: id }, 'card');
+  cite(at('Ain'), 'parcel', 'parcel_identifier');
   await link('property_has_parcel', 'property', 'parcel');
   const acres = Number(field('Acreage'));
   if (acres > 0) {
@@ -495,6 +622,7 @@ export async function handler(args) {
       },
       'card',
     );
+    cite(at('Acreage'), 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type');
     await link('property_has_lot', 'property', 'lot');
   }
   await owners(c);
@@ -520,17 +648,29 @@ export async function handler(args) {
         },
         'card',
       );
+      cite('#ucParcelValue_lblLevyTitle', 'tax_levy', 'tax_year');
+      cite('#ucParcelValue_lnkLevy', 'tax_levy', 'millage_rate');
       await link('property_has_tax', 'property', 'tax_levy');
     }
   }
   if (assessment) {
     await entity('tax', 'tax', assessment, 'card');
+    const value = (k) => '#ucParcelValue_lbl' + k;
+    cite(value('ValueTitle'), 'tax', 'tax_year');
+    cite(value('ApprTotal'), 'tax', 'property_market_value_amount');
+    cite(value('ApprLand'), 'tax', 'property_land_amount');
+    cite(value('ApprBuilding'), 'tax', 'property_building_amount');
+    cite(value('AssdTotal'), 'tax', 'property_assessed_value_amount');
+    if (assessment.millage_rate != null) cite('#ucParcelValue_lnkLevy', 'tax', 'millage_rate');
     await link('property_has_tax', 'property', 'tax');
   }
-  for (const [i, { sale, deed }] of transfers($).entries()) {
+  for (const [i, { sale, deed, nodes }] of transfers($).entries()) {
     const key = 'sales_history_' + i;
     await entity('sales_history', key, sale, 'card');
+    cite(nodes.day, key, 'ownership_transfer_date');
+    if (sale.purchase_price_amount != null) cite(nodes.price, key, 'purchase_price_amount');
     await entity('deed', 'deed_' + i, deed, 'card');
+    cite(nodes.ref, 'deed_' + i, ...present(deed, 'book', 'page', 'instrument_number'));
     await link('property_has_sales_history', 'property', key);
     await link('sales_history_has_deed', key, 'deed_' + i);
   }

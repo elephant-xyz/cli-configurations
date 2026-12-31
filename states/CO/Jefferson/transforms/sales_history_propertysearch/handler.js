@@ -157,7 +157,18 @@ async function collect(id, read) {
   }
   return result;
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+// Fields read from the source, without the constants.
+const present = (value, ...names) => names.filter((n) => value[n] != null);
+const streetFields = [
+  'street_number',
+  'street_pre_directional_text',
+  'street_name',
+  'street_suffix_type',
+  'street_post_directional_text',
+  'unit_identifier',
+];
+const localityFields = ['city_name', 'state_code', 'postal_code', 'plus_four_postal_code'];
+export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
   const capture = (name) => captures.find((c) => c.name === name);
   const id = capture('index')?.request.multiValueQueryString?.ain?.[0];
@@ -168,6 +179,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     'Requested parcel conflicts with capture',
   );
   const used = new Set();
+  // Where each parsed object sits in its capture, so map() can cite its keys.
+  const origin = new WeakMap();
+  const parsed = {};
+  function place(value, name, path) {
+    if (!value || typeof value !== 'object') return;
+    origin.set(value, [name, path]);
+    for (const [k, v] of Object.entries(value))
+      place(v, name, [...path, Array.isArray(value) ? Number(k) : k]);
+  }
   const data = await collect(id, async (name, url, query) => {
     const req = capture(name)?.request;
     check(
@@ -178,7 +198,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       'Unexpected source for ' + name,
     );
     used.add(name);
-    return JSON.parse(await readCapture(name));
+    const value = JSON.parse(await readCapture(name));
+    place(value, name, []);
+    parsed[name] = value;
+    return value;
   });
   // The shared assessor download also holds the inventory, value and levy responses, which this
   // group does not read. Each is still recorded below and tied to its saved response.
@@ -204,13 +227,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       input.capture_documents[name],
     );
   }
+  const classes = {};
+  // Attribute entity fields to the key of a parsed capture object that supplied them.
+  function trace(obj, key, entity, ...fields) {
+    const [name, path] = origin.get(obj) ?? [];
+    check(name && obj[key] != null, 'Unplaced source for ' + entity);
+    for (const field of fields)
+      map(name, [...path, key], { entity, field, class: classes[entity] });
+  }
+  // Write an entity holding no value read from a source, keeping later relationship names stable.
+  async function bare(name, value, ...sources) {
+    await writeJson(name, value);
+    serial += new Set(sources).size;
+    return name;
+  }
   async function emit(type, name, value, ...sources) {
+    classes[name] = type;
     await writeJson(name, value);
     for (const k of new Set(sources))
       await link(type + '_has_source_http_request', name, source(k));
     return name;
   }
   await emit('normalized_address', 'normalized_address', address, 'index', 'card');
+  trace(card, 'propertyAddress', 'normalized_address', ...present(address, ...streetFields));
+  trace(card, 'propertyCityStateZip', 'normalized_address', ...present(address, ...localityFields));
   const subdivision = clean(card.subdivision).replace(/^\d+\s+/, '') || undefined;
   const description = legal
     .map((r) =>
@@ -239,6 +279,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_usage_type = 'Residential';
   const propertySources = ['card', 'legal'];
   await emit('property', 'property', property, ...propertySources);
+  trace(card, 'ain', 'property', 'parcel_identifier');
+  if (subdivision)
+    trace(card, 'subdivision', 'property', 'subdivision', 'property_legal_description_text');
+  for (const r of legal)
+    for (const k of ['lot', 'block', 'tract', 'section', 'township', 'range', 'quarterSection'])
+      if (clean(r[k])) trace(r, k, 'property', 'property_legal_description_text');
+  if (property.property_usage_type)
+    trace(card, 'propertyClassDescription', 'property', 'property_usage_type');
   await link('property_has_address', 'property', 'normalized_address');
   const location = {};
   for (const k of ['township', 'range', 'section', 'block', 'lot']) {
@@ -247,7 +295,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (card.latitude > 39 && card.latitude < 41 && card.longitude < -104 && card.longitude > -107)
     Object.assign(location, { latitude: card.latitude, longitude: card.longitude });
-  await emit('location', 'location', location, 'legal', 'card');
+  if (Object.values(location).some((v) => v != null)) {
+    await emit('location', 'location', location, 'legal', 'card');
+    for (const k of ['township', 'range', 'section', 'block', 'lot'])
+      if (location[k]) for (const r of legal) trace(r, k, 'location', k);
+    if (location.latitude != null) {
+      trace(card, 'latitude', 'location', 'latitude');
+      trace(card, 'longitude', 'location', 'longitude');
+    }
+  } else await bare('location', location, 'legal', 'card');
   await link('property_has_location', 'property', 'location');
   async function file(k, label) {
     const name = await emit(
@@ -273,6 +329,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const sale = { ownership_transfer_date: date };
     if (r.consideration > 0) sale.purchase_price_amount = r.consideration;
     const name = await emit('sales_history', 'sales_history_' + i, sale, 'transfers');
+    trace(r, 'docDate', name, 'ownership_transfer_date');
+    if (sale.purchase_price_amount) trace(r, 'consideration', name, 'purchase_price_amount');
     if (i === 0) await link('property_has_sales_history', 'property', name);
   }
   // Sales History permits only one direct transfer and file link.

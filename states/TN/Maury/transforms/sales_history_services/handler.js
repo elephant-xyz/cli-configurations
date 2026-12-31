@@ -181,7 +181,25 @@ function count(data) {
     throw Error('Invalid transfer count')
   return data.count
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({
+  input,
+  readCapture,
+  writeRelationship,
+  writeJson: write,
+  map,
+}) {
+  // Record which source value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {}
+  const writeJson = (key, value) => {
+    written[key] = value
+    return write(key, value)
+  }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map('parcel', ['features', 0, ...path], { entity, field })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
   const captures = input.captures.captures
   const id = /^County_Name='Maury_Parcels' AND Parcels_GISLINK='([^']+)'$/.exec(
     captures[0]?.request?.multiValueQueryString?.where?.[0],
@@ -232,7 +250,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (p.BLDGS > 0) property.build_status = 'Improved'
   await emit('property', property)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', {
+  // Location holds no source value, so it is not cited.
+  await writeJson('location', {
     township: null,
     range: null,
     section: null,
@@ -274,6 +293,18 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       await link('sales_history_has_file', key, 'file')
     }
   }
+  const field = (key) => 'Assessment_Data_60_' + key
+  attr(field('ADDRESS'), 'normalized_address', 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier', 'route_number')
+  attr(field('GISLINK'), 'property', 'parcel_identifier')
+  attr(field('CLASS'), 'property', 'property_usage_type')
+  attr(field('BLDGS'), 'property', 'build_status')
+  for (const i of sales.keys()) {
+    attr(field('SALEDATE'), 'sales_history_' + i, 'ownership_transfer_date')
+    attr(field('PRICE'), 'sales_history_' + i, 'purchase_price_amount')
+    attr(field('DEED_BOOK'), 'deed_' + i, 'book')
+    attr(field('DEED_PAGE'), 'deed_' + i, 'page')
+  }
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -296,6 +327,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')

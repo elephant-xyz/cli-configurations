@@ -195,7 +195,7 @@ function situs(a, street, display) {
     throw invalidSourceRecord;
   return site
 }
-async function owner({ emit, link }, key, name, other, mail) {
+async function owner({ emit, link, attr, row }, key, name, other, mail) {
   const full = text(name).replace(/\s+ET ?AL$/, '')
   if (
     !full ||
@@ -236,6 +236,7 @@ async function owner({ emit, link }, key, name, other, mail) {
     }
   }
   await emit(type, entity, key)
+  attr('current_owner', type, ...Object.keys(entity).filter((f) => entity[f]))
   await link(type + '_has_property', type, 'property')
   if (!mail) return
   let addr
@@ -245,6 +246,15 @@ async function owner({ emit, link }, key, name, other, mail) {
     return
   }
   await emit('normalized_address', addr, key, 'normalized_address_mail')
+  const mailed = (src, ...fields) =>
+    attr(src, 'normalized_address_mail', ...fields.filter((f) => addr[f]))
+  for (const src of ['owner_addr_1', 'owner_addr_2'])
+    if (text(row[src]))
+      mailed(src, 'street_number', 'street_pre_directional_text', 'street_name',
+        'street_suffix_type', 'street_post_directional_text', 'unit_identifier')
+  mailed('owner_city', 'city_name')
+  mailed('owner_state', 'state_code')
+  mailed('owner_zip', 'postal_code', 'plus_four_postal_code')
   await link(type + '_has_mailing_address', type, 'normalized_address_mail')
 }
 async function mapPreparedRecord(ctx) {
@@ -272,9 +282,33 @@ async function mapPreparedRecord(ctx) {
   const a = select(data, pin)
   const site = situs(a, a.situs_st_name, a.situs_display)
   const prop = property(pin, a.legal_desc)
+  // Record which feature value fed each written field. Map only written fields: a missing one fails the transform.
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      ctx.map('parcel', ['features', 0, ...path], {
+        entity,
+        field,
+        ...(entity === 'normalized_address_mail' ? { class: 'normalized_address' } : {}),
+      })
+  }
+  const attr = (key, entity, ...fields) => trace(['attributes', key], entity, ...fields)
   await emit('property', prop, 'parcel')
+  attr('parcel_id', 'property', 'parcel_identifier')
+  attr('legal_desc', 'property', 'property_legal_description_text',
+    ...(prop.property_type === 'Unit' ? ['property_type'] : []),
+    ...(prop.subdivision ? ['subdivision'] : []))
   await attach('parcel', { parcel_identifier: pin }, 'parcel')
+  attr('parcel_id', 'parcel', 'parcel_identifier')
   await attach('normalized_address', site, 'parcel')
+  const sited = (key, ...fields) => attr(key, 'normalized_address', ...fields.filter((f) => site[f]))
+  sited('situs_num', 'street_number')
+  sited('situs_street_prefx', 'street_pre_directional_text')
+  sited('situs_st_name', 'street_name')
+  sited('situs_street_sufix', 'street_suffix_type', 'street_post_directional_text')
+  sited('legal_desc', 'unit_identifier')
+  sited('situs_city', 'city_name')
+  if (a.situs_state) sited('situs_state', 'state_code')
+  sited('situs_zip', 'postal_code', 'plus_four_postal_code')
   await files()
   const loc = location(
     a.legal_desc,
@@ -300,6 +334,15 @@ async function mapPreparedRecord(ctx) {
   }
   if (centroid) Object.assign(loc, point(centroid.x, centroid.y))
   await attach('location', loc, 'parcel')
+  const located = (key, ...fields) => attr(key, 'location', ...fields.filter((f) => loc[f]))
+  located('township_section', 'section')
+  located('township', 'township')
+  located('range_code', 'range')
+  located('legal_desc', 'block', 'lot')
+  if (centroid) {
+    trace(['centroid', 'x'], 'location', 'longitude')
+    trace(['centroid', 'y'], 'location', 'latitude')
+  }
   if (geometry?.rings?.length === 1) {
     const polygon = geometry.rings[0].map((p) => point(...p))
     if (
@@ -313,6 +356,11 @@ async function mapPreparedRecord(ctx) {
       'parcel',
     )
     await link('parcel_has_geometry', 'parcel', 'geometry')
+    trace(['geometry', 'rings', 0], 'geometry', 'polygon')
+    if (centroid) {
+      trace(['centroid', 'x'], 'geometry', 'longitude')
+      trace(['centroid', 'y'], 'geometry', 'latitude')
+    }
   }
   if (
     a.acres_calc > 0 &&
@@ -342,8 +390,9 @@ async function mapPreparedRecord(ctx) {
       },
       'parcel',
     )
+    attr('acres_calc', 'lot', 'lot_type', 'lot_size_acre')
   }
-  await owner({ emit, link }, 'parcel', a.current_owner, a.co_owner, [
+  await owner({ emit, link, attr, row: a }, 'parcel', a.current_owner, a.co_owner, [
     text([a.owner_addr_1, a.owner_addr_2].join(' ')),
     a.owner_city,
     a.owner_state,
@@ -371,6 +420,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

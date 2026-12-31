@@ -174,7 +174,26 @@ function allocation(s) {
     })
     .join(' OR ')
 }
-async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
+async function mapPreparedRecord({
+  input,
+  readCapture,
+  writeRelationship,
+  writeJson: write,
+  map,
+}) {
+  // Record which source value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {}
+  const writeJson = (key, value) => {
+    written[key] = value
+    return write(key, value)
+  }
+  const classOf = { normalized_address_mail: 'normalized_address' }
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map('parcel', ['features', 0, ...path], { entity, field, ...(classOf[entity] ? { class: classOf[entity] } : {}) })
+  }
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest)
   const caps = input.captures.captures
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   const requests = {}
@@ -226,7 +245,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await main('property', property)
   await main('normalized_address', site(a.ADDRESS))
   await link('property_has_address', 'property', 'normalized_address')
-  await main('location', { lot, block: null, township: null, range: null, section: null })
+  // Cite location only when the legal description gave a lot.
+  await emit('location', { lot, block: null, township: null, range: null, section: null }, 'location', ...(lot ? ['parcel'] : []))
   await link('property_has_location', 'property', 'location')
   await main('file', {
     name: 'Hamilton County parcel ' + id,
@@ -267,6 +287,32 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     }
   }
   if (!history.length) throw Error('No supported dated transfer')
+  attr('TAX_MAP_NO', 'property', 'parcel_identifier')
+  attr('LEGALDESC1', 'property', 'property_legal_description_text', 'subdivision')
+  attr('CURRENTUSE', 'property', 'property_usage_type')
+  attr('BUILDVALUE', 'property', 'build_status')
+  attr('ZONE', 'property', 'zoning')
+  attr('ADDRESS', 'normalized_address', 'street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier')
+  attr('LEGALDESC1', 'location', 'lot')
+  for (const [i, s] of history.entries()) {
+    const slot = s.key.toUpperCase()
+    attr(slot + 'DATE', 'sales_history_' + i, 'ownership_transfer_date')
+    attr(slot + 'CONSD', 'sales_history_' + i, 'purchase_price_amount')
+    attr(slot + 'BOOK', 'deed_' + i, 'book')
+    attr(slot + 'PAGE', 'deed_' + i, 'page')
+  }
+  attr('TAX_MAP_NO', 'parcel', 'parcel_identifier')
+  attr('CALCACRES', 'lot', 'lot_size_acre', 'lot_type')
+  attr('OWNERNAME1', 'company', 'name')
+  attr('OWNERNAME1', 'person', 'last_name', 'first_name', 'middle_name')
+  attr('MASTNUM', 'normalized_address_mail', 'street_number')
+  attr('MADIRPFX', 'normalized_address_mail', 'street_pre_directional_text')
+  attr('MASTNAME', 'normalized_address_mail', 'street_name', 'street_post_directional_text', 'unit_identifier')
+  attr('MATYPESFX', 'normalized_address_mail', 'street_suffix_type', 'street_post_directional_text', 'unit_identifier')
+  attr('MACITY', 'normalized_address_mail', 'city_name')
+  attr('MASTATE', 'normalized_address_mail', 'state_code')
+  attr('MAZIP', 'normalized_address_mail', 'postal_code', 'plus_four_postal_code')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -289,6 +335,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

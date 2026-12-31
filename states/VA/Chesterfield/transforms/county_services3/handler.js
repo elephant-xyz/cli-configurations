@@ -94,8 +94,20 @@ async function mapPreparedRecord({
   input,
   readCapture,
   writeRelationship,
-  writeJson,
+  writeJson: write,
+  map,
 }) {
+  // Record which parcel attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {}
+  const writeJson = (key, value) => {
+    written[key] = value
+    return write(key, value)
+  }
+  const attr = (key, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null)
+        map('parcel', ['features', 0, 'attributes', key], { entity, field })
+  }
   const [c, ...more] = input.captures.captures,
     req = c?.request,
     q = req?.multiValueQueryString
@@ -132,7 +144,9 @@ async function mapPreparedRecord({
   )
   async function emit(type, value, rel = type, key = type) {
     await writeJson(key, value)
-    await link(type + '_has_source_http_request', key, source)
+    // Cite only entities that hold a source value.
+    if (Object.values(value).some((v) => v != null))
+      await link(type + '_has_source_http_request', key, source)
     if (rel) await link('property_has_' + rel, 'property', key)
     return key
   }
@@ -438,6 +452,37 @@ async function mapPreparedRecord({
       await link('sales_history_has_deed', 'sales_history', 'deed')
     }
   }
+  attr('Name', 'property', 'parcel_identifier')
+  attr('SubdivisionName', 'property', 'subdivision')
+  attr('YearBuilt', 'property', 'property_structure_built_year', 'build_status')
+  attr('FinishedArea', 'property', 'livable_floor_area', 'build_status')
+  attr('Bedrooms', 'property', 'property_usage_type')
+  attr('FullBath', 'property', 'property_usage_type')
+  attr('HouseNum', 'normalized_address', 'street_number')
+  attr('StreetName', 'normalized_address', 'street_name')
+  attr('StreetType', 'normalized_address', 'street_suffix_type')
+  attr('StreetDir', 'normalized_address', 'street_pre_directional_text', 'street_post_directional_text')
+  attr('Address', 'normalized_address', 'unit_identifier')
+  attr(clean(r.Zip) ? 'Zip' : 'ZipZip', 'normalized_address', 'postal_code')
+  attr(lot ? 'Lot' : 'LotNum', 'location', 'lot')
+  attr('Block', 'location', 'block')
+  attr('Name', 'parcel', 'parcel_identifier')
+  if (written.geometry)
+    map('parcel', ['features', 0, 'geometry', 'rings', 0], { entity: 'geometry', field: 'polygon' })
+  attr('OwnerName', 'company', 'name')
+  attr('DeededAcres', 'lot', 'lot_size_acre', 'lot_area_sqft', 'lot_type')
+  attr('Stories', 'structure', 'number_of_stories')
+  attr('FinishBasementArea', 'structure', 'finished_basement_area')
+  attr('UnfinishBasementArea', 'structure', 'unfinished_basement_area')
+  attr('FinishedArea', 'layout', 'size_square_feet')
+  attr('AssessmentYear', 'tax', 'tax_year')
+  attr('TotalAssessment', 'tax', 'property_assessed_value_amount')
+  attr('ImprovementValue', 'tax', 'property_building_amount')
+  attr(r.LandUseValue > 0 ? 'LandUseValue' : 'FairMarketValue', 'tax', 'property_land_amount')
+  attr('SaleDate', 'sales_history', 'ownership_transfer_date')
+  attr('SalePrice', 'sales_history', 'purchase_price_amount')
+  attr('DeedBook', 'deed', 'book')
+  attr('Page', 'deed', 'page')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -460,6 +505,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')

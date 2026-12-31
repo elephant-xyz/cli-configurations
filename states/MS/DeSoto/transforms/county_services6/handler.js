@@ -229,6 +229,44 @@ async function mapPreparedRecord(ctx) {
       latitude,
     }));
   await link('parcel_has_geometry', 'parcel', await entity('geometry', geom));
+  // Record which feature value fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {
+    property: data.property,
+    normalized_address: data.address,
+    location: data.location,
+    parcel: data.parcel,
+    geometry: geom,
+  };
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity][field] != null)
+        ctx.map('record', ['features', 0, ...path], { entity, field });
+  };
+  const attr = (key, ...rest) => trace(['attributes', key], ...rest);
+  attr('PIN', 'property', 'parcel_identifier');
+  attr('SUBD_NAME', 'property', 'subdivision');
+  attr('Zoning', 'property', 'zoning');
+  attr(
+    'FULL_ADDR',
+    'normalized_address',
+    'street_number',
+    'street_name',
+    'street_suffix_type',
+    'street_pre_directional_text',
+    'street_post_directional_text',
+    'unit_identifier',
+    'route_number',
+  );
+  for (const entity of ['location', 'geometry']) {
+    attr('Y', entity, 'latitude');
+    attr('X', entity, 'longitude');
+  }
+  attr('LOT', 'location', 'lot');
+  attr('PIN', 'parcel', 'parcel_identifier');
+  if (data.acres > 0)
+    for (const field of ['lot_area_sqft', 'lot_size_acre'])
+      ctx.map('record', ['features', 0, 'attributes', 'ACREAGE'], { entity: 'lot', field });
+  trace(['geometry', 'rings', 0], 'geometry', 'polygon');
 }
 
 
