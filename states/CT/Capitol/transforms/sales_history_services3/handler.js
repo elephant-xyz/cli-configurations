@@ -294,14 +294,39 @@ function parse(j, id) {
     const ref = p && clean(a.Prior_Book_Page).match(/^(\d+)[ \/-](\d+)$/)
     const deed =
       ref && +ref[1] && +ref[2] ? { book: ref[1], page: ref[2] } : null
-    sales.push({ iso, deed })
+    sales.push({ iso, deed, field: p + 'Sale_Date' })
   }
   if (!sales.length) throw noPublishedTransfer
   return { a, site, prop, sales }
 }
 
+// Record which parcel attribute fed each written field. Call it only for written fields: a mapped field missing from
+// its output fails the transform.
+const attribution = (map) => (key, entity, ...fields) => {
+  const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings', 0] : ['features', 0, 'attributes', key]
+  for (const field of fields) map('source', selector, { entity, field })
+}
+// Attribute the written property and situs fields to the parcel attributes they came from.
+function mapParcel(from, a, prop, site) {
+  const use = 'State_Use_Description'
+  from(a.Parcel_ID != null ? 'Parcel_ID' : 'CAMA_Link', 'property', 'parcel_identifier')
+  if (prop.property_type === 'Unit') from('Location_1', 'property', 'property_type')
+  else if (prop.property_type === 'LandParcel') from(use, 'property', 'property_type')
+  else for (const key of ['AYB', 'Appraised_Building']) if (a[key] > 0) from(key, 'property', 'property_type')
+  for (const field of ['ownership_estate_type', 'number_of_units', 'property_usage_type'])
+    if (prop[field]) from(use, 'property', field)
+  if (prop.zoning) from('Zone', 'property', 'zoning')
+  if (prop.property_structure_built_year) from('AYB', 'property', 'property_structure_built_year')
+  if (prop.property_effective_built_year) from('EYB', 'property', 'property_effective_built_year')
+  from('Location_1', 'normalized_address', ...['street_number', 'street_name', 'street_suffix_type',
+    'street_pre_directional_text', 'street_post_directional_text', 'unit_identifier'].filter((f) => site[f]))
+  if (site.city_name) from('Property_City', 'normalized_address', 'city_name')
+  from('Property_Zip', 'normalized_address', ...['postal_code', 'plus_four_postal_code'].filter((f) => site[f]))
+}
+
 async function mapPreparedRecord({
   input,
+  map,
   readCapture,
   writeJson,
   writeRelationship,
@@ -338,7 +363,9 @@ async function mapPreparedRecord({
   } catch {
     throw invalidSourceRecord
   }
-  const { site, prop, sales } = parse(data, id)
+  const { a, site, prop, sales } = parse(data, id)
+  const from = attribution(map)
+  mapParcel(from, a, prop, site)
   await writeJson('source_http_request_source', req)
   await link(
     'source_http_request_has_source_document',
@@ -348,7 +375,8 @@ async function mapPreparedRecord({
   await emit('property', prop)
   await emit('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('location', {
+  // The location holds only nulls: the group requires it, but nothing in the parcel evidences it.
+  await writeJson('location', {
     lot: null,
     block: null,
     section: null,
@@ -372,6 +400,7 @@ async function mapPreparedRecord({
 
   for (const [i, s] of sales.entries()) {
     const key = 'sales_history_' + i
+    from(s.field, key, 'ownership_transfer_date')
     await emit('sales_history', { ownership_transfer_date: s.iso }, key)
     if (i === 0) {
       await link('property_has_sales_history', 'property', key)
@@ -398,6 +427,7 @@ export async function handler(context) {
       ...context,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')
