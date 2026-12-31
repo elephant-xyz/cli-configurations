@@ -191,6 +191,9 @@ function verify(a, data, site) {
     property_type: 'LandParcel',
     property_legal_description_text: null,
   }
+  // Nashua use codes 1030 and 1031 are manufactured housing. Condo codes stay LandParcel:
+  // the source has no unit identifier, which a Unit requires.
+  if (/^103[01]$/.test(a.UseCode)) property.property_type = 'ManufacturedHome'
   if (a.YearBuilt != null && a.YearBuilt !== 0) {
     if (!Number.isInteger(a.YearBuilt) || a.YearBuilt < 1600 || a.YearBuilt > 2022)
       return { invalid: true }
@@ -228,14 +231,15 @@ function verify(a, data, site) {
   }
   const parts = a.MapLot.split('-')
   if (parts.length === 2) location.lot = parts[1]
-  return { property, location, ...facts(a) }
+  return { property, location, coded: !!clean(a.UseCode), ...facts(a) }
 }
-async function publish({ property, location, fact }, entity, link, map) {
+async function publish({ property, location, coded, fact }, entity, link, map) {
   await entity('property', property, {
     parcel_identifier: key,
     property_structure_built_year: 'YearBuilt',
     number_of_units: 'NumberUnits',
     property_usage_type: 'UseCode',
+    ...(coded && { property_type: 'UseCode' }),
   })
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_file', 'property', 'file')
