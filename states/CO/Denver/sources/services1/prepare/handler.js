@@ -39,7 +39,8 @@ export async function fetch({ input, params, tools }) {
   // The parcel publication contains one sale summary. Check for a shared
   // reception in this same layer before using the reported consideration.
   if (p.SALE_DATE != null && p.SALE_PRICE > 0) {
-    if (typeof p.RECEPTION_NUM !== 'string' || !/^0*[1-9]\d*$/.test(p.RECEPTION_NUM))
+    // Until 2005 the county marked many recording numbers with JT: JT00123456.
+    if (typeof p.RECEPTION_NUM !== 'string' || !/^(?:JT)?0*[1-9]\d*$/.test(p.RECEPTION_NUM))
       throw Error('Missing sale reception');
     const total = await tools.http.request({
       url: layer + '/query',
