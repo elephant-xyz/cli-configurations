@@ -155,6 +155,34 @@ test('publishes no owner after a sale and no tax for a parcel new on the roll', 
   assert.ok((await publish({ o: { Taxarea: '0002' } })).files.tax)
 })
 
+test('takes a long legal description from the owner table when the parcel table cuts it', async () => {
+  // 260 characters. The parcel table holds 254, and may lose a space at the end.
+  const text = 'PT SW4 BEG AT SAMPLE COR ' + 'N10E 100 '.repeat(26) + 'X'
+  const spaced = text.slice(0, 253) + ' ' + text.slice(254)
+  const legal = async (LEGAL, Legal, more) => {
+    const { files, links } = await publish({ p: { LEGAL }, o: { Legal }, ...more })
+    const cited = links.filter(l => l.startsWith('property > source_http_request')).length
+    return [files.property.property_legal_description_text, cited]
+  }
+  assert.deepEqual(await legal(text.slice(0, 254), text), [text, 3])
+  assert.deepEqual(await legal(spaced.slice(0, 253), spaced), [spaced.replace('  ', ' '), 3])
+  assert.deepEqual(await legal(text.slice(0, 254), text.slice(0, 254)), [text.slice(0, 254), 2])
+  assert.deepEqual(await legal(parcel.LEGAL, parcel.LEGAL), [parcel.LEGAL, 2])
+  assert.deepEqual(await legal(parcel.LEGAL, parcel.LEGAL.padEnd(300)), [parcel.LEGAL, 2])
+  // Without a value on the roll the owner page is cited anyway, and only once.
+  for (const [LEGAL, Legal] of [[text.slice(0, 254), text], [parcel.LEGAL, parcel.LEGAL]])
+    assert.deepEqual(await legal(LEGAL, Legal, { owners: [{ ...owner, Legal, Actualval: 0 }] }), [Legal, 3])
+  const long = text.slice(0, 254) + 'Y'.repeat(1745)
+  assert.deepEqual(await legal(text.slice(0, 254), long), [long, 3])
+  const second = { ...owner, primaryowner: 0, ownername1: 'OTHER ALEX' }
+  assert.deepEqual(await legal(text.slice(0, 254), text, { owners: [{ ...owner, Legal: text }, { ...second, Legal: text }] }), [text, 3])
+  for (const [LEGAL, Legal, more] of [
+    [text.slice(0, 252), text], [text.slice(0, 253), text], [text.slice(0, 254), long + 'Y'], [' '.repeat(254), text], [parcel.LEGAL.padEnd(254), parcel.LEGAL + '0'], [text.slice(0, 254), text.slice(0, 200)], [text.slice(0, 254), 'EXC ' + text], [text.slice(0, 254), ''], [null, text], ['', text],
+    [text.slice(0, 254), text, { owners: [{ ...owner, Legal: text }, { ...second, Legal: text + ' Y' }] }],
+    [text.slice(0, 254), text, { owners: [{ ...owner, Legal: text }, { ...second, Legal: text.slice(0, 254) }] }],
+  ]) await assert.rejects(legal(LEGAL, Legal, more), /Conflicting ownership snapshot/, JSON.stringify([LEGAL?.length, Legal.length]))
+})
+
 test('refuses a roll or a description of another parcel', async () => {
   for (const o of [{ Legal: 'SAMPLE SUB L3 B1' }, { SITUS: '102 SAMPLE ST SAMPLEVILLE' }, { primaryowner: 0 }, { Taxyear: null }])
     await assert.rejects(publish({ o }), /ownership/, JSON.stringify(o))

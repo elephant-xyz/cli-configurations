@@ -188,9 +188,42 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     a.BLTASYEARBUILT >= 1000 &&
     Number.isInteger(a.GLA) &&
     a.GLA > 0;
+  const owners = (await layer('owners', 'Mobile_Parcel_View/FeatureServer/0', 'PARCEL')).filter(
+    (o) => o.accountno === p.ACCOUNTNO,
+  );
+  const short = (s) =>
+    clean(s)
+      .replace(/ COUNTY ROAD (?=\d)/, ' CR ')
+      .replace(/ HIGHWAY (?=\d)/, ' HWY ');
+  const primary = owners.filter((o) => o.primaryowner === 1);
+  // The parcel table cuts a legal description at 254 characters, the owner table has all of it.
+  // Its own limit is 2,000: a text that long may be cut too.
+  const whole = (primary[0]?.Legal ?? '').trimEnd();
+  const cut =
+    clean(p.LEGAL) &&
+    whole.length > 254 &&
+    whole.length < 2000 &&
+    whole.slice(0, 254).trimEnd() === p.LEGAL.trimEnd();
+  const legal = clean(cut ? whole : p.LEGAL);
+  if (
+    primary.length !== 1 ||
+    !/^(19|20)\d{2}$/.test(primary[0].Taxyear) ||
+    new Set(owners.map((o) => clean(o.ownername1))).size !== owners.length ||
+    owners.some(
+      (o) =>
+        o.PARCEL !== id ||
+        (clean(o.SITUS) && short(o.SITUS) !== short(p.SITUS)) ||
+        o.Taxyear !== primary[0].Taxyear ||
+        o.Assessedval !== primary[0].Assessedval ||
+        o.Actualval !== primary[0].Actualval ||
+        o.Totalmilllevy !== primary[0].Totalmilllevy ||
+        clean(o.Legal) !== legal,
+    )
+  )
+    throw Error('Conflicting ownership snapshot');
   const property = {
     parcel_identifier: id,
-    property_legal_description_text: clean(p.LEGAL) || null,
+    property_legal_description_text: legal || null,
     property_type: 'LandParcel',
   };
   if (clean(p.SUBNAME)) property.subdivision = clean(p.SUBNAME);
@@ -199,7 +232,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_structure_built_year = a.BLTASYEARBUILT;
     property.build_status = 'Improved';
   }
-  await add('property', 'property', property, 'parcel', 'account');
+  const cited = cut ? ['owners'] : [];
+  await add('property', 'property', property, 'parcel', 'account', ...cited);
   const value = (v) => (clean(v) && clean(v) !== 'NONE' ? clean(v) : null);
   await add(
     'location',
@@ -421,30 +455,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await add(type, name, data, source);
     return { type, name };
   }
-  const owners = (await layer('owners', 'Mobile_Parcel_View/FeatureServer/0', 'PARCEL')).filter(
-    (o) => o.accountno === p.ACCOUNTNO,
-  );
-  const short = (s) =>
-    clean(s)
-      .replace(/ COUNTY ROAD (?=\d)/, ' CR ')
-      .replace(/ HIGHWAY (?=\d)/, ' HWY ');
-  const primary = owners.filter((o) => o.primaryowner === 1);
-  if (
-    primary.length !== 1 ||
-    !/^(19|20)\d{2}$/.test(primary[0].Taxyear) ||
-    new Set(owners.map((o) => clean(o.ownername1))).size !== owners.length ||
-    owners.some(
-      (o) =>
-        o.PARCEL !== id ||
-        (clean(o.SITUS) && short(o.SITUS) !== short(p.SITUS)) ||
-        o.Taxyear !== primary[0].Taxyear ||
-        o.Assessedval !== primary[0].Assessedval ||
-        o.Actualval !== primary[0].Actualval ||
-        o.Totalmilllevy !== primary[0].Totalmilllevy ||
-        clean(o.Legal) !== clean(p.LEGAL),
-    )
-  )
-    throw Error('Conflicting ownership snapshot');
   // After a sale the two tables can name different owners. Publish none of them then.
   const current = clean(primary[0].ownername1) === clean(p.NAME);
   for (const owner of current ? owners : []) {
@@ -499,7 +509,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await add('tax', 'tax', tax, ...sources);
     await link('property_has_tax', 'property', 'tax');
   } else {
-    await link('property_has_source_http_request', 'property', requests.owners);
+    if (!cut) await link('property_has_source_http_request', 'property', requests.owners);
   }
   const lot = {
     lot_type: null,
