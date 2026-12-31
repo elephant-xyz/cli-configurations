@@ -219,3 +219,11 @@ test('the ceiling of a reverse mortgage is never written as its amount', async (
   assert.equal(o.files.loan.loan_amount, null)
   assert.equal(o.files.loan.note_amount, null)
 })
+
+test('a street whose name resembles the county keeps its name', async () => {
+  for (const [read, name] of [['100 W Le Marche Ave, Phoenix, AZ 85001', 'LE MARCHE'], ['100 W San Marcos Dr, Mesa, AZ 85201', 'SAN MARCOS'], ['100 W Maricopa St, Phoenix, AZ 85001', 'MARICOPA']]) {
+    const o = await run(deed({ body: LIMIT, address: site(read) }))
+    assert.equal(o.reason, null)
+    assert.equal(street(o), name)
+  }
+})

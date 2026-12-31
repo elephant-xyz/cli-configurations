@@ -2139,8 +2139,8 @@ export function collateral(pages) {
       // Some deeds are printed with gaps, "Mari copa", and the watermark can hide the last letter: "Mar i cop".
       const flat = text.replace(/\s+/g, ' ').replace(/\bM ?a ?r ?i ?c ?o ?p ?a\b/gi, (name) => (name.includes(' ') ? 'Maricopa' : name))
         .replace(/\bMar i cop ?a?(?=[ ,.]|Unof)/gi, 'Maricopa ')
-        // One letter misread, "MARICOLA". No other county starts like this.
-        .replace(/\bMari?c[a-z]{2,4}\b/gi, 'Maricopa')
+        // One letter misread, "MARICOLA". Only beside the word "county": streets are called Marche or San Marcos.
+        .replace(/(?<=\bcounty,? of,? )Mari?c[a-z]{2,4}\b|\bMari?c[a-z]{2,4}(?=,? county\b)/gi, 'Maricopa')
       const legal =
         /\b(?:legal description|described (?:real )?property|property (?:is )?(?:situated|located)|land referred to herein|further described as)\b/i.test(
           flat,
