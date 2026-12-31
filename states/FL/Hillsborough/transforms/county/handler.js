@@ -239,12 +239,8 @@ const SITE_ADDRESS_REASONS = new Set([
   'INCOMPLETE_SITE_ADDRESS',
 ]);
 
-const TYPE = {
-  '00': 'VacantLand', '01': 'SingleFamily', '02': 'ManufacturedHousing', '03': 'MultiFamilyMoreThan10',
-  '04': 'Condominium', '05': 'Cooperative', '06': 'Retirement', '07': 'MiscellaneousResidential',
-  '08': 'MultiFamilyLessThan10', '09': 'ResidentialCommonElementsAreas',
-  '10': 'VacantLand', '40': 'VacantLand', '70': 'VacantLand',
-};
+// DOR use code -> property_type: condominium/cooperative units and mobile homes; every other code is LandParcel.
+const TYPE = { '02': 'ManufacturedHome', '04': 'Unit', '05': 'Unit' };
 const VACANT = new Set(['00', '10', '40', '70']);
 const USAGE = {
   '00': 'Residential', '01': 'Residential', '02': 'Residential', '03': 'Residential', '04': 'Residential',
