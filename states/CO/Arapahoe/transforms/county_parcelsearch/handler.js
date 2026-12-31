@@ -229,12 +229,6 @@ async function property(c) {
       'property',
       'property_usage_type',
     );
-  if (data.build_status)
-    cite(
-      buildings.map((b) => b[nodesOf].number),
-      'property',
-      'build_status',
-    );
   if (data.property_structure_built_year)
     cite(buildings[0][nodesOf]['Year Built'], 'property', 'property_structure_built_year');
 
@@ -385,7 +379,7 @@ async function owners(c) {
   }
 }
 async function building(c, b) {
-  const { entity, link, $, cite, skip } = c;
+  const { entity, link, $, cite } = c;
   const rows = table($, '#tblAreasResidential').filter((r) => r.length === 4);
   const area = (label) =>
     rows.filter((r) => r[2] === label).reduce((sum, r) => sum + amount(r[3]), 0);
@@ -514,10 +508,10 @@ async function building(c, b) {
   const indices = {};
   const layouts = [];
   const sourced = [];
-  // sources lists [nodes, ...fields] pairs; null marks a layout derived from a count.
-  function add(type, size, finished, exterior = false, extra = {}, sources = null) {
+  // sources lists [nodes, ...fields] pairs read for this layout besides its building number.
+  function add(type, size, finished, exterior = false, extra = {}, sources = []) {
     indices[type] = (indices[type] || 0) + 1;
-    sourced.push(sources && [[of.number, 'building_number'], ...sources]);
+    sourced.push([[of.number, 'building_number'], ...sources]);
     layouts.push({
       flooring_material_type: null,
       has_windows: null,
@@ -592,14 +586,9 @@ async function building(c, b) {
   }
   for (const [i, data] of layouts.entries()) {
     const key = 'layout_' + i;
-    if (sourced[i]) {
-      await entity('layout', key, data, 'card');
-      for (const [nodes, ...fields] of sourced[i]) cite(nodes, key, ...fields);
-    } else {
-      // Bedroom and bathroom layouts are expanded from a count, not read field by field.
-      await entity('layout', key, data);
-      skip();
-    }
+    await entity('layout', key, data, 'card');
+    // Room layouts expanded from a count map only their building number, not the count.
+    for (const [nodes, ...fields] of sourced[i]) cite(nodes, key, ...fields);
     await link('property_has_layout', 'property', key);
     await link('layout_has_structure', key, 'structure');
   }

@@ -229,12 +229,6 @@ async function property(c) {
       'property',
       'property_usage_type',
     );
-  if (data.build_status)
-    cite(
-      buildings.map((b) => b[nodesOf].number),
-      'property',
-      'build_status',
-    );
   if (data.property_structure_built_year)
     cite(buildings[0][nodesOf]['Year Built'], 'property', 'property_structure_built_year');
 
