@@ -255,11 +255,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     await emit('sales_history', sale, { ownership_transfer_date: day }, 'deeds')
     for (const row of days.get(day))
       map('deeds', ['results', deeds.indexOf(row), 'deedDt'], { entity: sale, field: 'ownership_transfer_date' })
-    // The Sales History schema permits one primary link. Other transfer dates retain source links.
-    if (index === 0) {
-      await link('property_has_sales_history', 'property', sale)
-      await link('sales_history_has_file', sale, 'file')
-    }
+    await link('property_has_sales_history', 'property', sale)
+    await link('sales_history_has_file', sale, 'file')
   }
 }
 
