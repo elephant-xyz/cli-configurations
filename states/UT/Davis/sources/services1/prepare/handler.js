@@ -1,4 +1,4 @@
-// Utah UGRC SGID, Davis County LIR 2025 via Esri, item a6e9c713822249129e060c4a26e1fb85.
+// Utah UGRC SGID, Davis County LIR 2026 via Esri, item a6e9c713822249129e060c4a26e1fb85.
 // https://gis.utah.gov/documentation/policy/license/ (CC BY 4.0).
 const url =
   'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_Davis_LIR/FeatureServer/0/query';
@@ -187,10 +187,15 @@ function unpack(data, id) {
   if (!a || !point(first.centroid?.x, first.centroid?.y))
     throw Error('Invalid parcel centroid');
 
-  // A parcel may repeat for each polygon. All non-geometric attributes
+  // A parcel may repeat for each polygon or building. All parcel attributes
   // must agree. Do not add the same valuation or acreage twice.
   const centers = new Set();
   const objectIds = new Set();
+  // Each building row of a parcel may carry its own building attributes.
+  // Keep one only when every row agrees; a single building cannot be chosen.
+  const building = ['BLDG_SQFT', 'BUILT_YR', 'EFFBUILT_YR', 'FLOORS_CNT'];
+  const shared = (k) =>
+    data.features.every((row) => row?.attributes?.[k] === a[k]) ? a[k] : null;
   for (const row of data.features) {
     const b = row?.attributes;
     if (
@@ -199,7 +204,7 @@ function unpack(data, id) {
       !fields.every((k) => Object.hasOwn(b, k)) ||
       !Number.isSafeInteger(b.OBJECTID) ||
       objectIds.has(b.OBJECTID) ||
-      fields.some((k) => k !== 'OBJECTID' && b[k] !== a[k]) ||
+      fields.some((k) => k !== 'OBJECTID' && !building.includes(k) && b[k] !== a[k]) ||
       !point(row.centroid?.x, row.centroid?.y)
     )
       throw Error('Conflicting Davis parcel rows');
@@ -213,14 +218,16 @@ function unpack(data, id) {
   )
     throw Error('Wrong Davis parcel');
   const site = siteOf({ street: a.PARCEL_ADD, city: a.PARCEL_CITY });
-  // UGRC publishes year-end tax rolls. Pin the specific Davis 2025 release
-  // listed at https://gis.utah.gov/products/sgid/cadastre/parcels/ .
+  // UGRC publishes year-end tax rolls. Pin the specific Davis release of
+  // 2026-12-28, the 2026 year-end roll: it carries parcels built in 2026.
   // An arbitrary CURRENT_ASOF is not sufficient to date a new assessment.
-  if (a.CURRENT_ASOF !== 1764140400000)
+  if (a.CURRENT_ASOF !== 1798441200000)
     throw Error('Unverified Davis LIR release');
-  const values = [[2025, a.TOTAL_MKT_VALUE, a.LAND_MKT_VALUE]];
-  const year = a.BUILT_YR,
-    area = a.BLDG_SQFT,
+  const values = [[2026, a.TOTAL_MKT_VALUE, a.LAND_MKT_VALUE]];
+  const year = shared('BUILT_YR'),
+    area = shared('BLDG_SQFT'),
+    effective = shared('EFFBUILT_YR'),
+    floors = shared('FLOORS_CNT'),
     usage = a.PROP_CLASS,
     acres = a.PARCEL_ACRES,
     county = a.COUNTY_NAME;
@@ -242,14 +249,14 @@ function unpack(data, id) {
   if (Number.isSafeInteger(area) && area >= 10)
     property.total_area = String(area);
 
-  if (a.EFFBUILT_YR != null && a.EFFBUILT_YR !== 0) {
+  if (effective != null && effective !== 0) {
     if (
-      !Number.isInteger(a.EFFBUILT_YR) ||
-      a.EFFBUILT_YR < 1800 ||
-      a.EFFBUILT_YR > 2025
+      !Number.isInteger(effective) ||
+      effective < 1800 ||
+      effective > 2026
     )
       throw Error('Invalid effective year');
-    property.property_effective_built_year = a.EFFBUILT_YR;
+    property.property_effective_built_year = effective;
   }
   if (/^[1-9]\d{0,5}$/.test(a.HOUSE_CNT))
     property.number_of_units = Number(a.HOUSE_CNT);
@@ -273,6 +280,7 @@ function unpack(data, id) {
     values,
     acres,
     county,
+    floors,
   };
 }
 

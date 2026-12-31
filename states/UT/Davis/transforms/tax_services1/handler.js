@@ -1,4 +1,4 @@
-// Utah UGRC SGID, Davis County LIR 2025 via Esri, item a6e9c713822249129e060c4a26e1fb85.
+// Utah UGRC SGID, Davis County LIR 2026 via Esri, item a6e9c713822249129e060c4a26e1fb85.
 // https://gis.utah.gov/documentation/policy/license/ (CC BY 4.0).
 const url =
   'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_Davis_LIR/FeatureServer/0/query';
@@ -187,10 +187,15 @@ function unpack(data, id) {
   if (!a || !point(first.centroid?.x, first.centroid?.y))
     throw invalidSourceRecord;
 
-  // A parcel may repeat for each polygon. All non-geometric attributes
+  // A parcel may repeat for each polygon or building. All parcel attributes
   // must agree. Do not add the same valuation or acreage twice.
   const centers = new Set();
   const objectIds = new Set();
+  // Each building row of a parcel may carry its own building attributes.
+  // Keep one only when every row agrees; a single building cannot be chosen.
+  const building = ['BLDG_SQFT', 'BUILT_YR', 'EFFBUILT_YR', 'FLOORS_CNT'];
+  const shared = (k) =>
+    data.features.every((row) => row?.attributes?.[k] === a[k]) ? a[k] : null;
   for (const row of data.features) {
     const b = row?.attributes;
     if (
@@ -199,7 +204,7 @@ function unpack(data, id) {
       !fields.every((k) => Object.hasOwn(b, k)) ||
       !Number.isSafeInteger(b.OBJECTID) ||
       objectIds.has(b.OBJECTID) ||
-      fields.some((k) => k !== 'OBJECTID' && b[k] !== a[k]) ||
+      fields.some((k) => k !== 'OBJECTID' && !building.includes(k) && b[k] !== a[k]) ||
       !point(row.centroid?.x, row.centroid?.y)
     )
       throw invalidSourceRecord;
@@ -213,14 +218,16 @@ function unpack(data, id) {
   )
     throw invalidSourceRecord;
   const site = siteOf({ street: a.PARCEL_ADD, city: a.PARCEL_CITY });
-  // UGRC publishes year-end tax rolls. Pin the specific Davis 2025 release
-  // listed at https://gis.utah.gov/products/sgid/cadastre/parcels/ .
+  // UGRC publishes year-end tax rolls. Pin the specific Davis release of
+  // 2026-12-28, the 2026 year-end roll: it carries parcels built in 2026.
   // An arbitrary CURRENT_ASOF is not sufficient to date a new assessment.
-  if (a.CURRENT_ASOF !== 1764140400000)
+  if (a.CURRENT_ASOF !== 1798441200000)
     throw invalidSourceRecord;
-  const values = [[2025, a.TOTAL_MKT_VALUE, a.LAND_MKT_VALUE]];
-  const year = a.BUILT_YR,
-    area = a.BLDG_SQFT,
+  const values = [[2026, a.TOTAL_MKT_VALUE, a.LAND_MKT_VALUE]];
+  const year = shared('BUILT_YR'),
+    area = shared('BLDG_SQFT'),
+    effective = shared('EFFBUILT_YR'),
+    floors = shared('FLOORS_CNT'),
     usage = a.PROP_CLASS,
     acres = a.PARCEL_ACRES,
     county = a.COUNTY_NAME;
@@ -242,14 +249,14 @@ function unpack(data, id) {
   if (Number.isSafeInteger(area) && area >= 10)
     property.total_area = String(area);
 
-  if (a.EFFBUILT_YR != null && a.EFFBUILT_YR !== 0) {
+  if (effective != null && effective !== 0) {
     if (
-      !Number.isInteger(a.EFFBUILT_YR) ||
-      a.EFFBUILT_YR < 1800 ||
-      a.EFFBUILT_YR > 2025
+      !Number.isInteger(effective) ||
+      effective < 1800 ||
+      effective > 2026
     )
       throw invalidSourceRecord;
-    property.property_effective_built_year = a.EFFBUILT_YR;
+    property.property_effective_built_year = effective;
   }
   if (/^[1-9]\d{0,5}$/.test(a.HOUSE_CNT))
     property.number_of_units = Number(a.HOUSE_CNT);
@@ -273,10 +280,26 @@ function unpack(data, id) {
     values,
     acres,
     county,
+    floors,
   };
 }
 
 async function mapPreparedRecord(ctx) {
+  // Record which parcel attribute fed each written field. Map only written fields: a missing one fails the transform.
+  const written = {};
+  const { writeJson: write, map } = ctx;
+  ctx = {
+    ...ctx,
+    writeJson: (key, value) => {
+      written[key] = value;
+      return write(key, value);
+    },
+  };
+  const trace = (path, entity, ...fields) => {
+    for (const field of fields)
+      if (written[entity]?.[field] != null) map('parcel', path, { entity, field });
+  };
+  const attr = (key, ...rest) => trace(['features', 0, 'attributes', key], ...rest);
   const [c, ...extra] = ctx.input.captures.captures;
   const req = c?.request,
     q = req?.multiValueQueryString;
@@ -314,7 +337,12 @@ async function mapPreparedRecord(ctx) {
   async function entity(type, value, index = '') {
     const name = type + index;
     await ctx.writeJson(name, value);
-    await link(type + '_has_source_http_request', name, source);
+    // Cite only entities holding a source value. The county authority is fixed by the layer.
+    if (
+      !['tax_jurisdiction', 'tax_authority'].includes(type) &&
+      Object.values(value).some((v) => v != null)
+    )
+      await link(type + '_has_source_http_request', name, source);
     return name;
   }
   await ctx.writeJson(source, req);
@@ -356,7 +384,7 @@ async function mapPreparedRecord(ctx) {
   await link(
     'property_has_file',
     'property',
-    await entity('file', { name: 'UGRC SGID Davis County LIR 2025 via Esri, selected, deduplicated and normalized under https://creativecommons.org/licenses/by/4.0/', original_url }),
+    await entity('file', { name: 'UGRC SGID Davis County LIR 2026 via Esri, selected, deduplicated and normalized under https://creativecommons.org/licenses/by/4.0/', original_url }),
   );
 
   await entity('tax_authority', {
@@ -385,6 +413,34 @@ async function mapPreparedRecord(ctx) {
     if (tax_year === values[0][0])
       await link('tax_has_authority', tax, 'tax_authority');
   }
+  attr('PARCEL_ID', 'property', 'parcel_identifier');
+  attr('PROP_CLASS', 'property', 'property_usage_type');
+  attr('BUILT_YR', 'property', 'property_structure_built_year');
+  attr('BLDG_SQFT', 'property', 'total_area');
+  attr('EFFBUILT_YR', 'property', 'property_effective_built_year');
+  attr('HOUSE_CNT', 'property', 'number_of_units');
+  attr('SUBDIV_NAME', 'property', 'subdivision');
+  attr('PARCEL_ADD', 'normalized_address', 'street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier', 'route_number');
+  attr('PARCEL_CITY', 'normalized_address', 'city_name');
+  trace(['features', 0, 'centroid', 'y'], 'location', 'latitude');
+  trace(['features', 0, 'centroid', 'x'], 'location', 'longitude');
+  attr('PARCEL_ID', 'parcel', 'parcel_identifier');
+  // Geometries follow the distinct single-ring features in order.
+  const shapes = new Set();
+  for (const [i, feature] of features.entries()) {
+    const rings = JSON.stringify(feature.geometry.rings);
+    if (feature.geometry.rings.length !== 1 || shapes.has(rings)) continue;
+    shapes.add(rings);
+    trace(['features', i, 'geometry', 'rings', 0], 'geometry_' + shapes.size, 'polygon');
+  }
+  attr('PARCEL_ACRES', 'lot', 'lot_size_acre');
+  attr('FLOORS_CNT', 'structure', 'number_of_stories');
+  for (const [tax_year] of values) {
+    attr('CURRENT_ASOF', 'tax_' + tax_year, 'tax_year');
+    attr('TOTAL_MKT_VALUE', 'tax_' + tax_year, 'property_market_value_amount');
+    attr('LAND_MKT_VALUE', 'tax_' + tax_year, 'property_land_amount');
+  }
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -407,6 +463,7 @@ export async function handler(context) {
       ...context, input,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+      map: (...args) => { pending.push(['map', args]) },
     })
   } catch (error) {
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
