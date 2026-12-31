@@ -237,6 +237,8 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
   if (record.improvement_action && action(kind, '') !== record.improvement_action)
     from('Purpose', 'property_improvement', 'improvement_action')
   if (trade && record.improvement_status) from('Case_Status', 'property_improvement', 'improvement_status')
+  // An issued-permits row is Permitted because it carries its issue date.
+  if (!trade) from('Date_Issued', 'property_improvement', 'improvement_status')
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
   async function entity(name, value) {
