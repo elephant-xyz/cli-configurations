@@ -191,9 +191,8 @@ function identify(data, id) {
 // Record which parcel attribute fed each written field. Call it only for written fields: a mapped field missing from
 // its output fails the transform.
 const attribution = (map) => (key, entity, ...fields) => {
-  const [name, cls] = Array.isArray(entity) ? entity : [entity]
   const selector = key === 'rings' ? ['features', 0, 'geometry', 'rings', 0] : ['features', 0, 'attributes', key]
-  for (const field of fields) map('parcel', selector, { entity: name, field, ...(cls ? { class: cls } : {}) })
+  for (const field of fields) map('parcel', selector, { entity, field })
 }
 // Attribute the written property and situs fields to the parcel attributes they came from.
 function mapParcel(from, prop, address) {
@@ -383,23 +382,18 @@ async function mapPreparedRecord({
       livable_area_sq_ft: r.Living_Area,
     })
     let i = 0
-    for (const [space_type, count, column] of [
-      ['Bedroom', r.Number_of_Bedroom, 'Number_of_Bedroom'],
-      ['Full Bathroom', r.Number_of_Baths, 'Number_of_Baths'],
-      ['Half Bathroom / Powder Room', r.Number_of_Half_Baths, 'Number_of_Half_Baths'],
+    for (const [space_type, count] of [
+      ['Bedroom', r.Number_of_Bedroom],
+      ['Full Bathroom', r.Number_of_Baths],
+      ['Half Bathroom / Powder Room', r.Number_of_Half_Baths],
     ]) {
       if (count == null) continue
       if (!Number.isSafeInteger(count) || count < 0 || count > 50)
         throw invalidSourceRecord
       for (let n = 0; n < count; n++) {
-        // Each room exists because the count column says so.
-        from(column, ['layout_room_' + (i + 1), 'layout'], 'space_type')
-        const key = await emit(
-          'layout',
-          { ...interior, space_type, space_type_index: '1.' + ++i },
-          null,
-          'layout_room_' + i,
-        )
+        // A room holds only constants (a count says how many rooms, not what each holds): do not cite it.
+        const key = 'layout_room_' + ++i
+        await writeJson(key, { ...interior, space_type, space_type_index: '1.' + i })
         await link('layout_has_layout', 'layout', key)
       }
     }
