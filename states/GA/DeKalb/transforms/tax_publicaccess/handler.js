@@ -141,6 +141,8 @@ function amount(raw) {
   if (!/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(raw)) throw Error('Invalid dollar amount')
   return Number(raw.replace(/[$,]/g, ''))
 }
+// A Single Family Residential Condominium (land use 106) is a Unit when its address carries the unit; other uses are land.
+const typeOf = (use, address) => (/^106-/.test(use ?? '') && address.unit_identifier ? 'Unit' : 'LandParcel')
 async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRelationship }) {
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + type + '_' + from + '_' + to })
@@ -221,7 +223,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
   from('land', cell['Zip Code'], 'normalized_address', ...written('postal_code', 'plus_four_postal_code'))
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: typeOf(parcel['Land Use Code'], address),
     property_legal_description_text: null,
     zoning: parcel.Zoning === '-' ? null : parcel.Zoning || null,
   }
@@ -230,6 +232,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     property.number_of_units = Number(parcel['Living Units'])
   await entity('property', 'property', property, 'land')
   from('land', cell['Parcel ID'], 'property', 'parcel_identifier')
+  if (parcel['Land Use Code']) from('land', cell['Land Use Code'], 'property', 'property_type')
   if (property.zoning) from('land', cell.Zoning, 'property', 'zoning')
   if (property.property_usage_type) from('land', cell.Class, 'property', 'property_usage_type')
   if (property.number_of_units !== undefined) from('land', cell['Living Units'], 'property', 'number_of_units')
@@ -301,6 +304,8 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
       'exemptions',
     )
     from('exemptions', total.nodes[8], 'tax_exemption', 'exemption_value')
+    // Each Homestead Code row of the summary makes the exemption a Homestead one.
+    for (const row of summary) from('exemptions', row.nodes[0], 'tax_exemption', 'exemption_type')
     // The hidden tax year has no text; the page's selected Tax Year shows the same year.
     const shown = data.exemptions('#DTLNavigator_ddTaxYear > option[selected]')
     if (shown.length === 1 && clean(shown.text()) === year) from('exemptions', shown[0], 'tax_exemption', 'tax_year')

@@ -146,6 +146,8 @@ function amount(raw) {
 // Words that no person's name has here. A missing person is better than a false one.
 const notPerson =
   /\b(?:AND|OR|AS|OF|TRUST|TRUSTEE|ESTATE|COUNTY|CITY|STATES?|AUTHORITY|DEPARTMENT|DEPT|DIVISION|DISTRICT|COMMISSION|BOARD|SCHOOLS?|HOUSING|WATER|FEDERAL|NATIONAL|INTERNATIONAL|ASSOC|ASSN|ASSOCIATION|MORTGAGE|MTG|SAVINGS|LOAN|CREDIT|FUND|CORPORATION|CORP|COMPANY|[A-Z]*BANK|FSB|LEAS(?:E|ING)|HOMES|PROPERT(?:Y|IES)|REALTY|INVEST(?:MENTS?|ORS)|HOLDINGS|PARTNERS(?:HIP)?|GROUP|VENTURES?|ENTERPRISES|DEVELOP(?:MENT|ERS)|BUILDERS|CONSTRUCTION|SERVICES?|SOLUTIONS|CHURCH|MINISTRIES|FOUNDATION|UNIVERSITY|COLLEGE|HOSPITAL|CENTER|ONE|TWO|THREE|FOUR|FIVE|SIX|RAIL(?:ROAD|WAY)|ASSOCIATES|RESOURCES|CHAPEL|PENTECOSTAL|HOLINESS|AME|AFRICAN)\b/i
+// A Single Family Residential Condominium (land use 106) is a Unit when its address carries the unit; other uses are land.
+const typeOf = (use, address) => (/^106-/.test(use ?? '') && address.unit_identifier ? 'Unit' : 'LandParcel')
 
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship, map }) {
   const link = (type, from, to) =>
@@ -254,7 +256,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   from('land', parcel, 'Zip Code', 'normalized_address', ...present(address, 'postal_code', 'plus_four_postal_code'))
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: typeOf(parcel['Land Use Code'], address),
     property_legal_description_text: null,
     zoning: parcel.Zoning === '-' ? null : parcel.Zoning || null,
   }
@@ -273,6 +275,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   await entity('property', 'property', property, ...(dwelling ? ['land', 'residential'] : ['land']))
   from('land', parcel, 'Parcel ID', 'property', 'parcel_identifier')
+  if (parcel['Land Use Code']) from('land', parcel, 'Land Use Code', 'property', 'property_type')
   if (property.zoning) from('land', parcel, 'Zoning', 'property', 'zoning')
   if (property.property_usage_type) from('land', parcel, 'Class', 'property', 'property_usage_type')
   if (property.number_of_units != null) from('land', parcel, 'Living Units', 'property', 'number_of_units')
@@ -533,7 +536,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       }
       if (type === 'Living Area') value.livable_area_sq_ft = area
       await entity('layout', name, value, 'residential')
-      cite('residential', kind, name, 'space_type', 'space_type_index')
+      cite('residential', kind, name, 'space_type', 'space_type_index', 'is_exterior')
       if (area != null) cite('residential', size, name, 'size_square_feet')
       if (value.livable_area_sq_ft != null) cite('residential', size, name, 'livable_area_sq_ft')
       from('residential', r, 'Building #', name, 'building_number')
@@ -757,6 +760,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       'exemptions',
     )
     cite('exemptions', total[cellsOf][8], 'tax_exemption', 'exemption_value')
+    // Each Homestead Code row of the summary makes the exemption a Homestead one.
+    for (const row of summary) cite('exemptions', row[cellsOf][0], 'tax_exemption', 'exemption_type')
     // The page shows its tax year as the selected year in the record navigator.
     const shown = data.exemptions('#DTLNavigator_ddTaxYear > option[selected]')
     if (shown.length === 1 && clean(shown.text()) === year)
