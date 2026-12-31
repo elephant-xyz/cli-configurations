@@ -76,32 +76,47 @@ function situs(value) {
   if (!city) throw Error('Missing or unknown situs city')
   return street(text.slice(0, city.index), city[1])
 }
+// The layer draws some parcels in several pieces: one row each, with the same values.
 function record(data, id) {
-  const feature = data.features?.[0]
-  const a = feature?.attributes
+  const features = data.features ?? []
+  const a = features[0]?.attributes
   if (
     data.error ||
     data.exceededTransferLimit ||
-    data.features?.length !== 1 ||
+    !features.length ||
     data.spatialReference?.wkid !== 4326 ||
     data.geometryType !== 'esriGeometryPolygon' ||
     !/^\d{3}-\d{3}-\d{2}$/.test(id) ||
     id === '000-000-00' ||
-    a?.assessment !== id ||
+    features.some(
+      ({ attributes: b }) =>
+        b?.assessment !== id ||
+        ['situs', 'alv', 'aiv', 'tav', 'ta', 'apn2', 'VPB'].some((k) => b[k] !== a[k]),
+    ) ||
     a.apn2 !== id.replace(/-/g, '') ||
     (a.VPB && a.VPB !== 'http://tax.ocgov.com/tcweb/search_parcel.asp?t_parcel_no=' + id)
   )
     throw Error('Missing, incomplete or conflicting parcel')
   const address = situs(a.situs)
-  const rings = feature.geometry?.rings
-  if (
-    rings?.length !== 1 ||
-    rings[0].length < 4 ||
-    rings[0].some(([x, y]) => !inCounty(x, y)) ||
-    rings[0][0].join() !== rings[0][rings[0].length - 1].join()
-  )
-    throw Error('Expected one closed parcel boundary')
-  return { a, address, ring: rings[0] }
+  return { a, address, pieces: outlines(features) }
+}
+// Every different outline with its place in the page. A row with several rings can have a
+// hole, which the format cannot express: then none is published.
+function outlines(features) {
+  const pieces = new Map()
+  for (const [i, { geometry }] of features.entries()) {
+    if (!geometry?.rings?.length) throw Error('Missing parcel boundary')
+    for (const ring of geometry.rings) {
+      if (
+        ring.length < 4 ||
+        ring.some(([x, y]) => !inCounty(x, y)) ||
+        ring[0].join() !== ring[ring.length - 1].join()
+      )
+        throw Error('Expected closed parcel boundaries')
+      if (!pieces.has(ring.join())) pieces.set(ring.join(), { ring, at: i })
+    }
+  }
+  return features.some(({ geometry }) => geometry.rings.length > 1) ? [] : [...pieces.values()]
 }
 // Broad coordinate bounds guard against malformed coordinates and wrong SRs.
 function inCounty(x, y) {
@@ -170,7 +185,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const id = /^assessment='(\d{3}-\d{3}-\d{2})'$/.exec(query.where?.[0])?.[1]
   if (query.where?.length !== 1 || !id || query.outSR?.join() !== '4326')
     throw Error('Unexpected APN query')
-  const { a, address, ring } = record(JSON.parse(await readCapture('parcel')), id)
+  const { a, address, pieces } = record(JSON.parse(await readCapture('parcel')), id)
   const gis = 'source_http_request_parcel'
   const metadata = await source('roll', layer)
   if (metadata.f?.join() !== 'json') throw Error('Unexpected roll metadata')
@@ -202,13 +217,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('normalized_address_has_source_http_request', 'normalized_address', gis)
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_source_http_request', 'property', gis)
-  const { x, y } = center(ring)
+  // Only a parcel in one piece has one place.
+  const one = pieces.length === 1 ? pieces[0] : null
+  const { x, y } = one ? center(one.ring) : { x: null, y: null }
   if (
-    !inCounty(x, y) ||
-    x < Math.min(...ring.map((p) => p[0])) ||
-    x > Math.max(...ring.map((p) => p[0])) ||
-    y < Math.min(...ring.map((p) => p[1])) ||
-    y > Math.max(...ring.map((p) => p[1]))
+    one &&
+    (!inCounty(x, y) ||
+      x < Math.min(...one.ring.map((p) => p[0])) ||
+      x > Math.max(...one.ring.map((p) => p[0])) ||
+      y < Math.min(...one.ring.map((p) => p[1])) ||
+      y > Math.max(...one.ring.map((p) => p[1])))
   )
     throw Error('Missing or conflicting parcel centroid')
   await writeJson('location', {
@@ -220,7 +238,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     block: null,
     lot: null,
   })
-  from(['geometry', 'rings'], 'location', 'longitude', 'latitude')
+  if (one) {
+    from(['geometry', 'rings'], 'location', 'longitude', 'latitude')
+  }
   await link('property_has_location', 'property', 'location')
   await link('location_has_source_http_request', 'location', gis)
   await writeJson('tax', {

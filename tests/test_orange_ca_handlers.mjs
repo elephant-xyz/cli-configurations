@@ -27,16 +27,17 @@ async function both(source, transform, input, reply) {
     http: { get: async url => send(url), request: async r => send(r.url, r.multiValueQueryString) },
     capture: { save: async (name, { request, body }) => { captures[name] = { request, body } } },
   } })
-  const { files, mapped } = await runHandler(root + 'transforms/' + transform, captures)
+  const { files, mapped, links } = await runHandler(root + 'transforms/' + transform, captures)
   // Which source value fed which field, hidden so that a test can compare the files alone.
-  return Object.defineProperty(files, 'mapped', { value: mapped })
+  return Object.defineProperties(files, { mapped: { value: mapped }, links: { value: links } })
 }
-const parcel = (source, address, fields) => both(source, layers[source][0], { parcel_id: id }, url =>
+// One row for each piece: the fields it states differently and its rings.
+const parcel = (source, address, fields, pieces = [{}], page) => both(source, layers[source][0], { parcel_id: id }, url =>
   url.pathname.endsWith('/query')
-    ? { spatialReference: { wkid: 4326 }, geometryType: 'esriGeometryPolygon', features: [{
-      attributes: { [layers[source][1]]: id, ...layers[source][3](address), ...fields },
-      geometry: { rings: [ring] }, centroid: { x: -117.795, y: 33.705 },
-    }] }
+    ? { spatialReference: { wkid: 4326 }, geometryType: 'esriGeometryPolygon', features: pieces.map(({ rings = [ring], centroid, ...own }) => ({
+      attributes: { [layers[source][1]]: id, ...layers[source][3](address), ...fields, ...own },
+      geometry: { rings }, centroid: centroid ?? { x: -117.795, y: 33.705 },
+    })), ...page }
     : { id: 0, name: '2025-2026 Secured Property Tax Information', displayField: 'assessment' })
 const fedBy = ({ mapped }, entity) => mapped.filter(m => m.entity === entity).map(m => m.selector.at(-1) + ' > ' + m.field)
 const day = s => Date.parse(s)
@@ -115,6 +116,48 @@ test('Orange CA county_ocgis: a year of one or two digits is left out', async ()
   assert.deepEqual(fedBy(clear, 'property'), ['ASSESSMENT_NO > parcel_identifier', 'YEAR_BUILT > build_status', 'YEAR_BUILT > property_structure_built_year'])
   for (const year of ['199', '2999', '1700', '91A', ' ']) await assert.rejects(parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: year }), /Invalid year built/, year)
 })
+
+const moved = ring.map(([x, y]) => [x + 0.02, y])
+const hole = [[-117.798, 33.702], [-117.792, 33.702], [-117.792, 33.708], [-117.798, 33.708], [-117.798, 33.702]]
+const points = ring => ring.map(([longitude, latitude]) => ({ longitude, latitude }))
+for (const [source, change] of [['ocgis', ['SITE_ADDRESS', 'YEAR_BUILT', 'NBR_BEDROOMS']], ['ocgis_tax', ['situs', 'alv', 'aiv', 'tav', 'ta', 'apn2', 'VPB']]]) {
+  const drawn = (...pieces) => parcel(source, '100 SAMPLE ST SANTA ANA', {}, pieces)
+  test('Orange CA ' + source + ': a parcel in several pieces is one parcel without a single place', async () => {
+    const [one, two, same, open] = [await drawn({}), await drawn({ OBJECTID: 1 }, { OBJECTID: 2, rings: [moved] }), await drawn({ OBJECTID: 1 }, { OBJECTID: 2 }), await drawn({ rings: [ring, hole] })]
+    assert.deepEqual([one.location.longitude.toFixed(3), one.location.latitude.toFixed(3)], ['-117.795', '33.705'])
+    assert.deepEqual({ ...same }, { ...one })
+    for (const files of [two, open]) {
+      assert.deepEqual(files.location, { ...one.location, longitude: null, latitude: null })
+      assert.deepEqual(fedBy(files, 'location'), [])
+      assert.deepEqual([files.property, files.normalized_address, files.tax], [one.property, one.normalized_address, one.tax])
+    }
+    assert.equal(fedBy(one, 'location').length, 2)
+    const shapes = files => Object.fromEntries(Object.entries(files).filter(([name]) => /^geometry/.test(name)))
+    const linked = files => files.links.filter(link => /geometry/.test(link))
+    for (const files of [one, two, open]) assert.deepEqual(files.links.filter(link => /location/.test(link)), ['property > location', 'location > source_http_request_parcel'])
+    if (source === 'ocgis_tax') return assert.deepEqual(shapes(two), {})
+    assert.deepEqual(shapes(one), { geometry: { longitude: -117.795, latitude: 33.705, polygon: points(ring) } })
+    assert.deepEqual(shapes(two), { geometry_1: { polygon: points(ring) }, geometry_2: { polygon: points(moved) } })
+    assert.deepEqual([linked(one), linked(two), linked(open)], [
+      ['parcel > geometry', 'geometry > source_http_request_parcel'],
+      ['parcel > geometry_1', 'geometry_1 > source_http_request_parcel', 'parcel > geometry_2', 'geometry_2 > source_http_request_parcel'], []])
+    assert.deepEqual(two.mapped.filter(m => /^geometry/.test(m.entity)).map(m => [m.entity, m.field, m.selector.join('.')]), [['geometry_1', 'polygon', 'features.0.geometry.rings'], ['geometry_2', 'polygon', 'features.1.geometry.rings']])
+    assert.deepEqual(shapes(open), {})
+    const late = await drawn({}, {}, { rings: [moved] })
+    assert.deepEqual(late.mapped.filter(m => /^geometry/.test(m.entity)).map(m => m.selector[1]), [0, 2])
+    assert.deepEqual(shapes(await drawn({}, { rings: [moved, hole] })), {})
+  })
+  test('Orange CA ' + source + ': pieces that disagree are refused', async () => {
+    for (const field of [layers[source][1], ...change])
+      await assert.rejects(drawn({}, { [field]: 'other', rings: [moved] }), /conflicting parcel/, field)
+    await assert.rejects(drawn(), /conflicting parcel/)
+    await assert.rejects(parcel(source, '100 SAMPLE ST SANTA ANA', {}, [{}, { rings: [moved] }], { exceededTransferLimit: true }), /conflicting parcel/)
+    for (const rings of [[], null, [moved.slice(0, 4)], [[moved[0], moved[1], moved[0]]], [moved.map(([x, y]) => [x + 5, y])], [moved, hole.slice(1)]])
+      await assert.rejects(drawn({}, { rings }), /boundar/, JSON.stringify(rings))
+    for (const centroid of [{ x: -117.7, y: 33.705 }, { x: -117.795, y: 33.8 }, {}])
+      await assert.rejects(parcel('ocgis', '100 SAMPLE ST SANTA ANA', {}, [{ centroid }]), /centroid/, JSON.stringify(centroid))
+  })
+}
 
 test('Orange CA tax: a bill with a tax and no values', async () => {
   const none = { alv: ' ', aiv: ' ', tav: ' ' }

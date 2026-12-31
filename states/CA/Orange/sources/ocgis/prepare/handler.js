@@ -76,30 +76,45 @@ function situs(value) {
   if (!city) throw Error('Missing or unknown situs city')
   return street(text.slice(0, city.index), city[1])
 }
+// The layer draws some parcels in several pieces: one row each, with the same values.
 function record(data, id) {
-  const feature = data.features?.[0]
-  const a = feature?.attributes
+  const features = data.features ?? []
+  const a = features[0]?.attributes
   if (
     data.error ||
     data.exceededTransferLimit ||
-    data.features?.length !== 1 ||
+    !features.length ||
     data.spatialReference?.wkid !== 4326 ||
     data.geometryType !== 'esriGeometryPolygon' ||
     !/^\d{3}-\d{3}-\d{2}$/.test(id) ||
     id === '000-000-00' ||
-    a?.ASSESSMENT_NO !== id
+    features.some(
+      ({ attributes: b }) =>
+        b?.ASSESSMENT_NO !== id ||
+        ['SITE_ADDRESS', 'YEAR_BUILT', 'NBR_BEDROOMS'].some((k) => b[k] !== a[k]),
+    )
   )
     throw Error('Missing, incomplete or conflicting parcel')
   const address = situs(a.SITE_ADDRESS)
-  const rings = feature.geometry?.rings
-  if (
-    rings?.length !== 1 ||
-    rings[0].length < 4 ||
-    rings[0].some(([x, y]) => !inCounty(x, y)) ||
-    rings[0][0].join() !== rings[0][rings[0].length - 1].join()
-  )
-    throw Error('Expected one closed parcel boundary')
-  return { a, address, ring: rings[0], centroid: feature.centroid }
+  return { a, address, pieces: outlines(features), centroid: features[0].centroid }
+}
+// Every different outline with its place in the page. A row with several rings can have a
+// hole, which the format cannot express: then none is published.
+function outlines(features) {
+  const pieces = new Map()
+  for (const [i, { geometry }] of features.entries()) {
+    if (!geometry?.rings?.length) throw Error('Missing parcel boundary')
+    for (const ring of geometry.rings) {
+      if (
+        ring.length < 4 ||
+        ring.some(([x, y]) => !inCounty(x, y)) ||
+        ring[0].join() !== ring[ring.length - 1].join()
+      )
+        throw Error('Expected closed parcel boundaries')
+      if (!pieces.has(ring.join())) pieces.set(ring.join(), { ring, at: i })
+    }
+  }
+  return features.some(({ geometry }) => geometry.rings.length > 1) ? [] : [...pieces.values()]
 }
 // Broad coordinate bounds guard against malformed coordinates and wrong SRs.
 function inCounty(x, y) {
