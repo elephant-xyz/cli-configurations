@@ -160,7 +160,10 @@ test('takes a long legal description from the owner table when the parcel table 
   const text = 'PT SW4 BEG AT SAMPLE COR ' + 'N10E 100 '.repeat(26) + 'X'
   const spaced = text.slice(0, 253) + ' ' + text.slice(254)
   const legal = async (LEGAL, Legal, more) => {
-    const { files, links } = await publish({ p: { LEGAL }, o: { Legal }, ...more })
+    const { files, links, mapped } = await publish({ p: { LEGAL }, o: { Legal }, ...more })
+    // The work ledger names the table that holds the published text.
+    const { capture, selector } = mapped.find(x => x.field === 'property_legal_description_text')
+    assert.deepEqual([capture, selector.at(-1)], files.property.property_legal_description_text.length > LEGAL.length ? ['owners', 'Legal'] : ['parcel', 'LEGAL'])
     const cited = links.filter(l => l.startsWith('property > source_http_request')).length
     return [files.property.property_legal_description_text, cited]
   }
