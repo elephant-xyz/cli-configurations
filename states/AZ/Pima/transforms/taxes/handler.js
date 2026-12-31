@@ -213,7 +213,8 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   }
   const authority = $('title').text().trim()
   if (/^Pima County Treasurer['’]s Office$/i.test(authority)) {
-    from($('title')[0], 'tax_authority', { authority_name: authority }, 'authority_name')
+    // The County category follows from the same title naming the county treasurer.
+    from($('title')[0], 'tax_authority', { authority_name: authority, authority_category: 'County' }, 'authority_name', 'authority_category')
     await writeJson('tax_authority', {
       authority_name: authority,
       authority_category: 'County',
