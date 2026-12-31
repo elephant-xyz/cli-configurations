@@ -214,6 +214,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (year.some((x) => !numbers.includes(x.BuildingNumber)) || year.length > numbers.length)
     throw invalidSourceRecord;
   const built = numbers.length === 1 && year.length === 1 ? amount(year[0].ElementValue) : null
+  // Condominium and cooperative units are Unit (a Unit needs its unit number), mobile homes ManufacturedHome.
+  const kind = { CONDOMINIUM: 'Unit', COOPERATIVE: 'Unit', 'MOBILE HOME/MANUFACTURED HOME': 'ManufacturedHome' }[
+    clean(d.UseCodeDesc)
+  ]
+  const type = kind === 'Unit' && !site.unit_identifier ? 'LandParcel' : kind || 'LandParcel'
   const usage = {
     'SINGLE FAMILY': 'Residential',
     TOWNHOUSE: 'Residential',
@@ -223,7 +228,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const form = d.UseCodeDesc === 'TOWNHOUSE' ? 'TownhouseRowhouse' : undefined
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: type,
     property_legal_description_text: legal,
     subdivision: clean(d.Subdivision) || undefined,
     zoning: clean(d.Zoning) || undefined,
@@ -239,7 +244,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   cite('property', property, header('Subdiv'), 'subdivision')
   cite('property', property, detail('Zoning'), 'zoning')
   cite('property', property, detail('Total Number of Units Per Parcel'), 'number_of_units')
-  cite('property', property, detail('Property Use Code'), 'property_usage_type', 'structure_form')
+  cite('property', property, detail('Property Use Code'), 'property_type', 'property_usage_type',
+    'structure_form')
   if (built)
     cite('property', property, beside($('[id="building_' + numbers[0] + '"]'), 'Year Built'),
       'property_structure_built_year', 'build_status')
@@ -687,7 +693,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       is_finished: true,
     }
     await emit(layout, building)
-    cite(layout, building, button, 'building_number')
+    // The building's tab is what makes this a finished, interior Building layout.
+    cite(layout, building, button, 'building_number', 'space_type', 'is_exterior', 'is_finished')
     cite(layout, building, one('Year Built'), 'built_year')
     const total = amount(values['Total Square Footage']) != null ? 'Total Square Footage' : 'Area'
     cite(layout, building, one(total), 'size_square_feet')
@@ -843,7 +850,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       }
       await emit(name, room)
       cite(name, room, button, 'building_number')
-      cite(name, room, src.kind, 'space_type', 'space_type_index')
+      cite(name, room, src.kind, 'space_type', 'space_type_index', 'is_finished', 'is_exterior')
       cite(name, room, src.size, 'size_square_feet')
       cite(name, room, src.year, 'built_year')
       await link('layout_has_layout', layout, name)

@@ -206,6 +206,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (year.some((x) => !numbers.includes(x.BuildingNumber)) || year.length > numbers.length)
     throw invalidSourceRecord;
   const built = numbers.length === 1 && year.length === 1 ? amount(year[0].ElementValue) : null
+  // Condominium and cooperative units are Unit (a Unit needs its unit number), mobile homes ManufacturedHome.
+  const kind = { CONDOMINIUM: 'Unit', COOPERATIVE: 'Unit', 'MOBILE HOME/MANUFACTURED HOME': 'ManufacturedHome' }[
+    clean(d.UseCodeDesc)
+  ]
+  const type = kind === 'Unit' && !site.unit_identifier ? 'LandParcel' : kind || 'LandParcel'
   const usage = {
     'SINGLE FAMILY': 'Residential',
     TOWNHOUSE: 'Residential',
@@ -215,7 +220,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const form = d.UseCodeDesc === 'TOWNHOUSE' ? 'TownhouseRowhouse' : undefined
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: type,
     property_legal_description_text: legal,
     subdivision: clean(d.Subdivision) || undefined,
     zoning: clean(d.Zoning) || undefined,
@@ -231,7 +236,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   cite('property', property, header('Subdiv'), 'subdivision')
   cite('property', property, detail('Zoning'), 'zoning')
   cite('property', property, detail('Total Number of Units Per Parcel'), 'number_of_units')
-  cite('property', property, detail('Property Use Code'), 'property_usage_type', 'structure_form')
+  cite('property', property, detail('Property Use Code'), 'property_type', 'property_usage_type',
+    'structure_form')
   if (built)
     cite('property', property, beside($('[id="building_' + numbers[0] + '"]'), 'Year Built'),
       'property_structure_built_year', 'build_status')
