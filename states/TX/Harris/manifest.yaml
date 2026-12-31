@@ -3,14 +3,25 @@ sources:
   prism_hoa:
     mode: bulk
     host: ipfs.filebase.io
+  account_files:
+    mode: bulk
+    host: download.hcad.org
 datasets:
   hoa_homes:
     sources: [prism_hoa]
     assemble: hoa_by_parcel
+  account_deeds:
+    sources: [account_files]
+    assemble: deeds_by_account
 transforms:
   hoa:
     dataset: hoa_homes
+  sales_history:
+    dataset: account_deeds
 publications:
   HOA: [hoa]
+  Sales History: [sales_history]
 publication_identities:
   HOA: [parcel_identifier]
+  # A Sales History record holds one sale. An account has one record for each deed date.
+  Sales History: [parcel_identifier, ownership_transfer_date]
