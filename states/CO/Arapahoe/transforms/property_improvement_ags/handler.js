@@ -1,19 +1,32 @@
 const endpoint = 'https://ags.auroragov.org/aurora/rest/services/OpenData/MapServer/44/query';
-const numberPattern = /^\d{2}-\d{7}-\d{3}-\d{2}$/;
+const numberPattern = /^\d{2}-\d{1,7}-\d{3}-\d{2}$/;
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+// Aurora lies in Adams, Arapahoe and Douglas counties, with Denver to the west. From each of these
+// latitudes on, up to the next, all land east of the longitude is in Arapahoe, not in Denver.
+const west = [
+  [39.5661, -104.8471],
+  [39.6599, -104.8528],
+  [39.6609, -104.8659],
+  [39.6722, -104.8676],
+  [39.6748, -104.8845],
+  [39.6964, -104.8658],
+  [39.7111, -104.8704],
+  [39.7189, -104.8752],
+  [39.7278, -104.8845],
+];
+function inArapahoe(x, y) {
+  // The border with Adams bends south in the east.
+  const north = x < -104.66 ? 39.7395 : 39.735;
+  return x <= -104.5 && y <= north && x >= west.findLast(([from]) => y >= from)?.[1];
+}
 function usable(feature) {
-  // Aurora spans several counties. Only include permit points within this
-  // interior Arapahoe County rectangle, leaving border areas unsupported.
   const { x, y } = feature.geometry ?? {};
   const p = feature.attributes;
   const line = p?.Address?.trim().toUpperCase();
   return (
     Number.isFinite(x) &&
     Number.isFinite(y) &&
-    x >= -104.84 &&
-    x <= -104.5 &&
-    y >= 39.57 &&
-    y <= 39.735 &&
+    inArapahoe(x, y) &&
     p?.FolderGroupDesc === 'Building' &&
     Number.isSafeInteger(p.FolderRSN) &&
     p.FolderRSN > 0 &&
@@ -22,6 +35,10 @@ function usable(feature) {
     Number.isSafeInteger(p.IssueDate) &&
     p.IssueDate > 0 &&
     line &&
+    // Colfax Ave, 1500 North, is the border with Adams: the point of such an address is wrong.
+    !/^(?:1[5-9]|[2-9]\d|\d{3,})\d\d[A-Z]? +N | E +(?:1[5-9]|[2-9]\d|\d{3,})(?:ST|ND|RD|TH) /.test(
+      line,
+    ) &&
     /^[1-9]\d*[A-Z]? [A-Z0-9 .'-]+(?:\s+#[ ]*[A-Z0-9-]+)?$/.test(line) &&
     !/\b(?:UNKNOWN|UNASSIGNED|NONE|NULL|VACANT|TBD|UNAVAILABLE|UNDETERMINED|PENDING|NA|NOT ASSIGNED|NO (?:SITUS|ADDRESS)|PO BOX)\b/.test(
       line,
