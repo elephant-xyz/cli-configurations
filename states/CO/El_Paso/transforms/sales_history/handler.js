@@ -105,6 +105,15 @@ function sales(table, id) {
   return { rows: rows.sort((a, b) => b.date.localeCompare(a.date) || b.key.localeCompare(a.key)) };
 }
 
+// Roll improvement codes: a lone condominium improvement with a unit number is a Unit; a lone manufactured
+// housing improvement is a ManufacturedHome.
+function rollPropertyType(row, site) {
+  const use = row.IMPCOUNT.trim() === '1' ? row.IMPSTATEDESCR?.trim() : null;
+  if (site.unit_identifier && /^(?:CONDOMINIUMS|COMMERCIAL CONDO|INDUSTRIAL CONDOMINIUMS)$/.test(use)) return 'Unit';
+  if (use === 'MANUFACTURED HOUSING') return 'ManufacturedHome';
+  return 'LandParcel';
+}
+
 function parcelProperty(row) {
   // The export labels this text as partial. Do not reconstruct extra lines.
   const legal = row.PARTIALLEGAL.trim() || null;
@@ -159,6 +168,9 @@ function mapRollProperty(from, row, property, site) {
     from('LANDCODEDESCR', 'property', 'property_usage_type');
     if (row.IMPSTATEDESCR?.trim()) from('IMPSTATEDESCR', 'property', 'property_usage_type');
   }
+  // The improvement code rollPropertyType reads, and the unit number of a Unit.
+  if (row.IMPCOUNT.trim() === '1' && row.IMPSTATEDESCR?.trim()) from('IMPSTATEDESCR', 'property', 'property_type');
+  if (property.property_type === 'Unit') from('LOCATION', 'property', 'property_type');
   from('LOCATION', 'normalized_address', ...['street_number', 'street_name', 'street_pre_directional_text',
     'street_post_directional_text', 'street_suffix_type', 'unit_identifier'].filter((field) => site[field]));
 }
@@ -184,6 +196,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const site = situs(row);
   if (site.reason) return reject(site.reason);
   const property = parcelProperty(row);
+  property.property_type = rollPropertyType(row, site);
   const capture = captures.find((c) => c.name === 'sales');
   if (capture?.request?.method !== 'GET') throw Error('Expected sales request');
   if (capture.request.url !== 'https://api.spatialest.com/v1/co/elpaso/sales-history/' + id)
