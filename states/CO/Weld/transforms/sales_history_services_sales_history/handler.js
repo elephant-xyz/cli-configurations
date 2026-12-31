@@ -100,15 +100,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return rows;
   }
 
-  const points = mapped
-    ? await layer('sales', 'Sales_Point_open_data/FeatureServer/1', 'PARCELNO')
-    : [];
-  // A mobile home on the parcel has an account of its own (M...).
-  const accountRows = mapped
-    ? []
-    : await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO');
-  const accounts = accountRows.filter((a) => !/^M\d+$/.test(a.ACCOUNTNO));
-  if (!mapped && accounts.length !== 1) throw Error('Missing or ambiguous account');
+  const path = mapped
+    ? 'Sales_Point_open_data/FeatureServer/1'
+    : 'Account_Point_open_data/FeatureServer/0';
+  const siteRows = await layer(site, path, 'PARCELNO');
+  // A mobile home on the parcel has an account and sales of its own (M...).
+  const own = siteRows.filter((r) => !/^M\d+$/.test(r.ACCOUNTNO));
+  const points = mapped ? own : [];
+  const accounts = mapped ? [] : own;
+  if (mapped ? !own.length : own.length !== 1) throw Error('Missing or ambiguous account');
   const p = mapped ? points.reduce((a, b) => (a.SALEDATE > b.SALEDATE ? a : b)) : accounts[0];
   const id = p.PARCELNO;
   const street = clean(p.PROPERTYADDRESS);
@@ -240,7 +240,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const fromPoint = (row, key, entity, fields) => {
     const selector = [
       'features',
-      (mapped ? points : accountRows).indexOf(row),
+      siteRows.indexOf(row),
       ...(Array.isArray(key) ? key : ['attributes', key]),
     ];
     for (const field of [].concat(fields)) map(site, selector, { entity, field });

@@ -60,6 +60,25 @@ test('publishes the ledger of a parcel that has no sale on the map', async () =>
   assert.equal(links.filter(l => l.startsWith('sales_history > source_http_request')).length, 1)
 })
 
+test('reads the sales of the land, not those of a mobile home on it', async () => {
+  const moved = { ...mapped, ...mobile, RECEPTIONNO: '6000000', SALEDATE: at('2020-02-02'), SALEPRICE: 9000 }
+  // Sales of both on the map, in any order: only the land has its sale published.
+  for (const points of [[moved, mapped], [mapped, moved]]) {
+    const result = await publish({ points })
+    assert.deepEqual([Object.keys(result.captures), sales(result)], [['sales', 'ledger'], [['1985-05-05', 50000]]])
+    assert.equal(result.files.normalized_address.unit_identifier, null)
+    assert.deepEqual([...new Set(result.mapped.filter(m => m.capture === 'sales').map(m => m.selector[1]))], [points.indexOf(mapped)])
+  }
+  // Only the home was sold on the map: the ledger of the land counts.
+  const result = await publish({ points: [moved], accounts: [mobile, home] })
+  assert.deepEqual([Object.keys(result.captures), sales(result)], [['account', 'ledger', 'receptions'], [['1985-05-05', 50000]]])
+  assert.deepEqual([...new Set(result.mapped.filter(m => m.capture === 'account').map(m => m.selector[1]))], [1])
+  // Two accounts of land stay unclear, and so does a page with homes alone.
+  await assert.rejects(publish({ points: [mapped, { ...mapped, ACCOUNTNO: 'R0000002', RECEPTIONNO: '7000000' }] }), /Ambiguous sales account/)
+  const alone = captures => { for (const f of captures.sales.body.features) f.attributes = { ...moved } }
+  await assert.rejects(publish({ points: [mapped], change: alone }), /Missing or ambiguous account/)
+})
+
 test('publishes no price that covers several accounts or that the county excludes', async () => {
   assert.deepEqual(sales(await publish({ covered: { 3000000: 2 } })), [['1985-05-05', undefined]])
   assert.deepEqual(sales(await publish({ ledger: [{ ...deed, excludereason: 'WOL' }] })), [['1985-05-05', undefined]])

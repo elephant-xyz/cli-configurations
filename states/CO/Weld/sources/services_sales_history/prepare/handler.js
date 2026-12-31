@@ -85,8 +85,10 @@ export async function fetch({ input, tools }) {
     });
     if ((!rows.length && !optional) || rows.some((r) => r[key] !== value))
       throw Error('Incomplete or mismatched ' + name);
-    if (rows.length || name === 'ledger') await tools.capture.save(name, reply);
-    return rows;
+    // A mobile home on the parcel has an account of its own (M...).
+    const own = rows.filter((r) => !/^M\d+$/.test(r.ACCOUNTNO));
+    if (own.length || name === 'ledger') await tools.capture.save(name, reply);
+    return own;
   }
 
   const points = await layer(
@@ -116,10 +118,7 @@ export async function fetch({ input, tools }) {
   // then gives the address. The ledger does not say how many accounts a price covers, so count the
   // accounts of each priced reception.
   async function ledgerOnly() {
-    // A mobile home on the parcel has an account of its own (M...).
-    const accounts = (
-      await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO')
-    ).filter((a) => !/^M\d+$/.test(a.ACCOUNTNO));
+    const accounts = await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO');
     const [a] = accounts;
     if (accounts.length !== 1 || !/^R\d+$/.test(a.ACCOUNTNO))
       throw Error('Missing or ambiguous account');
