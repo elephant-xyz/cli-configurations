@@ -218,7 +218,40 @@ async function isGone(parcel, { captures }, readCapture) {
   return typeof next === 'string' && next.trim() > id
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
+// Record that key `key` of row `index` in capture `name` fed each written field of `entity` in the work ledger. Call
+// it only for written fields: a mapped field missing from its output fails the transform.
+function attribution(map, name) {
+  return (key, entity, fields, index = 0, type) => {
+    for (const field of fields) map(name, ['value', index, key], type ? { entity, field, class: type } : { entity, field })
+  }
+}
+
+// Attribute the property, situs and location fields that every parcel group writes.
+function attributeParcel(attribute, row, situs, type) {
+  const use = /^(?:VacantLand|Timeshare|Condominium|Townhouse|SingleFamily|MobileHome|Duplex)$/.test(type) ? 'dorDesc' : 'numofbuildings'
+  attribute('strap', 'property', ['parcel_identifier'])
+  attribute(use, 'property', ['property_type'])
+  if (!situs.street_number) attribute('SitusStreet', 'property', ['property_type'])
+  if (type === 'VacantLand' && row.numofbuildings === 0) {
+    attribute('dorDesc', 'property', ['build_status'])
+    attribute('numofbuildings', 'property', ['build_status'])
+  }
+  if (row.Legals?.trim()) attribute('Legals', 'property', ['property_legal_description_text'])
+  if (row.subName?.trim()) attribute('subName', 'property', ['subdivision'])
+  if (row.ayb) attribute('ayb', 'property', ['property_structure_built_year'])
+  if (row.eyb) attribute('eyb', 'property', ['property_effective_built_year'])
+  if (Number.isInteger(row.livunits)) attribute('livunits', 'property', ['number_of_units'])
+  attribute('SitusStreet', 'normalized_address', ['street_number', 'street_name', 'street_pre_directional_text',
+    'street_post_directional_text', 'street_suffix_type', 'unit_identifier'].filter(field => situs[field]))
+  attribute('situsCity', 'normalized_address', ['city_name'])
+  attribute('situsZip', 'normalized_address', ['postal_code', ...(situs.plus_four_postal_code ? ['plus_four_postal_code'] : [])])
+  if (row.lat) attribute('lat', 'location', ['latitude'])
+  if (row.lon) attribute('lon', 'location', ['longitude'])
+  if (/\bLOT\s+([A-Z0-9-]+)\s*$/i.exec(row.Legals || '')?.[1]) attribute('Legals', 'location', ['lot'])
+  attribute('strap', 'location', ['section', 'township', 'range'])
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip, map }) {
   const parcel = parseCapture(await readCapture('parcel'))
   if (await isGone(parcel, input.captures, readCapture)) return skip('PARCEL_NOT_FOUND')
   if (!parcel || parcel['@odata.nextLink'] || !Array.isArray(parcel.value) || parcel.value.length !== 1) {
@@ -277,6 +310,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (row.taxyear != null || row.currTaxable != null) return reject('INVALID_CURRENT_TAX')
     return skip('NO_TAX_RECORDS')
   }
+  const attribute = attribution(map, 'parcel')
+  attributeParcel(attribute, row, situs, type)
   await writeJson('source_http_request', request)
   await writeJson('property', {
     parcel_identifier: id,
@@ -330,6 +365,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The working roll can already have advanced past the last certified year.
   // Give it the parcel request as provenance and never replace a history row.
   if (current && !history.some(record => record.tax_yr === row.taxyear)) {
+    attributeTax(attribute, current, 0, 'tax_current', {
+      tax_yr: 'taxyear', tax_val: 'currTaxable', tot_bld_val: 'tot_bld_val', tot_lnd_val: 'tot_lnd_val',
+      asd_val: 'currassessedvalue', jst_val: 'currJustValue',
+    })
     await writeJson('tax_current', current)
     if (!history.length) {
       await writeRelationship({ type: 'tax_has_file', name: 'rel_file_current', from: 'tax_current', to: 'file' })
@@ -341,6 +380,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   for (const [index, tax] of taxes.entries()) {
     const name = 'tax_' + (index + 1)
+    attributeTax(attribution(map, 'values'), tax, index, name)
     await writeJson(name, tax)
     await writeRelationship({ type: 'property_has_tax', name: 'rel_' + name, from: 'property', to: name })
     await writeRelationship({ type: 'tax_has_file', name: 'rel_file_' + name, from: name, to: 'file' })
@@ -348,6 +388,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       type: 'tax_has_source_http_request', name: 'rel_source_' + name,
       from: name, to: 'source_http_request_history',
     })
+  }
+}
+
+// Attribute each written valuation to its PropertyValues key, or to the ParcelMarket key that `keys` names for it.
+function attributeTax(attribute, tax, index, name, keys = {}) {
+  const fields = {
+    tax_yr: 'tax_year', tax_val: 'property_taxable_value_amount', tot_bld_val: 'property_building_amount',
+    tot_lnd_val: 'property_land_amount', ex_val: 'property_exemption_amount',
+    asd_val: 'property_assessed_value_amount', jst_val: 'property_market_value_amount',
+  }
+  for (const [key, field] of Object.entries(fields)) {
+    if (tax[field] != null) attribute(keys[key] ?? key, name, [field], index, 'tax')
   }
 }
 
