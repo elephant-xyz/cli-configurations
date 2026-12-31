@@ -142,7 +142,8 @@ function center(ring) {
   return { x: lon + x / (3 * area), y: lat + y / (3 * area) }
 }
 function amount(raw) {
-  if (typeof raw !== 'string' || !/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw))
+  // The roll prints $0.00 as `.00`.
+  if (typeof raw !== 'string' || !/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?|\.\d{2})$/.test(raw))
     throw Error('Missing or invalid tax amount')
   const value = Number(raw.replace(/,/g, ''))
   if (!Number.isSafeInteger(Math.round(value * 100))) throw Error('Invalid tax amount')
@@ -174,11 +175,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const metadata = await source('roll', layer)
   if (metadata.f?.join() !== 'json') throw Error('Unexpected roll metadata')
   const year = rollYear(JSON.parse(await readCapture('roll')))
-  const land = amount(a.alv),
-    improvements = amount(a.aiv),
-    assessed = amount(a.tav)
-  if (Math.round(land * 100) + Math.round(improvements * 100) !== Math.round(assessed * 100))
-    throw Error('Conflicting assessment components')
+  // Some bills have a tax and no values: all three are blank.
+  const valued = [a.alv, a.aiv, a.tav].some((v) => typeof v !== 'string' || v.trim())
+  let values = { property_building_amount: null }
+  if (valued) {
+    const land = amount(a.alv),
+      improvements = amount(a.aiv),
+      assessed = amount(a.tav)
+    if (Math.round(land * 100) + Math.round(improvements * 100) !== Math.round(assessed * 100))
+      throw Error('Conflicting assessment components')
+    values = {
+      property_land_amount: land,
+      property_building_amount: improvements,
+      property_assessed_value_amount: assessed,
+    }
+  }
   await writeJson('property', {
     parcel_identifier: id,
     property_type: 'LandParcel',
@@ -215,18 +226,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('tax', {
     tax_year: year,
     yearly_tax_amount: amount(a.ta),
-    property_land_amount: land,
-    property_building_amount: improvements,
-    property_assessed_value_amount: assessed,
+    ...values,
     monthly_tax_amount: null,
     period_start_date: null,
     period_end_date: null,
   })
   map('roll', ['name'], { entity: 'tax', field: 'tax_year' })
   from(['attributes', 'ta'], 'tax', 'yearly_tax_amount')
-  from(['attributes', 'alv'], 'tax', 'property_land_amount')
-  from(['attributes', 'aiv'], 'tax', 'property_building_amount')
-  from(['attributes', 'tav'], 'tax', 'property_assessed_value_amount')
+  if (valued) {
+    from(['attributes', 'alv'], 'tax', 'property_land_amount')
+    from(['attributes', 'aiv'], 'tax', 'property_building_amount')
+    from(['attributes', 'tav'], 'tax', 'property_assessed_value_amount')
+  }
   await link('property_has_tax', 'property', 'tax')
   await link('tax_has_source_http_request', 'tax', gis)
   await link('tax_has_source_http_request', 'tax', 'source_http_request_roll')

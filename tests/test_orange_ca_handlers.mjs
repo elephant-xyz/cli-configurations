@@ -27,7 +27,9 @@ async function both(source, transform, input, reply) {
     http: { get: async url => send(url), request: async r => send(r.url, r.multiValueQueryString) },
     capture: { save: async (name, { request, body }) => { captures[name] = { request, body } } },
   } })
-  return (await runHandler(root + 'transforms/' + transform, captures)).files
+  const { files, mapped } = await runHandler(root + 'transforms/' + transform, captures)
+  // Which source value fed which field, hidden so that a test can compare the files alone.
+  return Object.defineProperty(files, 'mapped', { value: mapped })
 }
 const parcel = (source, address, fields) => both(source, layers[source][0], { parcel_id: id }, url =>
   url.pathname.endsWith('/query')
@@ -36,6 +38,7 @@ const parcel = (source, address, fields) => both(source, layers[source][0], { pa
       geometry: { rings: [ring] }, centroid: { x: -117.795, y: 33.705 },
     }] }
     : { id: 0, name: '2025-2026 Secured Property Tax Information', displayField: 'assessment' })
+const fedBy = ({ mapped }, entity) => mapped.filter(m => m.entity === entity).map(m => m.selector.at(-1) + ' > ' + m.field)
 const day = s => Date.parse(s)
 const permit = fields => {
   const a = {
@@ -99,6 +102,37 @@ test('Orange CA county_ocgis: a year of zeros is no year', async () => {
     assert.ok(await parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: year }), String(year))
   for (const year of ['1005', '197', '2999'])
     await assert.rejects(parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: year }), /year/, year)
+})
+
+test('Orange CA county_ocgis: a year of one or two digits is left out', async () => {
+  for (const year of ['1', '20', '91']) {
+    const { property, normalized_address } = await parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: year })
+    assert.deepEqual([property.property_structure_built_year, property.build_status, normalized_address.street_name], [undefined, undefined, 'SAMPLE'], year)
+  }
+  const [unclear, clear] = [await parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: '91' }), await parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: '1991' })]
+  assert.equal(clear.property.property_structure_built_year, 1991)
+  assert.deepEqual(fedBy(unclear, 'property'), ['ASSESSMENT_NO > parcel_identifier'])
+  assert.deepEqual(fedBy(clear, 'property'), ['ASSESSMENT_NO > parcel_identifier', 'YEAR_BUILT > build_status', 'YEAR_BUILT > property_structure_built_year'])
+  for (const year of ['199', '2999', '1700', '91A', ' ']) await assert.rejects(parcel('ocgis', '100 SAMPLE ST SANTA ANA', { YEAR_BUILT: year }), /Invalid year built/, year)
+})
+
+test('Orange CA tax: a bill with a tax and no values', async () => {
+  const none = { alv: ' ', aiv: ' ', tav: ' ' }
+  const tax = async fields => {
+    const { tax: t } = await parcel('ocgis_tax', '100 SAMPLE ST SANTA ANA', fields)
+    return [t.yearly_tax_amount, t.property_land_amount, t.property_building_amount, t.property_assessed_value_amount]
+  }
+  assert.deepEqual(await tax({}), [2.5, 100, 50, 150])
+  assert.deepEqual(await tax({ ...none, ta: '1,339.00' }), [1339, undefined, null, undefined])
+  assert.deepEqual(await tax({ ...none, ta: '.00' }), [0, undefined, null, undefined])
+  assert.deepEqual(await tax({ alv: '0', aiv: '0', tav: '0' }), [2.5, 0, 0, 0])
+  assert.deepEqual(await tax({ aiv: '.00', tav: '100', ta: '.00' }), [0, 100, 0, 100])
+  const fed = async fields => fedBy(await parcel('ocgis_tax', '100 SAMPLE ST SANTA ANA', fields), 'tax')
+  assert.deepEqual(await fed(none), ['name > tax_year', 'ta > yearly_tax_amount'])
+  assert.deepEqual(await fed({}), ['name > tax_year', 'ta > yearly_tax_amount', 'alv > property_land_amount', 'aiv > property_building_amount', 'tav > property_assessed_value_amount'])
+  for (const fields of [{ alv: ' ' }, { aiv: ' ' }, { tav: ' ' }, { alv: ' ', aiv: ' ' }, { ...none, tav: null }, { alv: undefined, aiv: undefined, tav: undefined }, { ...none, ta: ' ' }, { ta: '.' }, { ta: '.5' }, { ta: '-1.00' }])
+    await assert.rejects(tax(fields), /Missing or invalid tax amount/, JSON.stringify(fields))
+  await assert.rejects(tax({ tav: '151' }), /Conflicting assessment components/)
 })
 
 test('Orange CA permits: the printed status decides, the final date may be missing', async () => {

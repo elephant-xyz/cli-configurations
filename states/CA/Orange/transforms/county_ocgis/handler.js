@@ -131,13 +131,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const { a, address, ring, centroid } = record(JSON.parse(await readCapture('parcel')), id)
   const gis = 'source_http_request_parcel'
   const year = a.YEAR_BUILT
+  // A year such as `91` or `1` does not say which one it is, and is left out.
+  const unclear = /^(?:0+|\d{1,2})$/.test(year ?? '')
   if (
     year &&
-    !/^0+$/.test(year) &&
+    !unclear &&
     (!/^(?:18|19|20)\d{2}$/.test(year) || +year > new Date().getUTCFullYear())
   )
     throw Error('Invalid year built')
-  const built = Number(year) || null
+  const built = unclear ? null : Number(year) || null
   await writeJson('property', {
     parcel_identifier: id,
     property_type: 'LandParcel',
