@@ -317,8 +317,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   if (latestExemption)
     await link('tax_has_exemptions', latestExemption.name, latestExemption.exemption)
   if (/\|\s*ASSESSED BY COUNTY$/i.test(p.p_TAX_STATUS)) {
-    // The tax status names the county as the assessing body.
-    main('p_TAX_STATUS', 'tax_authority', 'authority_name', 'authority_category')
+    // The name and category are constants, not values read from the report, so the authority cites no source.
     await writeJson('tax_authority', {
       authority_name: 'San Bernardino County',
       authority_category: 'County',
@@ -326,6 +325,5 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
     })
     await link('property_has_tax_authority', 'property', 'tax_authority')
     await link('tax_has_authority', 'tax_' + latestYear, 'tax_authority')
-    await link('tax_authority_has_source_http_request', 'tax_authority', req)
   }
 }
