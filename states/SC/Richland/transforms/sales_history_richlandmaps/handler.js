@@ -267,10 +267,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       fromParcel('Last_Sale1', key, sale, 'purchase_price_amount')
     } else fromParcel('MarkSeries', key, sale, 'ownership_transfer_date', 'purchase_price_amount', 'sale_type')
     await emit('sales_history', key, sale, parcelSource)
-    if (i === 0) {
-      await link('property_has_sales_history', 'property', key)
-      await link('sales_history_has_file', key, 'file')
-    }
+    await link('property_has_sales_history', 'property', key)
+    await link('sales_history_has_file', key, 'file')
   }
 }
 
