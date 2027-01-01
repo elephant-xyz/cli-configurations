@@ -5,6 +5,19 @@ const clean = (value) =>
     .trim()
     .replace(/\s+/g, ' ')
     .toUpperCase()
+const ones = 'FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH'.split(' ')
+// The geocoder writes some streets another way: EIGHTH ST is 8TH ST, SIXTY-SECOND ST is 62ND ST.
+const sameStreet = (line) =>
+  line
+    .replace(/\b(SIXTY-)?([A-Z]+)(?= ST$)/, (word, tens, one) => {
+      const n = ones.indexOf(one) + 1
+      if (!n || (tens && n === 10)) return word
+      return (tens ? '6' : '') + n + (['ST', 'ND', 'RD'][n - 1] ?? 'TH')
+    })
+    .replace(/ M L KING JR WAY$/, ' MARTIN LUTHER KING JR WAY')
+    .replace(/ THE PLAZA DR$/, ' PLAZA DR')
+    .replace(/ WY$/, ' WAY')
+    .replace(/ AV$/, ' AVE')
 function site(r) {
   const number = clean(r.StreetNumber),
     name = clean(r.StreetName)
@@ -12,9 +25,13 @@ function site(r) {
   const line = [number, name, type].filter(Boolean).join(' ')
   const full = clean(r.FullAddress)
   const match = /^(.+), ([A-Z '-]+), CA (9\d{4})$/.exec(full)
+  // The city writes a unit only here: 100 SAMPLE ST B, 100 SAMPLE ST 201.
+  const unit = match?.[1].startsWith(line + ' ') ? match[1].slice(line.length + 1) : null
   if (
     !match ||
-    match[1] !== line ||
+    // A permit for a building with many homes is not for one unit.
+    (match[1] !== line && r.NumberUnits > 1) ||
+    (match[1] !== line && !/^(?:[1-9]\d{0,3}|[A-DF-MO-RT-VX-Z])$/.test(unit)) ||
     match[2] !== 'BERKELEY' ||
     match[3] === '99999' ||
     !/^[1-9]\d*$/.test(number) ||
@@ -25,15 +42,22 @@ function site(r) {
   )
     throw invalidSourceRecord;
   // Never fill address components from a geocoding candidate.
-  const geocode = clean(r.Match_addr).replace(', CALIFORNIA, ', ', CA ')
-  if (geocode && geocode !== full) throw Error('Conflicting geocoder address')
+  const geocode = clean(r.Match_addr)
+  if (geocode) {
+    const [street, ...place] = geocode.replace(', CALIFORNIA, ', ', CA ').split(', ')
+    if (
+      sameStreet(street) !== sameStreet(line) ||
+      place.join(', ') !== match[2] + ', CA ' + match[3]
+    )
+      throw Error('Conflicting geocoder address')
+  }
   return {
     street_number: number,
     street_name: name,
     street_suffix_type: type ? type[0] + type.slice(1).toLowerCase() : null,
     street_pre_directional_text: null,
     street_post_directional_text: null,
-    unit_identifier: null,
+    unit_identifier: unit,
     route_number: null,
     city_name: match[2],
     county_name: 'Alameda',
@@ -192,6 +216,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
   from('StreetNumber', 'normalized_address', 'street_number')
   from('StreetName', 'normalized_address', 'street_name')
   if (address.street_suffix_type) from('StreetType', 'normalized_address', 'street_suffix_type')
+  if (address.unit_identifier) from('FullAddress', 'normalized_address', 'unit_identifier')
   from('FullAddress', 'normalized_address', ['city_name', 'postal_code'])
   await emit('normalized_address', address)
   from('PermitNumber', 'property_improvement', 'permit_number')
