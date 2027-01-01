@@ -314,8 +314,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await save('sales_history', key, sale, 'card');
     await link('sales_history_has_source_http_request', key, 'source_http_request_account');
 
-    // Sales History permits one property and file edge. Each older
-    // transfer is linked to the same source, with deeds and parties in County.
+    // Every sale cites the same file. Deeds and parties are in County.
     if (i === 0) {
       await save(
         'file',
@@ -324,8 +323,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         'card',
       );
       await link('property_has_file', 'property', 'file');
-      await link('property_has_sales_history', 'property', key);
-      await link('sales_history_has_file', key, 'file');
     }
+    await link('property_has_sales_history', 'property', key);
+    await link('sales_history_has_file', key, 'file');
   }
 }
