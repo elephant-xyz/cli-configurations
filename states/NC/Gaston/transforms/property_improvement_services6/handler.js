@@ -32,16 +32,19 @@ const suffixes = {
   POINT: 'Pt',
   EXTENSION: 'Ext',
   COVE: 'Cv',
+  LANDING: 'Lndg',
+  VALLEY: 'Vly',
 }
 // Gaston writes some directions before the house number, such as
-// "EAST 523 ROBINSON STREET" for 523 E Robinson St.
+// "EAST 523 ROBINSON STREET" for 523 E Robinson St and
+// "NORTH 1132 14TH STREET" for 1132 N 14th St.
 const directions = {
   N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
   NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W',
   NORTHEAST: 'NE', NORTHWEST: 'NW', SOUTHEAST: 'SE', SOUTHWEST: 'SW',
 }
 function leadingDirection(line) {
-  const m = /^([A-Z]+) (\d+[A-Z]?) ([A-Z].*)$/.exec(line)
+  const m = /^([A-Z]+) (\d+[A-Z]?) ((?:[A-Z]|\d+(?:ST|ND|RD|TH) ).*)$/.exec(line)
   if (!m || !directions[m[1]] || directions[m[3].split(' ')[0]]) return line
   return m[2] + ' ' + directions[m[1]] + ' ' + m[3]
 }
@@ -53,14 +56,17 @@ function address(street, city, state, zip, unit = '') {
   const unitId = secondary ? secondary[2] : clean(unit).replace(/^#/, '')
   const placeholder =
     /\b(?:UNK|UNKNOWN|NONE|NULL|UNASSIGNED|UNNAMED|TBD|NA|N\/A|NO ADDRESS|NO SITUS|NOT AVAILABLE|NOT ASSIGNED|VACANT)\b/
-  const number = parts.shift()
+  let number = parts.shift()
+  // "1215 1/2 MOUNTAIN AVENUE": the fraction belongs to the house number. Another
+  // bare number after it ("1509 1/2 1 COLLINSTON DRIVE") stays ambiguous.
+  if (/^\d+$/.test(number) && parts[0] === '1/2' && !/^\d+$/.test(parts[1])) number += ' ' + parts.shift()
   const direction = /^(?:N|S|W|E|NE|NW|SE|SW)$/
   const pre = direction.test(parts[0]) ? parts.shift() : null
   const post = direction.test(parts[parts.length - 1]) ? parts.pop() : null
   const last = parts.pop()
   const suffix = suffixes[last] || Object.values(suffixes).find((x) => x.toUpperCase() === last)
   if (
-    !/^(?!0+[A-Z]?$)\d+[A-Z]?$/.test(number) ||
+    !/^(?!0+(?:[A-Z]| 1\/2)?$)\d+(?:[A-Z]| 1\/2)?$/.test(number) ||
     !suffix ||
     !parts.length ||
     typeof city !== 'string' ||
