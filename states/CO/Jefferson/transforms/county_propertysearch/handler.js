@@ -131,10 +131,8 @@ async function collect(id, read) {
     check(
       h?.ain === id &&
         h.pin === pin &&
-        h.uniquePropertyId === key &&
-        clean(h.propertyAddress) === clean(card.propertyAddress) &&
-        clean(h.propertyCityStateZip).replace(/-\d{4}$/, '') ===
-          clean(card.propertyCityStateZip).replace(/-\d{4}$/, ''),
+        // The history may keep an earlier address: VACANT LAND before the house was built.
+        h.uniquePropertyId === key,
       'History property conflict',
     );
   }
@@ -149,13 +147,13 @@ async function collect(id, read) {
   const legal = await list('legal', 'legalDescription');
   check(legal.length > 0, 'No legal description');
   const result = { id, card, address, legal };
-  result.sales = await list('transfers', 'transfer');
-  const documents = new Set();
-  for (const sale of result.sales) {
+  // The county can list one deed twice, with only another transferId and time of day. That is one
+  // transfer. The same number with another day, type or price stays a conflict.
+  const documents = new Map();
+  result.sales = (await list('transfers', 'transfer')).filter((sale) => {
     check(
       typeof sale.docNumber === 'string' &&
         clean(sale.docNumber) &&
-        !documents.has(sale.docNumber) &&
         /^\d{4}-\d{2}-\d{2}T/.test(sale.docDate) &&
         Number.isFinite(Date.parse(sale.docDate)) &&
         new Date(sale.docDate.slice(0, 10)).toISOString().slice(0, 10) ===
@@ -164,8 +162,17 @@ async function collect(id, read) {
           (Number.isFinite(sale.consideration) && sale.consideration >= 0)),
       'Invalid or duplicate transfer',
     );
-    documents.add(sale.docNumber);
-  }
+    const deed = JSON.stringify({
+      ...sale,
+      $id: null,
+      transferId: null,
+      docDate: sale.docDate.slice(0, 10),
+    });
+    const listed = documents.get(sale.docNumber);
+    check(!listed || listed === deed, 'Invalid or duplicate transfer');
+    documents.set(sale.docNumber, deed);
+    return !listed;
+  });
   result.buildings = await list('buildings', 'inventoryImprovement');
   result.extras = await list('extras', 'inventoryExtraFeature');
   for (const [i, b] of result.buildings.entries()) {
@@ -203,6 +210,8 @@ async function collect(id, read) {
       if (result.values.some((v) => year(v) === y)) continue;
       const source = 'value' + y;
       const values = await list(source, 'valueHistory', key + '/' + y);
+      // The county can list a year for which it has no value.
+      if (!values.length) continue;
       check(values.length === 1 && values.every((v) => year(v) === y), 'Assessment year mismatch');
       for (const v of values) result.values.push({ ...v, source });
     }
@@ -484,7 +493,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_parcel', 'property', 'parcel');
   await file('card', 'Jefferson County assessor property record');
   if (legal.length === 1) {
-    const { landSquareFeet: area, landAcres: acres } = legal[0];
+    const { landSquareFeet, landAcres: acres } = legal[0];
+    // Large lots can have a part of a square foot: 1542459.6.
+    const area = Math.round(landSquareFeet);
     if (area > 0 || acres > 0) {
       const lot = {
         ...{
