@@ -53,6 +53,26 @@ test('Orange: a parcel that was never sold has no sales', () => {
     assert.equal(run('sales', 'Sales History', { ...fields, sales }).reason, 'UNRECOGNIZED_SALE_ROWS')
 })
 
+test('Orange: a mistyped deed number is left out and its sale stays', () => {
+  const row = (number, book) => `<tr class="DataRow"><td>01/02/2020</td><td>$100,000</td><td>${number}</td><td>${book}</td><td>Warranty Deed</td></tr>`
+  const read = (number, book = '10000 / 0001') => {
+    const fields = { situs: '100 Sample Oak Dr', sales: row(number, book) }
+    const county = run('property', 'County', fields), history = run('sales', 'Sales History', fields)
+    if (county.reason) return [county.reason, history.reason]
+    for (const { files } of [county, history]) {
+      const [name] = Object.keys(files).filter(name => /^sales_history(?:_0)?$/.test(name))
+      assert.equal(files[name].ownership_transfer_date, '2020-01-02')
+      assert.equal(files[name].purchase_price_amount, 100000)
+    }
+    return county.files.deed_0
+  }
+  const deed = { book: '10000', page: '0001', deed_type: 'Warranty Deed' }
+  assert.deepEqual(read('20200000001'), { instrument_number: '20200000001', ...deed })
+  for (const number of ['2020000001', '202000000001', 'T20200001', '20200000001+', '2020A00A001']) assert.deepEqual(read(number), deed, number)
+  assert.deepEqual(read('2020000001', ''), { deed_type: 'Warranty Deed' })
+  assert.deepEqual(read('20200000001', '10000-1'), ['INVALID_SALE_REFERENCE', 'INVALID_SALE_REFERENCE'])
+})
+
 test('Orange: a year without separate land and building values keeps its other values', () => {
   for (const [transform, group] of [['property', 'County'], ['taxes', 'Tax']]) {
     const { files } = run(transform, group, { situs: '100 Sample Oak Dr', land: ['$75,000', ''], buildings: ['$0', ''] })
@@ -102,4 +122,23 @@ test('Orange: a mailing address that cannot be read does not cost the parcel', (
   const files = company('200 Example St Ste 5 N<br>Orlando, FL 32801')
   assert.equal(files.company.name, 'Sample Homes LLC')
   assert.equal(files.normalized_address_mail, undefined)
+  // Streets and cities that the lexicon does not take.
+  for (const mail of ['200 Example N Ct<br>Orlando, FL 32801', '200 Example Rd Ne Bldg 1-300<br>Atlanta, GA 30305', '200 Example E Ln<br>Orlando, FL 32801', '200 Example Ln<br>32801, FL 32801'])
+    assert.equal(company(mail).normalized_address_mail, undefined, mail)
+  assert.equal(company('200 NE Example St<br>Orlando, FL 32801').normalized_address_mail.street_name, 'EXAMPLE')
 })
+
+for (const [transform, group] of [['property', 'County'], ['sales', 'Sales History'], ['taxes', 'Tax']])
+  test('Orange ' + transform + ': the bay of a condominium is its unit when the legal description names it', () => {
+    const address = (situs, legal, use = '1701 - Condo-Office') => {
+      const { files } = run(transform, group, { situs, legal, use })
+      return [files.normalized_address.street_name, files.normalized_address.unit_identifier]
+    }
+    assert.deepEqual(address('100 Sample Oak Dr Bay 24', 'SAMPLE CENTER CONDOMINIUM 9136/0087 BAY 24 BLDG B'), ['SAMPLE OAK', '24'])
+    assert.deepEqual(address('100 Sample Oak Dr Bay 24B', 'SAMPLE CENTER CONDOMINIUM 9136/0087 BAY 24B BLDG B'), ['SAMPLE OAK', '24B'])
+    // Another bay, two bays: a condominium without a proven unit is refused by the lexicon.
+    for (const legal of ['SAMPLE CENTER CONDOMINIUM BAY 25 BLDG B', 'SAMPLE CENTER CONDOMINIUM BAY 24 & BAY 25'])
+      assert.throws(() => address('100 Sample Oak Dr Bay 24', legal), /unit_identifier/)
+    // Not a condominium: as before.
+    assert.equal(address('100 Sample Oak Dr Bay 24', 'SAMPLE CENTER BAY 24', '1700 - Office')[1], null)
+  })
