@@ -43,3 +43,9 @@ publications:
   - property_improvement_selfservice
 publication_identities:
   County: [parcel_identifier]
+  # The source gives one year. With the year, the next roll does not replace this one.
+  Tax: [parcel_identifier, tax_year]
+  # The source gives only the latest sale. With the date, a later sale does not replace an earlier one.
+  Sales History: [parcel_identifier, ownership_transfer_date]
+  # A permit number can repeat. The address of the cited file names the permit's own row.
+  Property Improvement: [permit_number, original_url]

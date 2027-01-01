@@ -19,3 +19,4 @@ publications:
   - tax
 publication_identities:
   County: [parcel_identifier]
+  Tax: [parcel_identifier]

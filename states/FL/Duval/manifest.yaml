@@ -45,3 +45,5 @@ publication_identities:
   County: [parcel_identifier]
   Mortgage: [loan_identifier]
   HOA: [parcel_identifier]
+  Tax: [parcel_identifier]
+  Sales History: [parcel_identifier]

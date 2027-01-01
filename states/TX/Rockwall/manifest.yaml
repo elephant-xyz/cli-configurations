@@ -13,3 +13,6 @@ transforms:
 publications:
   Tax:
   - tax_services9
+publication_identities:
+  # The source gives one year. With the year, the next roll does not replace this one.
+  Tax: [parcel_identifier, tax_year]

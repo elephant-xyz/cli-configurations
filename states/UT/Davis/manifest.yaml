@@ -16,3 +16,4 @@ publications:
   Tax: [tax_services1]
 publication_identities:
   County: [parcel_identifier]
+  Tax: [parcel_identifier]

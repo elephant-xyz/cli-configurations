@@ -43,3 +43,6 @@ publication_identities:
   HOA: [parcel_identifier]
   Mortgage: [loan_identifier]
   County: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Tax: [parcel_identifier]
+  Property Improvement: [permit_number]

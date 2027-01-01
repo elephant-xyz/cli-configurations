@@ -34,3 +34,4 @@ publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
   HOA: [parcel_identifier]
+  Sales History: [parcel_identifier]

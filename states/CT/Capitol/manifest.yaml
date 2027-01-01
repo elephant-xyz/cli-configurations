@@ -14,3 +14,7 @@ transforms:
 publications:
   County: [county_services3]
   Sales History: [sales_history_services3]
+publication_identities:
+  # Towns can use the same parcel number. The address of the cited file names the parcel's row.
+  County: [parcel_identifier, original_url]
+  Sales History: [parcel_identifier, original_url]
