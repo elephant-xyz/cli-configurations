@@ -815,12 +815,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     structure.number_of_stories = 1;
   }
   if (b.constructionClass === 'Brick') structure.exterior_wall_material_primary = 'Brick';
-  const basement = b.SubArea.find((r) => r.subAreaDescription === 'Basement Total')?.area;
+  const total = b.SubArea.find((r) => r.subAreaDescription === 'Basement Total')?.area;
   const finish = b.StructuralArea.filter((r) => /^Bsmt Finish\b/.test(r.structuralAreaDescription));
+  const isArea = (x) => Number.isInteger(x) && x >= 0;
   check(
-    !finish.length || (finish.length === 1 && finish[0].area >= 0 && finish[0].area <= basement),
-    'Basement finish inconsistent with total area',
+    (total == null || isArea(total)) &&
+      (!finish.length || (finish.length === 1 && isArea(finish[0].area))),
+    'Invalid basement area',
   );
+  // On some cards the finished part is larger than the whole basement. It is unclear which figure is
+  // wrong, so the basement is left out.
+  const basement = finish[0]?.area > total ? undefined : total;
   if (basement && finish.length === 1) {
     structure.finished_basement_area = finish[0].area;
     structure.unfinished_basement_area = basement - finish[0].area;
