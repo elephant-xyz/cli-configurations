@@ -1,9 +1,8 @@
 // Duval County, FL — Offline Sales History transform from assembled per-parcel DCPAO captures.
 // Reads property/situs/location context from roll-current and fixed-width 00003 instrument
 // sales from sales (re-joining wrapped grantor continuation lines verbatim).
-// Note: Lexicon Sales_History schema declares single-valued property_has_sales_history and
-// sales_history_has_file edges, so this group emits the primary (most recent dated) qualifying
-// transfer; full multi-transfer and deed history is emitted by transforms/county/handler.js.
+// Emits every qualifying transfer, the most recent dated one first; the deed history is emitted
+// by transforms/county/handler.js.
 // Independently enforces strict single-00001 header, non-truncation, and confidentiality
 // checks on roll-current and (when present) roll-prior so independently supplied archives
 // cannot leak duplicate/conflicting or prior-only confidential records. Emits explicit
@@ -758,12 +757,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }, REQ_SALES);
   rel('property_has_file', 'property', 'file');
 
-  ent('sales_history', {
-    ownership_transfer_date: primary.date,
-    ...(primary.price != null ? { purchase_price_amount: primary.price } : {}),
-  }, REQ_SALES);
-  rel('property_has_sales_history', 'property', 'sales_history');
-  rel('sales_history_has_file', 'sales_history', 'file');
+  const saleNames = [];
+  for (const [i, t] of [primary, ...transfers.filter((x) => x !== primary)].entries()) {
+    const sale = i ? `sales_history_${i + 1}` : 'sales_history';
+    saleNames.push([sale, t]);
+    ent(sale, {
+      ownership_transfer_date: t.date,
+      ...(t.price != null ? { purchase_price_amount: t.price } : {}),
+    }, REQ_SALES);
+    rel('property_has_sales_history', 'property', sale);
+    rel('sales_history_has_file', sale, 'file');
+  }
 
   note('property', ['parcel_identifier', 'property_type', 'property_usage_type', 'ownership_estate_type', 'build_status', 'subdivision'], CAP_CURRENT, [p1Line]);
   if (!(code && VACANT.has(code))) note('property', ['build_status'], CAP_CURRENT, b5At);
@@ -774,7 +778,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   note('property', ['zoning'], CAP_CURRENT, zoningAt.slice(0, 1));
   note('normalized_address', ['street_number', 'street_pre_directional_text', 'street_name', 'street_suffix_type', 'street_post_directional_text', 'unit_identifier', 'city_name', 'postal_code', 'plus_four_postal_code'], CAP_CURRENT, r4At.slice(0, 1));
   note('location', ['section', 'township', 'range'], CAP_CURRENT, [p1Line]);
-  note('sales_history', ['ownership_transfer_date', 'purchase_price_amount'], CAP_SALES, primary.lines);
+  for (const [sale, t] of saleNames) note(sale, ['ownership_transfer_date', 'purchase_price_amount'], CAP_SALES, t.lines);
 
   const entityMap = new Map();
   for (const { name, obj, reqName } of entities) {
