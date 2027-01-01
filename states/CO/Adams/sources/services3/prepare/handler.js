@@ -55,9 +55,16 @@ export async function fetch({ input, tools, params = {} }) {
   }
   const parcels = await parcelRows('Parcels');
   const sites = await parcelRows('Addresses');
-  if (parcels.length !== 1 || sites.length !== 1 ||
-      sites[0].Unit?.trim() || sites[0].MH_Space?.trim() || parcels[0].STREETALP?.trim() ||
-      !sites[0].ADDR_FULL?.trim() || sites[0].ADDR_FULL.trim() !== parcels[0].CONCATADDR1?.trim())
+  // Addresses may be blank for a parcel or list several rows. The transforms compare the parts.
+  const line = v => (v ?? '').toUpperCase().replace(/\s+/g, ' ').trim()
+    .replace(/ (?:UNIT ?)?# ?/, ' #').replace(/ ROAD(?= #|$)/, ' RD').replace(/ PKY/, ' PKWY')
+    // `CIRE` is Circle East.
+    .replace(/ (BLVD|CIR|CT|DR|PKWY)([NSEW])(?= #|$)/, ' $1 $2');
+  const situs = line(parcels[0]?.CONCATADDR1);
+  const listed = sites.filter(a => line(a.ADDR_FULL));
+  const own = listed.filter(a => line(a.ADDR_FULL) === situs && !a.MH_Space?.trim());
+  if (parcels.length !== 1 || !/^[1-9]\d* .*[A-Z]/.test(situs) ||
+      (listed.length && !own.length) || (situs.includes('#') && own.length !== listed.length))
     throw Error('AMBIGUOUS_SITUS');
 
   const sales = await parcelRows('Property_Sales');
