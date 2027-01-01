@@ -106,6 +106,9 @@ function sortKey(id) {
     sub.padStart(2, '0')
   )
 }
+// The map writes the key of some parcels as 001_0002003: _ for the space, without the last zeros.
+const mapKey = (row) => row.APN_SORT?.replace('_', ' ').padEnd(13, '0')
+
 export async function handler({ input, map, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   function request(name) {
@@ -150,7 +153,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
       d.exceededTransferLimit ||
       !Array.isArray(d.features) ||
       d.features.some(
-        (x) => x.attributes?.APN?.trim() !== id || x.attributes.APN_SORT !== sortKey(id),
+        (x) => x.attributes?.APN?.trim() !== id || mapKey(x.attributes) !== sortKey(id),
       )
     )
       throw Error('Invalid ' + name + ' response or parcel mismatch')
@@ -165,7 +168,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
   const row = feature.attributes
   if (
     row.PrintParcel !== id ||
-    row.APN_SORT !== row.SortParcel ||
+    mapKey(row) !== row.SortParcel ||
     [row.BOOK, row.PAGE, row.PARCEL, row.SUB_PARCEL].map(text).filter(Boolean).join('-') !== id
   )
     throw Error('Conflicting parcel keys')

@@ -118,10 +118,35 @@ function sortKey(id) {
   )
 }
 
-function checkAddress(previous, next) {
-  if (previous && JSON.stringify(previous) !== JSON.stringify(next))
+// The map writes the key of some parcels as 001_0002003: _ for the space, without the last zeros.
+const mapKey = (row) => row.APN_SORT?.replace('_', ' ').padEnd(13, '0')
+
+// Some addresses change over the years: 100 SAMPLE ST until 2021, 102 SAMPLE ST since then.
+// The newest roll counts if the county's parcel map shows the same address today.
+function currentAddress(rolls, map, id) {
+  const newest = address(rolls[rolls.length - 1])
+  const read = (row) => {
+    try {
+      return address(row)
+    } catch {
+      return null
+    }
+  }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const earlier = rolls.slice(0, -1).map(read)
+  if (earlier.every((a) => same(a, newest))) return newest
+  const row = map.features?.length === 1 ? map.features[0].attributes : null
+  if (
+    row?.APN?.trim() !== id ||
+    row.PrintParcel !== id ||
+    mapKey(row) !== sortKey(id) ||
+    !same(read(row), newest) ||
+    // A ZIP code that only the newest roll shows for the same street can be a slip.
+    (!earlier.some((a) => a?.postal_code === newest.postal_code) &&
+      earlier.some((a) => a && same({ ...a, postal_code: newest.postal_code }, newest)))
+  )
     throw Error('Conflicting situs or unit')
-  return next
+  return newest
 }
 
 function assessment(r, year) {
@@ -208,24 +233,22 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
       map(origin, ['features', 0, 'attributes', key], { entity, field })
   }
   const assessments = []
-  let latest, site, use, parcel
+  const situs = []
+  let latest, use, parcel
   for (let year = 2019; year <= 2026; year++) {
     const origin = 'roll' + year
     const { features: entries } = await features(origin, roll(year))
     if (!entries.length) continue
     if (entries.length !== 1) throw Error('Ambiguous secured roll')
     const r = entries[0].attributes
-    site = checkAddress(
-      site,
-      address({
-        SitusStreetNumber: r.Situs_Street_Number,
-        SitusStreetName: r.Situs_Street_Name,
-        SitusUnit: r.Situs_Unit,
-        SitusCity: r.Situs_City,
-        SitusZip: r.Situs_Zip,
-        SitusZip_4: r.Situs_Zip___4,
-      }),
-    )
+    situs.push({
+      SitusStreetNumber: r.Situs_Street_Number,
+      SitusStreetName: r.Situs_Street_Name,
+      SitusUnit: r.Situs_Unit,
+      SitusCity: r.Situs_City,
+      SitusZip: r.Situs_Zip,
+      SitusZip_4: r.Situs_Zip___4,
+    })
     latest = origin
     use = text(r.Use_Code)
     parcel = r.Print_Parcel.trim()
@@ -234,6 +257,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
     assessments.push({ year, value, origin })
   }
   if (!latest) throw Error('No annual assessments')
+  const site = currentAddress(situs, JSON.parse(await readCapture('parcel')), id)
 
   const siteKeys = {
     street_number: 'Situs_Street_Number', street_name: 'Situs_Street_Name',
@@ -284,8 +308,8 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
     await link('tax_has_file', name, file)
     await link('property_has_tax', 'property', name)
   }
-  // The shared download also holds the parcel map, which this group does not read. Record that
-  // request and tie it to its saved response so it is not left unlinked.
+  // The shared download also holds the parcel map. Record that request and tie it to its saved
+  // response so it is not left unlinked.
   for (const { name } of captures) {
     if (name.startsWith('roll')) continue
     if (!input.capture_documents?.[name]) throw Error('Missing saved response for ' + name)
