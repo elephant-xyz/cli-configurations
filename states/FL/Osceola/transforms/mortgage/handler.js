@@ -117,6 +117,38 @@ var endsLike = (value, indexed) => indexed > 0 && value !== indexed && String(va
 // Clerk stamps and page breaks that interrupt a clause.
 var STAMPS = /=== PAGE \d+ ===|^(?:Book\d+\/Page\d+\S{0,4}\s+)?CFN[^\s\d]?\s*\d+\S{0,4}(?:\s+(?:OFFICIAL RECORDS|[O0]|DOC_TYPE \w+|BK\s*\d+|PG\s*\d+|PAGE\s*\d+\s+[O0]F\s+\d+)\b)*/gim;
 var NOT_PRINCIPAL = /\b(?:revolving (?:credit|line|loan)|open end(?:ed)? mortgage|reborrow|credit l(?:imit|ine)|line of credit|heloc|reverse mortgage)\b/i;
+// The deed's own words for a revolving credit that it secures: its title, or the clause with the limit.
+// A credit line that is only mentioned is not enough, and neither is a non-revolving one. A reverse mortgage is none.
+var CREDIT_TITLE = /\b(?:HOME EQUITY LINE OF CREDIT (?:SHORT FORM )?MORTGAGE|MORTGAGE HOME EQUITY LINE OF CREDIT|MORTGAGE \((?:LINE OF CREDIT|Line of Credit)\)|REVOLVING CREDIT MORTGAGE|OPEN END MORTGAGE|FOR USE WITH SECURED REVOLVING CREDIT AGREEMENT)/;
+var CREDIT_CLAUSE = /\b(?:up to a credit limit of|make advances to the borrower in a principal amount outstanding not to exceed|(?:mortgage|security instrument) secures (?:an open end,? revolving|a revolving (?:credit loan|line of credit)|the indebtedness including,? without limitation,? a revolving line of credit)|which is the credit limit under the revolving line of credit|agreement\W{1,3}means the home equity line of credit|line of credit\W{1,3}refers to this transaction)\b/i;
+var REVERSE = /\b(?:reverse mortgage|home equity conversion)\b/i;
+function isCreditLine(pages) {
+  const plain = list => Object.values(textsOf(list)).map(t => deaccent(t).replace(STAMPS, ' ').replace(/[\s-]+/g, ' '));
+  const texts = plain(pages);
+  return !texts.some(t => REVERSE.test(t)) &&
+    (plain(pages.slice(0, 1)).some(t => CREDIT_TITLE.test(t)) || texts.some(t => CREDIT_CLAUSE.test(t)));
+}
+// Both engines can misread the street in the property clause ("SAMPIE") and read it well where the deed repeats it.
+function rereadStreet(site, texts) {
+  const words = site.street_name.split(' ');
+  const pattern = new RegExp(String.raw`(?<![\d-])${site.street_number}\s+(?:(?:N|S|E|W|NE|NW|SE|SW)\b\.?\s*)?(${words.map(w => String.raw`[A-Z\d]{${w.length}}`).join(String.raw`\s+`)})(?![A-Z\d])`, 'gi');
+  return texts.some(text => [...deaccent(text).matchAll(pattern)].some(m => {
+    const other = m[1].toUpperCase().replace(/\s+/g, ' ');
+    const wrong = [...other].filter((c, i) => c !== site.street_name[i]).length;
+    return wrong > 0 && wrong <= Math.min(2, other.length / 4);
+  }));
+}
+// Credit line forms print "Sample Credit Union [a] corporation organized", and a long name can go on in the next line.
+function creditLender(name, texts) {
+  const lender = name.replace(/(?<=\bUnion) corporation$/i, '');
+  for (const text of texts) {
+    for (const after of deaccent(text).replace(/\s+/g, ' ').split(lender).slice(1)) {
+      const rest = /^ ((?:[A-Z][\w.&'-]* ){1,3})\(["“”]Lender["“”]\)/.exec(after);
+      if (rest) return lender + ' ' + rest[1].trim();
+    }
+  }
+  return lender;
+}
 function extract(input, indexed, barred) {
   const text = deaccent(input);
   const flat = text.replace(/\s+/g, ' ');
@@ -683,7 +715,13 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const { site, printed, parcel_id } = evidence;
   const indexed = Number(doc.consid_1);
   const spoken = Object.values(textsOf(opening));
-  const barred = spoken.some(text => NOT_PRINCIPAL.test(deaccent(text).replace(STAMPS, ' ').replace(/[\s-]+/g, ' ')));
+  const creditLine = isCreditLine(opening);
+  // Refuse a credit line whose address is misread: a city outside the list that one reading lacks, or a street spelled two ways.
+  if (creditLine && (rereadStreet(site, spoken) || (!CITIES.includes(site.city_name) &&
+      !spoken.every(text => deaccent(text).toUpperCase().replace(/\s+/g, ' ').includes(site.city_name))))) {
+    return reject('MISSING_OR_AMBIGUOUS_COLLATERAL');
+  }
+  const barred = creditLine || spoken.some(text => NOT_PRINCIPAL.test(deaccent(text).replace(STAMPS, ' ').replace(/[\s-]+/g, ' ')));
   const readings = spoken.map(text => extract(text, indexed, barred));
   const fields = {};
   for (const key of Object.keys(readings[0])) {
@@ -692,15 +730,17 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   }
   if (!fields.note_date || fields.note_date > recordDate) fields.note_date = null;
   if (!fields.maturity_date || fields.maturity_date <= recordDate) fields.maturity_date = null;
+  if (creditLine && fields.lender) fields.lender = creditLender(fields.lender, spoken);
   const principals = new Set(readings.flatMap(r => r.amounts));
-  if (!principals.size) return reject('MISSING_PRINCIPAL');
+  // A credit line has a limit and no principal. Its amounts stay empty: the limit, which the Clerk may index, is never written instead.
+  if (!principals.size && !creditLine) return reject('MISSING_PRINCIPAL');
   // When the engines differ, the Clerk's amount tells which one misread it. One
   // reading with two amounts is a conflict in the instrument itself.
-  const principal = principals.has(indexed) ? indexed : [...principals][0];
+  const principal = creditLine ? null : principals.has(indexed) ? indexed : [...principals][0];
   // "$1,215,000.00" in one reading outweighs an indexed 215000.
   const longer = [...principals].some(v => endsLike(v, indexed));
-  if (principals.has(0) || longer || (indexed > 0 && principal !== indexed) || (principals.size > 1 && !(indexed > 0)) ||
-      readings.some(r => new Set(r.amounts).size > 1)) {
+  if (!creditLine && (principals.has(0) || longer || (indexed > 0 && principal !== indexed) || (principals.size > 1 && !(indexed > 0)) ||
+      readings.some(r => new Set(r.amounts).size > 1))) {
     return reject('CONFLICTING_PRINCIPAL');
   }
   fields.loan_amount = principal;
