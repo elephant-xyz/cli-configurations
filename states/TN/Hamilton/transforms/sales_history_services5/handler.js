@@ -280,11 +280,8 @@ async function mapPreparedRecord({
         sale.purchase_price_amount = s.price
     }
     await emit('sales_history', sale, key, 'parcel', ...(where ? [s.key] : []))
-    // Sales History permits a single primary link and no deed entity.
-    if (i === 0) {
-      await link('property_has_sales_history', 'property', key)
-      await link('sales_history_has_file', key, 'file')
-    }
+    await link('property_has_sales_history', 'property', key)
+    await link('sales_history_has_file', key, 'file')
   }
   if (!history.length) throw Error('No supported dated transfer')
   attr('TAX_MAP_NO', 'property', 'parcel_identifier')
