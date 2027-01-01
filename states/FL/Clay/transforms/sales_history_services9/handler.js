@@ -175,7 +175,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     Object.values(location).some((v) => v !== null),
   )
   await link('property_has_location', 'property', 'location')
-  let primary
+  const names = []
   const refs = []
   const seen = new Set()
   for (const i of [1, 2]) {
@@ -204,7 +204,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     await emit('sales_history', { ownership_transfer_date: null, purchase_price_amount: price }, name, [
       ['SALE_PRC' + i, 'purchase_price_amount'],
     ])
-    if (!seen.size) await link('property_has_sales_history', 'property', name)
+    await link('property_has_sales_history', 'property', name)
     refs.push(
       year +
         '-' +
@@ -212,7 +212,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
         (book && page ? ' OR ' + book + '/' + page : '') +
         (instrument ? ' CFN ' + instrument : ''),
     )
-    if (!seen.size) primary = name
+    names.push(name)
     seen.add(key)
   }
   await emit('file', {
@@ -221,7 +221,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
   })
   await link('property_has_file', 'property', 'file')
   if (!seen.size) throw Error('No published roll sale')
-  await link('sales_history_has_file', primary, 'file')
+  for (const name of names) await link('sales_history_has_file', name, 'file')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
