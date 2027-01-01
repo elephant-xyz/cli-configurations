@@ -407,11 +407,8 @@ async function mapPreparedRecord({ input, readCapture, writeRelationship, writeJ
       attr(date, key, 'ownership_transfer_date');
       attr(price, key, 'purchase_price_amount');
     }
-    // Only one primary sale edge is available. Keep the evidence edges on earlier sales.
-    if (!i) {
-      await link('property_has_sales_history', 'property', key);
-      await link('sales_history_has_file', key, 'file');
-    }
+    await link('property_has_sales_history', 'property', key);
+    await link('sales_history_has_file', key, 'file');
   }
   if (captures.length !== expected) throw invalidSourceRecord;
 }
