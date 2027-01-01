@@ -27,12 +27,13 @@ const body = ({ title = 'MORTGAGE', promise = PROMISE, address = ADDRESS, more =
 
 async function run(engines, { finance = '$250,000.00', legal = 'LOT 1, SAMPLE UNIT 2', parcel = '813000000010' } = {}) {
   const request = (url, query) => ({ method: 'GET', url: 'https://app02.clerk.org/or_m/' + url, multiValueQueryString: query })
-  const fields = { instr: '2026000001', Date: '02/09/2026', Book: '8800', ORPage: '100', lbl_numPages: '1', DocType: 'MORTGAGE',
+  const fields = { instr: '2026000001', Date: '02/09/2026', Book: '8800', ORPage: '100', lbl_numPages: String(engines.pages?.length ?? 1), DocType: 'MORTGAGE',
     DocStatus: 'VERIFIED', legal, parcel, finance, dirName: 'BORROWER SAMPLE', revNames: 'SAMPLE LENDING CORP' }
   const html = '<form id="form1" action="./view_details.aspx?ID=ab12"></form>' +
     Object.entries(fields).map(([id, text]) => `<span id="${id}">${text}</span>`).join('')
   // Two engines read the same page. One text stands for both.
-  const [vision, livetext = vision] = [].concat(engines)
+  const [vision, livetext = vision] = [].concat(engines.pages ?? engines)
+  const sheets = engines.pages?.map((text) => ({ vision: text, livetext: text, tesseract: '' })) ?? [{ vision, livetext, tesseract: '' }]
   const files = {}
   let rejected = null
   await handler({
@@ -43,7 +44,7 @@ async function run(engines, { finance = '$250,000.00', legal = 'LOT 1, SAMPLE UN
     },
     readCapture: async () => html,
     readCaptureBytes: () => Buffer.from('%PDF-1.4 synthetic'),
-    ocr: () => [{ vision, livetext, tesseract: '' }],
+    ocr: () => sheets,
     writeJson: async (name, data) => { files[name] = data },
     writeRelationship: async () => {},
     map: () => {},
@@ -68,6 +69,36 @@ test('accepts the titles that lenders print around the word mortgage', async () 
     assert.equal((await run(body({ title }))).amount, 250000, title)
   for (const title of ['MORTGAGE MODIFICATION AGREEMENT', 'THIS MORTGAGE MODIFICATION AGREEMENT', 'ASSIGNMENT OF MORTGAGE', 'SAMPLE HOME MORTGAGE'])
     assert.equal(await run(body({ title, more: 'Except as modified, this Mortgage is ratified.' })), 'MISSING_MORTGAGE_TITLE', title)
+})
+
+test('accepts the standard form with a company name on the title line', async () => {
+  const form = '\nDEFINITIONS\nWords used in multiple sections of this document are defined below.'
+  for (const title of ['Sample Title MORTGAGE' + form, 'MORTGAGE CASE #: 10-10-6-1000000' + form, 'MORTGAGE CASE #: 10-10-6-1000000'])
+    assert.equal((await run(body({ title }))).amount, 250000, title)
+  for (const title of ['SAMPLE ASSIGNMENT OF MORTGAGE' + form, 'SAMPLE LENDING' + form, 'MORTGAGE CASE #:'])
+    assert.equal(await run(body({ title })), 'MISSING_MORTGAGE_TITLE', title)
+})
+
+test('accepts a mortgage that also assigns rents or covers fixtures', async () => {
+  for (const title of ['MORTGAGE, ASSIGNMENT OF LEASES AND RENTS, FIXTURE FILING,\nAND SECURITY AGREEMENT', 'MORTGAGE AND SECURITY AGREEMENT',
+    'COMMERCIAL MORTGAGE, SECURITY AGREEMENT AND FIXTURE FILING', 'MORTGAGE DEED AND SECURITY AGREEMENT', 'REAL ESTATE MORTGAGE AND SECURITY AGREEMENT', 'MORTGAGE, ASSIGNMENT OF RENTS'])
+    assert.equal((await run(body({ title }))).amount, 250000, title)
+  for (const title of ['AMENDED AND RESTATED\nMORTGAGE AND SECURITY AGREEMENT', 'ASSIGNMENT OF\nMORTGAGE, ASSIGNMENT OF RENTS',
+    'MORTGAGE MODIFICATION AND SECURITY AGREEMENT', 'OPEN-END MORTGAGE', 'REVOLVING CREDIT MORTGAGE AND SECURITY AGREEMENT', 'MORTGAGE, ASSIGNMENT OF RENTS\nProperty Addresses: 100 SAMPLE OAK DR and others',
+    'mortgage and security agreement'])
+    assert.equal(await run(body({ title })), 'MISSING_MORTGAGE_TITLE', title)
+  const title = 'MORTGAGE AND SECURITY AGREEMENT'
+  for (const index of [{ parcel: '813000000010 813000000020' }, { legal: 'PROPERTY 1: LOT 1, SAMPLE UNIT 2' }])
+    assert.equal(await run(body({ title }), index), 'MISSING_MORTGAGE_TITLE', JSON.stringify(index))
+})
+
+test('reads an address that a claim form breaks between two pages', async () => {
+  const pages = (top) => [body({ address: 'which has the address of 100 SAMPLE OAK DRIVE PORT Partial Claim\nPACKAGE_FMC_100 FMC_MM100AUG26.0\nPage 1 of 7 10000000_11 [PAG.0]' })
+    .replace(/;\n$/, ''), `${top} ORANGE, FL 32128, ("Property Address") more particularly described as follows`]
+  const split = await run({ pages: pages('Instrument #2026000001 #2 Book:8800 Page:101') })
+  assert.equal(street(split), '100 SAMPLE OAK Dr PORT ORANGE 32128')
+  assert.equal(split.printed, '100 SAMPLE OAK DRIVE PORT ORANGE, FL 32128')
+  assert.equal(await run({ pages: pages('Instrument #2026000001 #2 Book:8800 Page:101 Initials 12') }), 'UNREADABLE_SITUS')
 })
 
 test('accepts a recording stamp with a dot before the time', async () => {
@@ -99,7 +130,16 @@ test('without an indexed amount, asks two engines for the same principal', async
     'promises to pay Lender $1,500.00 on the 1st of every month', 'promises to pay Lender $1,500.00 on the first day of every month until the debt is paid',
     'The purchase price is TWO HUNDRED FIFTY THOUSAND DOLLARS (U.S. $250,000.00)', 'owes Lender TWO HUNDRED FIFTY THOUSAND DOLLARS (U.S. $0.00)'])
     assert.equal(await run(body({ promise }), none), 'UNREADABLE_PRINCIPAL', promise)
-  assert.equal(await run([body(), body({ promise: 'Borrower owes' })], none), 'CONFLICTING_PRINCIPAL')
+  // Seen by one engine only: the amount in words must say the same.
+  const once = (promise) => run([body({ promise }), body({ promise: 'Borrower owes' })], none)
+  for (const [words, figure, amount] of [['TWO HUNDRED FIFTY THOUSAND AND NO/100 Dollars', '$250,000.00', 250000],
+    ['eight thousand three hundred seventeen and 13/100 Dollars', '8,317.13', 8317.13],
+    ['Nine Thousand Twelve and 23/100ths Dollars', 'S9,012.23', 9012.23],
+    ['SIX THOUSAND SIX HUNDRED TWENTY- ONE DOLLARS AND 22 CENTS', 'S6,621.22', 6621.22]])
+    assert.equal((await once(`owes Lender the principal sum of ${words} (U.S. ${figure})`)).amount, amount, words)
+  for (const words of ['', 'damaged words Dollars', 'TWO HUNDRED FIFTY FIVE THOUSAND AND NO/100 Dollars', 'TWO HUNDRED THOUSAND AND NO/100 Dollars',
+    'TWO FIFTY THOUSAND AND NO/100 Dollars', 'up t0 TWO HUNDRED FIFTY THOUSAND AND NO/100 Dollars'])
+    assert.equal(await once(`owes Lender the principal sum of ${words} (U.S. $250,000.00)`), 'CONFLICTING_PRINCIPAL', words)
   assert.equal(await run([body(), body({ promise: PROMISE.replace('$250', '$260') })], none), 'CONFLICTING_PRINCIPAL')
 })
 

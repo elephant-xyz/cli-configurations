@@ -104,6 +104,15 @@ function collateral(texts, unit) {
   return { ...sites[0], agreed: new Set(sites.map((s) => s.engine)).size > 1 };
 }
 
+// A servicer's claim form breaks the page inside the address. Close up what its print shop and the
+// recorder add there: the codes at the foot of a page and the instrument line on top of the next.
+function joined(pages) {
+  return pages.map((t, i) => {
+    const text = t.replace(/(?:Partial\s+Claim\s+)?\bP[A-Z]{4,6}E_FMC_\d[\s\S]{0,400}$/i, ' ')
+    return i ? text.replace(/^\s*Instrument\s*#\s*\d{10}\s*#\s*\d+\s+Book:\s*\d+\s+Page:\s*\d+/i, ' ') : text
+  }).join(' ')
+}
+
 var PARCEL_LABELS = [
   String.raw`A\.?\s?P\.?\s?N\.?\s*\/\s*Tax\s*I\.?D\.?`,
   String.raw`A\.?\s?P\.?\s?N\.?`,
@@ -336,10 +345,32 @@ var MONEY = String.raw`(?:\$|\bU[.,]?\s*S[.,]*\s*[$S]?|\bS(?=\*))[\s*.]*(\d{1,3}
 var FIGURE = new RegExp('^[^$\\x00]{0,270}?' + MONEY, 'i');
 // A credit limit does not establish a draw or a note amount.
 var NOT_PRINCIPAL = /\b(?:credit agreement|up to (?:the |a )?principal (?:sum|amount)|revolving (?:credit|line|loan)|open ?end(?:ed)? (?:(?:real estate )?mortgage|line|credit|plan)|reborrow|credit ?l(?:imit|ine)s?|line of credit|heloc|reverse mortgage|home equity conversion|maximum principal balance|undetermined sum|or so much|or such lesser)\b/i;
+// "Eight thousand two and 66/100 Dollars" or "... DOLLARS AND 22 CENTS". Null unless every word is part of the amount.
+var UNITS = 'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(' ');
+var TENS = 'TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split(' ');
+function spelled(words) {
+  const m = /^\W*([A-Z][A-Z\s-]*?)\s+(?:AND\s+(\d\d|NO)\s?\/\s?100(?:THS)?\s+DOLLARS|DOLLARS\s+AND\s+(\d{1,2}|NO)\s+CENTS)\W*$/i.exec(words);
+  if (!m) return null;
+  let total = 0, group = 0, room = 1000, scale = 1e9;
+  for (const word of m[1].toUpperCase().split(/[\s-]+/).filter((w) => w && w !== 'AND')) {
+    const unit = UNITS.indexOf(word), ten = (TENS.indexOf(word) + 2) * 10;
+    // Each word must be smaller than the one before, as in "one hundred ninety seven".
+    if (unit > 0 && unit < room) { group += unit; room = group < 10 ? 1 : 0; }
+    else if (ten > 10 && room > 10) { group += ten; room = 10; }
+    else if (word === 'HUNDRED' && group > 0 && group < 10) { group *= 100; room = 100; }
+    else if ((word === 'THOUSAND' || word === 'MILLION') && group) {
+      const size = word === 'MILLION' ? 1e6 : 1e3;
+      if (size >= scale) return null;
+      total += group * size; scale = size; group = 0; room = 1000;
+    } else return null;
+  }
+  return Number((total + group + (Number((m[2] ?? m[3]).replace(/NO/i, '0')) / 100)).toFixed(2)) || null;
+}
 // Read the promise to pay. Fees, future advances and maximum liens are not the principal.
 // Returns each amount and whether its first digit is certain. Words such as "Dollars (U.S. $"
 // alone do not say what an amount is: accept only one that is known already.
-function principals(text, stated, known) {
+// An amount whose words say the same is added to `worded`.
+function principals(text, stated, known, worded) {
   const amounts = new Map();
   for (const promise of text.matchAll(/\b(?:principal (?:sum|amount) of|(?:promises? to |to )pay (?:to )?(?:the order of )?(?:the )?lende\w?|owes (?:the )?lende\w?|original principal amount[: ]|(?:with a loan|note) amount\b|promissory note dated.{0,90}?in the amount of|dollars\s*(?=\(U\.?\s?S))|(?=\(U\.?\s?S[^)]{5,25}\) plus interest)/gi)) {
     if (/\b(?:maximum|additional|up to|lesser of|exceed|advances?|balance|unpaid|outstanding|install?ments?|(?:subject|subordinate|junior|inferior) to|(?<!\bthis (?:(?:mortgage )?is an? )?)(?:first|prior|senior|superior|existing) (?:mortgage|lien))\b(?:(?!\. (?:borrower|mortgagor|the|this)\b)[^;$]){0,200}$/i.test(text.slice(Math.max(0, promise.index - 220), promise.index)) ||
@@ -352,12 +383,30 @@ function principals(text, stated, known) {
     // In "U.S. 580,000.00" the first digit can be a misread dollar sign, in "U.S. S2,000.00" the S a digit.
     const clear = /\$|S\*/.test(figure[0]) || !/^[358]/.test(figure[1]) && !/S\d[\d,. ]*$/.test(figure[0]);
     const confirmed = amount === stated;
+    if (/^principal/i.test(promise[0]) && spelled(clause.slice(0, clause.indexOf('('))) === amount) worded?.add(amount);
     if (amount && (confirmed || amount >= 1000 && (/^(?!dollars)./i.test(promise[0]) || known?.has(amount)))) amounts.set(amount, amounts.get(amount) || clear);
   }
   return amounts;
 }
 
-var TITLE = /^\s*(?:(?:FLORIDA|PARTIAL CLAIMS?|SUBORDINATE|SECOND|FIRST|JUNIOR|EQUITY SHARING|REAL ESTATE|PURCHASE MONEY|CONSTRUCTION|BALLOON|SHORT FORM|PAYMENT SUPPLEMENT|FHA CASE NO\W+[\d-]+)\s+)*MORTGAGE(?:\s+DEED)?(?:\s+\(\w+\)|\s+WITH FUTURE ADVANCE CLAUSE|\s+MIN\b.*|\s+\d[\d-]*)?\s*$/im
+var TITLE = /^\s*(?:(?:FLORIDA|PARTIAL CLAIMS?|SUBORDINATE|SECOND|FIRST|JUNIOR|EQUITY SHARING|REAL ESTATE|PURCHASE MONEY|CONSTRUCTION|BALLOON|SHORT FORM|PAYMENT SUPPLEMENT|FHA CASE NO\W+[\d-]+)\s+)*MORTGAGE(?:\s+DEED)?(?:\s+\(\w+\)|\s+WITH FUTURE ADVANCE CLAUSE|\s+MIN\b.*|\s+\d[\d-]*|\s+CASE\s*#\W*\d[\d-]*)?\s*$/im
+// Mortgages of investors also assign the rents or cover fixtures, and say so in the title.
+var LONG_TITLE = /^[^\S\n]*(?:(?:COMMERCIAL|REAL[^\S\n]+ESTATE)[^\S\n]+)?MORTGAGE(?:[^\S\n]+DEED)?(?:,|[^\S\n]+AND)[^\S\n]+(?:ASSIGNMENT[^\S\n]+OF[^\S\n]+(?:LEASES[^\S\n]+AND[^\S\n]+)?RENTS|SECURITY[^\S\n]+AGREEMENT|FIXTURE[^\S\n]+FILING)\b[A-Z, ]*$/m
+// A title company's name or logo can stand on the line of the title. The opening words of the standard form show
+// that it is the mortgage itself.
+var FORM_TITLE = /^(?!.*\b(?:ASSIGNMENT|MODIFICATION|AMEND\w*|RELEASE|SATISFACTION)\b).*\bMORTGAGE\s*$/m
+var FORM = /\bWords\s+used\s+in\s+multiple\s+sections\s+of\s+this\s+document\s+are\s+defined\s+below\b/i
+function titled(readings, oneProperty) {
+  if (TITLE.test(readings.join('\n')) || /\bTHIS (?:SUBORDINATE )?MORTGAGE\s*(?:[(,]|(?:is|IS|made|MADE|dated|DATED)\b)/.test(readings.join('\n'))) return true
+  if (readings.some((t) => FORM.test(t) && FORM_TITLE.test(t))) return true
+  // An investor's loan can cover several properties, each with its own address.
+  if (!oneProperty || readings.some((t) => /\bPropert(?:y|ies) Addresses\b|\bPROPERTY (?:2|TWO)\b/i.test(t))) return false
+  return readings.some((t) => {
+    const title = LONG_TITLE.exec(t)
+    // "AMENDED AND RESTATED" or "ASSIGNMENT OF" on the line before.
+    return title && !/\b(?:AMENDED|RESTATED|MODIF\w+|CONSOLIDATED|ASSUMPTION|SPREADER|ASSIGNMENT|RELEASE)\b[^a-z]{0,40}$/.test(t.slice(0, title.index))
+  })
+}
 var config = { timeoutMs: 3e5 }
 async function handler({
   input,
@@ -444,8 +493,8 @@ async function handler({
   }
   const engines = ['vision', 'livetext', 'tesseract'].filter((e) => pages.some((p) => p[e]))
   const readings = engines.map((e) => pages.map((p) => p[e] || '\x00').join(' '))
-  const first = engines.map((e) => pages[0][e]).join('\n')
-  if (!TITLE.test(first) && !/\bTHIS (?:SUBORDINATE )?MORTGAGE\s*(?:[(,]|(?:is|IS|made|MADE|dated|DATED)\b)/.test(first))
+  const oneProperty = field('parcel').split(/\s+/).length === 1 && !/\bPROPERTY (?:1|ONE)\b/i.test(field('legal'))
+  if (!titled(engines.map((e) => pages[0][e] || ''), oneProperty))
     return reject('MISSING_MORTGAGE_TITLE')
   const opening = texts.join('\n')
   const flat = opening.replace(/\s+/g, ' ')
@@ -456,7 +505,8 @@ async function handler({
   // Close up spaced digits, "3 3 8 0 1".
   const clean = (text) => text.replace(/\s+/g, ' ')
     .replace(/(?<![^\s$])\d{1,3}[,.]?(?: (?:\d[,.]?|[,.])){3,}(?!\d)/g, (digits) => digits.replace(/ /g, ''))
-  const property = collateral(readings.map((t) => clean(t.replace(CAPTIONS, ' '))), unit)
+  const property = collateral(readings.map((t) => clean(t.replace(CAPTIONS, ' '))), unit) ??
+    collateral(engines.map((e) => clean(joined(pages.map((p) => p[e] || '\x00')).replace(CAPTIONS, ' '))), unit)
   if (!property) return reject('UNREADABLE_SITUS')
   const { site: address, printed: value, agreed } = property
   // The declaration can number a unit differently, "UNIT B407" for "#407". Then two engines must
@@ -497,9 +547,12 @@ async function handler({
   const found = new Set(cleaned.flatMap((t) => [...principals(t, stated).keys()]))
   if (!found.size) return reject('UNREADABLE_PRINCIPAL')
   if (stated && !found.has(stated)) return reject('PRINCIPAL_MISMATCH')
-  const figures = cleaned.map((t) => principals(t, stated, found))
-  // One reading must not state two amounts. Without an indexed one, two engines must read the same.
-  if (figures.some((f) => f.size > 1) || !stated && (found.size > 1 || figures.filter((f) => [...f.values()].includes(true)).length < 2))
+  const worded = new Set()
+  const figures = cleaned.map((t) => principals(t, stated, found, worded))
+  // One reading must not state two amounts. Without an indexed one, two engines must read the same,
+  // or the amount in words must agree.
+  if (figures.some((f) => f.size > 1) || !stated && (found.size > 1 ||
+      figures.filter((f) => [...f.values()].includes(true)).length < 2 && !worded.has([...found][0])))
     return reject('CONFLICTING_PRINCIPAL')
   const amount = stated || [...found][0]
   const min = /\bMIN\s*[:#]?\s*(\d[\d -]{16,25}\d)\b/i.exec(flat)?.[1].replace(/\D/g, '')
