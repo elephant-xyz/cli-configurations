@@ -24,8 +24,43 @@ function site(street, cityZip, county = 'Jefferson') {
     'Missing or placeholder situs',
   );
   const dir = /^(N|NE|E|SE|S|SW|W|NW)$/;
+  const suffixes =
+    'St Dr Ave Pl Blvd Pkwy Rd Cir Sq Ct Way Trl Ln Ter Hwy Loop Run Aly Pt Path Pass Pike Vw Cv Rdg Xing Grv Bnd Hts Gln Park'.split(
+      ' ',
+    );
+  const type = (t) => suffixes.find((s) => s.toUpperCase() === t);
   const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null;
-  const unitAt = tokens.findIndex((t) => /^(?:UNIT|APT|STE|SUITE|#.*)$/.test(t));
+  // A numbered road is a name without a street type: STATE HWY 74, COUNTY RD 126, AVENUE E.
+  const road =
+    /^(?:(?:(?:US |STATE |COUNTY )?HWY|(?:COUNTY|STATE|FS) (?:RD|ROAD)) \d+[A-Z]?|(?:AVENUE|ROAD) [A-Z])(?= |$)/.exec(
+      tokens.join(' '),
+    );
+  const name =
+    road && !/ (?:FRONTAGE|ACCESS) /.test(tokens.join(' ')) ? road[0].split(' ').length : 0;
+  // The county prints most units without a mark: 100 SAMPLE ST B, 100 SAMPLE CIR 5-202.
+  // A last N, S, E or W is a unit too, except on the streets that its address table lists
+  // with a direction after the street type.
+  const directed =
+    /^(?:48TH AVE|CONIFER TOWN CENTER DR|HAMPDEN AVE FRONTAGE RD|I-70 FRONTAGE RD|KINGS VALLEY|MONTANE DR|POMONA DR|PROMENADE DR|SIDNEY RD)$/;
+  // OLD HWY 81, RANCH RD 620 and COUNTY RD F are roads too, not units on OLD, RANCH or COUNTY.
+  const numbered =
+    /(?:^| )HWY$|^(?:(?:CO|COUNTY|FARM|FM|FOREST|FS|INTERSTATE|OLD|PRIVATE|RANCH|SERVICE|ST|STATE|TOWNSHIP|TWP|US) )+[A-Z]+$/;
+  let unitAt = tokens.findIndex((t) => /^(?:UNIT|APT|STE|SUITE|#.*)$/.test(t));
+  if (
+    unitAt < 0 &&
+    tokens.length > 1 &&
+    (name
+      ? tokens.length === name + 1
+      : (tokens.length > 2 &&
+          type(tokens.at(-2)) &&
+          !numbered.test(tokens.slice(0, -1).join(' '))) ||
+        (dir.test(tokens.at(-2)) && directed.test(tokens.slice(0, -2).join(' '))) ||
+        // A few streets have no type: 100 SAMPLE PROMENADE 203.
+        (county && !tokens.some(type))) &&
+    /^(?:[A-Z]|[A-Z]?\d+[A-Z]?)(?:-[A-Z\d]+)?$/.test(tokens.at(-1)) &&
+    !(dir.test(tokens.at(-1)) && (!county || directed.test(tokens.slice(0, -1).join(' '))))
+  )
+    unitAt = tokens.length - 1;
   const unit =
     unitAt < 0
       ? null
@@ -34,11 +69,7 @@ function site(street, cityZip, county = 'Jefferson') {
           .join(' ')
           .replace(/^(?:(?:UNIT|APT|STE|SUITE) )?#?\s*/, '');
   const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null;
-  const suffixes =
-    'St Dr Ave Pl Blvd Pkwy Rd Cir Sq Ct Way Trl Ln Ter Hwy Loop Run Aly Pt Path Pass Pike Vw Cv Rdg Xing Grv Bnd Hts Gln Park'.split(
-      ' ',
-    );
-  const suffix = tokens.length > 1 && suffixes.find((s) => s.toUpperCase() === tokens.at(-1));
+  const suffix = tokens.length > 1 && !name && type(tokens.at(-1));
   if (suffix) tokens.pop();
   check(
     tokens.length &&
@@ -46,7 +77,14 @@ function site(street, cityZip, county = 'Jefferson') {
       /[A-Z]/.test(tokens.join(' ')) &&
       (unitAt < 0 || (/^[A-Z\d-]+$/.test(unit) && !missing.test(unit))) &&
       !tokens.some((t) => dir.test(t)) &&
-      !tokens.slice(0, -1).some((t) => suffixes.some((s) => s.toUpperCase() === t)),
+      // A word such as PARK or PASS can be part of a name: PARK RANGE RD. Another street, as in
+      // SAMPLE ST OAK AVE, cannot, except before FRONTAGE or ACCESS.
+      (name
+        ? tokens.length === name
+        : (suffix || !tokens.slice(0, -1).some(type)) &&
+          !/ (?:ST|DR|AVE|PL|BLVD|PKWY|RD|CIR|SQ|CT|WAY|TRL|LN|TER|HWY) (?!\d* ?(?:FRONTAGE|ACCESS))/.test(
+            tokens.join(' '),
+          )),
     'Ambiguous street or unit',
   );
   return {
