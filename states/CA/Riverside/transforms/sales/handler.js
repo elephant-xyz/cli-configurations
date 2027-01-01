@@ -202,7 +202,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
     if (sale.entity.purchase_price_amount) from(['sales', sale.at, 'SalePrice'], name, 'purchase_price_amount')
     await writeJson(name, sale.entity)
     await link('sales_history_has_source_http_request', name, 'source_http_request')
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
   }
-  await link('property_has_sales_history', 'property', 'sales_history')
-  await link('sales_history_has_file', 'sales_history', 'file')
 }
