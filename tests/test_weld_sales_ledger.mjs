@@ -76,11 +76,11 @@ test('refuses a code it cannot explain', async () => {
   await refused(row('AFFD', { salep: 1000 }))
 })
 
-test('links the last deed, not a newer paper that is no deed', async () => {
+test('links every deed, not a newer paper that is no deed', async () => {
   const { files, links } = await publish(row('PTD'), row('DTHC', { recptno: '5000000', saledt: at('2020-02-02') }))
   assert.equal(files.sales_history.ownership_transfer_date, '2018-08-08')
   const linked = links.filter(l => /^property > sales_history|^sales_history(?:_\d+)? > file/.test(l))
-  assert.deepEqual(linked, ['property > sales_history', 'sales_history > file_ledger'])
+  assert.deepEqual(linked, ['property > sales_history', 'property > sales_history_1', 'sales_history_1 > file_sales', 'sales_history > file_ledger'])
 })
 
 test('refuses a mapped sale that the ledger does not call a deed', async () => {
