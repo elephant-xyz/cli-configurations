@@ -322,8 +322,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('file_has_source_http_request', 'file', appraiser);
 
   let count = 0;
-  let latest;
-  for (const { cells, date, sale, ref, href, url } of sales.records) {
+  for (const { cells, sale, ref, href, url } of sales.records) {
     const name = 'sales_history_' + ++count;
     await writeJson(name, sale);
     cite(name, sale, { ownership_transfer_date: cells.nodes[1], purchase_price_amount: cells.nodes[5] });
@@ -332,15 +331,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       await writeJson(file, { name: cells[2] + ' ' + cells[0], original_url: href });
       await link('file_has_source_http_request', file, appraiser);
     }
-    if (!latest || latest.date < date)
-      latest = {
-        date,
-        name,
-        file,
-      };
     await link('sales_history_has_source_http_request', name, appraiser);
+    await link('property_has_sales_history', 'property', name);
+    if (file) await link('sales_history_has_file', name, file);
   }
-  if (latest.file) await link('sales_history_has_file', latest.name, latest.file);
-  // Only one direct property link is allowed. Every sale retains the shared record card.
-  await link('property_has_sales_history', 'property', latest.name);
 }
