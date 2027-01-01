@@ -303,11 +303,8 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
       price != null,
     )
 
-    // Sales History permits one property and one file edge. All entries link to their source.
-    if (i === transfers[0].i) {
-      await link('property_has_sales_history', 'property', name)
-      await link('sales_history_has_file', name, 'file')
-    }
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
   }
 }
 
