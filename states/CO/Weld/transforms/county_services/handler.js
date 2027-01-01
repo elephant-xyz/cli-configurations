@@ -126,7 +126,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   // Record which row attribute fed each written field. Map only written fields: a missing one fails the transform.
   function trace(capture, rows, row, key, entity, fields, cls) {
-    const selector = ['features', rows.indexOf(row), ...(Array.isArray(key) ? key : ['attributes', key])];
+    const selector = [
+      'features',
+      rows.indexOf(row),
+      ...(Array.isArray(key) ? key : ['attributes', key]),
+    ];
     for (const field of [].concat(fields))
       map(capture, selector, { entity, field, ...(cls && { class: cls }) });
   }
@@ -177,7 +181,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const [field, keys] of Object.entries(situsKeys)) {
     if (address[field] == null) continue;
     const words = clean(address[field]).split(' ');
-    const fed = keys.filter((k) => clean(p[k]) && clean(p[k]).split(' ').some((w) => words.includes(w)));
+    const fed = keys.filter(
+      (k) =>
+        clean(p[k]) &&
+        clean(p[k])
+          .split(' ')
+          .some((w) => words.includes(w)),
+    );
     for (const key of fed.length ? fed : ['SITUS']) fromParcel(key, 'normalized_address', field);
   }
   await add('normalized_address', 'normalized_address', address, 'parcel', 'account');
@@ -213,9 +223,41 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     a.BLTASYEARBUILT >= 1000 &&
     Number.isInteger(a.GLA) &&
     a.GLA > 0;
+  const ownerRows = await layer('owners', 'Mobile_Parcel_View/FeatureServer/0', 'PARCEL');
+  const owners = ownerRows.filter((o) => o.accountno === p.ACCOUNTNO);
+  const short = (s) =>
+    clean(s)
+      .replace(/ COUNTY ROAD (?=\d)/, ' CR ')
+      .replace(/ HIGHWAY (?=\d)/, ' HWY ');
+  const primary = owners.filter((o) => o.primaryowner === 1);
+  // The parcel table cuts a legal description at 254 characters, the owner table has all of it.
+  // Its own limit is 2,000: a text that long may be cut too.
+  const whole = (primary[0]?.Legal ?? '').trimEnd();
+  const cut =
+    clean(p.LEGAL) &&
+    whole.length > 254 &&
+    whole.length < 2000 &&
+    whole.slice(0, 254).trimEnd() === p.LEGAL.trimEnd();
+  const legal = clean(cut ? whole : p.LEGAL);
+  if (
+    primary.length !== 1 ||
+    !/^(19|20)\d{2}$/.test(primary[0].Taxyear) ||
+    new Set(owners.map((o) => clean(o.ownername1))).size !== owners.length ||
+    owners.some(
+      (o) =>
+        o.PARCEL !== id ||
+        (clean(o.SITUS) && short(o.SITUS) !== short(p.SITUS)) ||
+        o.Taxyear !== primary[0].Taxyear ||
+        o.Assessedval !== primary[0].Assessedval ||
+        o.Actualval !== primary[0].Actualval ||
+        o.Totalmilllevy !== primary[0].Totalmilllevy ||
+        clean(o.Legal) !== legal,
+    )
+  )
+    throw Error('Conflicting ownership snapshot');
   const property = {
     parcel_identifier: id,
-    property_legal_description_text: clean(p.LEGAL) || null,
+    property_legal_description_text: legal || null,
     property_type: 'LandParcel',
   };
   if (clean(p.SUBNAME)) property.subdivision = clean(p.SUBNAME);
@@ -225,13 +267,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.build_status = 'Improved';
   }
   fromParcel('PARCEL', 'property', 'parcel_identifier');
-  if (property.property_legal_description_text)
+  if (cut)
+    trace('owners', ownerRows, primary[0], 'Legal', 'property', 'property_legal_description_text');
+  else if (property.property_legal_description_text)
     fromParcel('LEGAL', 'property', 'property_legal_description_text');
   if (property.subdivision) fromParcel('SUBNAME', 'property', 'subdivision');
   if (property.property_usage_type) fromAccount('AcctType', 'property', 'property_usage_type');
   if (property.property_structure_built_year)
     fromAccount('BLTASYEARBUILT', 'property', ['property_structure_built_year', 'build_status']);
-  await add('property', 'property', property, 'parcel', 'account');
+  const cited = cut ? ['owners'] : [];
+  await add('property', 'property', property, 'parcel', 'account', ...cited);
   const value = (v) => (clean(v) && clean(v) !== 'NONE' ? clean(v) : null);
   const location = {
     lot: value(p.LOT),
@@ -324,7 +369,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       structure.finished_basement_area = a.BasementFinRes;
       structure.unfinished_basement_area = a.BasementSF - a.BasementFinRes;
     }
-    const fromInventory = (key, fields) => trace('inventory', inventory, b, key, 'structure', fields);
+    const fromInventory = (key, fields) =>
+      trace('inventory', inventory, b, key, 'structure', fields);
     fromAccount('IMPCOUNT', 'structure', 'number_of_buildings');
     if (structure.architectural_style_type)
       fromAccount('BLTASDESCRIPTION', 'structure', 'architectural_style_type');
@@ -334,7 +380,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (structure.number_of_stories) fromInventory('STORIES', 'number_of_stories');
     if (structure.finished_base_area != null) fromAccount('GLA', 'structure', 'finished_base_area');
     if (structure.finished_basement_area != null) {
-      fromAccount('BasementFinRes', 'structure', ['finished_basement_area', 'unfinished_basement_area']);
+      fromAccount('BasementFinRes', 'structure', [
+        'finished_basement_area',
+        'unfinished_basement_area',
+      ]);
       fromAccount('BasementSF', 'structure', 'unfinished_basement_area');
     }
     await add('structure', 'structure', structure, 'account', 'inventory');
@@ -387,7 +436,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (Number.isInteger(b.BLDGID) && b.BLDGID > 0) space.building_number = b.BLDGID;
     space.built_year = a.BLTASYEARBUILT;
     space.livable_area_sq_ft = a.GLA;
-    if (space.building_number) trace('inventory', inventory, b, 'BLDGID', 'layout', 'building_number');
+    if (space.building_number)
+      trace('inventory', inventory, b, 'BLDGID', 'layout', 'building_number');
     fromAccount('BLTASYEARBUILT', 'layout', 'built_year');
     fromAccount('GLA', 'layout', 'livable_area_sq_ft');
     await add('layout', 'layout', space, 'account', 'inventory');
@@ -492,29 +542,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await add(type, name, data, source);
     return { type, name };
   }
-  const ownerRows = await layer('owners', 'Mobile_Parcel_View/FeatureServer/0', 'PARCEL');
-  const owners = ownerRows.filter((o) => o.accountno === p.ACCOUNTNO);
-  const short = (s) =>
-    clean(s)
-      .replace(/ COUNTY ROAD (?=\d)/, ' CR ')
-      .replace(/ HIGHWAY (?=\d)/, ' HWY ');
-  const primary = owners.filter((o) => o.primaryowner === 1);
-  if (
-    primary.length !== 1 ||
-    !/^(19|20)\d{2}$/.test(primary[0].Taxyear) ||
-    new Set(owners.map((o) => clean(o.ownername1))).size !== owners.length ||
-    owners.some(
-      (o) =>
-        o.PARCEL !== id ||
-        (clean(o.SITUS) && short(o.SITUS) !== short(p.SITUS)) ||
-        o.Taxyear !== primary[0].Taxyear ||
-        o.Assessedval !== primary[0].Assessedval ||
-        o.Actualval !== primary[0].Actualval ||
-        o.Totalmilllevy !== primary[0].Totalmilllevy ||
-        clean(o.Legal) !== clean(p.LEGAL),
-    )
-  )
-    throw Error('Conflicting ownership snapshot');
   // After a sale the two tables can name different owners. Publish none of them then.
   const current = clean(primary[0].ownername1) === clean(p.NAME);
   for (const owner of current ? owners : []) {
@@ -596,7 +623,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await add('tax', 'tax', tax, ...sources);
     await link('property_has_tax', 'property', 'tax');
   } else {
-    await link('property_has_source_http_request', 'property', requests.owners);
+    if (!cut) await link('property_has_source_http_request', 'property', requests.owners);
   }
   const lot = {
     lot_type: null,
@@ -619,7 +646,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (lot.lot_size_acre != null) fromAccount('LANDNETACRECOUNT', 'lot', 'lot_size_acre');
   if (lot.lot_area_sqft != null) fromAccount('LANDNETSF', 'lot', 'lot_area_sqft');
   // A lot with no land area holds no source value and cites no request.
-  if (lot.lot_size_acre != null || lot.lot_area_sqft != null) await add('lot', 'lot', lot, 'account');
+  if (lot.lot_size_acre != null || lot.lot_area_sqft != null)
+    await add('lot', 'lot', lot, 'account');
   else {
     await writeJson('lot', lot);
     serial++;
