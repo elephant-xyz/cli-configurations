@@ -392,7 +392,6 @@ export async function handler({
   });
   await link('property_has_file', 'property', 'file');
   // Only the subject parcel's sales, excluding comparable sales.
-  // Sales History has one primary transfer. Prefer the most recent source date.
   for (const [index, { transfer, amount, cells }] of transfers.entries()) {
     const sale = { ownership_transfer_date: transfer };
     if (amount != null) sale.purchase_price_amount = amount;
@@ -402,10 +401,8 @@ export async function handler({
     await writeJson(name, sale);
     await link('sales_history_has_source_http_request', name, 'source_http_request', '_' + index);
 
-    if (index === 0) {
-      await link('property_has_sales_history', 'property', name, '_' + index);
-      await link('sales_history_has_file', name, 'file');
-    }
+    await link('property_has_sales_history', 'property', name, '_' + index);
+    await link('sales_history_has_file', name, 'file', '_' + index);
   }
   for (const [node, entity, field] of pending)
     if (written[entity]?.[field] != null)
