@@ -57,6 +57,7 @@ publication_identities:
   - parcel_identifier
   Mortgage:
   - loan_identifier
+  Property Improvement: [permit_number]
 publication_priority:
   # The Summary page of a parcel has the legal text, the values and every tax year.
   County:

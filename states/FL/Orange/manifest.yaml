@@ -55,6 +55,7 @@ publication_identities:
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
   HOA: [parcel_identifier]
+  Tax: [parcel_identifier]
 publication_priority:
   Sales History:
     - transform: sales

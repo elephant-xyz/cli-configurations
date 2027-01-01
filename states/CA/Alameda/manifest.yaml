@@ -40,3 +40,5 @@ publications:
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
+  # A permit number can repeat. The address of the cited file names the permit's own row.
+  Property Improvement: [permit_number, original_url]

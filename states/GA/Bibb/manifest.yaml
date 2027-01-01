@@ -19,3 +19,4 @@ publications:
   - sales_history_services2
 publication_identities:
   County: [parcel_identifier]
+  Sales History: [parcel_identifier]

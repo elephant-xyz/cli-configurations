@@ -23,3 +23,7 @@ publications:
   - tax_services6
 publication_identities:
   County: [parcel_identifier]
+  # The source gives only the latest sale. With the date, a later sale does not replace an earlier one.
+  Sales History: [parcel_identifier, ownership_transfer_date]
+  # The source gives one year. With the year, the next roll does not replace this one.
+  Tax: [parcel_identifier, tax_year]

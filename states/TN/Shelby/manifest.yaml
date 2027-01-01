@@ -13,3 +13,6 @@ transforms:
 publications:
   Property Improvement:
   - property_improvement_services2
+publication_identities:
+  # A permit number can repeat. The address of the cited file names the permit's own row.
+  Property Improvement: [permit_number, original_url]

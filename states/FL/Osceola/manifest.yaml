@@ -56,6 +56,7 @@ publication_identities:
   Mortgage: [loan_identifier]
   Property Improvement: [permit_number]
   HOA: [parcel_identifier]
+  Tax: [parcel_identifier]
 publication_priority:
   County:
     - transform: county

@@ -39,6 +39,7 @@ publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+  Tax: [parcel_identifier]
 publication_priority:
   County:
     - transform: county_publicaccess

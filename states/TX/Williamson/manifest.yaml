@@ -64,3 +64,7 @@ publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
+  # The source gives one year. With the year, the next roll does not replace this one.
+  Tax: [parcel_identifier, tax_year]
+  # A permit number can repeat. The address of the cited file names the permit's own row.
+  Property Improvement: [original_url]

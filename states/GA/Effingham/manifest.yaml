@@ -19,3 +19,5 @@ publications:
   - sales_history_services
 publication_identities:
   County: [parcel_identifier]
+  # The source gives only the latest sale. With the date, a later sale does not replace an earlier one.
+  Sales History: [parcel_identifier, ownership_transfer_date]

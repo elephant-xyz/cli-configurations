@@ -29,3 +29,7 @@ publications:
   Tax:
   - tax_data
   - tax_nysgeohub
+publication_identities:
+  # Two sources describe one parcel. The address of the cited file tells their records apart.
+  County: [parcel_identifier, original_url]
+  Tax: [parcel_identifier, original_url]

@@ -17,3 +17,5 @@ publications:
   Sales History: [annual_sales]
 publication_identities:
   County: [parcel_identifier]
+  Property Improvement: [permit_number]
+  Sales History: [parcel_identifier]

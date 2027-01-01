@@ -257,7 +257,8 @@ class PublicationIdentitiesTests(unittest.TestCase):
     def test_repository_manifests_declare_valid_emitted_identities(self) -> None:
         # CT/Capitol emits town-scoped Parcel_ID ?? CAMA_Link (non-unique across towns/condos);
         # NY/Nassau fans two independent sources into County with differing facts per parcel.
-        omitted_county_groups = {"CT/Capitol", "NY/Nassau"}
+        # The address of the cited file names the source row.
+        county_groups_by_row = {"CT/Capitol", "NY/Nassau"}
 
         manifests = sorted((REPO_ROOT / "states").glob("*/*/manifest.yaml"))
         self.assertGreater(len(manifests), 0)
@@ -269,7 +270,9 @@ class PublicationIdentitiesTests(unittest.TestCase):
             identities = parsed.get("publication_identities", {})
 
             if "County" in publications:
-                expected = None if county in omitted_county_groups else ["parcel_identifier"]
+                expected = ["parcel_identifier"]
+                if county in county_groups_by_row:
+                    expected.append("original_url")
                 self.assertEqual(identities.get("County"), expected, f"{county} [County]")
 
             if "Mortgage" in publications:

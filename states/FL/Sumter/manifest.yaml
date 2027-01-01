@@ -23,3 +23,6 @@ publications:
   - county_services9
 publication_identities:
   County: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  # The source gives one year. With the year, the next roll does not replace this one.
+  Tax: [parcel_identifier, tax_year]
