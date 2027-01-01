@@ -3,21 +3,31 @@ sources:
   parcelsearch: {mode: direct, host: parcelsearch.arapahoegov.com}
   taxsearch: {mode: direct, host: taxsearch.arapahoegov.com}
   ags: {mode: list, host: ags.auroragov.org}
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   parcelsearch: {sources: [parcelsearch]}
   taxsearch: {sources: [taxsearch]}
   ags: {sources: [ags]}
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county_parcelsearch: {dataset: parcelsearch}
   tax_taxsearch: {dataset: taxsearch}
   sales_history_parcelsearch: {dataset: parcelsearch}
   property_improvement_ags: {dataset: ags}
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [county_parcelsearch]
   Tax: [tax_taxsearch]
   Sales History: [sales_history_parcelsearch]
   Property Improvement: [property_improvement_ags]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+  HOA: [parcel_identifier]

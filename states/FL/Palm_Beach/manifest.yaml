@@ -3,10 +3,16 @@ sources:
   pbcpao:
     mode: direct
     host: pbcpao.gov
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   pbcpao:
     sources:
     - pbcpao
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county_pbcpao:
     dataset: pbcpao
@@ -14,6 +20,8 @@ transforms:
     dataset: pbcpao
   tax_pbcpao:
     dataset: pbcpao
+  hoa:
+    dataset: hoa_homes
 publications:
   County:
   - county_pbcpao
@@ -21,6 +29,8 @@ publications:
   - sales_history_pbcpao
   Tax:
   - tax_pbcpao
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Tax: [parcel_identifier]
+  HOA: [parcel_identifier]
