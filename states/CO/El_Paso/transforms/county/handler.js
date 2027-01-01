@@ -53,7 +53,11 @@ function situs(card) {
   if (/[#,;/]|\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|UNASSIGNED|TBD)\b/.test(street))
     return { reason: 'AMBIGUOUS_STREET_OR_UNIT' };
   const parts = street.split(' ');
-  const numbered = /^[1-9]\d*[A-Z]?$/.test(parts[0]);
+  // "100-104 OAK ST" is a range of house numbers, kept as printed. In "100-29 OAK ST", "20-302 OAK ST"
+  // and in condominiums the second number is a unit.
+  const range = !unit && !/\bUNITS?\b|CONDO/i.test(details[0].legalText) && parts[0].match(/^([1-9]\d*)-([1-9]\d*)$/);
+  const numbered =
+    /^[1-9]\d*[A-Z]?$/.test(parts[0]) || (range && range[1].length === range[2].length && range[1] < range[2]);
   if (numbered) address.street_number = parts.shift();
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
   if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
@@ -61,7 +65,9 @@ function situs(card) {
   const suffix =
     'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'
       .split(' ')
-      .find((s) => s.toUpperCase() === parts[parts.length - 1]);
+      .find((s) => s.toUpperCase() === parts[parts.length - 1]) ??
+    // Further types of the roll. With a house number they stay in the name.
+    (numbered ? undefined : { EXPY: 'Expy', LP: 'Loop', WY: 'Way' }[parts[parts.length - 1]]);
   if (suffix && parts.length > 1) {
     address.street_suffix_type = suffix;
     parts.pop();
