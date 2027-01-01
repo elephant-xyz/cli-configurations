@@ -67,27 +67,50 @@ test('San Diego sales_history: a two-digit year is never in the future', async (
   assert.equal(await transferred('023099'), undefined)
 })
 
-test('San Diego permits: reads fractions and trailing units', async () => {
+const countyPermit = (street_address, fields) => {
   const id = 'PDS2020-RESALT-000001'
-  const permit = street_address => runHandler('CA/San_Diego/transforms/permits', { permits: {
+  return runHandler('CA/San_Diego/transforms/permits', { permits: {
     request: { method: 'GET', url: 'https://data.sandiegocounty.gov/resource/red2-qccu.json', multiValueQueryString: {
       record_id: [id], record_type: ['Building'],
       $select: ['record_id,parcel_number,record_type,record_category,primary_scope_code,record_status,open_date,issued_date,street_address,city,state,zip_code'],
       $limit: ['101'],
     } },
     body: [{ record_id: id, record_type: 'Building', parcel_number: '123-456-78-00', open_date: '2020-01-02T00:00:00.000',
-      street_address, city: 'VISTA', zip_code: '92083' }],
+      street_address, city: 'VISTA', zip_code: '92083', ...fields }],
   } }, { captures: { request_identifier: id } })
+}
+
+test('San Diego permits: reads fractions and trailing units', async () => {
   for (const [line, number, unit] of [
     ['100 SAMPLE OAK DR 42', '100', '42'], ['100 1/2 SAMPLE OAK ROAD 6', '100 1/2', '6'], ['100 1/2 SAMPLE OAK DR ADU', '100 1/2', 'ADU'], ['100 1/2 SAMPLE OAK DR', '100 1/2', null],
+    ['100 SAMPLE OAK DR 2ND D.U.', '100', '2ND DU'], ['100 1/2 SAMPLE OAK DR 2ND DU', '100 1/2', '2ND DU'], ['100 SAMPLE OAK WAY 8-F', '100', '8-F'],
   ]) {
-    const { files } = await permit(line)
+    const { files } = await countyPermit(line)
     assert.equal(files?.normalized_address.street_number, number, line)
     assert.equal(files.normalized_address.unit_identifier, unit)
     assert.equal(files.normalized_address.street_name, 'SAMPLE OAK')
   }
-  for (const line of ['100 E ST', '100 E ST 5', '100 SAMPLE OAK E WAY', '100 SAMPLE OAK DR 2ND DU', '100 SAMPLE OAK DR 92083', '100 SAMPLE OAK DR 920831234', '100 1/2 SAMPLE OAK PL 92083', '100 1/2 SAMPLE OAK ST A', '100 1/2 SAMPLE OAK ST ADU #2', '100 COUNTY RD 12', 'NO ADDRESS'])
-    assert.equal((await permit(line)).kind, 'reject', line)
+  for (const line of ['100 E ST', '100 E ST 5', '100 SAMPLE OAK E WAY', '100 SAMPLE OAK DR 3RD DU', '100 SAMPLE OAK DR 5 - 8', '100 SAMPLE OAK DR 1-21', '100 SAMPLE OAK DR 20 B', '100 SAMPLE OAK DR A & B', '100 SAMPLE OAK DR 92083', '100 SAMPLE OAK DR 920831234', '100 1/2 SAMPLE OAK PL 92083', '100 1/2 SAMPLE OAK ST A', '100 1/2 SAMPLE OAK ST ADU #2', '100 COUNTY RD 12', 'NO ADDRESS'])
+    assert.equal((await countyPermit(line)).kind, 'reject', line)
+})
+
+test('San Diego permits: reads a direction before the street type, remarks and a town in the ZIP column', async () => {
+  const read = async (line, fields) => {
+    const { files, reason } = await countyPermit(line, fields)
+    const a = files?.normalized_address
+    return a ? [a.street_name, a.street_suffix_type, a.street_post_directional_text, a.unit_identifier, a.city_name, a.postal_code].join('|') : reason
+  }
+  assert.equal(await read('100 MEADOW GLEN E WAY'), 'MEADOW GLEN|Way|E||VISTA|92083')
+  assert.equal(await read('100 MEADOW GLEN W WAY 2ND D.U.'), 'MEADOW GLEN|Way|W|2ND DU|VISTA|92083')
+  assert.equal(await read('100 SUNRISE E DR'), 'SUNRISE|Dr|E||VISTA|92083')
+  assert.equal(await read('100 JACK N JILL LN'), 'JACK N JILL|Ln|||VISTA|92083')
+  assert.equal(await read('100 M & R RANCH RD'), 'M & R RANCH|Rd|||VISTA|92083')
+  for (const line of ['100 LAZY S DR', '100 GIDEON N CIR', '100 GIDEON N CRK', '100 OAK N ELM LN']) assert.equal(await read(line), 'AMBIGUOUS_STREET_NAME', line)
+  for (const remark of ['/PARK', '(PARK)', '(SPRINT)']) assert.equal(await read('100 SAMPLE OAK RD ' + remark), 'SAMPLE OAK|Rd|||VISTA|92083', remark)
+  for (const line of ['100 SAMPLE OAK RD (OTHER)', '100 SAMPLE OAK & ELM RD', '100 M & R RANCH RD MAIN', '0 SAMPLE OAK RD']) assert.equal(await read(line), 'INVALID_SITUS_ADDRESS', line)
+  assert.equal(await read('100 SAMPLE OAK RD', { city: undefined, zip_code: 'EL CAJON' }), 'SAMPLE OAK|Rd|||EL CAJON|')
+  assert.equal(await read('100 VIA PRUEBA 101A', { city: undefined, zip_code: 'EL CAJON' }), 'INVALID_SITUS_ADDRESS')
+  for (const fields of [{ zip_code: 'EL CAJON' }, { city: undefined, zip_code: 'ELSEWHERE' }, { zip_code: '92083O' }]) assert.equal(await read('100 SAMPLE OAK RD', fields), 'INVALID_SITUS_ADDRESS')
 })
 
 const assessment = {
