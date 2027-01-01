@@ -23,7 +23,9 @@ function situs(line, second = '', city = '', zip = '') {
   let unit = null
   const u = /(?:^|\s)(?:(?:UNIT|APT|STE|SUITE|APARTMENT)\s+|#)\s*#?([A-Z0-9-]+)$/
   const extra = clean(second).toUpperCase()
-  const onStreet = street.match(u)
+  // A building stands in for the unit and keeps its mark: "100 NE SAMPLE RD BLDG 3" has the unit "BLDG 3".
+  // A named one, such as "BLDG CABLE EQUIP", is refused below.
+  const onStreet = street.match(u) || street.match(/\s(BLDG (?:[1-9]\d{0,4}[A-Z]?|[A-Z]\d{0,4}))$/)
   if (onStreet) {
     unit = onStreet[1]
     street = street.slice(0, onStreet.index)
