@@ -15,7 +15,8 @@ function ending(parts, post, unit) {
     if (!post && !unit && /^(?!9\d{4}$)(?:[A-Z]|(?:[A-Z]-?|[A-DF-MO-RT-VX-Z] )?\d{1,5}[A-Z]?)$/.test(rest))
       return { suffix, post, unit: rest }
   } else if (
-    parts.every((p) => /^[A-Z][A-Z'-]*[A-Z]$/.test(p) && /[AEIOUY]/.test(p)) &&
+    // ST SAMPLE is a saint. ST OF THE SAMPLE is a cut name.
+    parts.every((p) => /^[A-Z][A-Z'-]*[A-Z]$/.test(p) && (/[AEIOUY]/.test(p) || (p === 'ST' && parts[1] !== 'OF'))) &&
     !(parts.length === 1 && (suffixOf(parts[0]) || /^(?:VIA|CALLE|AVENIDA|CAMINO|PASEO)$/.test(parts[0])))
   )
     return { suffix: null, post, unit }
@@ -27,7 +28,7 @@ const suffixOf = (word) =>
     .find((v) => v.toUpperCase() === word)
 function street(raw, city, zip = null) {
   const line = raw.trim().toUpperCase().replace(/\s+/g, ' ')
-  const match = /^([1-9]\d*(?: 1\/2)?) ([A-Z0-9' -]+?)(?: (?:APT |UNIT |STE |# ?)([A-Z0-9-]+))?$/.exec(line)
+  const match = /^([1-9]\d*(?: 1\/2)?) ([A-Z0-9' -]+?)(?: (?:(?:APT |UNIT |STE |# ?)([A-Z0-9-]+)|(BLDG (?:[A-Z]|[A-Z]?[1-9]\d{0,3}[A-Z]?))))?$/.exec(line)
   if (
     !match ||
     /\b(?:UNKNOWN|UNK|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|SITUS|ADDRESS|PENDING|UNNAMED|UNDETERMINED|NOT ASSIGNED|NO STREET|NO NAME|NA|PO BOX|MULTIPLE|VARIOUS|TEST)\b/.test(
@@ -42,7 +43,7 @@ function street(raw, city, zip = null) {
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
   let post = parts.length > 2 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
   let suffix = suffixOf(parts[parts.length - 1])
-  let unit = match[3] ?? null
+  let unit = match[3] ?? match[4] ?? null
   if (suffix && parts.length > 1) parts.pop()
   else ({ suffix, post, unit } = ending(parts, post, unit))
   if (parts.some((p) => direction.test(p) || !/[A-Z]/.test(p)))
@@ -70,38 +71,53 @@ function situs(value) {
   const text = value?.trim().toUpperCase().replace(/\s+/g, ' ')
   if (/\S $/.test(value)) return street(text, null)
   const city =
-    / (ALISO VIEJO|ANAHEIM|BREA|BUENA PARK|COSTA MESA|CYPRESS|DANA POINT|FOUNTAIN VALLEY|FULLERTON|GARDEN GROVE|HUNTINGTON BEACH|IRVINE|LA HABRA|LA PALMA|LAGUNA BEACH|LAGUNA HILLS|LAGUNA NIGUEL|LAGUNA WOODS|LAKE FOREST|LOS ALAMITOS|MISSION VIEJO|NEWPORT BEACH|ORANGE|PLACENTIA|RANCHO SANTA MARGARITA|SAN CLEMENTE|SAN JUAN CAPISTRANO|SANTA ANA|SEAL BEACH|STANTON|TUSTIN|VILLA PARK|WESTMINSTER|YORBA LINDA|ROSSMOOR|LADERA RANCH|MIDWAY CITY|TRABUCO CANYON|SILVERADO|NORTH TUSTIN|COTO DE CAZA|RANCHO MISSION VIEJO|NEWPORT COAST|CORONA DEL MAR|CAPISTRANO BEACH|SUNSET BEACH|FOOTHILL RANCH|PORTOLA HILLS|EAST IRVINE|EL TORO|SANTA ANA HEIGHTS)$/.exec(
+    / (ALISO VIEJO|ANAHEIM|BREA|BUENA PARK|COSTA MESA|CYPRESS|DANA POINT|FOUNTAIN VALLEY|FULLERTON|GARDEN GROVE|HUNTINGTON BEACH|IRVINE|LA HABRA|LA PALMA|LAGUNA BEACH|LAGUNA HILLS|LAGUNA NIGUEL|LAGUNA WOODS|LAKE FOREST|LOS ALAMITOS|MISSION VIEJO|MODJESKA|NEWPORT BEACH|ORANGE|PLACENTIA|RANCHO SANTA MARGARITA|SAN CLEMENTE|SAN JUAN CAPISTRANO|SANTA ANA|SEAL BEACH|STANTON|TUSTIN|VILLA PARK|WESTMINSTER|YORBA LINDA|ROSSMOOR|LADERA RANCH|MIDWAY CITY|TRABUCO CANYON|SILVERADO|NORTH TUSTIN|COTO DE CAZA|RANCHO MISSION VIEJO|NEWPORT COAST|CORONA DEL MAR|CAPISTRANO BEACH|SUNSET BEACH|FOOTHILL RANCH|PORTOLA HILLS|EAST IRVINE|EL TORO|SANTA ANA HEIGHTS)$/.exec(
       text,
     )
   if (!city) throw Error('Missing or unknown situs city')
   return street(text.slice(0, city.index), city[1])
 }
+// The layer draws some parcels in several pieces: one row each, with the same values.
 function record(data, id) {
-  const feature = data.features?.[0]
-  const a = feature?.attributes
+  const features = data.features ?? []
+  const a = features[0]?.attributes
   if (
     data.error ||
     data.exceededTransferLimit ||
-    data.features?.length !== 1 ||
+    !features.length ||
     data.spatialReference?.wkid !== 4326 ||
     data.geometryType !== 'esriGeometryPolygon' ||
     !/^\d{3}-\d{3}-\d{2}$/.test(id) ||
     id === '000-000-00' ||
-    a?.assessment !== id ||
+    features.some(
+      ({ attributes: b }) =>
+        b?.assessment !== id ||
+        ['situs', 'alv', 'aiv', 'tav', 'ta', 'apn2', 'VPB'].some((k) => b[k] !== a[k]),
+    ) ||
     a.apn2 !== id.replace(/-/g, '') ||
     (a.VPB && a.VPB !== 'http://tax.ocgov.com/tcweb/search_parcel.asp?t_parcel_no=' + id)
   )
     throw Error('Missing, incomplete or conflicting parcel')
   const address = situs(a.situs)
-  const rings = feature.geometry?.rings
-  if (
-    rings?.length !== 1 ||
-    rings[0].length < 4 ||
-    rings[0].some(([x, y]) => !inCounty(x, y)) ||
-    rings[0][0].join() !== rings[0][rings[0].length - 1].join()
-  )
-    throw Error('Expected one closed parcel boundary')
-  return { a, address, ring: rings[0] }
+  return { a, address, pieces: outlines(features) }
+}
+// Every different outline with its place in the page. A row with several rings can have a
+// hole, which the format cannot express: then none is published.
+function outlines(features) {
+  const pieces = new Map()
+  for (const [i, { geometry }] of features.entries()) {
+    if (!geometry?.rings?.length) throw Error('Missing parcel boundary')
+    for (const ring of geometry.rings) {
+      if (
+        ring.length < 4 ||
+        ring.some(([x, y]) => !inCounty(x, y)) ||
+        ring[0].join() !== ring[ring.length - 1].join()
+      )
+        throw Error('Expected closed parcel boundaries')
+      if (!pieces.has(ring.join())) pieces.set(ring.join(), { ring, at: i })
+    }
+  }
+  return features.some(({ geometry }) => geometry.rings.length > 1) ? [] : [...pieces.values()]
 }
 // Broad coordinate bounds guard against malformed coordinates and wrong SRs.
 function inCounty(x, y) {
