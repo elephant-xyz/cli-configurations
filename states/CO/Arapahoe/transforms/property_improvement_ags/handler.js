@@ -51,8 +51,16 @@ const street = (v) => upper(v).replace(/ (?:STE |UNIT |APT |#\s*)/, ' #');
 function address(site) {
   const parts = street(site).split(' ');
   const number = parts.shift();
-  const unit = parts.at(-1)?.startsWith('#') ? parts.pop().slice(1) : null;
   const dir = /^(?:N|E|S|W|NE|NW|SE|SW)$/;
+  let unit = parts.at(-1)?.startsWith('#') ? parts.pop().slice(1) : null;
+  // Aurora prints most units without a mark: `100 S SAMPLE CT B`. The number of a highway is none.
+  if (
+    !unit &&
+    /^(?:[A-Z]|\d+[A-Z]?)$/.test(parts.at(-1)) &&
+    !dir.test(parts.at(-1)) &&
+    /^(?:ALY|AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|ST|TER|TRL|WAY)$/.test(parts.at(-2))
+  )
+    unit = parts.pop();
   const pre = dir.test(parts[0]) ? parts.shift() : null;
   const post = dir.test(parts.at(-1)) ? parts.pop() : null;
   const suffix =

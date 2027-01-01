@@ -69,8 +69,19 @@ function amount(s) {
 }
 // Address fields read from the page, without the constants.
 const present = (value, ...names) => names.filter((n) => value[n] != null);
+// Without a bill last year, such as for an exempt parcel, that page has all its labels and prints
+// only the PIN it was asked for. PaidTotal is its last label.
+const noBill = (html) =>
+  ['Payable', 'AIN', 'TaxRate', 'OrigTaxAmt', 'PaidTotal'].every(
+    (k) => html('#ContentPlaceHolder1_lbl' + k).length === 1,
+  ) &&
+  html('[id^=ContentPlaceHolder1_lbl]')
+    .toArray()
+    .every((e) => /_lblPIN$/.test(html(e).attr('id')) || !clean(html(e).text()));
 export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
   const captures = input.captures.captures;
+  const noPrior =
+    captures.some((c) => c.name === 'prior') && noBill(cheerio.load(await readCapture('prior')));
   const requests = new Map();
   let seq = 0;
   async function link(type, from, to) {
@@ -78,6 +89,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   for (const c of captures) {
     if (requests.has(c.name)) throw Error('Duplicate source');
+    if (c.name === 'prior' && noPrior) continue;
     const key = 'source_http_request_' + requests.size;
     await writeJson(key, c.request);
     requests.set(c.name, key);
@@ -118,20 +130,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       id = field('AIN');
       pin = field('PIN');
     }
+    const empty = key === 'prior' && noPrior;
     const title = field('Payable').match(/^Property Taxes for (\d{4}) Payable (\d{4})$/);
     if (
-      !title ||
-      +title[2] !== +title[1] + 1 ||
+      (!empty && (!title || +title[2] !== +title[1] + 1 || field('AIN') !== id)) ||
       !/^\d{4}-\d{2}-\d-\d{2}-\d{3}$/.test(id) ||
       !/^03\d{7}$/.test(pin) ||
       req?.url !== 'https://taxsearch.arapahoegov.com/' + page ||
       req.method !== 'GET' ||
       req.multiValueQueryString?.PIN?.length !== 1 ||
       req.multiValueQueryString.PIN[0] !== pin ||
-      field('PIN') !== pin ||
-      field('AIN') !== id
+      field('PIN') !== pin
     )
       throw Error('Treasurer parcel or year mismatch');
+    if (empty) continue;
     if (key === 'bill') {
       const site = address(field('Address'), field('City'));
       await entity('normalized_address', 'normalized_address', site, key);
@@ -180,7 +192,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       monthly_tax_amount: null,
       period_start_date: null,
       period_end_date: null,
-      yearly_tax_amount: amount(field('OrigTaxAmt')),
+      // Some bills leave the assessed tax blank. It is unknown then, not zero.
+      ...(field('OrigTaxAmt') ? { yearly_tax_amount: amount(field('OrigTaxAmt')) } : {}),
       millage_rate: Number(
         (1000 * amount(field(key === 'bill' ? 'Milllevy' : 'TaxRate'))).toFixed(6),
       ),
@@ -191,7 +204,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (
         first &&
         second &&
-        Math.abs(amount(first) + amount(second) - tax.yearly_tax_amount) > 0.001
+        // Colorado takes a tax of up to $25 in one payment, so both installments are zero.
+        !(amount(first) + amount(second) === 0 && tax.yearly_tax_amount <= 25) &&
+        !(Math.abs(amount(first) + amount(second) - tax.yearly_tax_amount) <= 0.001)
       )
         throw Error('Assessed tax installments disagree');
       tax.property_taxable_value_amount = amount(field('TaxableValue'));
@@ -203,7 +218,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const name = 'tax_' + tax.tax_year;
     await entity('tax', name, tax, key);
     cite(key, 'Payable', name, 'tax_year');
-    cite(key, 'OrigTaxAmt', name, 'yearly_tax_amount');
+    if (tax.yearly_tax_amount != null) cite(key, 'OrigTaxAmt', name, 'yearly_tax_amount');
     cite(key, key === 'bill' ? 'Milllevy' : 'TaxRate', name, 'millage_rate');
     if (key === 'bill') cite(key, 'TaxableValue', name, 'property_taxable_value_amount');
     if (tax.school_taxable_value_amount != null)
@@ -219,5 +234,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_file', 'property', file);
     await link('tax_has_file', name, file);
   }
-  if (years[0] !== years[1] + 1) throw Error('Nonconsecutive tax bills');
+  if (years.length === 2 && years[0] !== years[1] + 1) throw Error('Nonconsecutive tax bills');
 }

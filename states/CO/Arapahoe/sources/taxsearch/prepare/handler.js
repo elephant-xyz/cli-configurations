@@ -17,6 +17,15 @@ function validSite(site, city) {
       (/ #([A-Z0-9-]+)$/.test(site) && site.indexOf('#') === site.lastIndexOf('#')))
   );
 }
+// Without a bill last year, such as for an exempt parcel, that page has all its labels and prints
+// only the PIN it was asked for. PaidTotal is its last label.
+const noBill = (html) =>
+  ['Payable', 'AIN', 'TaxRate', 'OrigTaxAmt', 'PaidTotal'].every(
+    (k) => html('#ContentPlaceHolder1_lbl' + k).length === 1,
+  ) &&
+  html('[id^=ContentPlaceHolder1_lbl]')
+    .toArray()
+    .every((e) => /_lblPIN$/.test(html(e).attr('id')) || !clean(html(e).text()));
 export async function fetch({ input, params = {}, tools }) {
   const id = input?.parcel_id;
   if (
@@ -50,20 +59,25 @@ export async function fetch({ input, params = {}, tools }) {
     ['bill', 'ReReport.aspx'],
     ['prior', 'PrevYear.aspx'],
   ]) {
-    const res = await tools.http.request({
-      url: root + page,
-      method: 'GET',
-      multiValueQueryString: { PIN: [pin] },
-    });
-    if (res.status !== 200) throw Error('Treasurer ' + key + ' HTTP ' + res.status);
-    const html = tools.cheerio.load(res.text());
+    let res, html, blank;
+    // An empty page can also be a passing fault of the site: ask twice before believing it.
+    for (let i = 0; i === 0 || (blank && i < 2); i++) {
+      res = await tools.http.request({
+        url: root + page,
+        method: 'GET',
+        multiValueQueryString: { PIN: [pin] },
+      });
+      if (res.status !== 200) throw Error('Treasurer ' + key + ' HTTP ' + res.status);
+      html = tools.cheerio.load(res.text());
+      blank = key === 'prior' && noBill(html);
+    }
     const field = (k) => {
       const node = html('#ContentPlaceHolder1_lbl' + k);
       if (node.length > 1) throw Error('Duplicate ' + k);
       return clean(node.text());
     };
     if (
-      field('AIN') !== id ||
+      (!blank && field('AIN') !== id) ||
       field('PIN') !== pin ||
       (key === 'bill' && !validSite(street(field('Address')), field('City')))
     )

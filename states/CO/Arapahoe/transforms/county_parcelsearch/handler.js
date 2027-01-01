@@ -4,7 +4,9 @@ const clean = (v) =>
     .trim()
     .replace(/\s+/g, ' ');
 const upper = (v) => clean(v).toUpperCase();
-const street = (v) => upper(v).replace(/ (?:STE |UNIT |APT |#\s*)/, ' #');
+// The treasurer prints the assessor's `Bldg 1-102` as `#1-102`.
+const street = (v) =>
+  upper(v).replace(/ (?:STE |SUITE |UNIT |APT |BLDG (?=[A-Z0-9]+-[A-Z0-9]+$)|#\s*)/, ' #');
 function validSite(site, city) {
   return (
     /^[1-9]\d*[A-Z]? [A-Z0-9 #.'-]+$/.test(site) &&
@@ -33,7 +35,7 @@ function address(site, city, zip, state = 'CO', county = 'Arapahoe') {
     /\b(?:NOT AVAILABLE|NOT APPLICABLE|UNDEVELOPED|NO NAME|UNNAMED|UNDETERMINED|MULTIPLE|VARIOUS|TBA|TBD|UNADDRESSED|NO STREET|NO ADDRESS|NOT ASSIGNED|TO BE DETERMINED|UNDEFINED|REDACTED|WITHHELD)\b/.test(
       upper(site) + ' ' + upper(city),
     ) ||
-    parts.some((v) => /^(?:UNIT|APT|STE|SUITE)$/.test(v))
+    parts.some((v) => /^(?:UNIT|APT|STE|SUITE|BLDG)$/.test(v))
   )
     throw Error('Ambiguous street address');
   const postal = clean(zip).match(/^(\d{5})(?:-(\d{4}))?$/);
@@ -159,7 +161,7 @@ async function context({ input, readCapture, writeJson, writeRelationship, map }
   await entity('normalized_address', 'normalized_address', situs, 'card');
   cite(at('SitusAddress'), 'normalized_address', ...present(situs, ...streetFields));
   cite(at('SitusCity'), 'normalized_address', 'city_name');
-  return { $, field, id, legal, entity, link, request, cite, at, skip };
+  return { $, field, id, legal, entity, link, request, situs, cite, at, skip };
 }
 
 function table($, selector) {
@@ -195,10 +197,19 @@ async function property(c) {
   const sub = legal.match(/^Lot \w+ Bl(?:oc)?k \w+ (.+?) Sub\b/i);
   if (sub) data.subdivision = sub[1];
   const uses = table($, 'th:contains("Land Line")').filter((r) => r.length === 4);
-  if (/^Condos, Res:/i.test(field('LandUse')) && /^Unit .+\bCondo Declaration\b/i.test(legal)) {
-    data.property_type = 'Unit';
+  const condo =
+    /^Condos, Res:/i.test(field('LandUse')) && /^Unit .+\bCondo Declaration\b/i.test(legal);
+  if (condo) {
     data.property_usage_type = 'Residential';
-    data.ownership_estate_type = 'Condominium';
+    // The lexicon takes a condo only with its unit number, which some addresses leave out.
+    const { unit_identifier: unit, street_suffix_type: type, street_name: name } = c.situs;
+    // `CIR UPPR D-116` names a unit in a way this script cannot read.
+    if (!unit && !type && / (?:AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|RD|ST|TER|TRL|WAY)\b/.test(name))
+      throw Error('Ambiguous street address');
+    if (unit) {
+      data.property_type = 'Unit';
+      data.ownership_estate_type = 'Condominium';
+    }
   } else if (field('OwnershipType') === 'Fee Simple Ownership')
     data.ownership_estate_type = 'FeeSimple';
   if (uses.length && uses.every((r) => r[3] === 'Single Family Residential'))
@@ -213,13 +224,11 @@ async function property(c) {
     'property',
     ...present(data, 'property_legal_description_text', 'subdivision'),
   );
-  if (data.property_type === 'Unit')
+  if (condo)
     cite(
       [at('LandUse'), at('LegalDesc')],
       'property',
-      'property_type',
-      'property_usage_type',
-      'ownership_estate_type',
+      ...present(data, 'property_type', 'property_usage_type', 'ownership_estate_type'),
     );
   else if (data.ownership_estate_type)
     cite(at('OwnershipType'), 'property', 'ownership_estate_type');
@@ -263,10 +272,10 @@ function transfers($) {
     const nodes = cells[nodesOf];
     if (cells.length !== 5) throw Error('Unexpected transfer row');
     const [, ref, day, price] = cells;
-    const parts = ref.match(/^([A-Z0-9]+) (\d+)(?: \*Multi Sched)?$/i);
+    const parts = ref.match(/^([A-Z0-9]+) (\d+(?:[A-Z]|-\d)?)(?: \*Multi Sched)?$/i);
     if (!parts) throw Error('Unexpected assessor book/page');
     const href = $(refs[i]).find('a').attr('href');
-    const search = href?.match(/[?&]searchValue=([A-Z0-9]+)(?:&|$)/i)?.[1];
+    const search = href?.match(/[?&]searchValue=([A-Z0-9-]+)(?:&|$)/i)?.[1];
     if (href && search !== parts[1] + parts[2]) throw Error('Inconsistent transfer reference');
     const key = parts[1] + ' ' + parts[2];
     if (seen.has(key)) throw Error('Duplicate transfer reference');
@@ -284,6 +293,7 @@ function transfers($) {
 }
 
 function person(first, last, ...middle) {
+  if (/\.$/.test(first) || /\.$/.test(last)) return null;
   const title = (s) =>
     upper(s)
       .toLowerCase()
@@ -353,10 +363,13 @@ async function owners(c) {
   }
   const csz = upper(field('OwnerCSZ')).match(/^(.+), ([A-Z]{2}) (\d{5}(?:-\d{4})?)$/);
   const line = field('OwnerAddress');
-  const mail =
-    csz && parties.length && /^\d+ /.test(line)
-      ? address(line, csz[1], csz[3], csz[2], null)
-      : null;
+  let mail = null;
+  if (csz && parties.length && /^\d+ /.test(line))
+    try {
+      mail = address(line, csz[1], csz[3], csz[2], null);
+    } catch {
+      // An unclear mailing address is left out. It says nothing about the parcel.
+    }
   if (mail) {
     await entity('normalized_address', 'normalized_address_mail', mail, 'card');
     cite(at('OwnerAddress'), 'normalized_address_mail', ...present(mail, ...streetFields));
@@ -381,8 +394,13 @@ async function owners(c) {
 async function building(c, b) {
   const { entity, link, $, cite } = c;
   const rows = table($, '#tblAreasResidential').filter((r) => r.length === 4);
-  const area = (label) =>
-    rows.filter((r) => r[2] === label).reduce((sum, r) => sum + amount(r[3]), 0);
+  // A negative row corrects another row of the same name. The printed total includes it.
+  const size = (s) => (s.startsWith('-') ? -amount(s.slice(1)) : amount(s));
+  const area = (label) => {
+    const sum = rows.filter((r) => r[2] === label).reduce((sum, r) => sum + size(r[3]), 0);
+    if (sum < 0) throw Error('Negative area ' + label);
+    return sum;
+  };
   // The SqFt cells summed into area(label).
   const cells = (...labels) => rows.filter((r) => labels.includes(r[2])).map((r) => r[nodesOf][3]);
   const of = b[nodesOf];
@@ -451,8 +469,9 @@ async function building(c, b) {
   }
   const basement = area('Basement Total'),
     finished = area('Basement Finish');
-  if (finished > basement) throw Error('Basement breakdown inconsistent');
-  if (basement && finished) {
+  // Some cards list more finished than total basement. One of the two is wrong then.
+  const contradictory = finished > basement;
+  if (basement && finished && !contradictory) {
     structure.finished_basement_area = finished;
     structure.unfinished_basement_area = basement - finished;
   }
@@ -556,7 +575,7 @@ async function building(c, b) {
     ]);
   }
   // A partial basement is not fully finished. Keep measured splits on the structure.
-  if (basement)
+  if (basement && !contradictory)
     add('Basement', basement, finished === basement, false, {}, [
       [cells('Basement Total'), 'size_square_feet'],
       [cells('Basement Total', 'Basement Finish'), 'is_finished'],
@@ -566,15 +585,19 @@ async function building(c, b) {
       [cells('Garden Level Total'), 'size_square_feet'],
     ]);
   for (const row of rows) {
-    const [, , name, size] = row;
-    const from = [
-      [row[nodesOf][2], 'space_type'],
-      [row[nodesOf][3], 'size_square_feet'],
-    ];
+    const [, , name, printed] = row;
+    if (printed.startsWith('-')) continue;
+    const same = rows.filter((r) => r[2] === name);
+    const plus = same.filter((r) => !r[3].startsWith('-'));
+    // A correction cannot be assigned when several rows have the name.
+    const net = same.length === plus.length ? size(printed) : plus.length === 1 ? area(name) : null;
+    const from = [[row[nodesOf][2], 'space_type']];
+    if (net != null)
+      from.push([same.length === plus.length ? row[nodesOf][3] : cells(name), 'size_square_feet']);
     if (['Attached Garage', 'Detached Garage'].includes(name))
-      add(name, amount(size), false, false, {}, from);
+      add(name, net, false, false, {}, from);
     const outside = { 'Covered Porch': 'Porch', Deck: 'Deck', 'Patio slab or Terrace': 'Patio' };
-    if (outside[name]) add(outside[name], amount(size), false, true, {}, from);
+    if (outside[name]) add(outside[name], net, false, true, {}, from);
   }
   const beds = Number(b.Bedrooms),
     baths = Number(b.Bathrooms);

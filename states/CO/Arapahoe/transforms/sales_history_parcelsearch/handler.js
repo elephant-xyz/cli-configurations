@@ -4,7 +4,9 @@ const clean = (v) =>
     .trim()
     .replace(/\s+/g, ' ');
 const upper = (v) => clean(v).toUpperCase();
-const street = (v) => upper(v).replace(/ (?:STE |UNIT |APT |#\s*)/, ' #');
+// The treasurer prints the assessor's `Bldg 1-102` as `#1-102`.
+const street = (v) =>
+  upper(v).replace(/ (?:STE |SUITE |UNIT |APT |BLDG (?=[A-Z0-9]+-[A-Z0-9]+$)|#\s*)/, ' #');
 function validSite(site, city) {
   return (
     /^[1-9]\d*[A-Z]? [A-Z0-9 #.'-]+$/.test(site) &&
@@ -33,7 +35,7 @@ function address(site, city, zip, state = 'CO', county = 'Arapahoe') {
     /\b(?:NOT AVAILABLE|NOT APPLICABLE|UNDEVELOPED|NO NAME|UNNAMED|UNDETERMINED|MULTIPLE|VARIOUS|TBA|TBD|UNADDRESSED|NO STREET|NO ADDRESS|NOT ASSIGNED|TO BE DETERMINED|UNDEFINED|REDACTED|WITHHELD)\b/.test(
       upper(site) + ' ' + upper(city),
     ) ||
-    parts.some((v) => /^(?:UNIT|APT|STE|SUITE)$/.test(v))
+    parts.some((v) => /^(?:UNIT|APT|STE|SUITE|BLDG)$/.test(v))
   )
     throw Error('Ambiguous street address');
   const postal = clean(zip).match(/^(\d{5})(?:-(\d{4}))?$/);
@@ -159,7 +161,7 @@ async function context({ input, readCapture, writeJson, writeRelationship, map }
   await entity('normalized_address', 'normalized_address', situs, 'card');
   cite(at('SitusAddress'), 'normalized_address', ...present(situs, ...streetFields));
   cite(at('SitusCity'), 'normalized_address', 'city_name');
-  return { $, field, id, legal, entity, link, request, cite, at, skip };
+  return { $, field, id, legal, entity, link, request, situs, cite, at, skip };
 }
 
 function table($, selector) {
@@ -195,10 +197,19 @@ async function property(c) {
   const sub = legal.match(/^Lot \w+ Bl(?:oc)?k \w+ (.+?) Sub\b/i);
   if (sub) data.subdivision = sub[1];
   const uses = table($, 'th:contains("Land Line")').filter((r) => r.length === 4);
-  if (/^Condos, Res:/i.test(field('LandUse')) && /^Unit .+\bCondo Declaration\b/i.test(legal)) {
-    data.property_type = 'Unit';
+  const condo =
+    /^Condos, Res:/i.test(field('LandUse')) && /^Unit .+\bCondo Declaration\b/i.test(legal);
+  if (condo) {
     data.property_usage_type = 'Residential';
-    data.ownership_estate_type = 'Condominium';
+    // The lexicon takes a condo only with its unit number, which some addresses leave out.
+    const { unit_identifier: unit, street_suffix_type: type, street_name: name } = c.situs;
+    // `CIR UPPR D-116` names a unit in a way this script cannot read.
+    if (!unit && !type && / (?:AVE|BLVD|CIR|CT|DR|LN|LOOP|PKWY|PL|RD|ST|TER|TRL|WAY)\b/.test(name))
+      throw Error('Ambiguous street address');
+    if (unit) {
+      data.property_type = 'Unit';
+      data.ownership_estate_type = 'Condominium';
+    }
   } else if (field('OwnershipType') === 'Fee Simple Ownership')
     data.ownership_estate_type = 'FeeSimple';
   if (uses.length && uses.every((r) => r[3] === 'Single Family Residential'))
@@ -213,13 +224,11 @@ async function property(c) {
     'property',
     ...present(data, 'property_legal_description_text', 'subdivision'),
   );
-  if (data.property_type === 'Unit')
+  if (condo)
     cite(
       [at('LandUse'), at('LegalDesc')],
       'property',
-      'property_type',
-      'property_usage_type',
-      'ownership_estate_type',
+      ...present(data, 'property_type', 'property_usage_type', 'ownership_estate_type'),
     );
   else {
     // LandParcel: the land use and legal description, read above, do not describe a condo unit.
@@ -277,10 +286,10 @@ function transfers($) {
     const nodes = cells[nodesOf];
     if (cells.length !== 5) throw Error('Unexpected transfer row');
     const [, ref, day, price] = cells;
-    const parts = ref.match(/^([A-Z0-9]+) (\d+)(?: \*Multi Sched)?$/i);
+    const parts = ref.match(/^([A-Z0-9]+) (\d+(?:[A-Z]|-\d)?)(?: \*Multi Sched)?$/i);
     if (!parts) throw Error('Unexpected assessor book/page');
     const href = $(refs[i]).find('a').attr('href');
-    const search = href?.match(/[?&]searchValue=([A-Z0-9]+)(?:&|$)/i)?.[1];
+    const search = href?.match(/[?&]searchValue=([A-Z0-9-]+)(?:&|$)/i)?.[1];
     if (href && search !== parts[1] + parts[2]) throw Error('Inconsistent transfer reference');
     const key = parts[1] + ' ' + parts[2];
     if (seen.has(key)) throw Error('Duplicate transfer reference');
