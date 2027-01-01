@@ -126,17 +126,13 @@ async function mapPreparedRecord(helpers) {
   await link('property_has_file', 'property', 'file')
   // The location holds no value from the report: the group requires it, but nothing in the report evidences it.
   for (const name of ['property', 'normalized_address', 'file']) await cite(name)
-  // Both direct relationships are singular. Earlier sales remain linked
-  // to the same assessor source request and its embedded report.
   for (const [i, row] of rows.entries()) {
     const name = 'sales_history_' + (i + 1)
     from(row, 1, name, 'ownership_transfer_date')
     from(row, 2, name, 'purchase_price_amount')
     await helpers.writeJson(name, { ownership_transfer_date: row.date, purchase_price_amount: row.price })
-    if (!i) {
-      await link('property_has_sales_history', 'property', name)
-      await link('sales_history_has_file', name, 'file')
-    }
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
     await cite(name, 'sales_history')
   }
 }
