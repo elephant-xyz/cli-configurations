@@ -3,14 +3,22 @@ sources:
   prism_hoa:
     mode: bulk
     host: ipfs.filebase.io
+  fort_worth_permits:
+    mode: list
+    host: services5.arcgis.com
 datasets:
   hoa_homes:
     sources: [prism_hoa]
     assemble: hoa_by_parcel
+  fort_worth_permits:
+    sources: [fort_worth_permits]
 transforms:
   hoa:
     dataset: hoa_homes
+  fort_worth_permits:
+    dataset: fort_worth_permits
 publications:
   HOA: [hoa]
+  Property Improvement: [fort_worth_permits]
 publication_identities:
   HOA: [parcel_identifier]
