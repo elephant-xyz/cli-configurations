@@ -4,6 +4,29 @@ const clean = (v) =>
     .replace(/\s+/g, ' ')
     .trim();
 const upper = (v) => clean(v).toUpperCase();
+// `S 1ST AVDR` is South 1st Avenue Drive, `SAMPLE RD TERC` is Sample Road Terrace.
+const types =
+  'ALY|AVDR|AVCT|AVE|BLVD|BND|CIR|CT|DR|HWY|LN|LOOP|LP|PKWY|PKY|PL|PT|RDG|RD(?! TERC\\b)|ROAD|STREET|ST|TERC|TER|TRL|WAY';
+const typeNames = {
+  AVDR: 'Dr',
+  AVCT: 'Ct',
+  LP: 'Loop',
+  PKY: 'Pkwy',
+  ROAD: 'Rd',
+  STREET: 'St',
+  TERC: 'Ter',
+};
+const situsLine = new RegExp(
+  '^([1-9]\\d*) (?:(N|S|E|W|NE|NW|SE|SW) )?' +
+    // These streets have no type.
+    '(?:((?:HIGHWAY|HWY|INTERSTATE) \\d+|EXPLORADOR CALLE)|' +
+    `([A-Z0-9][A-Z0-9 '-]*?) (?:(${types})|(CIR|CT|DR|PKY)([NSEW])))` +
+    '(?: (N|S|E|W|NE|NW|SE|SW))?' +
+    // `#7 A`, `#B 201` and `# B` are units, `#A & B` are two.
+    '(?: #([A-Z0-9][A-Z0-9-]*(?: [A-Z])?|[A-Z] \\d+| [A-Z]| \\d+))?' +
+    "(?: ([A-Z][A-Z '-]+))?$",
+);
+const typeInCity = new RegExp(`\\b(?:${types})\\b`);
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const requests = new Map();
   for (const { name, request } of input.captures.captures) {
@@ -52,38 +75,36 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The second line may repeat the city, with "_" between its words.
   const full = upper(situs.eq(0).text()),
     separateCity = upper(situs.eq(1).text().replace(/_/g, ' '));
-  const part = full.match(
-    /^([1-9]\d*) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9 '-]*?) (?:(ALY|AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|LP|PKWY|PKY|PL|RD|ST|TER|TRL|WAY)|(CIR|PKY)([NSEW]))(?: (N|S|E|W|NE|NW|SE|SW))?(?: #([A-Z0-9][A-Z0-9-]*(?: [A-Z])?))?(?: ([A-Z][A-Z '-]+))?$/,
-  );
+  const [match, house, pre, plain, name, suffix, turned, turn, post, unit, city] =
+    full.match(situsLine) ?? [];
   if (
     cells.length !== 4 ||
     situs.length !== 2 ||
-    !part ||
-    !/[A-Z]/.test(part[3]) ||
-    (part[6] && part[7]) ||
+    !match ||
+    !/[A-Z]/.test(plain ?? name) ||
+    (turn && post) ||
     // A street type is never a city: "100 SAMPLE RD CT" has no readable street.
-    /\b(?:ALY|AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|LP|PKWY|PKY|PL|RD|ST|TER|TRL|WAY)\b/.test(part[9] ?? '') ||
-    (separateCity && separateCity !== part[9]) ||
+    typeInCity.test(city ?? '') ||
+    (separateCity && separateCity !== city) ||
     /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|NO ADDRESS|UNNAMED|NOT ASSIGNED|N\/A|UNIT|APT|STE|SUITE|SPACE|LOT)\b/.test(
       full,
     )
   )
     throw Error('Incomplete or ambiguous Treasurer situs');
-  const suffix = part[4] || part[5];
+  const type = suffix || turned;
   const site = {
     country_code: 'US',
     state_code: 'CO',
     county_name: 'Adams',
-    city_name: part[9] || null,
+    city_name: city || null,
     postal_code: null,
     plus_four_postal_code: null,
-    street_number: part[1],
-    street_name: part[3],
-    street_pre_directional_text: part[2] || null,
-    street_post_directional_text: part[6] || part[7] || null,
-    street_suffix_type:
-      { LP: 'Loop', PKY: 'Pkwy' }[suffix] || suffix[0] + suffix.slice(1).toLowerCase(),
-    unit_identifier: part[8] || null,
+    street_number: house,
+    street_name: plain ?? (/^AV(?:DR|CT)$/.test(type) ? name + ' AVE' : name),
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: turn || post || null,
+    street_suffix_type: type ? typeNames[type] || type[0] + type.slice(1).toLowerCase() : null,
+    unit_identifier: unit?.trim() || null,
     route_number: null,
   };
   const base = 'https://www.adcotax.com/treasurer/treasurerweb/account.jsp';
@@ -187,12 +208,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Unexpected bill year');
   const years = new Map();
-  for (const [key, type, , value] of rows(await view('tx'))) {
+  const history = rows(await view('tx'));
+  for (const [key, type, , value] of history) {
     if (type !== 'Tax Charge') continue;
     const y = Number(key);
     if (!/^\d{4}$/.test(key) || years.has(y)) throw Error('Ambiguous annual tax charge');
     years.set(y, number(value));
   }
+  const charged = years.get(year);
+  // The county may correct a tax later: a charge of $400.00, then an abatement of ($400.00) and
+  // one of $300.00. The tax of that year is $300.00.
+  const corrected = new Set();
+  for (const [key, type, , value] of history) {
+    const y = Number(key);
+    if (!/^Tax (?:Abatement|Adjustment|Omission)$/.test(type) || !years.has(y)) continue;
+    const [, minus, amount] = value.match(/^(\()?(\$[\d,.]+)\)?$/) ?? [];
+    years.set(y, Math.round((years.get(y) + (minus ? -1 : 1) * number(amount)) * 100) / 100);
+    corrected.add(y);
+  }
+  if ([...years.values()].some((tax) => tax < 0)) throw Error('Negative annual tax');
   const summaryTax = clean(overview('#middle').text()).match(
     /(?:Original Taxes|Total Billed)\s*(\$[\d,.]+)/,
   );
@@ -209,7 +243,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       throw Error('Exemption and net taxes disagree');
     billed = number(net[0][4]);
   }
-  if (!summaryTax || number(summaryTax[1]) !== billed)
+  // The bill shows the corrected tax, the summary still starts with the original one.
+  if (!summaryTax || number(summaryTax[1]) !== (corrected.has(year) ? charged : billed))
     throw Error('Summary and billing disagree');
   // A property that owes nothing has a bill of $0.00 and no charge for that year.
   if (billed === 0 && !years.has(year)) years.set(year, 0);
@@ -260,6 +295,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     !agencies.some((r) => r[0].replace(/^(?:CITY|TOWN) OF /, '') === site.city_name)
   )
     throw Error('Incomplete or ambiguous Treasurer situs');
+  const leviesFit = [normal, school].every((total) => {
+    const levied = agencies.filter((a) => (a[2] === 'School') === (total === school));
+    const rate = levied.reduce((n, a) => n + number(a[3].replace(/\*$/, '')), 0);
+    const tax = levied.reduce((n, a) => n + number(a[4]), 0);
+    return Math.abs((rate * number(total[3])) / 1000 - tax) < 1;
+  });
   let i = 0;
   for (const [tax_year, yearly_tax_amount] of years) {
     const current = tax_year === year;
@@ -280,8 +321,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         property_building_amount: sum(buildings),
         property_assessed_value_amount: number(normal[3]),
       });
-    // The bill prints taxable values only as they were before an exemption.
-    if (current && !net.length)
+    // The bill prints taxable values only as they were before an exemption. After a correction
+    // they count only if the levies on them give the tax.
+    if (current && !net.length && (!corrected.has(year) || leviesFit))
       Object.assign(tax, {
         county_taxable_value_amount: number(normal[3]),
         school_taxable_value_amount: number(school[3]),
