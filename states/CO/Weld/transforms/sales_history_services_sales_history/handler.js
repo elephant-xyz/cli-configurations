@@ -51,9 +51,13 @@ function addressOf(situs, city) {
     plus_four_postal_code: null,
   };
 }
-export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, skip }) {
   const captures = input.captures.captures;
-  const expected = ['sales', 'ledger'];
+  // Without a sale on the map the account gives the address.
+  const mapped = captures.some((c) => c.name === 'sales');
+  const site = mapped ? 'sales' : 'account';
+  const expected = [site, 'ledger'];
+  if (captures.some((c) => c.name === 'receptions') && !mapped) expected.push('receptions');
   if (
     captures.length !== expected.length ||
     expected.some((name) => !captures.some((c) => c.name === name && c.request?.method === 'GET'))
@@ -61,11 +65,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Unexpected or missing captures');
   const requests = {};
   let serial = 0;
-  for (const capture of captures) {
-    const key = 'source_http_request_' + ++serial;
-    requests[capture.name] = key;
-    await writeJson(key, capture.request);
-  }
   async function link(type, from, to) {
     await writeRelationship({ type, from, to, name: 'rel_' + ++serial });
   }
@@ -73,12 +72,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, data);
     for (const key of sources) await link(type + '_has_source_http_request', name, requests[key]);
   }
-  async function layer(name, path, field) {
+  async function layer(name, path, field, optional = false) {
     const req = captures.find((c) => c.name === name)?.request;
     const data = JSON.parse(await readCapture(name));
     const rows = data.features?.map((f) => f.attributes);
     if (
-      !rows?.length ||
+      !rows ||
+      (!rows.length && !optional) ||
       req?.method !== 'GET' ||
       req.multiValueQueryString?.outFields?.join() !== '*' ||
       data.error ||
@@ -89,7 +89,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       rows.some((r) => req.multiValueQueryString.where[0] !== field + "='" + r[field] + "'")
     )
       throw Error('Invalid or incomplete ' + name + ' selection');
-    if (name === 'sales') {
+    if (name === site) {
       if (
         data.spatialReference?.wkid !== 4326 ||
         req.multiValueQueryString?.outSR?.join() !== '4326'
@@ -100,8 +100,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return rows;
   }
 
-  const points = await layer('sales', 'Sales_Point_open_data/FeatureServer/1', 'PARCELNO');
-  const p = points.reduce((a, b) => (a.SALEDATE > b.SALEDATE ? a : b));
+  const path = mapped
+    ? 'Sales_Point_open_data/FeatureServer/1'
+    : 'Account_Point_open_data/FeatureServer/0';
+  const siteRows = await layer(site, path, 'PARCELNO');
+  // A mobile home on the parcel has an account and sales of its own (M...).
+  const own = siteRows.filter((r) => !/^M\d+$/.test(r.ACCOUNTNO));
+  const homes = mapped ? siteRows.filter((r) => !own.includes(r)) : [];
+  const points = mapped ? own : [];
+  const accounts = mapped ? [] : own;
+  if (mapped ? !own.length : own.length !== 1) throw Error('Missing or ambiguous account');
+  const p = mapped ? points.reduce((a, b) => (a.SALEDATE > b.SALEDATE ? a : b)) : accounts[0];
   const id = p.PARCELNO;
   const street = clean(p.PROPERTYADDRESS);
   const address = addressOf(street, clean(p.PROPERTYCITY));
@@ -116,70 +125,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     points.some((r) => stable.some((k) => clean(r[k]) !== clean(p[k])))
   )
     throw Error('Conflicting sales parcel');
-  // Record which sale point attribute fed each written field. Map only written fields: a missing one fails the transform.
-  const fromPoint = (row, key, entity, fields) => {
-    const selector = ['features', points.indexOf(row), ...(Array.isArray(key) ? key : ['attributes', key])];
-    for (const field of [].concat(fields)) map('sales', selector, { entity, field });
-  };
-  for (const [key, fields] of Object.entries({
-    PROPERTYADDRESS: [
-      'street_number',
-      'street_pre_directional_text',
-      'street_name',
-      'street_suffix_type',
-      'street_post_directional_text',
-      'unit_identifier',
-      'route_number',
-    ],
-    PROPERTYCITY: ['city_name'],
-  }))
-    for (const field of fields)
-      if (address[field] != null) fromPoint(p, key, 'normalized_address', field);
-  await add('normalized_address', 'normalized_address', address, 'sales');
-  const property = {
-    parcel_identifier: id,
-    property_legal_description_text: null,
-    property_type: 'LandParcel',
-  };
-  if (clean(p.SUBDIVISIONNAME)) property.subdivision = clean(p.SUBDIVISIONNAME);
-  if (p.PROPERTYTYPE === 'Residential') property.property_usage_type = 'Residential';
-  if (p.IMPCOUNT === 1 && p.BLTASYEARBUILT > 0) {
-    property.property_structure_built_year = p.BLTASYEARBUILT;
-    property.build_status = 'Improved';
+  const ledger = await layer('ledger', 'Sales2/FeatureServer/18', 'accountno', !mapped);
+  const ask = captures.find((c) => c.name === 'ledger').request.multiValueQueryString.where[0];
+  if (ask !== "accountno='" + p.ACCOUNTNO + "'") throw Error('Ledger of another account');
+  // How many accounts a reception covers, asked only without the map.
+  const covered = new Map();
+  const priced = ledger.filter((r) => r.salep > 0 && !/^X/.test(r.recptno)).map((r) => r.recptno);
+  if (expected.includes('receptions')) {
+    const { url, multiValueQueryString: q } = captures.find((c) => c.name === 'receptions').request;
+    const data = JSON.parse(await readCapture('receptions'));
+    const counts = data.features?.map((f) => f.attributes) ?? [];
+    if (
+      data.error ||
+      data.exceededTransferLimit ||
+      url !== captures.find((c) => c.name === 'ledger').request.url ||
+      q?.where?.join() !== "recptno IN ('" + priced.join("','") + "')" ||
+      q.groupByFieldsForStatistics?.join() !== 'recptno' ||
+      !/"statisticType":"count","onStatisticField":"accountno"/.test(q.outStatistics?.join()) ||
+      new Set(counts.map((r) => r.recptno)).size !== counts.length
+    )
+      throw Error('Incomplete receptions');
+    for (const r of counts) covered.set(r.recptno, r.accounts);
   }
-  fromPoint(p, 'PARCELNO', 'property', 'parcel_identifier');
-  if (property.subdivision) fromPoint(p, 'SUBDIVISIONNAME', 'property', 'subdivision');
-  if (property.property_usage_type) fromPoint(p, 'PROPERTYTYPE', 'property', 'property_usage_type');
-  if (property.property_structure_built_year)
-    fromPoint(p, 'BLTASYEARBUILT', 'property', ['property_structure_built_year', 'build_status']);
-  await add('property', 'property', property, 'sales');
-  const value = (v) => (clean(v) && clean(v) !== 'NONE' ? clean(v) : null);
-  const location = {
-    lot: value(p.LOT),
-    block: value(p.BLOCK),
-    township: value(p.TOWNSHIP),
-    range: value(p.RANGE),
-    section: value(p.SECTION),
-    latitude: p.geometry?.y,
-    longitude: p.geometry?.x,
-  };
-  const locationKeys = {
-    lot: 'LOT',
-    block: 'BLOCK',
-    township: 'TOWNSHIP',
-    range: 'RANGE',
-    section: 'SECTION',
-    latitude: ['geometry', 'y'],
-    longitude: ['geometry', 'x'],
-  };
-  const located = Object.keys(locationKeys).filter((field) => location[field] != null);
-  for (const field of located) fromPoint(p, locationKeys[field], 'location', field);
-  // A location with no source value cites no request.
-  if (located.length) await add('location', 'location', location, 'sales');
-  else await writeJson('location', location);
-  await link('property_has_address', 'property', 'normalized_address');
-  await link('property_has_location', 'property', 'location');
-  const ledger = await layer('ledger', 'Sales2/FeatureServer/18', 'accountno');
+  if (!mapped && priced.some((r) => !(covered.get(r) > 0))) throw Error('Incomplete receptions');
   const transfers = new Map();
   const day = (ms) => new Date(ms).toISOString().slice(0, 10);
   for (const r of points) {
@@ -215,7 +183,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (
       r.accountno !== p.ACCOUNTNO ||
       typeof r.recptno !== 'string' ||
-      !/^\d+$/.test(r.recptno) ||
+      // The county numbers old deeds without a reception itself: X0000001.
+      !/^X?\d+$/.test(r.recptno) ||
       seen.has(r.recptno)
     )
       throw Error('Conflicting account ledger');
@@ -248,7 +217,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         SALEPRICE: r.salep,
         DEEDCODE: r.deedtype,
         origin: 'ledger',
-        sources: ['ledger'],
+        sources: covered.has(r.recptno) ? ['ledger', 'receptions'] : ['ledger'],
         excluded: r.excludereason,
         row: ledger.indexOf(r),
       });
@@ -256,14 +225,102 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (points.some((r) => !seen.has(r.RECEPTIONNO)))
     throw Error('Missing mapped reception in sales history');
+  const serialOf = (r) => Number(r.RECEPTIONNO.replace('X', ''));
   const ordered = [...transfers.values()].sort(
-    (x, y) => y.SALEDATE - x.SALEDATE || Number(y.RECEPTIONNO) - Number(x.RECEPTIONNO),
+    (x, y) => y.SALEDATE - x.SALEDATE || serialOf(y) - serialOf(x),
   );
+  // Neither the map nor the ledger has a deed.
+  if (!ordered.length) return skip('NO_QUALIFYING_SALE');
+
+  for (const capture of captures) {
+    const key = 'source_http_request_' + ++serial;
+    requests[capture.name] = key;
+    await writeJson(key, capture.request);
+  }
+  // Record which attribute of the sale point or the account fed each written field. Map only written fields: a missing one fails the transform.
+  const fromPoint = (row, key, entity, fields) => {
+    const selector = [
+      'features',
+      siteRows.indexOf(row),
+      ...(Array.isArray(key) ? key : ['attributes', key]),
+    ];
+    for (const field of [].concat(fields)) map(site, selector, { entity, field });
+  };
+  for (const [key, fields] of Object.entries({
+    PROPERTYADDRESS: [
+      'street_number',
+      'street_pre_directional_text',
+      'street_name',
+      'street_suffix_type',
+      'street_post_directional_text',
+      'unit_identifier',
+      'route_number',
+    ],
+    PROPERTYCITY: ['city_name'],
+  }))
+    for (const field of fields)
+      if (address[field] != null) fromPoint(p, key, 'normalized_address', field);
+  await add('normalized_address', 'normalized_address', address, site);
+  const property = {
+    parcel_identifier: id,
+    property_legal_description_text: null,
+    property_type: 'LandParcel',
+  };
+  if (clean(p.SUBDIVISIONNAME)) property.subdivision = clean(p.SUBDIVISIONNAME);
+  if (p.PROPERTYTYPE === 'Residential') property.property_usage_type = 'Residential';
+  // The account of today does not say which building a sale was about.
+  if (mapped && p.IMPCOUNT === 1 && p.BLTASYEARBUILT > 0) {
+    property.property_structure_built_year = p.BLTASYEARBUILT;
+    property.build_status = 'Improved';
+  }
+  fromPoint(p, 'PARCELNO', 'property', 'parcel_identifier');
+  if (property.subdivision) fromPoint(p, 'SUBDIVISIONNAME', 'property', 'subdivision');
+  if (property.property_usage_type) fromPoint(p, 'PROPERTYTYPE', 'property', 'property_usage_type');
+  if (property.property_structure_built_year)
+    fromPoint(p, 'BLTASYEARBUILT', 'property', ['property_structure_built_year', 'build_status']);
+  await add('property', 'property', property, site);
+  const value = (v) => (clean(v) && clean(v) !== 'NONE' ? clean(v) : null);
+  const location = {
+    lot: value(p.LOT),
+    block: value(p.BLOCK),
+    township: value(p.TOWNSHIP),
+    range: value(p.RANGE),
+    section: value(p.SECTION),
+    latitude: p.geometry?.y,
+    longitude: p.geometry?.x,
+  };
+  const locationKeys = {
+    lot: 'LOT',
+    block: 'BLOCK',
+    township: 'TOWNSHIP',
+    range: 'RANGE',
+    section: 'SECTION',
+    latitude: ['geometry', 'y'],
+    longitude: ['geometry', 'x'],
+  };
+  const located = Object.keys(locationKeys).filter((field) => location[field] != null);
+  for (const field of located) fromPoint(p, locationKeys[field], 'location', field);
+  // A location with no source value cites no request.
+  if (located.length) await add('location', 'location', location, site);
+  else await writeJson('location', location);
+  await link('property_has_address', 'property', 'normalized_address');
+  await link('property_has_location', 'property', 'location');
   for (const [i, row] of ordered.entries()) {
     const sale = { ownership_transfer_date: day(row.SALEDATE) };
-    // Multi-account consideration belongs to the transaction as a whole.
+    // Multi-account consideration belongs to the transaction as a whole. The county's own numbers
+    // (X0000001) do not tell whether a sale covers more accounts. Land and home sold together have
+    // two receptions with the same price, the price of both. A home on the map says that such deals
+    // exist here, so a price that only the ledger has is left out too: nothing counts its accounts.
+    const withHome = homes.some(
+      (h) => h.SALEPRICE === row.SALEPRICE && Math.abs(h.SALEDATE - row.SALEDATE) <= 60 * 864e5,
+    );
     if (
-      (row.AccountsInSale === 1 || (row.origin === 'ledger' && !row.excluded)) &&
+      !withHome &&
+      (row.AccountsInSale === 1 ||
+        (row.origin === 'ledger' &&
+          !row.excluded &&
+          !row.RECEPTIONNO.startsWith('X') &&
+          (covered.get(row.RECEPTIONNO) ?? (homes.length ? 0 : 1)) === 1)) &&
       Number.isFinite(row.SALEPRICE) &&
       row.SALEPRICE > 0
     )
@@ -272,7 +329,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // Map the sale to its point and its ledger row, whichever printed it.
     if (row.point) {
       fromPoint(row.point, 'SALEDATE', key, 'ownership_transfer_date');
-      if (sale.purchase_price_amount) fromPoint(row.point, 'SALEPRICE', key, 'purchase_price_amount');
+      if (sale.purchase_price_amount)
+        fromPoint(row.point, 'SALEPRICE', key, 'purchase_price_amount');
     }
     if (row.row != null) {
       const at = ['features', row.row, 'attributes'];
@@ -284,7 +342,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // Only the latest transfer can take the singular direct relationship.
     if (i === 0) await link('property_has_sales_history', 'property', key);
   }
-  for (const source of ['sales', 'ledger']) {
+  for (const source of mapped ? ['sales', 'ledger'] : ['ledger']) {
     const request = captures.find((c) => c.name === source).request;
     const url =
       request.url +

@@ -64,32 +64,41 @@ export async function fetch({ input, tools }) {
   )
     throw Error('Expected only parcel_id as a twelve-digit Weld parcel string');
   const id = input.parcel_id;
-  async function layer(name, path, key, value = id) {
+  async function query(name, path, options) {
     const reply = await tools.http.request({
       url: base + path + '/query',
       method: 'GET',
-      multiValueQueryString: {
-        where: [key + "='" + value + "'"],
-        outFields: ['*'],
-        returnGeometry: [name === 'sales' ? 'true' : 'false'],
-        outSR: ['4326'],
-        f: ['json'],
-      },
+      multiValueQueryString: { ...options, f: ['json'] },
     });
     if (reply.status !== 200) throw Error(name + ' HTTP ' + reply.status);
     const data = reply.json();
-    if (
-      data.error ||
-      data.exceededTransferLimit ||
-      !data.features?.length ||
-      data.features.some((f) => f.attributes[key] !== value)
-    )
+    if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
       throw Error('Incomplete or mismatched ' + name);
-    await tools.capture.save(name, reply);
-    return data.features.map((f) => f.attributes);
+    return { reply, rows: data.features.map((f) => f.attributes) };
+  }
+  async function layer(name, path, key, value = id, optional = false) {
+    const { reply, rows } = await query(name, path, {
+      where: [key + "='" + value + "'"],
+      outFields: ['*'],
+      returnGeometry: [/^(?:sales|account)$/.test(name) ? 'true' : 'false'],
+      outSR: ['4326'],
+    });
+    if ((!rows.length && !optional) || rows.some((r) => r[key] !== value))
+      throw Error('Incomplete or mismatched ' + name);
+    // A mobile home on the parcel has an account of its own (M...). Ledger rows have no ACCOUNTNO.
+    const own = rows.filter((r) => !/^M\d+$/.test(r.ACCOUNTNO));
+    if (own.length || name === 'ledger') await tools.capture.save(name, reply);
+    return own;
   }
 
-  const points = await layer('sales', 'Sales_Point_open_data/FeatureServer/1', 'PARCELNO');
+  const points = await layer(
+    'sales',
+    'Sales_Point_open_data/FeatureServer/1',
+    'PARCELNO',
+    id,
+    true,
+  );
+  if (!points.length) return ledgerOnly();
   const { ACCOUNTNO, PROPERTYADDRESS, PROPERTYCITY } = points[0];
   addressOf(PROPERTYADDRESS, clean(PROPERTYCITY));
   if (
@@ -104,4 +113,40 @@ export async function fetch({ input, tools }) {
     throw Error('Ambiguous sales account or property address');
   // The Weld assessor sales table is indexed by the account printed on the sale points.
   await layer('ledger', 'Sales2/FeatureServer/18', 'accountno', ACCOUNTNO);
+
+  // The sales map leaves out older sales and deeds without a price, the ledger has them. The account
+  // then gives the address. The ledger does not say how many accounts a price covers, so count the
+  // accounts of each priced reception.
+  async function ledgerOnly() {
+    const accounts = await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO');
+    const [a] = accounts;
+    if (accounts.length !== 1 || !/^R\d+$/.test(a.ACCOUNTNO))
+      throw Error('Missing or ambiguous account');
+    addressOf(a.PROPERTYADDRESS, a.PROPERTYCITY);
+    const path = 'Sales2/FeatureServer/18';
+    const ledger = await layer('ledger', path, 'accountno', a.ACCOUNTNO, true);
+    // The county numbers old deeds without a reception itself: X0000001. One sale can have such a
+    // number for each account, so a count says nothing and the transform leaves the price out.
+    const priced = ledger
+      .filter((r) => r.salep > 0 && !/^X\d+$/.test(r.recptno))
+      .map((r) => r.recptno);
+    if (!priced.length) return;
+    if (priced.some((r) => !/^\d+$/.test(r))) throw Error('Conflicting account ledger');
+    const { reply, rows } = await query('receptions', path, {
+      where: ["recptno IN ('" + priced.join("','") + "')"],
+      groupByFieldsForStatistics: ['recptno'],
+      outStatistics: [
+        JSON.stringify([
+          {
+            statisticType: 'count',
+            onStatisticField: 'accountno',
+            outStatisticFieldName: 'accounts',
+          },
+        ]),
+      ],
+    });
+    if (priced.some((r) => !rows.some((x) => x.recptno === r)))
+      throw Error('Incomplete or mismatched receptions');
+    await tools.capture.save('receptions', reply);
+  }
 }
