@@ -286,9 +286,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     fromCapture('deeds')(['results', deeds.indexOf(d), 'deedDt'], key, { ownership_transfer_date: date }, 'ownership_transfer_date')
     await writeJson(key, { ownership_transfer_date: date })
     await evidence('deeds', 'sales_history', key)
-    // This group allows a single direct edge. Keep every dated conveyance
-    // connected to the complete deed history, with individual file references on the property.
-    if (!index) await link('property_has_sales_history', 'property', key)
+    await link('property_has_sales_history', 'property', key)
     const ref = d.instrumentNum || [d.volume, d.book, d.page].filter(Boolean).join('/') || d.deedID
     const file = 'file_' + index
     await writeJson(file, {
@@ -297,7 +295,7 @@ async function mapPreparedRecord({ input, map, readCapture, writeJson, writeRela
     })
     await link('property_has_file', 'property', file)
     await evidence('deeds', 'file', file)
-    if (!index) await link('sales_history_has_file', key, file)
+    await link('sales_history_has_file', key, file)
   }
 }
 

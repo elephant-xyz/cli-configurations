@@ -299,12 +299,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   if (!transfers.length) throw noPublishedTransfer;
   for (const [index,t] of transfers.entries()) {
     const sale = await add('sales_history',t.data,t.source,'sales_history_'+(index+1));
-
-    // Sales History has one direct edge. All older transfers carry provenance.
-    if (!index) {
-      await link('property_has_sales_history','property',sale);
-      await link('sales_history_has_file',sale,'file_'+t.source);
-    }
+    await link('property_has_sales_history','property',sale);
+    await link('sales_history_has_file',sale,'file_'+t.source);
   }
 }
 

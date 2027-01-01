@@ -367,7 +367,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeRelationship({
     type: 'file_has_source_http_request', name: 'rel_file_source', from: 'file', to: 'source_http_request_history',
   })
-  // The group allows one property and file link. All transfers retain their source.
   const ordered = [...transfers.values()].sort((a, b) =>
     b.sale.ownership_transfer_date.localeCompare(a.sale.ownership_transfer_date) || b.id - a.id)
   const attributeSale = attribution(map, 'sales')
@@ -380,9 +379,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       type: 'sales_history_has_source_http_request', name: 'rel_source_' + name,
       from: name, to: 'source_http_request_history',
     })
+    await writeRelationship({ type: 'property_has_sales_history', name: 'rel_sale_' + name, from: 'property', to: name })
+    await writeRelationship({ type: 'sales_history_has_file', name: 'rel_file_' + name, from: name, to: 'file' })
   }
-  await writeRelationship({ type: 'property_has_sales_history', name: 'rel_sale', from: 'property', to: 'sales_history' })
-  await writeRelationship({ type: 'sales_history_has_file', name: 'rel_sale_file', from: 'sales_history', to: 'file' })
 }
 
 function mapRecord(record) {

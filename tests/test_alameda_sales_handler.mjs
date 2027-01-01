@@ -23,7 +23,7 @@ test('publishes a transfer that has no recording year', async () => {
   const { files, links } = await publish({}, { ...internal, name_type: 'TRANSFEROR' }, { ...internal, name_type: 'TRANSFEREE' })
   assert.deepEqual(files.sales_history_2025012345, { ownership_transfer_date: '2025-02-02', purchase_price_amount: 500000 })
   assert.deepEqual(files.sales_history_0000320000, { ownership_transfer_date: '2025-05-05' })
-  assert.deepEqual(links.filter(l => l.startsWith('property > sales_history')), ['property > sales_history_0000320000'])
+  assert.deepEqual(links.filter(l => l.startsWith('property > sales_history')), ['property > sales_history_0000320000', 'property > sales_history_2025012345'])
   const file = files.file_0000320000
   assert.equal(file.name, 'Alameda ownership transfer 320000 of 2025-05-05, without a recording year')
   assert.equal(new URL(file.original_url).searchParams.get('where'), `apn='${id}' AND doc_prefix IS NULL AND doc_series='320000'`)

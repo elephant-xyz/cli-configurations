@@ -50,6 +50,8 @@ publication_identities:
   Mortgage: [loan_identifier]
   County: [parcel_identifier]
   Tax: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Property Improvement: [permit_number, permit_issue_date]
 publication_priority:
   County:
     - transform: county_prod_container

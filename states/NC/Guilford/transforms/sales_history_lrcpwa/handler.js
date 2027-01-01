@@ -282,12 +282,8 @@ async function mapPreparedRecord(helpers) {
       'sales_history_' + i,
       saleFrom(t),
     )
-    // This group permits a single property and file edge. Each older
-    // transfer remains independently linked to the same assessor response.
-    if (i === 0) {
-      await link('property_has_sales_history', 'property', name)
-      await link('sales_history_has_file', name, 'file')
-    }
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
   }
 }
 

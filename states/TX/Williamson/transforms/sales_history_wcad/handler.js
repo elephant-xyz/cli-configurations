@@ -443,8 +443,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (from('geometry', 'location', location, 'latitude', 'longitude')) await cite('location', 'location', 'parcel');
   await link('property_has_location', 'property', 'location');
 
-  // The group links one sale to the property: the latest dated conveyance deed, with its file. Earlier deeds
-  // are written as sales of their own that cite the same request, and each deed's file is kept on the property.
+  // Each day with a dated conveyance deed is one sale, newest first. It cites the file of every deed of that day.
   const listing = 'https://data.wcad.org/resource/pvyy-mm8r.json?quickrefid=' + row.parcelid;
   let file = 0;
   for (const [index, date] of [...byDay.keys()].sort().reverse().entries()) {
@@ -452,7 +451,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     for (const [at, column] of dated.get(date)) map('sales', [at, column], { entity: saleName, field: 'ownership_transfer_date' });
     await writeJson(saleName, { ownership_transfer_date: date });
     await cite('sales_history', saleName, 'sales');
-    if (!index) await link('property_has_sales_history', 'property', saleName);
+    await link('property_has_sales_history', 'property', saleName);
     for (const [position, label] of [...byDay.get(date)].sort().entries()) {
       const fileName = file++ ? 'file_' + file : 'file';
       await writeJson(fileName, {
@@ -460,7 +459,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
         original_url: listing,
       });
       await cite('file', fileName, 'sales');
-      if (!index && !position) await link('sales_history_has_file', saleName, fileName);
+      await link('sales_history_has_file', saleName, fileName);
       await link('property_has_file', 'property', fileName);
     }
   }

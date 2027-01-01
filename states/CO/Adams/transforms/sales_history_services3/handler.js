@@ -296,8 +296,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await entity('property', property, 'parcels');
   await attachLocation();
   if (!sales.length) throw noPublishedTransfer;
-  // This group permits a single direct transfer. Preserve the full series
-  // through sale source links and one property file per reception.
+  // Each sale has its own file, one per reception.
   for (const [i, r] of sales.entries()) {
     const sale = await writeSale(r, i);
     const file = 'file_' + (i + 1);
@@ -322,10 +321,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       'property-sales',
     );
     await link('property_has_file', 'property', file);
-    if (!i) {
-      await link('property_has_sales_history', 'property', sale);
-      await link('sales_history_has_file', sale, file);
-    }
+    await link('property_has_sales_history', 'property', sale);
+    await link('sales_history_has_file', sale, file);
   }
 }
 

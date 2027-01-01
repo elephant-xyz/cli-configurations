@@ -197,8 +197,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         (row.SitusStreet && row.SitusStreet.trim().toUpperCase() !== parcel.SitusStreet.trim().toUpperCase()) ||
         (row.SitusUnit && row.SitusUnit.trim().toUpperCase() !== situs.unit_identifier)))
     return reject('INVALID_ASSESSOR_HISTORY');
-  // Keep the latest full-DTT sale as the single primary relationship.
-  // Other documented transfers may establish a date without a purchase price.
+  // Documented transfers may establish a date without a purchase price.
   const sales = [];
   const seen = new Set();
   // The rows come newest first. Old ones without a type or with a date such as 02/45/1967 are left out,
@@ -274,9 +273,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     map('ownership', ['Parcel_OwnershipHistory', at, 'RecordingDate'], { entity: name, field: 'ownership_transfer_date' });
     await writeJson(name, sale);
     await link('sales_history_has_source_http_request', name, history);
-    if (!i) {
-      await link('property_has_sales_history', 'property', name);
-      await link('sales_history_has_file', name, 'file');
-    }
+    await link('property_has_sales_history', 'property', name);
+    await link('sales_history_has_file', name, 'file');
   }
 }

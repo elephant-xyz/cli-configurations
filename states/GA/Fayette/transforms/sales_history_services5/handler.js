@@ -295,7 +295,7 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
 
   const history = transfers(a)
   if (!history.length) throw Error('No dated sales for this parcel')
-  for (const [i, t] of history.entries()) {
+  for (const t of history) {
     const facts = { ownership_transfer_date: t.iso }
     const key = t.field.toLowerCase()
     if (t.query) {
@@ -313,10 +313,8 @@ async function mapPreparedRecord({ input, writeRelationship, writeJson, readCapt
     trace(t.field + '_SALE_PRICE', facts, 'sales_history', '_' + key, 'purchase_price_amount')
     const sale = await entity('sales_history', facts, '_' + key)
     if (t.query) await link('sales_history_has_source_http_request', sale, source(key))
-    if (!i) {
-      await link('property_has_sales_history', 'property', sale)
-      await link('sales_history_has_file', sale, file)
-    }
+    await link('property_has_sales_history', 'property', sale)
+    await link('sales_history_has_file', sale, file)
   }
 
   if (seen.size !== captures.length) throw invalidSourceRecord;

@@ -226,9 +226,7 @@ export async function handler({
     await link('sales_history_has_source_http_request', sale, source, '_' + i);
     map(c.name, ['SALE_DATE'], { entity: sale, field: 'ownership_transfer_date' });
     if (r.SALE_AMT > 0) map(c.name, ['SALE_AMT'], { entity: sale, field: 'purchase_price_amount' });
-    if (!i) {
-      await link('property_has_sales_history', 'property', sale);
-      await link('sales_history_has_file', sale, 'file');
-    }
+    await link('property_has_sales_history', 'property', sale, '_' + i);
+    await link('sales_history_has_file', sale, 'file', '_' + i);
   }
 }

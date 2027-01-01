@@ -336,10 +336,10 @@ async function mapPreparedRecord({
     const key = await emit(
       'sales_history',
       row,
-      i ? null : 'sales_history',
+      'sales_history',
       'sales_history_' + (i + 1),
     )
-    if (!i) await link('sales_history_has_file', key, 'file')
+    await link('sales_history_has_file', key, 'file')
   }
 }
 

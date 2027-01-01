@@ -350,9 +350,9 @@ async function mapPreparedRecord({ input, writeJson, writeRelationship, readCapt
     trace('SALEDATE', facts, 'sales_history', ref, ['ownership_transfer_date'], row)
     trace('SALEPRICE', facts, 'sales_history', ref, ['purchase_price_amount'], row)
     const sale = await entity('sales_history', facts, ref)
-    if (t === history[0]) await link('property_has_sales_history', 'property', sale)
+    await link('property_has_sales_history', 'property', sale)
     if (t.check) await link('sales_history_has_source_http_request', sale, source(t.name))
-    if (t === history[0]) await link('sales_history_has_file', sale, 'file')
+    await link('sales_history_has_file', sale, 'file')
   }
   if (seen.size !== captures.length) throw invalidSourceRecord;
 }

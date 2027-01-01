@@ -331,10 +331,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const name = await emit('sales_history', 'sales_history_' + i, sale, 'transfers');
     trace(r, 'docDate', name, 'ownership_transfer_date');
     if (sale.purchase_price_amount) trace(r, 'consideration', name, 'purchase_price_amount');
-    if (i === 0) await link('property_has_sales_history', 'property', name);
+    await link('property_has_sales_history', 'property', name);
   }
-  // Sales History permits only one direct transfer and file link.
   check(sales.length, 'No qualifying transfers');
   const table = await file('transfers', 'Jefferson County transfer history');
-  await link('sales_history_has_file', 'sales_history_0', table);
+  for (const i of sales.keys()) await link('sales_history_has_file', 'sales_history_' + i, table);
 }

@@ -404,9 +404,9 @@ async function mapPreparedRecord({
       from(r, 'SalePrice', key, 'sales_history', 'purchase_price_amount')
     }
     await emit('sales_history', key, sale, 'deedhistory')
-    if (r === primary) await link('property_has_sales_history', 'property', key)
+    await link('property_has_sales_history', 'property', key)
   }
-  // The standalone Sales History schema has one direct sale link and no deed or party links.
+  // The Sales History group has no deed or party links.
   await emit(
     'file',
     'file',
@@ -417,7 +417,8 @@ async function mapPreparedRecord({
     'deedhistory',
   )
   await link('property_has_file', 'property', 'file')
-  await link('sales_history_has_file', 'sales_history', 'file')
+  for (const [i, r] of history.entries())
+    await link('sales_history_has_file', r === primary ? 'sales_history' : 'sales_history_' + (i + 1), 'file')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")

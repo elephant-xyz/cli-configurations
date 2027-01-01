@@ -18,3 +18,4 @@ publications:
 publication_identities:
   County: [parcel_identifier]
   Property Improvement: [permit_number]
+  Tax: [parcel_identifier]

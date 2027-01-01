@@ -36,3 +36,4 @@ publication_identities:
   Property Improvement: [permit_number]
   # The source gives only the latest sale. With the date, a later sale does not replace an earlier one.
   Sales History: [parcel_identifier, ownership_transfer_date]
+  Tax: [parcel_identifier]

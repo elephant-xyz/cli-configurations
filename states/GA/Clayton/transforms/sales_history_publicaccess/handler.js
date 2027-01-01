@@ -342,8 +342,8 @@ async function transfers({ readCapture, req, fields, hasBuilding, year, id, emit
       fromField('APPEAL_SALE_INFO', 'Latest Sale Date', name, 'ownership_transfer_date')
       if (price !== null) fromField('APPEAL_SALE_INFO', 'Sale Price', name, 'purchase_price_amount')
     }
-    if (i === 0) await link('property_has_sales_history', 'property', name)
-    if (i === 0) await link('sales_history_has_file', name, 'file')
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
   }
 }
 

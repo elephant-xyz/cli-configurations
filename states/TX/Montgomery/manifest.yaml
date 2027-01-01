@@ -48,6 +48,7 @@ publication_identities:
   Sales History:
   - parcel_identifier
   Tax: [parcel_identifier]
+  Property Improvement: [permit_number]
 publication_priority:
   County:
     - transform: county_prod_container

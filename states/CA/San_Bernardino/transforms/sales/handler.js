@@ -291,7 +291,7 @@ export async function handler({ input, map, readCapture, writeJson, writeRelatio
     for (const event of events.get(date)) from('parcelHistoryList', event, 'ph_EventDate', name, 'ownership_transfer_date')
     await writeJson(name, { ownership_transfer_date: date })
     await link('sales_history_has_source_http_request', name, req)
+    await link('property_has_sales_history', 'property', name)
+    await link('sales_history_has_file', name, 'file')
   }
-  await link('property_has_sales_history', 'property', 'sales_history')
-  await link('sales_history_has_file', 'sales_history', 'file')
 }

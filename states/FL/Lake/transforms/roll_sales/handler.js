@@ -62,11 +62,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     name: 'Florida Statewide Parcels 2026 real property roll, sales ' + sales.map(s => s.when + ' ' + s.ref + ' $' + s.price).join(', '), original_url: layer,
   })
   await link('property_has_file', 'property', 'file')
-  // The roll gives the month, not the day. Only one direct property link is allowed, so it names the latest sale.
-  for (const [n, { price, i }] of sales.entries())
+  // The roll gives the month, not the day. The file names each sale.
+  for (const [n, { price, i }] of sales.entries()) {
     await emit('sales_history', 'sales_history_' + (n + 1), { ownership_transfer_date: null, purchase_price_amount: price }, { purchase_price_amount: 'SALE_PRC' + i })
-  await link('property_has_sales_history', 'property', 'sales_history_1')
-  await link('sales_history_has_file', 'sales_history_1', 'file')
+    await link('property_has_sales_history', 'property', 'sales_history_' + (n + 1))
+    await link('sales_history_has_file', 'sales_history_' + (n + 1), 'file')
+  }
 }
 
 function situs(a, legal) {

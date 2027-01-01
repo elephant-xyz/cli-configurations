@@ -331,11 +331,7 @@ async function transform(ctx, request, id, rows) {
       key,
     );
     await link('property_has_file', 'property', file);
-    // Sales History permits only one primary sale and sale-file edge. All
-    // transfers retain their individual source relationships and file entries.
-    if (index === 0) {
-      await link('property_has_sales_history', 'property', history);
-      await link('sales_history_has_file', history, file);
-    }
+    await link('property_has_sales_history', 'property', history);
+    await link('sales_history_has_file', history, file);
   }
 }
