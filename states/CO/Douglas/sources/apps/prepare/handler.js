@@ -133,13 +133,23 @@ export async function fetch({ input, params = {}, tools }) {
   )
     throw Error('Expected only a twelve-digit string parcel_id');
   const id = input.parcel_id;
-  const result = await tools.http.request({
-    method: 'POST',
-    url: endpoint,
-    headers: { 'content-type': 'application/json' },
-    json: { query: { term: { state_parcel_number: id } }, size: 2 },
-  });
-  if (result.status !== 200) throw Error('Assessor search HTTP ' + result.status);
+  const search = async (query) => {
+    const result = await tools.http.request({
+      method: 'POST',
+      url: endpoint,
+      headers: { 'content-type': 'application/json' },
+      json: { query, size: 2 },
+    });
+    if (result.status !== 200) throw Error('Assessor search HTTP ' + result.status);
+    return result;
+  };
+  const parcel = { term: { state_parcel_number: id } };
+  let result = await search(parcel);
+  // Business equipment on the parcel has its own accounts, P1 and P2. Leave only them out.
+  if (result.json().hits?.total > 1)
+    result = await search({
+      bool: { must: [parcel], must_not: [{ prefix: { account_number: 'P' } }] },
+    });
   const a = account(result.json(), id);
   const page = await tools.http.request({ method: 'GET', url: detailURL(a) });
   if (page.status !== 200) throw Error('Assessor detail HTTP ' + page.status);

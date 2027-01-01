@@ -142,7 +142,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (captures.length !== 2) throw Error('Expected the assessor result and detail');
   const request = captures.find((x) => x.name === 'account')?.request;
-  const id = request?.json?.query?.term?.state_parcel_number;
+  const query = request?.json?.query;
+  const id = (query?.bool?.must?.[0] ?? query)?.term?.state_parcel_number;
+  const parcel = { term: { state_parcel_number: id } };
   const a = account(await json('account'), id);
   const url = detailURL(a);
   const detail = captures.find((x) => x.name === 'card')?.request;
@@ -150,9 +152,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     request.method !== 'POST' ||
     request.url !== endpoint ||
     Object.keys(request.json).sort().join() !== 'query,size' ||
-    Object.keys(request.json.query).join() !== 'term' ||
     request.json.size !== 2 ||
-    Object.keys(request.json.query.term).length !== 1 ||
+    // All accounts of the parcel, or all but the business equipment.
+    ![parcel, { bool: { must: [parcel], must_not: [{ prefix: { account_number: 'P' } }] } }].some(
+      (q) => JSON.stringify(q) === JSON.stringify(query),
+    ) ||
     detail?.method !== 'GET' ||
     detail.url !== url ||
     [input.parcel?.parcel_identifier, input.captures.request_identifier, input.parcel_id].some(
@@ -220,7 +224,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     trace('card', [...stylePath, 'styleCodeDescription'], 'property', 'structure_form');
   await save('property', 'property', property, 'card');
   await link('property_has_address', 'property', 'normalized_address');
-  const lot = clean(c.legalDescription).match(/^LOT #?([\w-]+)/)?.[1];
   const block = clean(c.legalDescription).match(/\bBL(?:OC)?K ([\w-]+)/)?.[1];
   const code = (x) =>
     clean(x)
@@ -229,6 +232,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const platted = a.subdivision;
   const indexedBlock = clean(platted?.block).replace(/^0+$/, '');
   const indexedLot = clean(platted?.lot).replace(/^0+$/, '');
+  // LOT 5A.1, or LOT 5 A: the index tells whether the letter belongs to the lot.
+  const printed = clean(c.legalDescription).match(
+    /^LOT #?(([\w-]+(?:\.\w+)*)(?: [A-Z](?:-[A-Z])?(?= |$))?)/,
+  );
+  const lot = printed?.slice(1).find((x) => code(x) === code(indexedLot)) ?? printed?.[2];
   if (
     (lot && indexedLot && code(lot) !== code(indexedLot)) ||
     (block && indexedBlock && code(block) !== code(indexedBlock)) ||
@@ -271,7 +279,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     (owner.length !== 1 || clean(a.primary_owner.name) !== clean(owner[0].name))
   )
     throw Error('Primary owner conflict');
-  if (c.landSegments?.length === 1 && c.landSegments[0].acres !== a.net_acres_sum)
+  // The index rounds the acres to four digits: 1.23456 and 1.2346.
+  const acres = c.landSegments?.length === 1 ? c.landSegments[0].acres : a.net_acres_sum;
+  if (
+    acres !== a.net_acres_sum &&
+    !(acres > 0 && a.net_acres_sum > 0 && Math.abs(acres - a.net_acres_sum) < 0.000051)
+  )
     throw Error('Inconsistent lot acreage');
   const building = b ? a.buildings.find((x) => x.building_number === b.buildingNumber) : null;
   if (
@@ -319,7 +332,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   trace('account', ['state_parcel_number'], 'parcel', 'parcel_identifier');
   await save('parcel', 'parcel', { parcel_identifier: id }, 'account');
   await link('property_has_parcel', 'property', 'parcel');
-  const acres = c.landSegments?.length === 1 ? c.landSegments[0].acres : a.net_acres_sum;
   if (acres > 0) {
     if (c.landSegments?.length === 1)
       trace('card', ['landSegments', 0, 'acres'], 'lot', ['lot_type', 'lot_size_acre', 'lot_area_sqft']);
