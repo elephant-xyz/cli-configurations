@@ -158,7 +158,7 @@ test('roll_taxes and roll_sales publish a condominium villa without a unit and n
   }
 })
 
-test('roll_sales links the latest priced sale and keeps the others', async () => {
+test('roll_sales links every sale, the latest priced one first', async () => {
   const [record] = await split([parcel], csv(salesColumns, [
     { ...sale, SALES_DATE: '2001-02-03 00:00:00', PRICE: '90000', IMPORTANCE: '3' },
     { ...sale, SALES_DATE: '2022-01-31 00:00:00', PRICE: '', IMPORTANCE: '1' },
@@ -168,7 +168,7 @@ test('roll_sales links the latest priced sale and keeps the others', async () =>
   assert.deepEqual(files.sales_history, { ownership_transfer_date: '2020-05-06', purchase_price_amount: 250000 })
   assert.deepEqual(entities(files).slice(1), [{ ownership_transfer_date: '2022-01-31' }, { ownership_transfer_date: '2001-02-03', purchase_price_amount: 90000 }])
   assert.deepEqual(links.filter(l => /^property_has_sales|_has_file/.test(l)),
-    ['property_has_file property file', 'property_has_sales_history property sales_history', 'sales_history_has_file sales_history file'])
+    ['property_has_file property file', ...['sales_history', 'sales_history_2', 'sales_history_3'].flatMap(s => ['property_has_sales_history property ' + s, 'sales_history_has_file ' + s + ' file'])])
   assert.ok(links.includes('sales_history_has_source_http_request sales_history source_http_request_sales'))
 })
 

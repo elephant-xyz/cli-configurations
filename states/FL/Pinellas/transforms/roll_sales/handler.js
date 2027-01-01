@@ -123,7 +123,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
   }
   if (!sales.size) return skip('NO_SALES')
-  // The Sales History schema has a single property_has_sales_history link.
   const primary = [...sales.values()].find(sale => sale.purchase_price_amount !== undefined) || [...sales.values()][0]
 
   async function link(type, from, to) {
@@ -190,5 +189,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       const name = 'sales_history_' + ++count
       await entity('sales_history', name, sale, 'sales')
       saleCells(name, sale)
+      await link('property_has_sales_history', 'property', name)
+      await link('sales_history_has_file', name, 'file')
     }
 }
