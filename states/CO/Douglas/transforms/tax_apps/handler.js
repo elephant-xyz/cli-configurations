@@ -78,6 +78,8 @@ function detailURL(a) {
 function checkCard(c, a) {
   const s = c.addresses?.[0],
     p = a.primary_address;
+  // One page prints 100 SAMPLE ST #5, the other 100 SAMPLE ST 5, with 5 in the county's unit field.
+  const street = (v) => (p.unit_number ? clean(v).replace(/ #(?=\S+$)/, ' ') : clean(v));
   if (
     c.isPrivate !== false ||
     c.stateParcelNumber !== a.state_parcel_number ||
@@ -89,7 +91,7 @@ function checkCard(c, a) {
     s?.isPrimary !== true ||
     !p ||
     clean(s.city) !== clean(p.city) ||
-    clean(s.street) !== clean(p.street_address) ||
+    street(s.street) !== street(p.street_address) ||
     typeof s.zipCode !== 'string' ||
     s.zipCode.slice(0, 5) !== p.zip_code ||
     (s.state && !['CO', 'COLORADO'].includes(clean(s.state))) ||
