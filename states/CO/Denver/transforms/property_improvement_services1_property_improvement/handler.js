@@ -9,39 +9,97 @@ function date(ms) {
   if (!Number.isSafeInteger(ms) || ms <= 0) throw Error('Invalid permit date');
   return new Date(ms).toISOString().slice(0, 10);
 }
+const types = {
+  ST: 'STREET',
+  AVE: 'AVENUE',
+  PL: 'PLACE',
+  CT: 'COURT',
+  DR: 'DRIVE',
+  WAY: 'WAY',
+  BLVD: 'BOULEVARD',
+  PKWY: 'PARKWAY',
+  RD: 'ROAD',
+  LN: 'LANE',
+  CIR: 'CIRCLE',
+  TER: 'TERRACE',
+  TRL: 'TRAIL',
+  CRES: 'CRESCENT',
+  HWY: 'HIGHWAY',
+};
+const typeOf = (word) =>
+  word === 'AV' ? 'AVE' : Object.keys(types).find((t) => word === t || word === types[t]);
+const compass = { N: 'NORTH', S: 'SOUTH', E: 'EAST', W: 'WEST' };
+const placeholder =
+  /^(?:UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NONE|N\/?A|NULL|TBD|NOT ASSIGNED|VACANT|UNAVAILABLE)$/i;
+// A street name has a letter and is not a placeholder.
+const named = (name) => /[A-Z]/i.test(name || '') && !placeholder.test(name);
+// The clerk can type the direction and the street type into the name too: "S" + "S SAMPLE ST" + "ST",
+// or only there: "S SAMPLE ST". Each is read once. Any other direction or type is a conflict.
+function split(dir, name, suffix) {
+  const words = name.toUpperCase().replace(/\./g, '').split(' ');
+  if (/^[NSEW]$/.test(words[0]) && words.length > 1) {
+    const first = words.shift();
+    if (dir && dir.toUpperCase() !== first) return null;
+    dir = first;
+  } else if (dir && words.length > 1 && words[0] === compass[dir.toUpperCase()]) words.shift();
+  const typed = words.length > 1 && typeOf(words.at(-1));
+  if (typed) {
+    if (suffix && typeOf(suffix.toUpperCase()) !== typed) return null;
+    words.pop();
+    suffix ||= typed;
+  }
+  const street = words.join(' ');
+  // Anything left over is not a street name. Before its own type a name can have a saint (ST SAMPLE),
+  // the avenue of a parkway (6TH AVE), or another type in full (CIRCLE, WAGON TRAIL).
+  const inner = typed === 'PKWY' ? / AVE(?:NUE)?$/ : /^(?:COURT|CIRCLE)$| TRAIL$/;
+  const plain = street
+    .replace(/^ST (?=.)/, '')
+    .replace(typed ? inner : /$^/, (word) => (typeOf(word.trim()) === typed ? word : ''));
+  const rest =
+    /^(?:[NSEW]|[NS][EW]|APPRX|APPROX|BLDG|UNIT|APT|STE|SUITE|LOT|REAR|LOWR|UPPR|GAR|GARAGE|FL|FLR|FLOOR|\d+)$/;
+  // Gar Way is a street.
+  const fine = (word, i) =>
+    /^[A-Z0-9'-]*$/.test(word) && !typeOf(word) && (!rest.test(word) || (i === 0 && word === 'GAR'));
+  return named(plain || street) && plain.split(' ').every(fine)
+    ? [dir, street, suffix]
+    : null;
+}
 function address(r) {
   const clean = (s) => s?.trim().replace(/\s+/g, ' ') || null;
-  const dir = clean(r.ADDRESS_STREETDIR),
+  let dir = clean(r.ADDRESS_STREETDIR),
     name = clean(r.ADDRESS_STREETNAME),
     suffix = clean(r.ADDRESS_STREETTYPE);
   const unitType = clean(r.ADDRESS_UNITTYPE),
     unit = clean(r.ADDRESS_UNIT);
   // Accela also publishes the unit before the designator.
-  const street = [r.ADDRESS_NUMBER, dir, name, suffix];
-  const forms = [
-    [unitType, unit],
-    [unit, unitType],
-  ].map((parts) => street.concat(parts).filter(Boolean).join(' '));
+  const written = (name) =>
+    [
+      [unitType, unit],
+      [unit, unitType],
+    ].map((parts) => [r.ADDRESS_NUMBER, dir, name, suffix, ...parts].filter(Boolean).join(' '));
+  // The county's line can leave out a street type that is in both columns: "Sample Street" + "ST".
+  const words = name?.toUpperCase().split(' ') || [];
+  const twice =
+    words.length > 1 && suffix && typeOf(words.at(-1)) === (typeOf(suffix.toUpperCase()) || null);
+  const forms = written(name).concat(twice ? written(name.replace(/ \S+$/, '')) : []);
   const locationUnit = clean(r.LOCATION)?.match(
     /(?:\b(?:APT|STE|UNIT|SUITE)\b\s*#?\s*|#)([A-Z0-9-]+)\b/i,
   );
   if (
     !Number.isInteger(r.ADDRESS_NUMBER) ||
     r.ADDRESS_NUMBER <= 0 ||
-    !name ||
-    !/[A-Z]/i.test(name) ||
-    [name, unit].some(
-      (x) =>
-        x &&
-        /^(?:UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NONE|N\/?A|NULL|TBD|NOT ASSIGNED|VACANT|UNAVAILABLE)$/i.test(
-          x,
-        ),
-    ) ||
+    !named(name) ||
+    placeholder.test(unit || '') ||
     (unitType && !unit) ||
-    (locationUnit && locationUnit[1].toUpperCase() !== unit?.toUpperCase()) ||
+    (locationUnit && locationUnit[1].toUpperCase() !== unit?.toUpperCase().replace(/^# ?/, '')) ||
     !forms.includes(clean(r.ADDRESS))
   )
     throw Error('Invalid or conflicting permit address');
+  if (/^[NSEW]\.? /i.test(name) || twice || (dir && words[0] === compass[dir.toUpperCase()])) {
+    const parts = split(dir, name, suffix);
+    if (!parts) throw Error('Invalid or conflicting permit address');
+    [dir, name, suffix] = parts;
+  }
   // Denver's permit publication has no situs city or postal fields.
   return {
     country_code: 'US',
@@ -120,7 +178,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     contractor_type: owner ? 'DIY' : null,
   };
   if (owner) improvement.is_owner_builder = true;
-  if (Number.isFinite(r.PERMIT_FEE)) improvement.fee = r.PERMIT_FEE;
+  // A negative amount is money given back, not a fee.
+  if (Number.isFinite(r.PERMIT_FEE) && r.PERMIT_FEE >= 0) improvement.fee = r.PERMIT_FEE;
   async function link(type, from, to) {
     await writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to + '_' + type });
   }
@@ -134,6 +193,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     for (const field of [].concat(fields))
       map('permit', ['features', 0, 'attributes', key], { entity, field });
   };
+  // A direction or a type that is only in the name comes from there.
   for (const [key, field] of Object.entries({
     ADDRESS_NUMBER: 'street_number',
     ADDRESS_STREETDIR: 'street_pre_directional_text',
@@ -141,7 +201,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     ADDRESS_STREETTYPE: 'street_suffix_type',
     ADDRESS_UNIT: 'unit_identifier',
   }))
-    if (site[field] != null) trace(key, 'normalized_address', field);
+    if (site[field] != null)
+      trace(String(r[key] ?? '').trim() ? key : 'ADDRESS_STREETNAME', 'normalized_address', field);
   await emit('normalized_address', site);
   trace('PERMIT_NUM', 'property_improvement', ['permit_number', 'improvement_type']);
   if (action === 'Addition') trace('CLASS', 'property_improvement', 'improvement_type');

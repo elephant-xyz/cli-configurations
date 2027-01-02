@@ -37,7 +37,8 @@ function situs(p) {
     .join(' ');
   if (street !== p.SITUS_ADDRESS_LINE1?.trim().replace(/\s+/g, ' '))
     throw Error('Inconsistent parcel address components');
-  const suffix = p.SITUS_STR_NAME_POST_TYPE;
+  // A few avenues are written AV instead of AVE.
+  const suffix = p.SITUS_STR_NAME_POST_TYPE === 'AV' ? 'AVE' : p.SITUS_STR_NAME_POST_TYPE;
   return {
     country_code: 'US',
     state_code: 'CO',
@@ -247,17 +248,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       type = 'company';
       data = { name, sunbiz_document_number: null };
     } else {
-      // A single comma is Denver's explicit last,first separator.
-      const person = name.match(
-        /^([A-Z]+(?:[ '-][A-Z]+)*),\s*([A-Z]+)(?: ([A-Z ]+?))?(?: (JR|SR|II|III|IV))?$/,
-      );
-      if (!person || /\b(?:TRUST|ESTATE|TRUSTEE|ET AL|AND)\b/.test(name)) return;
+      // A single comma is Denver's explicit last,first separator. The county can leave two spaces
+      // after the first name. A suffix is not a name: DOE,JANE JR or DOE JR,JANE.
+      const line = name.replace(/\s+/g, ' ');
+      const person = line.match(/^([A-Z]+(?:[ '-][A-Z]+)*),\s*([A-Z]+)((?: [A-Z]+)*)$/);
+      if (!person || /\b(?:TRUST|ESTATE|TRUSTEE|TTEE|TR|TRS|TRST|ET AL|ETAL|AND)\b/.test(line)) return;
+      const isSuffix = (word) => /^(?:JR|SR|II|III|IV)$/.test(word);
+      const words = [person[1], person[3].trim()].map((part) => part.split(' '));
+      const suffixes = words.flat().filter(isSuffix);
+      const [lastName, middleName] = words.map((part) => part.filter((w) => !isSuffix(w)).join(' '));
+      // A suffix inside the last name or in place of the first name is unclear.
+      if (!lastName || suffixes.length > 1 || isSuffix(person[2])) return;
+      if (words[0].slice(0, -1).some(isSuffix)) return;
       const title = (s) => s?.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()) || null;
-      const suffix = person[4] || null;
+      const suffix = suffixes[0] || null;
       data = {
-        last_name: title(person[1]),
+        last_name: title(lastName),
         first_name: title(person[2]),
-        middle_name: title(person[3]),
+        middle_name: title(middleName),
         suffix_name: suffix === 'JR' ? 'Jr.' : suffix === 'SR' ? 'Sr.' : suffix,
         birth_date: null,
         prefix_name: null,
