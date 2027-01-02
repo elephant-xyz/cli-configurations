@@ -3,10 +3,16 @@ sources:
   services9:
     mode: direct
     host: services9.arcgis.com
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   services9:
     sources:
     - services9
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   sales_history_services9:
     dataset: services9
@@ -14,6 +20,8 @@ transforms:
     dataset: services9
   county_services9:
     dataset: services9
+  hoa:
+    dataset: hoa_homes
 publications:
   County:
   - county_services9
@@ -21,8 +29,10 @@ publications:
   - sales_history_services9
   Tax:
   - tax_services9
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   # The source gives one year. With the year, the next roll does not replace this one.
   Tax: [parcel_identifier, tax_year]
+  HOA: [parcel_identifier]

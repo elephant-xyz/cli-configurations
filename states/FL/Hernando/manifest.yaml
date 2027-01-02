@@ -3,13 +3,23 @@ sources:
   clerk:
     mode: list
     host: or.hernandoclerk.com
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   instruments:
     sources: [clerk]
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   mortgage_clerk:
     dataset: instruments
+  hoa:
+    dataset: hoa_homes
 publications:
   Mortgage: [mortgage_clerk]
+  HOA: [hoa]
 publication_identities:
   Mortgage: [loan_identifier]
+  HOA: [parcel_identifier]

@@ -2,15 +2,25 @@ version: 1
 sources:
   services: {mode: direct, host: services.arcgis.com}
   services_sales_history: {mode: direct, host: services.arcgis.com}
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
 datasets:
   services: {sources: [services]}
   services_sales_history: {sources: [services_sales_history]}
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
 transforms:
   county_services: {dataset: services}
   sales_history_services_sales_history: {dataset: services_sales_history}
+  hoa:
+    dataset: hoa_homes
 publications:
   County: [county_services]
   Sales History: [sales_history_services_sales_history]
+  HOA: [hoa]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
+  HOA: [parcel_identifier]

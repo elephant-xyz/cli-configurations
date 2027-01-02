@@ -1,0 +1,16 @@
+version: 1
+sources:
+  prism_hoa:
+    mode: bulk
+    host: ipfs.filebase.io
+datasets:
+  hoa_homes:
+    sources: [prism_hoa]
+    assemble: hoa_by_parcel
+transforms:
+  hoa:
+    dataset: hoa_homes
+publications:
+  HOA: [hoa]
+publication_identities:
+  HOA: [parcel_identifier]
