@@ -1,6 +1,7 @@
 const service = 'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/services/';
 function situs(p) {
-  const zip = p.SITUS_ZIP?.match(/^(\d{5})(?:-(\d{4}))?$/);
+  // The last four digits are sometimes cut off (80200-12): the first five still count.
+  const zip = p.SITUS_ZIP?.match(/^(\d{5})(?:-(?:(\d{4})|\d{1,3}))?$/);
   if (
     !/^[1-9]\d*$/.test(p.SITUS_ADDR_NBR) ||
     !p.SITUS_STR_NAME?.trim() ||
@@ -12,12 +13,16 @@ function situs(p) {
       (!p.SITUS_UNIT_IDENT.trim() ||
         /^(?:UNKNOWN|NONE|N\/?A|TBD|NULL)$/i.test(p.SITUS_UNIT_IDENT.trim()))) ||
     zip?.[1] === '00000' ||
-    // The county leaves the ZIP of some parcels empty. A ZIP that is printed must be complete.
-    (p.SITUS_ZIP?.trim() && !zip) ||
-    p.SITUS_STATE !== 'CO' ||
-    p.SITUS_CITY !== 'DENVER' ||
+    // The county leaves the ZIP, city or state of some parcels empty, prints the state in the ZIP
+    // (CO, CO 80-11) or cuts the city off (DENVE). Any other value must be complete.
+    (p.SITUS_ZIP?.trim() && !zip && !/^CO(?: 80-\d\d)?$/.test(p.SITUS_ZIP)) ||
+    (p.SITUS_STATE?.trim() && p.SITUS_STATE !== 'CO') ||
+    (p.SITUS_CITY?.trim() && !/^DENVER?$/.test(p.SITUS_CITY)) ||
     p.SITUS_ADDRESS_LINE2 ||
-    (p.SITUS_UNIT_TYPE && !p.SITUS_UNIT_IDENT)
+    // A word such as REAR names the unit by itself, UNIT or STE does not.
+    (p.SITUS_UNIT_TYPE &&
+      !p.SITUS_UNIT_IDENT &&
+      !/^(?:REAR|UPPER|LOWER|GAR|PRK)$/i.test(p.SITUS_UNIT_TYPE))
   )
     throw Error('Incomplete Denver situs');
   const street = [
@@ -42,7 +47,7 @@ function situs(p) {
     country_code: 'US',
     state_code: 'CO',
     county_name: 'Denver',
-    city_name: p.SITUS_CITY,
+    city_name: p.SITUS_CITY?.trim() ? 'DENVER' : null,
     postal_code: zip?.[1] || null,
     plus_four_postal_code: zip?.[2] || null,
     street_number: [p.SITUS_ADDR_NBR, p.SITUS_ADDR_NBR_SUFFIX].filter(Boolean).join(' '),
@@ -57,7 +62,7 @@ function situs(p) {
     street_pre_directional_text: p.SITUS_STR_NAME_PRE_DIR || null,
     street_post_directional_text: p.SITUS_STR_NAME_POST_DIR || null,
     street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: p.SITUS_UNIT_IDENT || null,
+    unit_identifier: p.SITUS_UNIT_IDENT || p.SITUS_UNIT_TYPE || null,
     route_number: null,
   };
 }
@@ -143,7 +148,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     street_pre_directional_text: ['SITUS_STR_NAME_PRE_DIR'],
     street_post_directional_text: ['SITUS_STR_NAME_POST_DIR'],
     street_suffix_type: ['SITUS_STR_NAME_POST_TYPE'],
-    unit_identifier: ['SITUS_UNIT_IDENT'],
+    unit_identifier: [p.SITUS_UNIT_IDENT ? 'SITUS_UNIT_IDENT' : 'SITUS_UNIT_TYPE'],
   };
   const traceSitus = (entity, written, cls) => {
     for (const [field, keys] of Object.entries(situsKeys))
