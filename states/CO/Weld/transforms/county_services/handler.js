@@ -5,7 +5,7 @@ const clean = (s) =>
     .toUpperCase();
 function addressOf(situs, city) {
   const suffixes =
-    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'.split(
+    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv Hbr Spur'.split(
       ' ',
     );
 
@@ -13,20 +13,33 @@ function addressOf(situs, city) {
     /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|PENDING|UNNAMED|VACANT|NO ADDRESS|NOT ASSIGNED|NO SITUS|NO LOCATION|UNINCORPORATED|N A|NA|UNIT|APT|SUITE|STE|LOT|SPACE|BOX)\b/;
   const [line, unit = null] = clean(situs).split(/ UNIT (?=[A-Z0-9]+(?:-[A-Z0-9]+)*$)/);
   const parts = line.split(' ');
-  const number = parts.shift();
+  let number = parts.shift();
+  if (parts[0] === '1/2') number += ' ' + parts.shift();
   const dir = /^(?:N|E|W|S|NE|NW|SE|SW)$/.test(parts[0]) ? parts.shift() : null;
-  const suffixFor = (code) => suffixes.find((s) => s.toUpperCase() === code);
+  const words = { STREET: 'ST', AVENUE: 'AVE', AV: 'AVE' };
+  const suffixFor = (code) => suffixes.find((s) => s.toUpperCase() === (words[code] ?? code));
   const town = clean(city);
 
-  // A numbered road has no type: COUNTY ROAD 18 1/2, HIGHWAY 52.
-  const route = /^(?:COUNTY ROAD|HIGHWAY) (\d+[A-Z]?(?: [13]\/[24])?)$/.exec(parts.join(' '))?.[1];
+  // A numbered road has no type: COUNTY ROAD 18 1/2, COUNTY ROAD 18.5, HIGHWAY 52.
+  const route = /^(?:COUNTY ROAD|HIGHWAY) (\d+(?:\.\d+)?[A-Z]?(?: [13]\/[24])?)$/.exec(
+    parts.join(' '),
+  )?.[1];
   const post =
     !route && /^[NEWS]$/.test(parts.at(-1)) && suffixFor(parts.at(-2)) ? parts.pop() : null;
-  const suffix = route ? null : suffixFor(parts.pop());
+  // Some streets have no type: SAMPLE BAY, STREET B. A type inside the name, or only a
+  // number (7TH may be a street or an avenue), leaves the street unclear.
+  const lettered = /^(?:STREET|BOULEVARD) [A-Z]$/.test(parts.join(' '));
+  const other =
+    /^(?:ROAD|HIGHWAY|DRIVE|LANE|COURT|BOULEVARD|CIRCLE|PLACE|TRAIL|PARKWAY|CR|WY|STT|DT|BLDG|REAR)$/;
+  const typed = (w) => suffixFor(w) || other.test(w);
+  const untyped = lettered || (!parts.some(typed) && /^[A-Z]{2}/.test(parts[0]));
+  const suffix = route || untyped ? null : suffixFor(parts.pop());
   const name = parts.join(' ');
   if (
-    !/^[1-9]\d*$/.test(number) ||
-    (!route && (!suffix || !/^[A-Z0-9][A-Z0-9' -]*$/.test(name))) ||
+    !/^[1-9]\d*(?:-[A-Z]|[A-DF-MO-RT-VX-Z]| 1\/2)?$/.test(number) ||
+    (!route && ((!suffix && !untyped) || !/^[A-Z0-9][A-Z0-9' -]*$/.test(name))) ||
+    // The shared format takes a lone N, E, S or W for a direction: E ST, STREET E.
+    /\b[NEWS]$/.test(name) ||
     (town && !/^[A-Z][A-Z' -]+$/.test(town)) ||
     placeholder.test(name) ||
     placeholder.test(town) ||
@@ -51,6 +64,11 @@ function addressOf(situs, city) {
     plus_four_postal_code: null,
   };
 }
+// Some parcels with a building have their address only in the account table.
+const accountOnly = (p) =>
+  !['STREETNO', 'STREETDIR', 'STREETNAME', 'STREETSUF', 'STREETALP', 'SITUS'].some((k) =>
+    clean(p[k]),
+  );
 // The parcel table prints CR 44 and 100 SAMPLE ST B, the account table COUNTY ROAD 44 and
 // 100 SAMPLE ST UNIT B. Both must name the same place; the account of land without a building may be blank.
 function situsOf(p, a) {
@@ -64,12 +82,13 @@ function situsOf(p, a) {
     .replace(/ CR (?=\d)/, ' COUNTY ROAD ')
     .replace(/ HWY (?=\d)/, ' HIGHWAY ');
   const account = [a.PROPERTYADDRESS, a.PROPERTYCITY].map(clean);
+  const extra = /[A-Z1-9]/.test(clean(p.MHSPACE)) || clean(p.AddressPre);
+  if (accountOnly(p) && !extra && (!town || town === account[1])) return addressOf(...account);
   if (
     !clean(p.STREETNO) ||
     !clean(p.STREETNAME) ||
     post === undefined ||
-    /[A-Z1-9]/.test(clean(p.MHSPACE)) ||
-    clean(p.AddressPre) ||
+    extra ||
     ((account.join('') || a.IMPCOUNT !== 0) && (account[0] !== line || account[1] !== town))
   )
     throw Error('Missing or ambiguous situs');
@@ -176,11 +195,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   };
   for (const [field, keys] of Object.entries(situsKeys)) {
     if (address[field] == null) continue;
+    if (accountOnly(p)) {
+      const key = field === 'city_name' ? 'PROPERTYCITY' : 'PROPERTYADDRESS';
+      fromAccount(key, 'normalized_address', field);
+      continue;
+    }
     const words = clean(address[field]).split(' ');
     const fed = keys.filter((k) => clean(p[k]) && clean(p[k]).split(' ').some((w) => words.includes(w)));
     for (const key of fed.length ? fed : ['SITUS']) fromParcel(key, 'normalized_address', field);
   }
-  await add('normalized_address', 'normalized_address', address, 'parcel', 'account');
+  const printed = accountOnly(p) ? ['account'] : ['parcel', 'account'];
+  // The roll prints the address without the word UNIT, as the parcel table does.
+  if (accountOnly(p))
+    p.SITUS = [a.PROPERTYADDRESS.replace(/ UNIT (?=\S+\s*$)/, ' '), a.PROPERTYCITY].join(' ');
+  await add('normalized_address', 'normalized_address', address, ...printed);
   // The account gives one set of building facts. Publish the year only if the inventory lists the
   // same single building, sheds aside, and the rest only if that building is a home. A garage, a
   // paved lot (Parking Lot *Code) or a mobile home next to it does not tell the age of the property.
@@ -537,6 +565,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     } catch {
       continue;
     }
+    // Only the parcel tables are known to print streets without a type.
+    if (!mail.street_suffix_type && !mail.route_number) continue;
     // A Colorado mailing address may be in another county.
     delete mail.county_name;
     mail.postal_code = owner.mailzipcode.slice(0, 5);
