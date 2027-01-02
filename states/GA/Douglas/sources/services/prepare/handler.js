@@ -1,6 +1,7 @@
 const url = 'https://services.arcgis.com/S5A11uZvQ48OH97O/arcgis/rest/services/Parcels_County/FeatureServer/0/query'
 const clean = value => String(value ?? '').trim().replace(/\s+/g, ' ')
-const validId = id => typeof id === 'string' && /^\d{11}$/.test(id) && !/^0+$/.test(id)
+// Eleven digits; a letter can stand for the eighth, follow the last, or both: 0123456A001, 01234560001A.
+const validId = id => typeof id === 'string' && /^\d{7}[A-Z\d]\d{3}[A-Z]?$/.test(id) && !/^0+$/.test(id)
 
 function parcel(data, id) {
   const row = data.features?.[0]
