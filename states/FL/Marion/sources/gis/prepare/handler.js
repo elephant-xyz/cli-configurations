@@ -8,7 +8,8 @@ function parcel(v) {
   return v
 }
 function situs(line, second = '', city = '', zip = '') {
-  let street = clean(line).toUpperCase().replace(/\./g, '')
+  // `100 NE SAMPLE ST ALL UNITS` is the whole building.
+  let street = clean(line).toUpperCase().replace(/\./g, '').replace(/ ALL UNITS$/, '')
   const unknown =
     /\b(?:UNKNOWN|UNASSIGNED|UNNAMED|NONE|NULL|TBD|VACANT|REDACTED|CONFIDENTIAL|EXEMPT|NO ADDRESS|N\/A|UNK|UNAVAILABLE|NO SITUS|NO STREET|UNDETERMINED|UNDISCLOSED|UNDEFINED|INVALID|NOT AVAILABLE|NOT ASSIGNED|NOT APPLICABLE|NO LOCATION|NO SITE ADDRESS|UNADDRESSED|UNDEVELOPED|UNRATED|UNLOCATED|NOT PROVIDED|NOT KNOWN|NO ROAD|NO ADDRESS ASSIGNED|TO BE DETERMINED|NO NAME|NO PHYSICAL ADDRESS|WITHHELD)\b/
   city = clean(city).toUpperCase()
@@ -28,13 +29,16 @@ function situs(line, second = '', city = '', zip = '') {
     unit = onStreet[1]
     street = street.slice(0, onStreet.index)
   }
-  if (extra) {
+  // The second line can be another whole address on the parcel, such as a second house or the next
+  // unit. The first line is used then: the lowest number, and nearly always the one on the state's roll.
+  const another = /^[1-9]\d*[A-Z]? (?!(?:UNIT|APT|STE|SUITE|APARTMENT|BLDG|LOT)\b|#).*[A-Z]/.test(extra)
+  if (extra && !another) {
     const m = extra.match(u)
     if (unit || !m || m.index !== 0) throw Error('Conflicting or unsupported secondary address')
     unit = m[1]
   }
   if (unit && (unknown.test(unit) || !/[A-Z0-9]/.test(unit))) throw Error('Ambiguous unit')
-  if (/#|\b(?:UNIT|APT|STE|SUITE|APARTMENT|BLDG|LOT|PO BOX)\b/.test(street) || !/^[A-Z0-9 '-]+$/.test(street))
+  if (/#|\b(?:UNIT|APT|STE|SUITE|APARTMENT|BLDG|LOT|PO BOX|BARN \d+)\b/.test(street) || !/^[A-Z0-9 '-]+$/.test(street))
     throw Error('Ambiguous street')
   const words = street.split(' '),
     number = words.shift()
